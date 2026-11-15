@@ -1857,6 +1857,27 @@ public class ParsedSqlTest extends TestBase {
     @Nested
     class NamedParameters {
         @Test
+        void testCastTokensSkipTheMarkerScanButKeepSurrogateValidation() {
+            // Cast-only tokens take the precheck that skips the marker collection; output must be the untouched text.
+            final ParsedSql casts = ParsedSql.parse("SELECT a::text, ?::jsonb FROM t WHERE b = ?");
+            assertEquals("SELECT a::text, ?::jsonb FROM t WHERE b = ?", casts.parameterizedSql());
+            assertEquals(2, casts.parameterCount());
+
+            final ParsedSql named = ParsedSql.parse("SELECT a::text, 'a:b'::text FROM t WHERE b = :b AND c = a.:c");
+            assertEquals("SELECT a::text, 'a:b'::text FROM t WHERE b = ? AND c = a.:c", named.parameterizedSql());
+            assertEquals(List.of("b"), named.namedParameters());
+
+            // A surrogate next to ':' must still reach the full check and its exception.
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("SELECT x:\uD83D FROM t")).getMessage()
+                    .contains("unpaired high surrogate"));
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("SELECT a::\uD83D FROM t")).getMessage()
+                    .contains("unpaired high surrogate"));
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("SELECT \uDE00:x FROM t")).getMessage()
+                    .contains("unpaired low surrogate"));
+            assertEquals(0, ParsedSql.parse("SELECT a::text, :\uD83D\uDE00 FROM t").parameterCount());
+        }
+
+        @Test
         void testComplexNamedParameters() {
             String sql = "SELECT * FROM users WHERE user_id = :user_id AND user_name123 = :user_name123";
             ParsedSql parsed = ParsedSql.parse(sql);

@@ -333,7 +333,11 @@ public final class ParsedSql {
         final boolean[] chainedSubscripts = this.sql.indexOf('[') >= 0 ? markChainedSubscriptTokens(words) : null;
         // Classify the original tokens once, before named/MyBatis conversion changes their text or joins
         // split bindings. The same forward state machine handles bracket interiors below.
-        final int[] positionalTokenIndexes = this.sql.indexOf('?') >= 0 ? new QuestionMarkClassifier(words, null, chainedSubscripts).classify()
+        // Every token is a substring of this.sql, so without "#{" in it no token holds a MyBatis binding and the
+        // per-token opener searches below (and the classifier's split-binding probe) can be skipped.
+        final boolean mayHoldIbatisMarker = this.sql.indexOf(LEFT_OF_IBATIS_NAMED_PARAMETER) >= 0;
+        final int[] positionalTokenIndexes = this.sql.indexOf('?') >= 0
+                ? new QuestionMarkClassifier(words, null, chainedSubscripts, mayHoldIbatisMarker).classify()
                 : N.EMPTY_INT_ARRAY;
         int positionalTokenCursor = 0;
         int positionalTokenCount = 0;
@@ -393,7 +397,7 @@ public final class ParsedSql {
                     positionalTokenIndexes[positionalTokenCount++] = i;
                     paramCount++;
                     type |= QUESTION_MARK_TYPE;
-                } else if (mayContainIbatisParameter(word, chainedSubscript)) {
+                } else if (mayHoldIbatisMarker && mayContainIbatisParameter(word, chainedSubscript)) {
                     // A token may contain multiple iBatis markers and literal text between them
                     // (for example "#{a}x#{b}"). Scan the complete unquoted token instead of only
                     // consuming markers at its beginning, so no embedded binding is left as SQL text.
@@ -2471,9 +2475,52 @@ public final class ParsedSql {
      * the remaining text identically.</p>
      */
     private static int[] findUnquotedNamedParameterMarkerIndexes(final String token) {
+        if (!mayHoldNamedParameterStart(token)) {
+            return N.EMPTY_INT_ARRAY;
+        }
+
         final int[] indexes = findUnambiguousUnquotedMarkerIndexes(token, 0, _PREFIX_OF_NAMED_PARAMETER);
 
         return indexes == null ? N.EMPTY_INT_ARRAY : indexes;
+    }
+
+    /**
+     * Returns {@code false} only if no {@code ':'} of {@code token} can pass {@link #isNamedParameterStart} as the first
+     * marker of the token (scan boundary {@code 0}); the constructor accepts later markers only after a first one, so
+     * the quote-aware marker collection is skipped for tokens such as PostgreSQL casts ({@code a::text},
+     * {@code ?::jsonb}). The test ignores quoting, so it only over-approximates. A surrogate next to a {@code ':'} is
+     * always a candidate: the full check then reports a malformed one with the same exception as before.
+     */
+    private static boolean mayHoldNamedParameterStart(final String token) {
+        final int len = token.length();
+
+        for (int i = token.indexOf(_PREFIX_OF_NAMED_PARAMETER); i >= 0 && i + 1 < len; i = token.indexOf(_PREFIX_OF_NAMED_PARAMETER, i + 1)) {
+            final char next = token.charAt(i + 1);
+
+            if (Character.isSurrogate(next)) {
+                return true;
+            }
+
+            if (!isNamedParameterIdentifierStart(next)) {
+                continue;
+            }
+
+            if (i == 0) {
+                return true;
+            }
+
+            final char previous = token.charAt(i - 1);
+
+            if (Character.isSurrogate(previous)) {
+                return true;
+            }
+
+            if (!(previous == _PREFIX_OF_NAMED_PARAMETER || previous == '.' || isClosedValueEnd(previous) || isNamedParameterIdentifierPart(previous))) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -2732,7 +2779,15 @@ public final class ParsedSql {
         /** The constructor's chained-subscript flags for {@link #words} (may be {@code null}), for marker detection. */
         private final boolean[] chainedSubscripts;
 
+        /** Whether the text may hold a MyBatis opener at all; {@code false} skips the per-token split-binding probe. */
+        private final boolean mayHoldIbatis;
+
         private QuestionMarkClassifier(final List<String> words, final IntList wordOffsets, final boolean[] chainedSubscripts) {
+            this(words, wordOffsets, chainedSubscripts, true);
+        }
+
+        private QuestionMarkClassifier(final List<String> words, final IntList wordOffsets, final boolean[] chainedSubscripts, final boolean mayHoldIbatis) {
+            this.mayHoldIbatis = mayHoldIbatis;
             this.words = words;
             this.wordOffsets = wordOffsets;
             this.chainedSubscripts = chainedSubscripts;
@@ -2808,7 +2863,7 @@ public final class ParsedSql {
                     continue;
                 }
 
-                final int bindingEnd = splitIbatisBindingEnd(i);
+                final int bindingEnd = mayHoldIbatis ? splitIbatisBindingEnd(i) : i;
 
                 if (bindingEnd > i) {
                     // The outer tokenizer can split MyBatis options at spaces/operators. Their contents

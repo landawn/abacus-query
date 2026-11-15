@@ -7083,6 +7083,11 @@ public class SqlParserTest extends TestBase {
             backward.invoke(memo, 4, -1);
             assertEquals(sql.indexOf("/*") + 1, block.invoke(memo, sql.indexOf("*/")));
             assertEquals(-1, line.invoke(memo, sql, 5, SqlParser.defaultTokenizerConfig()));
+            // No '#' or "--" precedes position 5, so it is answered without the lexical pass or its table.
+            final var lineTable = memoClass.getDeclaredField("lineCommentOpeners");
+            lineTable.setAccessible(true);
+            assertNull(lineTable.get(memo), "a position before the first comment-opener candidate needs no line-comment table");
+            assertEquals(-1, line.invoke(memo, sql, sql.indexOf("WHERE"), SqlParser.defaultTokenizerConfig()));
             for (final String name : tables) {
                 final var field = memoClass.getDeclaredField(name);
                 field.setAccessible(true);
@@ -7093,6 +7098,46 @@ public class SqlParserTest extends TestBase {
             final var blockFrontier = memoClass.getDeclaredField("blockCommentPassEnd");
             blockFrontier.setAccessible(true);
             assertTrue(blockFrontier.getInt(memo) < 128, "Full-size storage must not force scanning an unused block-comment tail");
+        }
+
+        @Test
+        void testGateKeywordPrefiltersStillSeeCaseFoldedKeywords() {
+            // The reject-only scanners skip text without their keyword; U+0130, U+0131, U+017F and U+212A fold onto
+            // ASCII letters under case-insensitive matching, so a keyword spelled with one must still be rejected.
+            for (final String sql : List.of("SELECT * FROM t İNTO OUTFILE '/tmp/x'", "SELECT * FROM t INTO OUTFİLE '/tmp/x'",
+                    "SELECT * FROM t INTO DUMPFıLE '/tmp/x'", "SELECT a ınto @v FROM t", "SELECT 1; EXECK p", "SELECT 1; CAKLL p",
+                    "INSERT INTO t VALUES (1) ON DUPLICATE KEY UPDATE a = 1", "INSERT INTO t VALUES (1) ON CONFLİCT DO UPDATE SET a = 1",
+                    "INSERT OVERWRİTE t SELECT 1", "SELECT /*! 1 */", "SELECT 1; {call p}", "SELECT 1; {? = CALL p}")) {
+                assertFalse(SqlParser.isSyntacticallyReadQuery(sql), sql);
+                assertFalse(SqlParser.isReadOnlyQuery(sql), sql);
+                assertFalse(SqlParser.isReadOrInsertQuery(sql), sql);
+            }
+
+            assertTrue(SqlParser.isSyntacticallyReadQuery("ſELECT 1"));
+            assertTrue(SqlParser.isReadOnlyQuery("SELECT 1 FROM t WHERE a = 'exec'"));
+        }
+
+        @Test
+        void testInsertOrReplaceLeadingWordFastPath() {
+            assertFalse(SqlParser.isInsertOrReplaceQuery("INSERT INTO t VALUES (1)"));
+            assertFalse(SqlParser.isInsertOrReplaceQuery("INSERT IGNORE INTO t VALUES (1)"));
+            assertFalse(SqlParser.isInsertOrReplaceQuery("INSERT ORX INTO t"));
+            assertFalse(SqlParser.isInsertOrReplaceQuery("INSERT OR REPLACE INTO t VALUES (1)"));
+            assertTrue(SqlParser.isInsertOrReplaceQuery("  insert\tor replace into t values (1)"));
+            assertTrue(SqlParser.isInsertOrReplaceQuery("INSERT OR\tREPLACE INTO t VALUES (1)"));
+            assertTrue(SqlParser.isInsertOrReplaceQuery("INSERT\nOR REPLACE INTO t VALUES (1)"));
+            assertTrue(SqlParser.isInsertOrReplaceQuery("INSERT /*c*/ OR REPLACE INTO t VALUES (1)"));
+            assertTrue(SqlParser.isInsertOrReplaceQuery("ıNSERT OR REPLACE INTO t VALUES (1)"));
+        }
+
+        @Test
+        void testNonAsciiWordCharactersWithAndWithoutNonAsciiSeparators() {
+            assertEquals(List.of("SELECT", " ", "名　前", " ", "FROM", " ", "t"), SqlParser.tokenize("SELECT 名　前 FROM t"));
+            assertEquals(List.of("SELECT", " ", "aééb", ",", " ", "café", " ", "FROM", " ", "t"), SqlParser.tokenize("SELECT aééb, café FROM t"));
+
+            final SqlParser.Tokenizer tokenizer = SqlParser.tokenizer(SqlParser.tokenizerConfigBuilder().withSeparator('　').withSeparator("éé").build());
+            assertEquals(List.of("SELECT", " ", "名", "　", "前", " ", "FROM", " ", "t"), tokenizer.tokenize("SELECT 名　前 FROM t"));
+            assertEquals(List.of("SELECT", " ", "a", "éé", "b", ",", " ", "café", " ", "FROM", " ", "t"), tokenizer.tokenize("SELECT aééb, café FROM t"));
         }
 
         @Test
