@@ -29,6 +29,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import com.landawn.abacus.annotation.Beta;
 import com.landawn.abacus.parser.ParserUtil;
 import com.landawn.abacus.parser.ParserUtil.BeanInfo;
+import com.landawn.abacus.parser.ParserUtil.PropInfo;
 import com.landawn.abacus.query.SqlDialect.SqlPolicy;
 import com.landawn.abacus.query.condition.Condition;
 import com.landawn.abacus.util.Array;
@@ -692,8 +693,12 @@ public final class Dsl {
             }
         }
 
+        // The cached PropInfo per name, or null (exclusions): then each value is read by name.
+        final PropInfo[] propInfos = QueryUtil.insertPropInfos(entity.getClass(), propNames);
+        int propIndex = 0;
+
         for (final String propName : propNames) {
-            propValue = beanInfo.getPropValue(entity, propName);
+            propValue = propInfos == null ? beanInfo.getPropValue(entity, propName) : propInfos[propIndex++].getPropValue(entity);
 
             if (propValue == null || (allIdPropsWithDefaultValue && !idPropNameList.isEmpty() && idPropNameList.contains(propName)
                     && SqlBuilder.isDefaultIdPropValue(propValue))) {

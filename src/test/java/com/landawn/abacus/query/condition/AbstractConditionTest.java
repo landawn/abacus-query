@@ -138,6 +138,24 @@ public class AbstractConditionTest extends TestBase {
 
     @Nested
     class OperandValidation {
+        // The clause-keyword prefilters only skip work: every spelling decides exactly as the full check does.
+        @Test
+        void testClauseKeywordPrefiltersKeepClassification() {
+            for (final String clause : Arrays.asList("order by x", "ORDER/* c */BY x", "left outer join t", "Left  Join t", "union all select 1", "for update",
+                    "where x = 1", "offset 5", "group\tby a")) {
+                assertTrue(AbstractCondition.isClause(Filters.expr(clause)), clause);
+            }
+
+            for (final String predicate : Arrays.asList("status = 1", "firstName", "left = 1", "orderly = 1", "order_by = 1", "\u017Frder by x", "offset > 5",
+                    "left outer = 1", "unionx all")) {
+                assertFalse(AbstractCondition.isClause(Filters.expr(predicate)), predicate);
+            }
+
+            assertTrue(AbstractCondition.isClause("ORDER BY"));
+            assertFalse(AbstractCondition.isClause("ORDER"));
+            assertFalse(AbstractCondition.isClause("firstName"));
+        }
+
         @Test
         void testClauseDetectionDoesNotTreatEnumNamesAsSqlKeywords() {
             for (final String column : Arrays.asList("order_by", "group_by", "left_join", "right_join", "full_join", "cross_join", "inner_join", "natural_join",

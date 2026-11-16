@@ -77,6 +77,12 @@ public abstract class AbstractCondition implements Condition {
     /** The operators representing SQL query clauses (WHERE, JOIN, GROUP BY, set operations, etc.); see {@link #isClause(Operator)}. */
     private static final ImmutableSet<Operator> clauseOperators;
 
+    /**
+     * The SQL spellings ({@link Operator#sqlToken()}) of {@link #clauseOperators}, for the allocation-free negative
+     * prefilters {@link #mayBeClauseToken(String)} and {@link #mayStartMultiWordClauseToken(String)}.
+     */
+    private static final String[] clauseTokens;
+
     static {
         final Set<Operator> set = N.newLinkedHashSet();
         // Membership set used only by isClause(Operator) via contains(); insertion order is not behaviorally significant.
@@ -102,6 +108,7 @@ public abstract class AbstractCondition implements Condition {
         set.add(Operator.MINUS);
 
         clauseOperators = ImmutableSet.wrap(set);
+        clauseTokens = set.stream().map(Operator::sqlToken).toArray(String[]::new);
     }
 
     /**
@@ -190,13 +197,42 @@ public abstract class AbstractCondition implements Condition {
      * @return {@code true} if the operator string is the SQL spelling of a clause operator, {@code false} otherwise
      */
     protected static boolean isClause(final String operator) {
-        if (Strings.isEmpty(operator)) {
+        // The result requires the operator to equal some clause token ignoring case, so check that first: it rejects ordinary
+        // words such as "firstName" without the lookup (which lower-cases and concatenates for a non-lower-case word).
+        if (Strings.isEmpty(operator) || !mayBeClauseToken(operator)) {
             return false;
         }
 
         final Operator candidate = Operator.of(operator);
 
         return isClause(candidate) && candidate.sqlToken().equalsIgnoreCase(operator);
+    }
+
+    /** Whether {@code word} equals the SQL spelling of a clause operator, ignoring case (a necessary condition of {@link #isClause(String)}). */
+    private static boolean mayBeClauseToken(final String word) {
+        for (final String token : clauseTokens) {
+            if (token.equalsIgnoreCase(word)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether {@code word} equals, ignoring case, the first word of a multi-word clause token such as {@code ORDER BY} or
+     * {@code LEFT JOIN}: a necessary condition for {@code word + " " + next} to be a clause token.
+     */
+    private static boolean mayStartMultiWordClauseToken(final String word) {
+        final int len = word.length();
+
+        for (final String token : clauseTokens) {
+            if (token.length() > len && token.charAt(len) == ' ' && token.regionMatches(true, 0, word, 0, len)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -245,54 +281,68 @@ public abstract class AbstractCondition implements Condition {
                 return false;
             }
 
-            // SqlParser.nextToken keeps a quoted region glued to the preceding word ("BY\"id\"", "WHERE\"x\"", "JOIN[t]"
-            // are single tokens), so only the keyword part of each token is compared.
-            final String rawFirstToken = SqlParser.nextToken(literal, 0);
-            final String firstToken = keywordPart(rawFirstToken);
-
-            // nextTokenEndIndex mirrors nextToken's comment-skipping scan; a raw indexOf(firstToken) could bind to
-            // an earlier occurrence of the token inside a leading SQL comment and misread the second token.
-            final int secondTokenStart = SqlParser.nextTokenEndIndex(literal, 0);
-            final String rawSecondToken = SqlParser.nextToken(literal, secondTokenStart);
-            final String secondToken = keywordPart(rawSecondToken);
-
-            if (isClause(firstToken)) {
-                // A non-reserved one-word keyword directly followed by a subscript ("minus[1] + 2 > 0", "offset[1]::int > 5")
-                // is an array column, not a clause: no clause keyword is ever immediately followed by '['.
-                if (!isReservedEverywhere(firstToken) && rawFirstToken.length() > firstToken.length() && rawFirstToken.charAt(firstToken.length()) == '[') {
-                    return false;
-                }
-
-                // A one-word clause keyword that is non-reserved in some databases (OFFSET in MySQL/SQL Server, MINUS
-                // outside Oracle) can be an unquoted column name. Directly followed by a comparison or predicate
-                // operator ("offset > 5", "minus IS NULL", "offset REGEXP 'x'") it is an identifier: no clause keyword
-                // is ever followed by one (see isPredicateOperatorToken for the ambiguous cases). WHERE, HAVING, UNION
-                // and JOIN are reserved everywhere, so they always start a clause; this also keeps a unary operand
-                // such as "WHERE ~ flags & 4 = 0" from being misread as a column named "where" matched with "~".
-                return isReservedEverywhere(firstToken) || !isPredicateOperatorToken(literal, rawSecondToken, secondTokenStart);
-            }
-
-            if (Strings.isEmpty(secondToken)) {
-                return false;
-            }
-
-            if (isClause(firstToken + SPACE + secondToken)) {
-                return true;
-            }
-
-            // LEFT/RIGHT/FULL OUTER JOIN uses an optional third keyword that is not present in
-            // the canonical Operator token (LEFT JOIN, RIGHT JOIN, FULL JOIN).
-            if ("OUTER".equalsIgnoreCase(secondToken)) {
-                final int thirdTokenStart = SqlParser.nextTokenEndIndex(literal, secondTokenStart);
-                final String thirdToken = keywordPart(SqlParser.nextToken(literal, thirdTokenStart));
-
-                return Strings.isNotEmpty(thirdToken) && isClause(firstToken + SPACE + thirdToken);
-            }
-
-            return false;
+            return isClauseLiteral(literal, SqlParser.nextToken(literal, 0));
         }
 
         return isClause(cond.operator());
+    }
+
+    /**
+     * Implements {@link #isClause(Condition)} for a non-empty {@link SqlExpression} literal whose first token
+     * ({@code SqlParser.nextToken(literal, 0)}) the caller already read.
+     */
+    private static boolean isClauseLiteral(final String literal, final String rawFirstToken) {
+        // SqlParser.nextToken keeps a quoted region glued to the preceding word ("BY\"id\"", "WHERE\"x\"", "JOIN[t]"
+        // are single tokens), so only the keyword part of each token is compared.
+        final String firstToken = keywordPart(rawFirstToken);
+        final boolean oneWordClause = isClause(firstToken);
+
+        // Neither a one-word clause nor the head of a multi-word one ("ORDER" of ORDER BY): no later token can make
+        // the literal a clause, so the second token is never read. This is the common case ("status = 1", "name").
+        if (!oneWordClause && !mayStartMultiWordClauseToken(firstToken)) {
+            return false;
+        }
+
+        // nextTokenEndIndex mirrors nextToken's comment-skipping scan; a raw indexOf(firstToken) could bind to
+        // an earlier occurrence of the token inside a leading SQL comment and misread the second token.
+        final int secondTokenStart = SqlParser.nextTokenEndIndex(literal, 0);
+        final String rawSecondToken = SqlParser.nextToken(literal, secondTokenStart);
+        final String secondToken = keywordPart(rawSecondToken);
+
+        if (oneWordClause) {
+            // A non-reserved one-word keyword directly followed by a subscript ("minus[1] + 2 > 0", "offset[1]::int > 5")
+            // is an array column, not a clause: no clause keyword is ever immediately followed by '['.
+            if (!isReservedEverywhere(firstToken) && rawFirstToken.length() > firstToken.length() && rawFirstToken.charAt(firstToken.length()) == '[') {
+                return false;
+            }
+
+            // A one-word clause keyword that is non-reserved in some databases (OFFSET in MySQL/SQL Server, MINUS
+            // outside Oracle) can be an unquoted column name. Directly followed by a comparison or predicate
+            // operator ("offset > 5", "minus IS NULL", "offset REGEXP 'x'") it is an identifier: no clause keyword
+            // is ever followed by one (see isPredicateOperatorToken for the ambiguous cases). WHERE, HAVING, UNION
+            // and JOIN are reserved everywhere, so they always start a clause; this also keeps a unary operand
+            // such as "WHERE ~ flags & 4 = 0" from being misread as a column named "where" matched with "~".
+            return isReservedEverywhere(firstToken) || !isPredicateOperatorToken(literal, rawSecondToken, secondTokenStart);
+        }
+
+        if (Strings.isEmpty(secondToken)) {
+            return false;
+        }
+
+        if (isClause(firstToken + SPACE + secondToken)) {
+            return true;
+        }
+
+        // LEFT/RIGHT/FULL OUTER JOIN uses an optional third keyword that is not present in
+        // the canonical Operator token (LEFT JOIN, RIGHT JOIN, FULL JOIN).
+        if ("OUTER".equalsIgnoreCase(secondToken)) {
+            final int thirdTokenStart = SqlParser.nextTokenEndIndex(literal, secondTokenStart);
+            final String thirdToken = keywordPart(SqlParser.nextToken(literal, thirdTokenStart));
+
+            return Strings.isNotEmpty(thirdToken) && isClause(firstToken + SPACE + thirdToken);
+        }
+
+        return false;
     }
 
     /**
@@ -519,6 +569,20 @@ public abstract class AbstractCondition implements Condition {
      * @return {@code true} if {@code cond} or a nested component is not a valid predicate component
      */
     protected static boolean containsNonPredicateComponent(final Condition cond) {
+        if (cond instanceof final SqlExpression expr && cond.operator() != null) {
+            // The general test below for an expression leaf: isClause, isOnOrUsing and isEmptyPredicate, reading the
+            // literal's first token once instead of once per test. A SqlExpression is none of the other kinds tested.
+            final String literal = expr.literal();
+
+            if (Strings.isEmpty(literal)) {
+                return true; // blank: an empty predicate
+            }
+
+            final String rawFirstToken = SqlParser.nextToken(literal, 0);
+
+            return isClauseLiteral(literal, rawFirstToken) || isOnOrUsing(keywordPart(rawFirstToken)) || isEmptyLiteral(literal, rawFirstToken);
+        }
+
         if (cond == null || cond.operator() == null || cond instanceof Criteria || cond instanceof SubQuery || isClause(cond) || isOnOrUsing(cond)
                 || isQuantifiedSubQueryOperand(cond) || isEmptyPredicate(cond)) {
             return true;
@@ -1623,11 +1687,16 @@ public abstract class AbstractCondition implements Condition {
 
     /** Implements {@link #isEmptyPredicate(Condition)} for an expression literal; also used by the {@link SqlExpression} helpers. */
     static boolean isEmptyLiteral(final String literal) {
+        return Strings.isBlank(literal) || isEmptyLiteral(literal, SqlParser.nextToken(literal, 0));
+    }
+
+    /** {@link #isEmptyLiteral(String)} for a non-blank literal whose first token ({@code SqlParser.nextToken(literal, 0)}) is already known. */
+    private static boolean isEmptyLiteral(final String literal, final String rawFirstToken) {
         if (Strings.isBlank(literal)) {
             return true;
         }
 
-        if (!SqlParser.nextToken(literal, 0).isEmpty()) {
+        if (!rawFirstToken.isEmpty()) {
             return false;
         }
 

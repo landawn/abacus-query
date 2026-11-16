@@ -166,6 +166,14 @@ public final class QueryUtil {
     private static final Map<Class<?>, AtomicReferenceArray<ImmutableList<String>>> noExclusionPropNamesPool = new ConcurrentHashMap<>();
 
     /**
+     * Caches, per entity class, the {@link PropInfo} of each name of the no-exclusion INSERT property-name lists in
+     * {@link #noExclusionPropNamesPool} (slots {@code 2} and {@code 3}, same indexing), in list order; see
+     * {@link #insertPropInfos(Class, Collection)}. Those lists are published once per slot and never replaced, so an array
+     * built for a slot stays parallel to it.
+     */
+    private static final Map<Class<?>, AtomicReferenceArray<PropInfo[]>> noExclusionInsertPropInfosPool = new ConcurrentHashMap<>();
+
+    /**
      * Returns the cached immutable, no-exclusion property-name list for the given entity class and
      * {@code SqlBuilder.loadPropNamesByClass(Class)} slot, building (and memoizing) it on first use.
      * The cached list is a defensive immutable copy of the corresponding cached prop-name set, so a
@@ -201,6 +209,58 @@ public final class QueryUtil {
             } else {
                 result = cache.get(slot);
             }
+        }
+
+        return result;
+    }
+
+    /**
+     * Returns the {@link PropInfo} of each name in {@code propNames}, in iteration order, when {@code propNames} is the
+     * very list (by identity) that {@link #insertPropNames(Object, Set)} or {@link #insertPropNames(Class, Set)} returns
+     * for {@code entityClass} without exclusions; otherwise {@code null}. Reading a value through the returned
+     * {@code PropInfo} is what {@link BeanInfo#getPropValue(Object, String)} does for these top-level names, without the
+     * per-call lookup by name. A {@code null} result means: read the values by name.
+     *
+     * @param entityClass the bean class whose INSERT property list {@code propNames} may be
+     * @param propNames the property names about to be read
+     * @return the parallel {@code PropInfo} array (shared; must not be modified), or {@code null}
+     */
+    static PropInfo[] insertPropInfos(final Class<?> entityClass, final Collection<String> propNames) {
+        final AtomicReferenceArray<ImmutableList<String>> namesCache = noExclusionPropNamesPool.get(entityClass);
+
+        if (namesCache == null) {
+            return null;
+        }
+
+        final int slot = namesCache.get(2) == propNames ? 2 : namesCache.get(3) == propNames ? 3 : -1;
+
+        if (slot < 0) {
+            return null; // an exclusion list or a list of another class
+        }
+
+        AtomicReferenceArray<PropInfo[]> cache = noExclusionInsertPropInfosPool.get(entityClass);
+        PropInfo[] result = cache == null ? null : cache.get(slot);
+
+        if (result == null) {
+            final BeanInfo beanInfo = ParserUtil.getBeanInfo(entityClass);
+            final PropInfo[] resolved = new PropInfo[propNames.size()];
+            int i = 0;
+
+            for (final String propName : propNames) {
+                final PropInfo propInfo = beanInfo.getPropInfo(propName);
+
+                if (propInfo == null) {
+                    return null; // not a plain property: keep the by-name read, which also resolves property paths
+                }
+
+                resolved[i++] = propInfo;
+            }
+
+            if (cache == null) {
+                cache = noExclusionInsertPropInfosPool.computeIfAbsent(entityClass, cls -> new AtomicReferenceArray<>(5));
+            }
+
+            result = cache.compareAndSet(slot, null, resolved) ? resolved : cache.get(slot);
         }
 
         return result;
@@ -2477,6 +2537,12 @@ public final class QueryUtil {
      * and collations kept). Returns {@code tokens} itself when no token needs splitting.
      */
     private static List<String> splitAtNonSeparatorWhitespace(final List<String> tokens) {
+        // Only a character above U+007F can be a non-separator space (see isNonSeparatorWhitespace): all-ASCII tokens,
+        // the common case, need none of the quote- and marker-aware scanning below.
+        if (allAscii(tokens)) {
+            return tokens;
+        }
+
         List<String> result = null;
         int lastSplitSpace = -1; // index in result of the most recent " " produced by a split
 
@@ -2593,6 +2659,21 @@ public final class QueryUtil {
     /** A Unicode space or whitespace character that the tokenizer keeps inside a word (it splits only at ASCII whitespace). */
     private static boolean isNonSeparatorWhitespace(final char ch) {
         return ch > 0x7F && (Character.isWhitespace(ch) || Character.isSpaceChar(ch));
+    }
+
+    /** Whether every character of every token is at or below {@code U+007F}. */
+    private static boolean allAscii(final List<String> tokens) {
+        for (int i = 0, size = tokens.size(); i < size; i++) {
+            final String token = tokens.get(i);
+
+            for (int j = 0, len = token.length(); j < len; j++) {
+                if (token.charAt(j) > 0x7F) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 
     /**

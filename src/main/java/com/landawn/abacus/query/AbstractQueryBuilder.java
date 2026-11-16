@@ -569,6 +569,20 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     /** Count of live builders, used to warn when pooled resources are not released via {@code build()}. */
     protected static final AtomicInteger activeStringBuilderCounter = new AtomicInteger();
 
+    /** The next {@link #activeStringBuilderCounter} value to report: each threshold is logged once (see the constructor). */
+    private static final AtomicInteger nextActiveBuilderReport = new AtomicInteger(513);
+
+    /** The report threshold after {@code reportedCount}: 1025, then the next power of two above it. */
+    private static int nextActiveBuilderReport(final int reportedCount) {
+        if (reportedCount < 1025) {
+            return 1025;
+        }
+
+        final int highestOneBit = Integer.highestOneBit(reportedCount);
+
+        return highestOneBit >= 1 << 30 ? Integer.MAX_VALUE : highestOneBit << 1;
+    }
+
     /** The SQL dialect this builder renders SQL with. */
     protected final SqlDialect sqlDialect;
 
@@ -794,10 +808,18 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
         final int activeBuilderCount = activeStringBuilderCounter.incrementAndGet();
 
-        if (activeBuilderCount > 1024) {
-            logger.error("Too many active query builders ({}). Call build() on each builder to release its resources", activeBuilderCount);
-        } else if (activeBuilderCount > 512 && logger.isWarnEnabled()) {
-            logger.warn("{} active query builders. Call build() on each builder to release its resources", activeBuilderCount);
+        // Report each threshold (513, 1025, then every power of two above 1024) once, the first time the count reaches it.
+        // Builders that are dropped without build() (for example after a failed call) never decrement the counter, so
+        // logging on every builder above a threshold, or on every crossing of one, could add a log line, and its cost, to
+        // every later query for the life of the JVM.
+        final int reportAt = nextActiveBuilderReport.get();
+
+        if (activeBuilderCount >= reportAt && nextActiveBuilderReport.compareAndSet(reportAt, nextActiveBuilderReport(activeBuilderCount))) {
+            if (activeBuilderCount > 1024) {
+                logger.error("Too many active query builders ({}). Call build() on each builder to release its resources", activeBuilderCount);
+            } else if (logger.isWarnEnabled()) {
+                logger.warn("{} active query builders. Call build() on each builder to release its resources", activeBuilderCount);
+            }
         }
 
         this.sqlDialect = sqlDialect == null ? SqlDialect.builder().namingPolicy(NamingPolicy.SNAKE_CASE).sqlPolicy(SqlPolicy.RAW_SQL).build() : sqlDialect;
@@ -806,9 +828,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
         _namingPolicy = this.sqlDialect.namingPolicy() == null ? NamingPolicy.SNAKE_CASE : this.sqlDialect.namingPolicy();
         _sqlPolicy = this.sqlDialect.sqlPolicy() == null ? SqlPolicy.RAW_SQL : this.sqlDialect.sqlPolicy();
-        _dialectFamily = resolveDialectFamily(this.sqlDialect.productInfo());
-        _sqlite = this.sqlDialect.productInfo() != null && this.sqlDialect.productInfo().isSQLite();
-        _h2 = this.sqlDialect.productInfo() != null && this.sqlDialect.productInfo().isH2();
+        final ProductTraits productTraits = ProductTraits.of(this.sqlDialect.productInfo());
+        _dialectFamily = productTraits.family;
+        _sqlite = productTraits.sqlite;
+        _h2 = productTraits.h2;
         _dollarQuotes = (_dialectFamily == DialectFamily.LIMIT_STYLE || _dialectFamily == DialectFamily.DEFAULT) && !_sqlite;
         _bracketQuotedIdentifiers = _dialectFamily == DialectFamily.SQL_SERVER || _dialectFamily == DialectFamily.DEFAULT || _sqlite;
         _identifierQuote = this.sqlDialect.identifierQuote() == null //
@@ -821,6 +844,51 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
         if (logger.isDebugEnabled()) {
             logger.debug("SqlBuilder created. Active builders: {}", activeBuilderCount);
+        }
+    }
+
+    /**
+     * The product-name-derived flags of one {@link ProductInfo}: its dialect family and whether it names SQLite or H2.
+     * Deriving them takes up to eleven case-insensitive substring scans of the product name, so they are computed
+     * once per {@code ProductInfo} instance and kept in a small direct-mapped cache keyed by identity. Instances are
+     * immutable (final fields), so a racy read of a slot sees either a complete entry or another one, and a miss only
+     * recomputes. At most 16 entries are retained.
+     */
+    private static final class ProductTraits {
+        private static final int CACHE_SIZE = 16;
+
+        private static final ProductTraits NONE = new ProductTraits(null, DialectFamily.DEFAULT, false, false);
+
+        private static final ProductTraits[] CACHE = new ProductTraits[CACHE_SIZE];
+
+        final ProductInfo productInfo;
+        final DialectFamily family;
+        final boolean sqlite;
+        final boolean h2;
+
+        private ProductTraits(final ProductInfo productInfo, final DialectFamily family, final boolean sqlite, final boolean h2) {
+            this.productInfo = productInfo;
+            this.family = family;
+            this.sqlite = sqlite;
+            this.h2 = h2;
+        }
+
+        static ProductTraits of(final ProductInfo productInfo) {
+            if (productInfo == null) {
+                return NONE;
+            }
+
+            final int slot = System.identityHashCode(productInfo) & (CACHE_SIZE - 1);
+            final ProductTraits cached = CACHE[slot];
+
+            if (cached != null && cached.productInfo == productInfo) {
+                return cached;
+            }
+
+            final ProductTraits computed = new ProductTraits(productInfo, resolveDialectFamily(productInfo), productInfo.isSQLite(), productInfo.isH2());
+            CACHE[slot] = computed;
+
+            return computed;
         }
     }
 
@@ -2886,6 +2954,12 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @return the separator index, or {@code -1} when the clause contains one table reference
      */
     private int findFirstTopLevelFromSeparator(final String fromClause) {
+        // A separator is a comma, or a JOIN-family word preceded by whitespace or a block-comment end ("*/"); see
+        // topLevelJoinLookaheadStart. Text without ',', '/' and whitespace (a plain name such as "account") has none.
+        if (!mayContainFromSeparator(fromClause)) {
+            return -1;
+        }
+
         final IntPredicate hashIdentifierMatcher = scannerHashIdentifierMatcher(fromClause);
         int result = -1;
 
@@ -2898,6 +2972,19 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         }
 
         return result;
+    }
+
+    /** Whether {@code fromClause} has a character that a FROM separator needs: a comma, a {@code '/'} or whitespace. */
+    private static boolean mayContainFromSeparator(final String fromClause) {
+        for (int i = 0, len = fromClause.length(); i < len; i++) {
+            final char ch = fromClause.charAt(i);
+
+            if (ch == SK._COMMA || ch == '/' || Character.isWhitespace(ch)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** Scans for the first top-level FROM separator under one lexical reading. */
@@ -3624,6 +3711,22 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @param hashIdentifierMatcher the classifier from {@link #scannerHashIdentifierMatcher(String)} for {@code sql}
      */
     private int skipScannedQuotedOrComment(final String sql, final int start, final LexicalReading reading, final IntPredicate hashIdentifierMatcher) {
+        // Kept tiny so it inlines into the per-character scanner loops: most characters open nothing, and the full
+        // skip logic is too large for the JIT to inline at every call site.
+        return mayOpenScannedRegion(sql.charAt(start)) ? skipScannedRegion(sql, start, reading, hashIdentifierMatcher) : start;
+    }
+
+    /**
+     * Whether {@code ch} can open a region that {@link #skipScannedRegion} skips: a quoted string or identifier
+     * ({@code ' " `}, a {@code [} bracket identifier, a {@code $} dollar quote) or a comment ({@code -- /* // #}).
+     * Every other character is returned unchanged by the skip helpers.
+     */
+    private static boolean mayOpenScannedRegion(final char ch) {
+        return ch == '\'' || ch == '"' || ch == '`' || ch == '[' || ch == '-' || ch == '/' || ch == '#' || ch == '$';
+    }
+
+    /** The body of {@link #skipScannedQuotedOrComment}, for a character that {@link #mayOpenScannedRegion(char)} accepts. */
+    private int skipScannedRegion(final String sql, final int start, final LexicalReading reading, final IntPredicate hashIdentifierMatcher) {
         final char ch = sql.charAt(start);
 
         if (ch == '$' && reading.dollarQuotes()) {
@@ -4459,6 +4562,12 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         explicit alias, the expression end excludes the whitespace (including Unicode whitespace) before {@code AS}
      */
     private TopLevelAlias findTopLevelAlias(final String sqlFragment, final boolean explicitAsRequired) {
+        if (isPlainNameOrQualifiedName(sqlFragment)) {
+            // No whitespace, quote, comment opener or parenthesis, and every "as" sits inside an identifier or qualified
+            // name (no keyword boundary on either side): no reading can find an alias. This is the common "account" / "id".
+            return null;
+        }
+
         final IntPredicate hashIdentifierMatcher = scannerHashIdentifierMatcher(sqlFragment);
         final LexicalReading[] readings = lexicalReadings(sqlFragment, false, !explicitAsRequired);
 
@@ -4504,6 +4613,24 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         }
 
         return agreed == null ? null : agreed.alias();
+    }
+
+    /**
+     * Whether every character of {@code sqlFragment} is an ASCII letter, digit, {@code '_'} or {@code '.'}, or a
+     * non-whitespace character at or above {@code U+0080}: characters that are all identifier characters or dots for
+     * {@link #isAliasKeywordBoundary(String, int)} and open no quoted region or comment.
+     */
+    private static boolean isPlainNameOrQualifiedName(final String sqlFragment) {
+        for (int i = 0, len = sqlFragment.length(); i < len; i++) {
+            final char ch = sqlFragment.charAt(i);
+
+            if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '.'
+                    || (ch >= 0x80 && !Character.isWhitespace(ch)))) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /** Scans {@code sqlFragment} for its alias under one lexical reading (see {@link #findTopLevelAlias(String, boolean)}). */
@@ -7669,7 +7796,13 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         // need to be undone if that enclosing mutation fails later.
         final boolean journalState = !copySql && getClass() == SqlBuilder.class && shouldJournalMutation();
         final MutationJournal journal = journalState ? mutationJournal() : null;
-        final MutationCheckpoint checkpoint = new MutationCheckpoint(this, copySql, _openMutationCheckpoints > 0, journalState ? journal.levels : -1);
+        // Without a journal, an exact SqlBuilder under a positional policy still restores its bindings by length rather
+        // than copying them: its mutations only append bindings (the same rule the journal levels rely on). This keeps a
+        // builder whose only rollback state is its bindings from allocating a MutationJournal.
+        final boolean parametersByLength = !journalState && !copySql && getClass() == SqlBuilder.class && _sqlPolicy != SqlPolicy.NAMED_SQL
+                && _sqlPolicy != SqlPolicy.IBATIS_SQL;
+        final MutationCheckpoint checkpoint = new MutationCheckpoint(this, copySql, _openMutationCheckpoints > 0,
+                journalState ? journal.levels : parametersByLength ? MutationCheckpoint.PARAMETERS_BY_LENGTH : MutationCheckpoint.FLAT_SNAPSHOT);
 
         if (journalState && journal.open(_aliasPropColumnNameMap) == journal.convertedLevels) {
             // The lowest journaling level: its journal may grow to an eighth of the snapshot that replaces it, but to at least
@@ -7703,9 +7836,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             return mutationSnapshotReferences() > MUTATION_SNAPSHOT_REFERENCE_LIMIT;
         }
 
-        // Ordinary positional bindings only need length rollback, with no per-binding undo entry.
-        return !_parameters.isEmpty() || !_namedParameterNameOccurrences.isEmpty() || !_generatedNamedParameterNames.isEmpty()
-                || !_renderedNamedParameterTokens.isEmpty() || _aliasPropColumnNameMap != null && !_aliasPropColumnNameMap.isEmpty();
+        // Positional bindings alone need no journal: they roll back by length (see MutationCheckpoint.PARAMETERS_BY_LENGTH).
+        // Only named-parameter state or registered aliases, rare under a positional policy, are worth journaling.
+        return !_namedParameterNameOccurrences.isEmpty() || !_generatedNamedParameterNames.isEmpty() || !_renderedNamedParameterTokens.isEmpty()
+                || _aliasPropColumnNameMap != null && !_aliasPropColumnNameMap.isEmpty();
     }
 
     /**
@@ -8114,7 +8248,15 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         private final String sql;
         /** Whether another checkpoint of the same builder was open at capture (this one runs nested inside it). */
         private final boolean nested;
-        /** This checkpoint's level in the builder's {@link MutationJournal}, or {@code -1} when it takes flat snapshots. */
+        /** {@link #journalLevel} of a checkpoint that takes flat snapshots of the bindings and the journaled collections. */
+        static final int FLAT_SNAPSHOT = -1;
+        /** {@link #journalLevel} of a checkpoint that takes flat snapshots of the journaled collections but restores the bindings by length. */
+        static final int PARAMETERS_BY_LENGTH = -2;
+
+        /**
+         * This checkpoint's level in the builder's {@link MutationJournal}, or {@link #FLAT_SNAPSHOT} /
+         * {@link #PARAMETERS_BY_LENGTH} when it takes flat snapshots.
+         */
         private final int journalLevel;
         private final int parameterSize;
         private final Object[] parameters;
@@ -8149,7 +8291,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
          * @param builder the builder whose state is captured
          * @param mayRewritePrefix whether the mutation may change buffer text before the current end, so the full SQL text is copied
          * @param nested whether this checkpoint opens inside another open checkpoint of the same builder
-         * @param journalLevel the journal level this checkpoint opens, or {@code -1} to take flat snapshots of the collections
+         * @param journalLevel the journal level this checkpoint opens, or {@link #FLAT_SNAPSHOT} to take flat snapshots of the
+         *        collections, or {@link #PARAMETERS_BY_LENGTH} to take them of every collection but the append-only bindings
          */
         MutationCheckpoint(final AbstractQueryBuilder<?> builder, final boolean mayRewritePrefix, final boolean nested, final int journalLevel) {
             super(journalLevel >= 0 ? null : builder, builder._aliasPropColumnNameMap);
@@ -8158,7 +8301,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             this.nested = nested;
             this.journalLevel = journalLevel;
             parameterSize = builder._parameters.size();
-            parameters = journalLevel >= 0 ? null : snapshot(builder._parameters);
+            parameters = journalLevel == FLAT_SNAPSHOT ? snapshot(builder._parameters) : null;
             calledOperations = snapshot(builder.calledOpSet);
             operation = builder._op;
             entityClass = builder._entityClass;
@@ -8214,7 +8357,11 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 }
                 builder.restoreJournalLevel(journalLevel);
             } else {
-                restore(builder._parameters, parameters);
+                if (parameters != null) {
+                    restore(builder._parameters, parameters);
+                } else if (builder._parameters.size() > parameterSize) {
+                    builder._parameters.subList(parameterSize, builder._parameters.size()).clear();
+                }
                 restoreJournaledState(builder);
             }
             restore(builder.calledOpSet, calledOperations);
@@ -8535,6 +8682,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         final int len = label.length();
 
         if (len >= 2 && label.charAt(0) == _identifierQuote && label.charAt(len - 1) == _identifierQuote) {
+            if (label.indexOf(_identifierQuote, 1) == len - 1) {
+                return label.substring(1, len - 1); // no doubled quote inside: nothing to un-double
+            }
+
             final String quote = String.valueOf(_identifierQuote);
             return label.substring(1, len - 1).replace(quote + quote, quote);
         }
@@ -10372,7 +10523,16 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         final String sql = uniquifyChildNamedParameters(subQuery.rawSql(), subQuery.namedParameterNameOccurrences, parentOccurrences, childParameterNames,
                 childParameterTokens, subQuery.sqlPolicy);
 
-        checkSubQuerySnapshot(sql);
+        // The gate depends only on the text and on dialect-derived state fixed in the constructor (tokenizer, dialect family,
+        // quoting flags), so unchanged text already accepted under this same dialect instance needs no second check.
+        // Renamed text is a new string and is always checked.
+        if (sql != subQuery.rawSql() || subQuery.validatedDialect != sqlDialect) {
+            checkSubQuerySnapshot(sql);
+
+            if (sql == subQuery.rawSql()) {
+                subQuery.validatedDialect = sqlDialect;
+            }
+        }
 
         mergeNamedParameterState(parentOccurrences.values, childParameterNames, childParameterTokens);
 
@@ -10461,11 +10621,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         final Set<String> childCustomTokens = new HashSet<>();
 
         if (_sqlPolicy == SqlPolicy.NAMED_SQL) {
-            for (final String childName : childParameterNames) {
-                final String token = childParameterTokens.getOrDefault(childName, ":" + childName);
-
-                if (!token.equals(":" + childName)) {
-                    childCustomTokens.add(token);
+            // A name absent from the token map was rendered in the default ":name" form, which is never a custom token.
+            for (final Map.Entry<String, String> tokenEntry : childParameterTokens.entrySet()) {
+                if (childParameterNames.contains(tokenEntry.getKey()) && !tokenEntry.getValue().equals(":" + tokenEntry.getKey())) {
+                    childCustomTokens.add(tokenEntry.getValue());
                 }
             }
         }
@@ -10542,7 +10701,11 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 String oldToken = null;
                 String newToken = null;
 
-                if (_sqlPolicy == SqlPolicy.NAMED_SQL) {
+                if (_sqlPolicy == SqlPolicy.NAMED_SQL && !rename && _handlerForNamedParameter == SqlDialect.DEFAULT_NAMED_PARAMETER_HANDLER
+                        && !childParameterTokens.containsKey(oldName)) {
+                    // Kept name, default ":name" token on both sides: nothing to rewrite and no token bookkeeping to change.
+                    rewrite = false;
+                } else if (_sqlPolicy == SqlPolicy.NAMED_SQL) {
                     oldToken = childParameterTokens.getOrDefault(oldName, ":" + oldName);
                     newToken = renderNamedParameterToken(_handlerForNamedParameter, newName);
 
@@ -11570,7 +11733,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         checkUpdateOperation();
         checkSqlFragmentNotBlank(propOrColumnName, "propOrColumnName");
 
-        return set(Collections.singletonMap(propOrColumnName, value));
+        final Map<String, Object> props = Collections.singletonMap(propOrColumnName, value);
+
+        return setOwnedProperties(props);
     }
 
     /**
@@ -11605,7 +11770,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         checkSqlFragmentNotBlank(propOrColumnName2, "propOrColumnName2");
         checkNoDuplicateSetName(propOrColumnName1, propOrColumnName2);
 
-        return set(N.asMap(propOrColumnName1, value1, propOrColumnName2, value2));
+        final Map<String, Object> props = N.asMap(propOrColumnName1, value1, propOrColumnName2, value2);
+
+        return setOwnedProperties(props);
     }
 
     /**
@@ -11648,7 +11815,26 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         checkNoDuplicateSetName(propOrColumnName1, propOrColumnName3);
         checkNoDuplicateSetName(propOrColumnName2, propOrColumnName3);
 
-        return set(N.asMap(propOrColumnName1, value1, propOrColumnName2, value2, propOrColumnName3, value3));
+        final Map<String, Object> props = N.asMap(propOrColumnName1, value1, propOrColumnName2, value2, propOrColumnName3, value3);
+
+        return setOwnedProperties(props);
+    }
+
+    /**
+     * Renders the assignment map that a {@code set(name, value[, ...])} overload built from its already-validated names.
+     * A subclass may override the public {@link #set(Map)} to validate or transform assignments, so for any subclass the
+     * map still goes through it, as it always has. The library's own builders (exactly {@link SqlBuilder}) render the
+     * privately owned map directly, skipping {@code set(Map)}'s defensive copy and repeated key validation.
+     *
+     * @param props the assignment map, owned by the caller and not used after this call
+     * @return this builder
+     */
+    private This setOwnedProperties(final Map<String, Object> props) {
+        if (getClass() != SqlBuilder.class) {
+            return set(props);
+        }
+
+        return mutateAtomically(false, () -> appendSetProperties(props));
     }
 
     /**
@@ -11676,87 +11862,75 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @throws RuntimeException if a named-parameter handler or a raw value's custom string conversion throws
      */
     private void appendSetProperties(final Map<String, Object> propsSnapshot) {
-        init(false);
-
         // When set() is chained (called more than once), _sb already has SET content and
         // a comma must separate it from the next assignment list.
-        final boolean needsLeadingComma = _setListStarted;
+        int i = beginSetList() ? 1 : 0;
+
+        for (final Map.Entry<String, Object> entry : propsSnapshot.entrySet()) {
+            appendSetAssignment(i++ > 0, entry.getKey(), entry.getValue());
+        }
+
+        _propOrColumnNames = null;
+    }
+
+    /**
+     * Renders SET assignments from parallel property names and values, like {@link #appendSetProperties(Map)} without
+     * staging the pairs in a map. The names must be distinct and non-blank (entity property names are).
+     *
+     * @param propNames the property names, in rendering order
+     * @param values the values, {@code values[k]} belonging to the {@code k}-th name
+     */
+    private void appendSetPropertyValues(final Collection<String> propNames, final Object[] values) {
+        int i = beginSetList() ? 1 : 0;
+        int k = 0;
+
+        for (final String propName : propNames) {
+            appendSetAssignment(i++ > 0, propName, values[k++]);
+        }
+
+        _propOrColumnNames = null;
+    }
+
+    /** Starts (or continues) the SET list and returns whether an earlier {@code set(...)} call already rendered assignments. */
+    private boolean beginSetList() {
+        init(false);
+
+        final boolean continued = _setListStarted;
         _setListStarted = true;
 
+        return continued;
+    }
+
+    /** Renders one {@code column = value} SET assignment under this builder's SQL policy, preceded by a comma if requested. */
+    private void appendSetAssignment(final boolean leadingComma, final String propName, final Object value) {
+        if (leadingComma) {
+            _sb.append(_COMMA_SPACE);
+        }
+
+        appendColumnName(propName);
+
+        _sb.append(_SPACE_EQUAL_SPACE);
+
         switch (_sqlPolicy) {
-            case RAW_SQL: {
-                int i = needsLeadingComma ? 1 : 0;
-                for (final Map.Entry<String, Object> entry : propsSnapshot.entrySet()) {
-                    if (i++ > 0) {
-                        _sb.append(_COMMA_SPACE);
-                    }
-
-                    appendColumnName(entry.getKey());
-
-                    _sb.append(_SPACE_EQUAL_SPACE);
-
-                    setParameterForRawSql(entry.getValue());
-                }
-
+            case RAW_SQL:
+                setParameterForRawSql(value);
                 break;
-            }
 
-            case PARAMETERIZED_SQL: {
-                int i = needsLeadingComma ? 1 : 0;
-                for (final Map.Entry<String, Object> entry : propsSnapshot.entrySet()) {
-                    if (i++ > 0) {
-                        _sb.append(_COMMA_SPACE);
-                    }
-
-                    appendColumnName(entry.getKey());
-
-                    _sb.append(_SPACE_EQUAL_SPACE);
-
-                    setParameterForParameterizedSql(entry.getValue());
-                }
-
+            case PARAMETERIZED_SQL:
+                setParameterForParameterizedSql(value);
                 break;
-            }
 
-            case NAMED_SQL: {
-                int i = needsLeadingComma ? 1 : 0;
-                for (final Map.Entry<String, Object> entry : propsSnapshot.entrySet()) {
-                    if (i++ > 0) {
-                        _sb.append(_COMMA_SPACE);
-                    }
-
-                    appendColumnName(entry.getKey());
-
-                    _sb.append(_SPACE_EQUAL_SPACE);
-
-                    setParameterForNamedSql(entry.getKey(), entry.getValue());
-                }
-
+            case NAMED_SQL:
+                setParameterForNamedSql(propName, value);
                 break;
-            }
 
-            case IBATIS_SQL: {
-                int i = needsLeadingComma ? 1 : 0;
-                for (final Map.Entry<String, Object> entry : propsSnapshot.entrySet()) {
-                    if (i++ > 0) {
-                        _sb.append(_COMMA_SPACE);
-                    }
-
-                    appendColumnName(entry.getKey());
-
-                    _sb.append(_SPACE_EQUAL_SPACE);
-
-                    setParameterForIbatisNamedSql(entry.getKey(), entry.getValue());
-                }
-
+            case IBATIS_SQL:
+                setParameterForIbatisNamedSql(propName, value);
                 break;
-            }
 
             default:
                 throw new UnsupportedOperationException("SQL policy not supported: " + _sqlPolicy);
         }
-
-        _propOrColumnNames = null;
     }
 
     /**
@@ -11894,13 +12068,17 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             final Collection<String> propNames = QueryUtil.updatePropNames(entityClass, excludedPropNames);
             N.checkArgNotEmpty(propNames, "No updatable properties remain after exclusions are applied");
             setEntityClass(entityClass);
-            final Map<String, Object> localProps = N.newLinkedHashMap(propNames.size());
+            // Read every value before rendering anything, as before; the distinct, non-blank entity property names need
+            // no map to stage the pairs.
+            final Object[] values = new Object[propNames.size()];
+            int k = 0;
 
             for (final String propName : propNames) {
-                localProps.put(propName, _entityInfo.getPropValue(entity, propName));
+                values[k++] = _entityInfo.getPropValue(entity, propName);
             }
 
-            validateAndAppendOwnedSetProperties(localProps, cs.entity);
+            checkUpdateOperation();
+            appendSetPropertyValues(propNames, values);
         });
     }
 
@@ -12248,8 +12426,13 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         final SP sp = build();
         checkSubQuerySnapshot(sp.query());
 
-        return new SubQuerySnapshot(sp.query(), sp.parameters(), _sqlPolicy, _hasGeneratedParameterPlaceholder, requiresSetOperationIsolation(),
-                _namedParameterNameOccurrences, _generatedNamedParameterNames, _renderedNamedParameterTokens);
+        final SubQuerySnapshot snapshot = new SubQuerySnapshot(sp.query(), sp.parameters(), _sqlPolicy, _hasGeneratedParameterPlaceholder,
+                requiresSetOperationIsolation(), _namedParameterNameOccurrences, _generatedNamedParameterNames, _renderedNamedParameterTokens);
+        if (snapshot.rawSql() == sp.query()) {
+            snapshot.validatedDialect = sqlDialect; // the text just passed the gate above
+        }
+
+        return snapshot;
     }
 
     /**
@@ -14598,8 +14781,12 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 }
             }
 
+            // The cached PropInfo per name, or null (exclusions): then each value is read by name.
+            final PropInfo[] propInfos = QueryUtil.insertPropInfos(entity.getClass(), propNames);
+            int propIndex = 0;
+
             for (final String propName : propNames) {
-                propValue = beanInfo.getPropValue(entity, propName);
+                propValue = propInfos == null ? beanInfo.getPropValue(entity, propName) : propInfos[propIndex++].getPropValue(entity);
 
                 if (propValue == null
                         || (allIdPropsWithDefaultValue && !idPropNameList.isEmpty() && idPropNameList.contains(propName) && isDefaultIdPropValue(propValue))) {
@@ -14688,6 +14875,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         final Collection<String> propNames = QueryUtil.insertPropNames(entityClass, null);
         final BeanInfo firstEntityBeanInfo = ParserUtil.getBeanInfo(entityClass);
         final List<Map<String, Object>> newPropsList = new ArrayList<>(propsList.size());
+        // The cached PropInfo per name, read without a lookup by name (null only if a name is not a plain property).
+        final PropInfo[] propInfos = QueryUtil.insertPropInfos(entityClass, propNames);
 
         for (final Object entity : propsList) {
             if (entity == null) {
@@ -14702,8 +14891,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
             final Map<String, Object> props = N.newLinkedHashMap(propNames.size());
 
+            int propIndex = 0;
+
             for (final String propName : propNames) {
-                props.put(propName, firstEntityBeanInfo.getPropValue(entity, propName));
+                props.put(propName, propInfos == null ? firstEntityBeanInfo.getPropValue(entity, propName) : propInfos[propIndex++].getPropValue(entity));
             }
 
             newPropsList.add(props);

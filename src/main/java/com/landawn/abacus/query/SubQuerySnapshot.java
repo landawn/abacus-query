@@ -73,6 +73,13 @@ final class SubQuerySnapshot extends SubQuery {
     final Map<String, String> renderedNamedParameterTokens;
 
     /**
+     * The dialect under which the builder read gate last accepted {@link #rawSql()} unchanged, or {@code null}.
+     * A parent builder with the identical dialect instance skips re-checking the same text. This is a benign racy
+     * memo (a stale read only re-runs the gate) and is not part of {@code equals}/{@code hashCode}.
+     */
+    SqlDialect validatedDialect;
+
+    /**
      * Creates a builder-backed snapshot. The supplied placeholder metadata collections become owned
      * by this instance and must not be mutated afterward; they are intentionally not defensively copied.
      * The source builder must supply a non-null SQL policy and non-null metadata collections.

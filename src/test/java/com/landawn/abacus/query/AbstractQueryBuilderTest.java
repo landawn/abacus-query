@@ -6020,6 +6020,23 @@ public class AbstractQueryBuilderTest extends TestBase {
 
     @Nested
     class SubqueriesAndSetOperations {
+        // The read gate's acceptance is memoized on a builder subquery for the dialect that checked it; a parent with another
+        // dialect must check the same text again: MySQL reads '\'; ' as one string literal, while a standard-string reading
+        // ends the literal at the second quote and sees the ';' as a statement terminator.
+        @Test
+        void testReusedBuilderSubQueryIsRecheckedUnderAnotherDialect() {
+            final Dsl pg = Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of("PostgreSQL")).build());
+            final Dsl mysql = Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of("MySQL")).build());
+            final SubQuery snapshot = mysql.select("id").from("t").where("note = '\\'; '").toSubQuery();
+
+            final String expected = mysql.select("id").from("u").where(Filters.in("id", snapshot)).build().query();
+            assertTrue(expected.contains("'\\'; '"), expected);
+            assertEquals(expected, mysql.select("id").from("u").where(Filters.in("id", snapshot)).build().query());
+            assertThrows(IllegalArgumentException.class, () -> pg.select("id").from("u").where(Filters.in("id", snapshot)));
+            assertThrows(IllegalArgumentException.class, () -> PSC.select("id").from("u").where(Filters.in("id", snapshot)));
+            assertEquals(expected, mysql.select("id").from("u").where(Filters.in("id", snapshot)).build().query());
+        }
+
         @Test
         void testAppendCriteriaPreflightsJoinAndSetOperationPlacement() {
             final Criteria joinCriteria = Criteria.builder().join("orders", Filters.expr("users.id = orders.user_id")).build();
@@ -7121,6 +7138,100 @@ public class AbstractQueryBuilderTest extends TestBase {
 
     @Nested
     class Updates {
+        // Positional builders roll their bindings back by length without a MutationJournal: a failed SET or WHERE after earlier
+        // bindings keeps those bindings and the clause state, and the builder renders as if the failed call never happened.
+        @Test
+        void testPositionalFailedClauseAfterBindingsRestoresParametersByLength() {
+            for (final Dsl dsl : new Dsl[] { PSC, PAC, PLC }) {
+                final SqlBuilder builder = dsl.update("users").set("name", "a");
+                final Map<String, Object> rejected = new LinkedHashMap<>();
+                rejected.put("status", 2);
+                rejected.put("bad--column", 3);
+
+                assertThrows(IllegalArgumentException.class, () -> builder.set(rejected));
+                assertEquals(List.of("a"), builder._parameters);
+                assertThrows(IllegalArgumentException.class, () -> builder.where(Filters.and(Filters.eq("id", 4), Filters.eq("bad--column", 5))));
+                assertEquals(List.of("a"), builder._parameters);
+
+                final SP actual = builder.set("status", 2).where(Filters.eq("id", 4)).build();
+                final SP expected = dsl.update("users").set("name", "a").set("status", 2).where(Filters.eq("id", 4)).build();
+                assertEquals(expected.query(), actual.query());
+                assertEquals(expected.parameters(), actual.parameters());
+            }
+        }
+
+        // A subclass that overrides set(Map) (to validate or transform assignments) still sees every set(name, value[, ...])
+        // call: only the library's own exact SqlBuilder renders those overloads' maps directly.
+        @Test
+        void testSetNameValueOverloadsStillDispatchToOverriddenSetMap() {
+            for (final Dsl dsl : new Dsl[] { PSC, NSC }) {
+                final TrackingSetBuilder one = new TrackingSetBuilder(dsl);
+                assertEquals(dsl.update("users").set("firstName", "Ada").build().query(), one.set("firstName", "Ada").build().query());
+                assertEquals(List.of(Map.of("firstName", "Ada")), one.setMapCalls);
+
+                final TrackingSetBuilder two = new TrackingSetBuilder(dsl);
+                assertEquals(dsl.update("users").set("firstName", "Ada", "status", 1).build().query(),
+                        two.set("firstName", "Ada", "status", 1).build().query());
+                assertEquals(1, two.setMapCalls.size());
+                assertEquals(List.of("firstName", "status"), new ArrayList<>(two.setMapCalls.get(0).keySet()));
+
+                final TrackingSetBuilder three = new TrackingSetBuilder(dsl);
+                final SP threeSp = three.set("firstName", "Ada", "status", 1, "lastName", "L").build();
+                final SP expected = dsl.update("users").set("firstName", "Ada", "status", 1, "lastName", "L").build();
+                assertEquals(expected.query(), threeSp.query());
+                assertEquals(expected.parameters(), threeSp.parameters());
+                assertEquals(1, three.setMapCalls.size());
+                assertEquals(List.of("firstName", "status", "lastName"), new ArrayList<>(three.setMapCalls.get(0).keySet()));
+            }
+
+            // An override that transforms the assignments takes effect for the convenience overloads too.
+            final TrackingSetBuilder upperCasing = new TrackingSetBuilder(PSC) {
+                @Override
+                public SqlBuilder set(final Map<String, Object> props) {
+                    final Map<String, Object> transformed = new LinkedHashMap<>();
+                    props.forEach((k, v) -> transformed.put(k, v instanceof String ? ((String) v).toUpperCase() : v));
+                    return super.set(transformed);
+                }
+            };
+            assertEquals(List.of("ADA"), upperCasing.set("firstName", "Ada").build().parameters());
+        }
+
+        private static class TrackingSetBuilder extends SqlBuilder {
+            private final List<Map<String, Object>> setMapCalls = new ArrayList<>();
+
+            private TrackingSetBuilder(final Dsl dsl) {
+                super(dsl.sqlDialect());
+                _op = com.landawn.abacus.util.OperationType.UPDATE;
+                _tableName = "users";
+            }
+
+            @Override
+            public SqlBuilder set(final Map<String, Object> props) {
+                setMapCalls.add(new LinkedHashMap<>(props));
+                return super.set(props);
+            }
+        }
+
+        // set(name, value[, ...]) and set(entity) render their own maps or arrays directly; the output matches set(Map).
+        @Test
+        void testSetOverloadsMatchSetMapRendering() {
+            for (final Dsl dsl : new Dsl[] { PSC, NSC, MSC, SCSB }) {
+                final Map<String, Object> map = new LinkedHashMap<>();
+                map.put("firstName", "Ada");
+                map.put("status", 1);
+                map.put("lastName", "L");
+
+                final SP expected = dsl.update("account").set(map).where(Filters.eq("id", 4)).build();
+                final SP actual = dsl.update("account").set("firstName", "Ada", "status", 1, "lastName", "L").where(Filters.eq("id", 4)).build();
+                assertEquals(expected.query(), actual.query());
+                assertEquals(expected.parameters(), actual.parameters());
+
+                final SP chained = dsl.update("account").set("firstName", "Ada").set("status", 1, "lastName", "L").where(Filters.eq("id", 4)).build();
+                assertEquals(expected.query(), chained.query());
+                assertEquals(expected.parameters(), chained.parameters());
+            }
+        }
+
         @Test
         void testForUpdate() {
             final String sql = PSC.select("*").from("users").forUpdate().build().query();

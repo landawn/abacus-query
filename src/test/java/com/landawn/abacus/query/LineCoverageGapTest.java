@@ -245,7 +245,10 @@ public class LineCoverageGapTest extends TestBase {
 
     @Test
     void testJournalGrowsWhenNestedCheckpointsExceedTheInitialCapacity() throws Exception {
-        final SqlBuilder builder = PSC.select("id").from("account").where(Filters.eq("id", 1));
+        // Under a positional policy bindings alone roll back by length without a journal; a registered join alias is
+        // journaled state, so every nested checkpoint opens a journal level.
+        final SqlBuilder builder = PSC.select("a.id").from("account a").join(Account.class, "b").on("b.id = a.id").where(Filters.eq("a.id", 1));
+        final String expected = PSC.select("a.id").from("account a").join(Account.class, "b").on("b.id = a.id").where(Filters.eq("a.id", 1)).build().query();
         nestLibraryCheckpoints(builder, 5);
 
         final Field journalField = AbstractQueryBuilder.class.getDeclaredField("_mutationJournal");
@@ -255,7 +258,7 @@ public class LineCoverageGapTest extends TestBase {
         offsets.setAccessible(true);
         assertTrue(((int[]) offsets.get(journal)).length >= 8, "the fifth nested checkpoint grows the journal arrays");
 
-        assertEquals("SELECT id FROM account WHERE id = ?", builder.build().query());
+        assertEquals(expected, builder.build().query());
     }
 
     @Test
