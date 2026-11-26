@@ -233,7 +233,17 @@ public class Join extends AbstractCondition {
      *                                  quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery}, or a blank or comment-only {@link SqlExpression}
      */
     protected Join(final Operator operator, final String joinEntity, final Condition joinCondition) {
-        this(operator, Collections.singletonList(checkSingleJoinEntity(joinEntity)), joinCondition);
+        super(operator);
+
+        validateJoinOperator(operator);
+
+        // Validate the entity before the condition policy so that a null/blank entity is reported as such
+        // rather than as a missing (or unexpected) join predicate.
+        final String validatedJoinEntity = checkSingleJoinEntity(joinEntity);
+        final Condition validatedJoinCondition = validateJoinConditionPolicy(operator, joinCondition);
+
+        this.joinEntities = Collections.singletonList(validatedJoinEntity);
+        this.condition = validatedJoinCondition;
     }
 
     /**
@@ -326,15 +336,25 @@ public class Join extends AbstractCondition {
     protected Join(final Operator operator, final Collection<String> joinEntities, final Condition joinCondition) {
         super(operator);
 
-        if (!isJoinOperator(operator)) {
-            throw new IllegalArgumentException(
-                    "Join operator must be JOIN, LEFT JOIN, RIGHT JOIN, FULL JOIN, CROSS JOIN, INNER JOIN, or NATURAL JOIN, but was: " + operator);
-        }
+        validateJoinOperator(operator);
 
         // Validate the entities before the condition policy so that a null/blank entity is reported as such
         // rather than as a missing (or unexpected) join predicate.
         final List<String> validatedJoinEntities = copyAndValidateJoinEntities(joinEntities);
+        final Condition validatedJoinCondition = validateJoinConditionPolicy(operator, joinCondition);
 
+        this.joinEntities = validatedJoinEntities;
+        this.condition = validatedJoinCondition;
+    }
+
+    private static void validateJoinOperator(final Operator operator) {
+        if (!isJoinOperator(operator)) {
+            throw new IllegalArgumentException(
+                    "Join operator must be JOIN, LEFT JOIN, RIGHT JOIN, FULL JOIN, CROSS JOIN, INNER JOIN, or NATURAL JOIN, but was: " + operator);
+        }
+    }
+
+    private static Condition validateJoinConditionPolicy(final Operator operator, final Condition joinCondition) {
         if ((operator == Operator.CROSS_JOIN || operator == Operator.NATURAL_JOIN) && joinCondition != null) {
             throw new IllegalArgumentException(operator + " derives its row combinations without an explicit join condition");
         }
@@ -343,10 +363,7 @@ public class Join extends AbstractCondition {
             throw new IllegalArgumentException(operator + " requires a non-null ON/USING predicate; use CROSS JOIN for an unconditional join");
         }
 
-        final Condition validatedJoinCondition = validateJoinCondition(joinCondition);
-
-        this.joinEntities = validatedJoinEntities;
-        this.condition = validatedJoinCondition;
+        return validateJoinCondition(joinCondition);
     }
 
     /**
@@ -538,6 +555,17 @@ public class Join extends AbstractCondition {
     }
 
     /**
+     * Appends the join condition's bound parameters to the supplied list, recursing through
+     * {@link AbstractCondition#appendParametersTo(List)} so an enclosing composite shares one list.
+     *
+     * @param out the list to append to (must not be {@code null})
+     */
+    @Override
+    protected void appendParametersTo(final List<Object> out) {
+        appendParametersOf(condition, out);
+    }
+
+    /**
      * Converts this JOIN clause to its SQL representation, propagating the specified naming policy
      * to the join condition. The output format includes the join operator, the joined entities, and
      * the optional join condition; the join operator keyword and entity strings themselves are emitted
@@ -609,7 +637,7 @@ public class Join extends AbstractCondition {
             return QueryUtil.terminateLineComment(joinEntities.get(0));
         }
 
-        final StringBuilder sb = new StringBuilder();
+        final StringBuilder sb = new StringBuilder(joinEntities.size() * 24);
         sb.append('(');
 
         for (int i = 0, size = joinEntities.size(); i < size; i++) {

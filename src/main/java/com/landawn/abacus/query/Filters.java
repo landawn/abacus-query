@@ -14,15 +14,19 @@
 
 package com.landawn.abacus.query;
 
+import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 import com.landawn.abacus.annotation.Beta;
 import com.landawn.abacus.parser.ParserUtil;
 import com.landawn.abacus.parser.ParserUtil.BeanInfo;
+import com.landawn.abacus.parser.ParserUtil.PropInfo;
 import com.landawn.abacus.query.condition.All;
 import com.landawn.abacus.query.condition.And;
 import com.landawn.abacus.query.condition.Any;
@@ -79,8 +83,8 @@ import com.landawn.abacus.query.condition.Union;
 import com.landawn.abacus.query.condition.UnionAll;
 import com.landawn.abacus.query.condition.Using;
 import com.landawn.abacus.query.condition.Where;
-import com.landawn.abacus.util.Array;
 import com.landawn.abacus.util.EntityId;
+import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.N;
 import com.landawn.abacus.util.SK;
 import com.landawn.abacus.util.Strings;
@@ -560,7 +564,8 @@ public final class Filters {
         N.checkArgNotNull(entity, cs.entity);
         N.checkArgument(!(entity instanceof Map), "entity must be a bean object; use anyEqual(Map) for maps");
 
-        return anyEqual(entity, selectablePropNames(entity.getClass()));
+        final List<String> propNames = selectablePropNames(entity.getClass());
+        return or(equalConditions(entity, checkReadableProperties(entity.getClass(), propNames), propNames));
     }
 
     /**
@@ -691,7 +696,7 @@ public final class Filters {
     private static List<Condition> equalConditions(final Map<?, ?> props) {
         N.checkArgNotEmpty(props, cs.props);
 
-        final List<Condition> conditions = new ArrayList<>();
+        final List<Condition> conditions = new ArrayList<>(props.size());
 
         // Read each entry once so live maps cannot desynchronize branch selection, allocation and iteration.
         for (final Map.Entry<?, ?> prop : props.entrySet()) {
@@ -736,7 +741,8 @@ public final class Filters {
         N.checkArgNotNull(entity, cs.entity);
         N.checkArgument(!(entity instanceof Map), "entity must be a bean object; use allEqual(Map) for maps");
 
-        return allEqual(entity, selectablePropNames(entity.getClass()));
+        final List<String> propNames = selectablePropNames(entity.getClass());
+        return and(equalConditions(entity, checkReadableProperties(entity.getClass(), propNames), propNames));
     }
 
     /**
@@ -798,49 +804,72 @@ public final class Filters {
             N.checkArgument(!Strings.isBlank(propName), "Property name must not be null, empty, or blank");
         }
 
-        return equalConditions(entity, checkReadableProperties(entity, propNameSnapshot), propNameSnapshot);
+        return equalConditions(entity, checkReadableProperties(entity.getClass(), propNameSnapshot), propNameSnapshot);
+    }
+
+    /**
+     * Resolved bean metadata and direct {@link PropInfo} slots for a fixed property-name list;
+     * a slot is {@code null} when the corresponding property name is a nested path that must be
+     * read through {@link BeanInfo#getPropValue(Object, String)}.
+     */
+    private record ResolvedEntityProps(BeanInfo beanInfo, PropInfo[] propInfos) {
     }
 
     /**
      * Builds one {@link Equal} condition per property from an entity whose property names were
-     * already validated by {@link #checkReadableProperties(Object, Collection)}.
+     * already validated by {@link #checkReadableProperties(Class, List)}.
      *
      * @param entity the non-null bean whose property values are read
-     * @param entityInfo the entity metadata returned by {@code checkReadableProperties}
+     * @param resolvedProps the resolved entity metadata returned by {@code checkReadableProperties}
      * @param propNames the non-empty, already-resolved property names to read
      * @return a non-empty list of {@link Equal} conditions, one per property name
      * @throws IllegalArgumentException if a property value is rejected by {@link #equal(String, Object)}
      * @throws RuntimeException if reading a selected bean property or invoking its getter fails
      */
-    private static List<Condition> equalConditions(final Object entity, final BeanInfo entityInfo, final List<String> propNames) {
-        final List<Condition> conditions = new ArrayList<>(propNames.size());
+    private static List<Condition> equalConditions(final Object entity, final ResolvedEntityProps resolvedProps, final List<String> propNames) {
+        final int size = propNames.size();
+        final List<Condition> conditions = new ArrayList<>(size);
+        final BeanInfo entityInfo = resolvedProps.beanInfo;
+        final PropInfo[] propInfos = resolvedProps.propInfos;
 
-        for (final String propName : propNames) {
-            conditions.add(equal(propName, entityInfo.getPropValue(entity, propName)));
+        for (int i = 0; i < size; i++) {
+            final String propName = propNames.get(i);
+            final PropInfo propInfo = propInfos[i];
+            final Object propValue = propInfo != null ? propInfo.getPropValue(entity) : entityInfo.getPropValue(entity, propName);
+            conditions.add(equal(propName, propValue));
         }
 
         return conditions;
     }
 
     /**
-     * Resolves every requested property before any bean getter is invoked.
+     * Resolves every requested property for {@code entityClass} before any bean getter is invoked.
      *
-     * @param entity the non-null entity whose metadata is inspected
+     * @param entityClass the non-null entity class whose metadata is inspected
      * @param propNames the non-null, nonblank property names to resolve
-     * @return the entity metadata used to read the properties
+     * @return the resolved entity metadata and direct {@link PropInfo} slots used to read the properties
      * @throws IllegalArgumentException if the entity class has invalid bean metadata or a property name cannot be resolved
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
      *         for a {@code LocalDate} or {@code LocalTime} property
      */
-    private static BeanInfo checkReadableProperties(final Object entity, final Collection<String> propNames) {
-        final BeanInfo entityInfo = ParserUtil.getBeanInfo(entity.getClass());
+    private static ResolvedEntityProps checkReadableProperties(final Class<?> entityClass, final List<String> propNames) {
+        final BeanInfo entityInfo = ParserUtil.getBeanInfo(entityClass);
+        final int size = propNames.size();
+        final PropInfo[] propInfos = new PropInfo[size];
 
-        for (final String propName : propNames) {
-            N.checkArgument(entityInfo.getPropInfo(propName) != null || !entityInfo.getPropInfoChain(propName).isEmpty(),
-                    "No getter method found with property name: %s in class: %s", propName, entity.getClass().getCanonicalName());
+        for (int i = 0; i < size; i++) {
+            final String propName = propNames.get(i);
+            final PropInfo propInfo = entityInfo.getPropInfo(propName);
+
+            if (propInfo == null) {
+                N.checkArgument(!entityInfo.getPropInfoChain(propName).isEmpty(), "No getter method found with property name: %s in class: %s", propName,
+                        entityClass.getCanonicalName());
+            }
+
+            propInfos[i] = propInfo;
         }
 
-        return entityInfo;
+        return new ResolvedEntityProps(entityInfo, propInfos);
     }
 
     /**
@@ -959,7 +988,7 @@ public final class Filters {
         final Object firstNonNull = N.firstNonNull(elements).orElseThrow(() -> new IllegalArgumentException("All specified entities/maps are null."));
 
         if (firstNonNull instanceof Map) {
-            final List<Condition> condList = new ArrayList<>();
+            final List<Condition> condList = new ArrayList<>(elements.size());
 
             for (final Object entityOrMap : elements) {
                 if (entityOrMap != null) {
@@ -972,7 +1001,7 @@ public final class Filters {
             return or(condList);
         }
 
-        return anyOfAllEqualSnapshot(elements, selectablePropNames(firstNonNull.getClass()));
+        return anyOfAllEqualSnapshot(elements, selectablePropNames(firstNonNull.getClass()), true);
     }
 
     /**
@@ -985,8 +1014,8 @@ public final class Filters {
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
      *         for a {@code LocalDate} or {@code LocalTime} property
      */
-    private static Collection<String> selectablePropNames(final Class<?> entityClass) {
-        final Collection<String> propNames = QueryUtil.selectPropNames(entityClass, false, null);
+    private static ImmutableList<String> selectablePropNames(final Class<?> entityClass) {
+        final ImmutableList<String> propNames = QueryUtil.selectPropNames(entityClass, false, null);
         N.checkArgument(N.notEmpty(propNames), "Entity class %s declares no selectable property", entityClass.getName());
         return propNames;
     }
@@ -1026,7 +1055,7 @@ public final class Filters {
         N.checkArgNotNull(entities, cs.entities);
         final ArrayList<?> entitySnapshot = new ArrayList<>(entities);
 
-        return anyOfAllEqualSnapshot(entitySnapshot, includedPropNames);
+        return anyOfAllEqualSnapshot(entitySnapshot, includedPropNames, false);
     }
 
     /**
@@ -1035,10 +1064,11 @@ public final class Filters {
      *
      * @param <T> the row type captured from the owned snapshot
      * @param entitySnapshot the non-null, privately owned list of rows; surviving rows are compacted into its prefix
-     * @param includedPropNames requested names, snapshotted after validating the rows
+     * @param includedPropNames requested names, snapshotted after validating the rows unless {@code trustedPropNames} is {@code true}
+     * @param trustedPropNames {@code true} when {@code includedPropNames} is an already-validated immutable list from {@link #selectablePropNames(Class)}
      * @return the OR of the non-null rows' equality groups
      */
-    private static <T> Or anyOfAllEqualSnapshot(final ArrayList<T> entitySnapshot, final Collection<String> includedPropNames) {
+    private static <T> Or anyOfAllEqualSnapshot(final ArrayList<T> entitySnapshot, final Collection<String> includedPropNames, final boolean trustedPropNames) {
         N.checkArgNotEmpty(entitySnapshot, cs.entities);
 
         int nonNullCount = 0;
@@ -1059,24 +1089,53 @@ public final class Filters {
         }
 
         N.checkArgument(nonNullCount > 0, "All specified entities are null.");
-        N.checkArgNotNull(includedPropNames, cs.includedPropNames);
-        final List<String> propNameSnapshot = new ArrayList<>(includedPropNames);
-        N.checkArgNotEmpty(propNameSnapshot, cs.includedPropNames);
 
-        for (final String propName : propNameSnapshot) {
-            N.checkArgument(!Strings.isBlank(propName), "Property name must not be null, empty, or blank");
+        final List<String> propNameSnapshot;
+
+        if (trustedPropNames) {
+            propNameSnapshot = (List<String>) includedPropNames;
+        } else {
+            N.checkArgNotNull(includedPropNames, cs.includedPropNames);
+            propNameSnapshot = new ArrayList<>(includedPropNames);
+            N.checkArgNotEmpty(propNameSnapshot, cs.includedPropNames);
+
+            for (final String propName : propNameSnapshot) {
+                N.checkArgument(!Strings.isBlank(propName), "Property name must not be null, empty, or blank");
+            }
         }
 
-        final List<BeanInfo> entityInfos = new ArrayList<>(nonNullCount);
+        // Fast-path homogeneous collections with a single cached (Class, ResolvedEntityProps),
+        // falling back to a per-class map only when rows have multiple runtime classes.
+        final Class<?> firstClass = entitySnapshot.get(0).getClass();
+        final ResolvedEntityProps firstResolved = checkReadableProperties(firstClass, propNameSnapshot);
+        Map<Class<?>, ResolvedEntityProps> resolvedByClass = null;
 
-        for (int i = 0; i < nonNullCount; i++) {
-            entityInfos.add(checkReadableProperties(entitySnapshot.get(i), propNameSnapshot));
+        for (int i = 1; i < nonNullCount; i++) {
+            final Class<?> entityClass = entitySnapshot.get(i).getClass();
+
+            if (entityClass != firstClass) {
+                if (resolvedByClass == null) {
+                    resolvedByClass = new HashMap<>(4);
+                    resolvedByClass.put(firstClass, firstResolved);
+                }
+
+                if (!resolvedByClass.containsKey(entityClass)) {
+                    resolvedByClass.put(entityClass, checkReadableProperties(entityClass, propNameSnapshot));
+                }
+            }
         }
 
         final List<Condition> condList = new ArrayList<>(nonNullCount);
 
-        for (int i = 0; i < nonNullCount; i++) {
-            condList.add(and(equalConditions(entitySnapshot.get(i), entityInfos.get(i), propNameSnapshot)));
+        if (resolvedByClass == null) {
+            for (int i = 0; i < nonNullCount; i++) {
+                condList.add(and(equalConditions(entitySnapshot.get(i), firstResolved, propNameSnapshot)));
+            }
+        } else {
+            for (int i = 0; i < nonNullCount; i++) {
+                final T entity = entitySnapshot.get(i);
+                condList.add(and(equalConditions(entity, resolvedByClass.get(entity.getClass()), propNameSnapshot)));
+            }
         }
 
         return or(condList);
@@ -1332,7 +1391,7 @@ public final class Filters {
     public static Or idToCond(final Collection<? extends EntityId> entityIds) {
         N.checkArgNotNull(entityIds, cs.entityIds);
 
-        final List<Condition> conditions = new ArrayList<>();
+        final List<Condition> conditions = new ArrayList<>(entityIds.size());
 
         for (final EntityId entityId : entityIds) {
             N.checkArgument(entityId != null, "entityIds must not contain null");
@@ -2695,7 +2754,7 @@ public final class Filters {
      *                                  inside a clause
      */
     public static GroupBy groupByAsc(final String... propNames) {
-        return new GroupBy(Array.asList(propNames), SortDirection.ASC);
+        return new GroupBy(propNames == null ? Collections.emptyList() : Arrays.asList(propNames), SortDirection.ASC);
     }
 
     /**
@@ -2759,7 +2818,7 @@ public final class Filters {
      *                                  inside a clause
      */
     public static GroupBy groupByDesc(final String... propNames) {
-        return new GroupBy(Array.asList(propNames), SortDirection.DESC);
+        return new GroupBy(propNames == null ? Collections.emptyList() : Arrays.asList(propNames), SortDirection.DESC);
     }
 
     /**
@@ -3068,7 +3127,7 @@ public final class Filters {
      *                                  inside a clause
      */
     public static OrderBy orderByAsc(final String... propNames) {
-        return new OrderBy(Array.asList(propNames), SortDirection.ASC);
+        return new OrderBy(propNames == null ? Collections.emptyList() : Arrays.asList(propNames), SortDirection.ASC);
     }
 
     /**
@@ -3132,7 +3191,7 @@ public final class Filters {
      *                                  inside a clause
      */
     public static OrderBy orderByDesc(final String... propNames) {
-        return new OrderBy(Array.asList(propNames), SortDirection.DESC);
+        return new OrderBy(propNames == null ? Collections.emptyList() : Arrays.asList(propNames), SortDirection.DESC);
     }
 
     /**
@@ -4014,7 +4073,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code values} is {@code null} or empty
      */
     public static In in(final String propName, final boolean[] values) {
-        return in(propName, Array.box(values));
+        return in(propName, primitiveArrayAsList(values));
     }
 
     /**
@@ -4032,7 +4091,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code values} is {@code null} or empty
      */
     public static In in(final String propName, final char[] values) {
-        return in(propName, Array.box(values));
+        return in(propName, primitiveArrayAsList(values));
     }
 
     /**
@@ -4050,7 +4109,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code values} is {@code null} or empty
      */
     public static In in(final String propName, final byte[] values) {
-        return in(propName, Array.box(values));
+        return in(propName, primitiveArrayAsList(values));
     }
 
     /**
@@ -4068,7 +4127,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code values} is {@code null} or empty
      */
     public static In in(final String propName, final short[] values) {
-        return in(propName, Array.box(values));
+        return in(propName, primitiveArrayAsList(values));
     }
 
     /**
@@ -4086,7 +4145,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code values} is {@code null} or empty
      */
     public static In in(final String propName, final int[] values) {
-        return in(propName, Array.box(values));
+        return in(propName, primitiveArrayAsList(values));
     }
 
     /**
@@ -4104,7 +4163,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code values} is {@code null} or empty
      */
     public static In in(final String propName, final long[] values) {
-        return in(propName, Array.box(values));
+        return in(propName, primitiveArrayAsList(values));
     }
 
     /**
@@ -4122,7 +4181,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code values} is {@code null} or empty
      */
     public static In in(final String propName, final float[] values) {
-        return in(propName, Array.box(values));
+        return in(propName, primitiveArrayAsList(values));
     }
 
     /**
@@ -4140,7 +4199,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code values} is {@code null} or empty
      */
     public static In in(final String propName, final double[] values) {
-        return in(propName, Array.box(values));
+        return in(propName, primitiveArrayAsList(values));
     }
 
     /**
@@ -4191,6 +4250,10 @@ public final class Filters {
                 return c;
             }
 
+            if (single instanceof final Object[] arr) {
+                return Arrays.asList(arr);
+            }
+
             if (single != null && single.getClass().isArray() && !(single instanceof byte[])) {
                 final int len = java.lang.reflect.Array.getLength(single);
                 final List<Object> list = new ArrayList<>(len);
@@ -4204,6 +4267,150 @@ public final class Filters {
         }
 
         return Arrays.asList(values);
+    }
+
+    private static Collection<?> primitiveArrayAsList(final boolean[] values) {
+        if (values == null) {
+            return null;
+        }
+
+        return values.length == 0 ? Collections.emptyList() : new AbstractList<Boolean>() {
+            @Override
+            public Boolean get(final int index) {
+                return values[index];
+            }
+
+            @Override
+            public int size() {
+                return values.length;
+            }
+        };
+    }
+
+    private static Collection<?> primitiveArrayAsList(final char[] values) {
+        if (values == null) {
+            return null;
+        }
+
+        return values.length == 0 ? Collections.emptyList() : new AbstractList<Character>() {
+            @Override
+            public Character get(final int index) {
+                return values[index];
+            }
+
+            @Override
+            public int size() {
+                return values.length;
+            }
+        };
+    }
+
+    private static Collection<?> primitiveArrayAsList(final byte[] values) {
+        if (values == null) {
+            return null;
+        }
+
+        return values.length == 0 ? Collections.emptyList() : new AbstractList<Byte>() {
+            @Override
+            public Byte get(final int index) {
+                return values[index];
+            }
+
+            @Override
+            public int size() {
+                return values.length;
+            }
+        };
+    }
+
+    private static Collection<?> primitiveArrayAsList(final short[] values) {
+        if (values == null) {
+            return null;
+        }
+
+        return values.length == 0 ? Collections.emptyList() : new AbstractList<Short>() {
+            @Override
+            public Short get(final int index) {
+                return values[index];
+            }
+
+            @Override
+            public int size() {
+                return values.length;
+            }
+        };
+    }
+
+    private static Collection<?> primitiveArrayAsList(final int[] values) {
+        if (values == null) {
+            return null;
+        }
+
+        return values.length == 0 ? Collections.emptyList() : new AbstractList<Integer>() {
+            @Override
+            public Integer get(final int index) {
+                return values[index];
+            }
+
+            @Override
+            public int size() {
+                return values.length;
+            }
+        };
+    }
+
+    private static Collection<?> primitiveArrayAsList(final long[] values) {
+        if (values == null) {
+            return null;
+        }
+
+        return values.length == 0 ? Collections.emptyList() : new AbstractList<Long>() {
+            @Override
+            public Long get(final int index) {
+                return values[index];
+            }
+
+            @Override
+            public int size() {
+                return values.length;
+            }
+        };
+    }
+
+    private static Collection<?> primitiveArrayAsList(final float[] values) {
+        if (values == null) {
+            return null;
+        }
+
+        return values.length == 0 ? Collections.emptyList() : new AbstractList<Float>() {
+            @Override
+            public Float get(final int index) {
+                return values[index];
+            }
+
+            @Override
+            public int size() {
+                return values.length;
+            }
+        };
+    }
+
+    private static Collection<?> primitiveArrayAsList(final double[] values) {
+        if (values == null) {
+            return null;
+        }
+
+        return values.length == 0 ? Collections.emptyList() : new AbstractList<Double>() {
+            @Override
+            public Double get(final int index) {
+                return values[index];
+            }
+
+            @Override
+            public int size() {
+                return values.length;
+            }
+        };
     }
 
     /**
@@ -4330,7 +4537,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code values} is {@code null} or empty
      */
     public static NotIn notIn(final String propName, final boolean[] values) {
-        return notIn(propName, Array.box(values));
+        return notIn(propName, primitiveArrayAsList(values));
     }
 
     /**
@@ -4348,7 +4555,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code values} is {@code null} or empty
      */
     public static NotIn notIn(final String propName, final char[] values) {
-        return notIn(propName, Array.box(values));
+        return notIn(propName, primitiveArrayAsList(values));
     }
 
     /**
@@ -4366,7 +4573,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code values} is {@code null} or empty
      */
     public static NotIn notIn(final String propName, final byte[] values) {
-        return notIn(propName, Array.box(values));
+        return notIn(propName, primitiveArrayAsList(values));
     }
 
     /**
@@ -4384,7 +4591,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code values} is {@code null} or empty
      */
     public static NotIn notIn(final String propName, final short[] values) {
-        return notIn(propName, Array.box(values));
+        return notIn(propName, primitiveArrayAsList(values));
     }
 
     /**
@@ -4402,7 +4609,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code values} is {@code null} or empty
      */
     public static NotIn notIn(final String propName, final int[] values) {
-        return notIn(propName, Array.box(values));
+        return notIn(propName, primitiveArrayAsList(values));
     }
 
     /**
@@ -4420,7 +4627,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code values} is {@code null} or empty
      */
     public static NotIn notIn(final String propName, final long[] values) {
-        return notIn(propName, Array.box(values));
+        return notIn(propName, primitiveArrayAsList(values));
     }
 
     /**
@@ -4438,7 +4645,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code values} is {@code null} or empty
      */
     public static NotIn notIn(final String propName, final float[] values) {
-        return notIn(propName, Array.box(values));
+        return notIn(propName, primitiveArrayAsList(values));
     }
 
     /**
@@ -4456,7 +4663,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code values} is {@code null} or empty
      */
     public static NotIn notIn(final String propName, final double[] values) {
-        return notIn(propName, Array.box(values));
+        return notIn(propName, primitiveArrayAsList(values));
     }
 
     /**
@@ -5012,7 +5219,8 @@ public final class Filters {
      * @return a {@link SubQuery}
      * @throws IllegalArgumentException if {@code sql} is {@code null}, empty, or blank; contains malformed placeholder text
      *         such as an unclosed {@code #{...}} marker; contains a named ({@code :name}) or MyBatis {@code #{...}} placeholder;
-     *         or contains a positional {@code ?} placeholder (this overload carries no bindings)
+     *         contains a positional {@code ?} placeholder (this overload carries no bindings); or contains an unterminated
+     *         block comment
      * @see #subQuery(String)
      * @deprecated when the full SQL is supplied, {@code entityName} is not used to build the
      *             subquery; use {@link #subQuery(String)} instead.
@@ -5042,7 +5250,8 @@ public final class Filters {
      * @return a {@link SubQuery}
      * @throws IllegalArgumentException if {@code sql} is {@code null}, empty, or blank; contains malformed placeholder text
      *         such as an unclosed {@code #{...}} marker; contains a named ({@code :name}) or MyBatis {@code #{...}} placeholder;
-     *         or contains a positional {@code ?} placeholder (this overload carries no bindings)
+     *         contains a positional {@code ?} placeholder (this overload carries no bindings); or contains an unterminated
+     *         block comment
      */
     public static SubQuery subQuery(final String sql) {
         return new SubQuery(sql);
@@ -5082,8 +5291,8 @@ public final class Filters {
      *                   individual values may be {@code null}
      * @return a raw {@link SubQuery} carrying an immutable binding snapshot
      * @throws IllegalArgumentException if {@code sql} is {@code null}, empty, or blank; {@code parameters} is {@code null};
-     *         the SQL contains malformed placeholder text such as an unclosed {@code #{...}} marker; a named
-     *         ({@code :name}) or MyBatis {@code #{...}} marker is present; the placeholder and binding counts differ;
+     *         the SQL contains malformed placeholder text such as an unclosed {@code #{...}} marker; contains an unterminated
+     *         block comment; a named ({@code :name}) or MyBatis {@code #{...}} marker is present; the placeholder and binding counts differ;
      *         the SQL is not a statement {@link ParsedSql} recognizes (a query such as {@code SELECT}, {@code WITH},
      *         {@code VALUES} or {@code TABLE}, or a DML statement) but contains a {@code ?} outside quoted text and comments;
      *         an object-array binding contains a direct or indirect cycle; a binding is a {@link SqlExpression} that is

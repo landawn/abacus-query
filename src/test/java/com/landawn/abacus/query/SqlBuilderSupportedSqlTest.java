@@ -369,6 +369,13 @@ public class SqlBuilderSupportedSqlTest extends TestBase {
 
         // Ordinary two-table calls still take the public multi-table behavior.
         assertSql("SELECT * FROM users, orders", List.of(), PSC.select("*").from("users", "orders").build());
+
+        // A Unicode space (NBSP, U+2007, U+202F) after the primary table is a token boundary like ASCII whitespace,
+        // consistent with the FROM alias parser; it used to fall through to the two-table form ("users, users\u00A0u").
+        assertSql("SELECT * FROM users\u00A0u", List.of(), PSC.select("*").from("users", "users\u00A0u").build());
+        assertSql("SELECT * FROM users\u202Fu, orders o", List.of(), PSC.select("*").from("users", "users\u202Fu, orders o").build());
+        // A longer identifier sharing the prefix is still a second table, not the legacy shape.
+        assertSql("SELECT * FROM users, users_archive", List.of(), PSC.select("*").from("users", "users_archive").build());
     }
 
     // Under RAW_SQL ("inline values directly into the SQL string as literals") the positional bindings of a

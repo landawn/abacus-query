@@ -14,8 +14,6 @@
 
 package com.landawn.abacus.query.condition;
 
-import com.landawn.abacus.query.Filters;
-
 /**
  * Represents a condition that checks if a property value is NULL.
  * This class extends {@link Is} to provide a specialized condition for NULL checks,
@@ -81,7 +79,7 @@ public class IsNull extends Is {
      * It is shared across instances and referenced by {@link IsNotNull} to reduce
      * memory overhead and ensure consistency in SQL generation.
      */
-    static final SqlExpression NULL = Filters.expr("NULL");
+    static final SqlExpression NULL = SqlExpression.of("NULL");
 
     /**
      * Default constructor for serialization frameworks like Kryo.

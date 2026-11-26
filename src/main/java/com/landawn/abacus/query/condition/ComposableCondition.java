@@ -14,6 +14,8 @@
 
 package com.landawn.abacus.query.condition;
 
+import java.util.List;
+
 import com.landawn.abacus.query.cs;
 import com.landawn.abacus.util.N;
 
@@ -115,7 +117,7 @@ public abstract class ComposableCondition extends AbstractCondition {
         N.checkArgNotNull(condition, cs.condition);
         validateComposableOperand(condition, "and");
 
-        return new And(this, condition);
+        return new And(List.of(this, condition), true);
     }
 
     /**
@@ -145,7 +147,7 @@ public abstract class ComposableCondition extends AbstractCondition {
         N.checkArgNotNull(condition, cs.condition);
         validateComposableOperand(condition, "or");
 
-        return new Or(this, condition);
+        return new Or(List.of(this, condition), true);
     }
 
     /**
@@ -183,6 +185,11 @@ public abstract class ComposableCondition extends AbstractCondition {
         N.checkArgNotNull(condition, cs.condition);
         validateComposableOperand(condition, "xor");
 
-        return new Or(new And(this, new Not(condition)), new And(new Not(this), condition));
+        // Both operands are already validated above; construct the (A AND NOT B) OR (NOT A AND B)
+        // expansion via trusted package-private constructors to avoid re-walking both subtrees.
+        final And leftBranch = new And(List.of(this, new Not(condition, true)), true);
+        final And rightBranch = new And(List.of(new Not(this, true), condition), true);
+
+        return new Or(List.of(leftBranch, rightBranch), true);
     }
 }

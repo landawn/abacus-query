@@ -17,19 +17,18 @@ package com.landawn.abacus.query.condition;
 import static com.landawn.abacus.util.SK.COMMA_SPACE;
 import static com.landawn.abacus.util.SK.SPACE;
 
-import java.lang.reflect.Array;
+import java.lang.reflect.Modifier;
+import java.math.BigDecimal;
 import java.math.BigInteger;
-import java.util.AbstractMap.SimpleImmutableEntry;
-import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Collection;
 import java.util.Date;
+import java.util.EnumSet;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
@@ -38,10 +37,8 @@ import com.landawn.abacus.query.QueryUtil;
 import com.landawn.abacus.query.SortDirection;
 import com.landawn.abacus.query.SqlParser;
 import com.landawn.abacus.query.cs;
-import com.landawn.abacus.util.ImmutableSet;
 import com.landawn.abacus.util.N;
 import com.landawn.abacus.util.NamingPolicy;
-import com.landawn.abacus.util.Objectory;
 import com.landawn.abacus.util.SK;
 import com.landawn.abacus.util.Strings;
 
@@ -75,41 +72,15 @@ public abstract class AbstractCondition implements Condition {
     private static final Pattern SQL_NUMBER_LITERAL_PATTERN = Pattern.compile("[+-]?(?:(?:\\d+(?:\\.\\d*)?)|(?:\\.\\d+))(?:[eE][+-]?\\d+)?");
 
     /** The operators representing SQL query clauses (WHERE, JOIN, GROUP BY, set operations, etc.); see {@link #isClause(Operator)}. */
-    private static final ImmutableSet<Operator> clauseOperators;
+    private static final EnumSet<Operator> clauseOperators = EnumSet.of(Operator.JOIN, Operator.LEFT_JOIN, Operator.RIGHT_JOIN, Operator.FULL_JOIN,
+            Operator.CROSS_JOIN, Operator.INNER_JOIN, Operator.NATURAL_JOIN, Operator.WHERE, Operator.GROUP_BY, Operator.HAVING, Operator.ORDER_BY,
+            Operator.LIMIT, Operator.OFFSET, Operator.FOR_UPDATE, Operator.UNION_ALL, Operator.UNION, Operator.INTERSECT, Operator.EXCEPT, Operator.MINUS);
 
     /**
-     * The SQL spellings ({@link Operator#sqlToken()}) of {@link #clauseOperators}, for the allocation-free negative
-     * prefilters {@link #mayBeClauseToken(String)} and {@link #mayStartMultiWordClauseToken(String)}.
+     * The SQL spellings ({@link Operator#sqlToken()}) of {@link #clauseOperators}, used directly by
+     * {@link #isClause(String)} and {@link #mayStartMultiWordClauseToken(String)}.
      */
-    private static final String[] clauseTokens;
-
-    static {
-        final Set<Operator> set = N.newLinkedHashSet();
-        // Membership set used only by isClause(Operator) via contains(); insertion order is not behaviorally significant.
-        set.add(Operator.JOIN);
-        set.add(Operator.LEFT_JOIN);
-        set.add(Operator.RIGHT_JOIN);
-        set.add(Operator.FULL_JOIN);
-        set.add(Operator.CROSS_JOIN);
-        set.add(Operator.INNER_JOIN);
-        set.add(Operator.NATURAL_JOIN);
-        set.add(Operator.WHERE);
-        set.add(Operator.GROUP_BY);
-        set.add(Operator.HAVING);
-        set.add(Operator.ORDER_BY);
-        set.add(Operator.LIMIT);
-        set.add(Operator.OFFSET);
-        set.add(Operator.FOR_UPDATE);
-        // Set-operation connectors.
-        set.add(Operator.UNION_ALL);
-        set.add(Operator.UNION);
-        set.add(Operator.INTERSECT);
-        set.add(Operator.EXCEPT);
-        set.add(Operator.MINUS);
-
-        clauseOperators = ImmutableSet.wrap(set);
-        clauseTokens = set.stream().map(Operator::sqlToken).toArray(String[]::new);
-    }
+    private static final String[] clauseTokens = clauseOperators.stream().map(Operator::sqlToken).toArray(String[]::new);
 
     /**
      * The operator for this condition.
@@ -197,21 +168,12 @@ public abstract class AbstractCondition implements Condition {
      * @return {@code true} if the operator string is the SQL spelling of a clause operator, {@code false} otherwise
      */
     protected static boolean isClause(final String operator) {
-        // The result requires the operator to equal some clause token ignoring case, so check that first: it rejects ordinary
-        // words such as "firstName" without the lookup (which lower-cases and concatenates for a non-lower-case word).
-        if (Strings.isEmpty(operator) || !mayBeClauseToken(operator)) {
+        if (Strings.isEmpty(operator)) {
             return false;
         }
 
-        final Operator candidate = Operator.of(operator);
-
-        return isClause(candidate) && candidate.sqlToken().equalsIgnoreCase(operator);
-    }
-
-    /** Whether {@code word} equals the SQL spelling of a clause operator, ignoring case (a necessary condition of {@link #isClause(String)}). */
-    private static boolean mayBeClauseToken(final String word) {
         for (final String token : clauseTokens) {
-            if (token.equalsIgnoreCase(word)) {
+            if (equalsAsciiIgnoreCase(token, operator)) {
                 return true;
             }
         }
@@ -220,14 +182,55 @@ public abstract class AbstractCondition implements Condition {
     }
 
     /**
-     * Whether {@code word} equals, ignoring case, the first word of a multi-word clause token such as {@code ORDER BY} or
-     * {@code LEFT JOIN}: a necessary condition for {@code word + " " + next} to be a clause token.
+     * Checks whether {@code candidate} matches the all-uppercase ASCII {@code upperAsciiToken} using ASCII-only
+     * case folding (matching {@link Locale#ROOT} semantics so non-ASCII Unicode foldings such as {@code \u0130}
+     * or {@code \u017F} return {@code false}).
+     */
+    private static boolean equalsAsciiIgnoreCase(final String upperAsciiToken, final String candidate) {
+        final int len = upperAsciiToken.length();
+
+        if (candidate == null || candidate.length() != len) {
+            return false;
+        }
+
+        for (int i = 0; i < len; i++) {
+            final char tc = upperAsciiToken.charAt(i);
+            final char cc = candidate.charAt(i);
+
+            if (tc != cc && (cc < 'a' || cc > 'z' || (cc - ('a' - 'A')) != tc)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Checks whether the first {@code len} characters of the all-uppercase ASCII {@code upperAsciiToken} match
+     * {@code prefix} using ASCII-only case folding.
+     */
+    private static boolean startsWithAsciiIgnoreCase(final String upperAsciiToken, final String prefix, final int len) {
+        for (int i = 0; i < len; i++) {
+            final char tc = upperAsciiToken.charAt(i);
+            final char pc = prefix.charAt(i);
+
+            if (tc != pc && (pc < 'a' || pc > 'z' || (pc - ('a' - 'A')) != tc)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Whether {@code word} equals, ignoring ASCII case, the first word of a multi-word clause token such as
+     * {@code ORDER BY} or {@code LEFT JOIN}: a necessary condition for {@code word + " " + next} to be a clause token.
      */
     private static boolean mayStartMultiWordClauseToken(final String word) {
         final int len = word.length();
 
         for (final String token : clauseTokens) {
-            if (token.length() > len && token.charAt(len) == ' ' && token.regionMatches(true, 0, word, 0, len)) {
+            if (token.length() > len && token.charAt(len) == ' ' && startsWithAsciiIgnoreCase(token, word, len)) {
                 return true;
             }
         }
@@ -240,8 +243,9 @@ public abstract class AbstractCondition implements Condition {
      * A condition is a clause if its {@link Condition#operator() operator} is a clause operator. For an
      * {@link SqlExpression}, the operator carries no information, so the leading keyword(s) of its
      * (non-empty) literal are inspected instead — one-word clauses ({@code WHERE}, {@code UNION}, …),
-     * two-word clauses ({@code ORDER BY}, {@code LEFT JOIN}, …), and the optional {@code OUTER} form
-     * ({@code LEFT OUTER JOIN}) are all recognized, case-insensitively and skipping leading SQL comments.
+     * two-word clauses ({@code ORDER BY}, {@code LEFT JOIN}, …), the optional {@code OUTER} form
+     * ({@code LEFT OUTER JOIN}), and multi-word {@code NATURAL} joins ({@code NATURAL LEFT [OUTER] JOIN},
+     * {@code NATURAL INNER JOIN}, …) are all recognized, case-insensitively and skipping leading SQL comments.
      * An unquoted identifier spelled like a one-word clause keyword (for example a column named {@code offset})
      * is not a clause when a comparison or predicate operator follows it ({@code offset > 5}, {@code offset <=> 5},
      * {@code offset !~ 'x'}, {@code minus IS NULL}, {@code offset NOT IN (1, 2)}, {@code offset REGEXP 'x'},
@@ -297,33 +301,40 @@ public abstract class AbstractCondition implements Condition {
         final String firstToken = keywordPart(rawFirstToken);
         final boolean oneWordClause = isClause(firstToken);
 
-        // Neither a one-word clause nor the head of a multi-word one ("ORDER" of ORDER BY): no later token can make
-        // the literal a clause, so the second token is never read. This is the common case ("status = 1", "name").
-        if (!oneWordClause && !mayStartMultiWordClauseToken(firstToken)) {
-            return false;
-        }
-
-        // nextTokenEndIndex mirrors nextToken's comment-skipping scan; a raw indexOf(firstToken) could bind to
-        // an earlier occurrence of the token inside a leading SQL comment and misread the second token.
-        final int secondTokenStart = SqlParser.nextTokenEndIndex(literal, 0);
-        final String rawSecondToken = SqlParser.nextToken(literal, secondTokenStart);
-        final String secondToken = keywordPart(rawSecondToken);
-
         if (oneWordClause) {
+            // WHERE, HAVING, UNION and JOIN are reserved everywhere, so they always start a clause without
+            // needing to scan a second token (also keeps "WHERE ~ flags & 4 = 0" from looking like a binary regex op).
+            if (isReservedEverywhere(firstToken)) {
+                return true;
+            }
+
             // A non-reserved one-word keyword directly followed by a subscript ("minus[1] + 2 > 0", "offset[1]::int > 5")
             // is an array column, not a clause: no clause keyword is ever immediately followed by '['.
-            if (!isReservedEverywhere(firstToken) && rawFirstToken.length() > firstToken.length() && rawFirstToken.charAt(firstToken.length()) == '[') {
+            if (rawFirstToken.length() > firstToken.length() && rawFirstToken.charAt(firstToken.length()) == '[') {
                 return false;
             }
+
+            // nextTokenEndIndex mirrors nextToken's comment-skipping scan; a raw indexOf(firstToken) could bind to
+            // an earlier occurrence of the token inside a leading SQL comment and misread the second token.
+            final int secondTokenStart = SqlParser.nextTokenEndIndex(literal, 0);
+            final String rawSecondToken = SqlParser.nextToken(literal, secondTokenStart);
 
             // A one-word clause keyword that is non-reserved in some databases (OFFSET in MySQL/SQL Server, MINUS
             // outside Oracle) can be an unquoted column name. Directly followed by a comparison or predicate
             // operator ("offset > 5", "minus IS NULL", "offset REGEXP 'x'") it is an identifier: no clause keyword
-            // is ever followed by one (see isPredicateOperatorToken for the ambiguous cases). WHERE, HAVING, UNION
-            // and JOIN are reserved everywhere, so they always start a clause; this also keeps a unary operand
-            // such as "WHERE ~ flags & 4 = 0" from being misread as a column named "where" matched with "~".
-            return isReservedEverywhere(firstToken) || !isPredicateOperatorToken(literal, rawSecondToken, secondTokenStart);
+            // is ever followed by one (see isPredicateOperatorToken for the ambiguous cases).
+            return !isPredicateOperatorToken(literal, rawSecondToken, secondTokenStart);
         }
+
+        // Neither a one-word clause nor the head of a multi-word one ("ORDER" of ORDER BY): no later token can make
+        // the literal a clause, so the second token is never read. This is the common case ("status = 1", "name").
+        if (!mayStartMultiWordClauseToken(firstToken)) {
+            return false;
+        }
+
+        final int secondTokenStart = SqlParser.nextTokenEndIndex(literal, 0);
+        final String rawSecondToken = SqlParser.nextToken(literal, secondTokenStart);
+        final String secondToken = keywordPart(rawSecondToken);
 
         if (Strings.isEmpty(secondToken)) {
             return false;
@@ -335,14 +346,41 @@ public abstract class AbstractCondition implements Condition {
 
         // LEFT/RIGHT/FULL OUTER JOIN uses an optional third keyword that is not present in
         // the canonical Operator token (LEFT JOIN, RIGHT JOIN, FULL JOIN).
-        if ("OUTER".equalsIgnoreCase(secondToken)) {
+        if (isOuterJoinDirection(firstToken) && equalsAsciiIgnoreCase("OUTER", secondToken)) {
             final int thirdTokenStart = SqlParser.nextTokenEndIndex(literal, secondTokenStart);
             final String thirdToken = keywordPart(SqlParser.nextToken(literal, thirdTokenStart));
 
-            return Strings.isNotEmpty(thirdToken) && isClause(firstToken + SPACE + thirdToken);
+            return equalsAsciiIgnoreCase("JOIN", thirdToken);
+        }
+
+        // Standard SQL allows NATURAL [INNER | LEFT [OUTER] | RIGHT [OUTER] | FULL [OUTER]] JOIN
+        // in addition to the canonical two-word NATURAL JOIN token.
+        if (equalsAsciiIgnoreCase("NATURAL", firstToken)) {
+            final boolean isOuterDir = isOuterJoinDirection(secondToken);
+
+            if (isOuterDir || equalsAsciiIgnoreCase("INNER", secondToken)) {
+                final int thirdTokenStart = SqlParser.nextTokenEndIndex(literal, secondTokenStart);
+                final String thirdToken = keywordPart(SqlParser.nextToken(literal, thirdTokenStart));
+
+                if (equalsAsciiIgnoreCase("JOIN", thirdToken)) {
+                    return true;
+                }
+
+                if (isOuterDir && equalsAsciiIgnoreCase("OUTER", thirdToken)) {
+                    final int fourthTokenStart = SqlParser.nextTokenEndIndex(literal, thirdTokenStart);
+                    final String fourthToken = keywordPart(SqlParser.nextToken(literal, fourthTokenStart));
+
+                    return equalsAsciiIgnoreCase("JOIN", fourthToken);
+                }
+            }
         }
 
         return false;
+    }
+
+    /** Returns {@code true} for the three outer-join directions ({@code LEFT}, {@code RIGHT}, {@code FULL}). */
+    private static boolean isOuterJoinDirection(final String keyword) {
+        return equalsAsciiIgnoreCase("LEFT", keyword) || equalsAsciiIgnoreCase("RIGHT", keyword) || equalsAsciiIgnoreCase("FULL", keyword);
     }
 
     /**
@@ -368,7 +406,6 @@ public abstract class AbstractCondition implements Condition {
         final int quoteIndex = indexOfQuoteChar(token);
         final boolean gluedOperand = quoteIndex > 0;
         final String word = gluedOperand ? token.substring(0, quoteIndex) : token;
-        final int tokenEnd = SqlParser.nextTokenEndIndex(literal, tokenStart);
 
         switch (word.toUpperCase(Locale.ROOT)) {
             case "=", "==", "!=", "<>", "<", "<=", ">", ">=", "<=>", "^=", "!<", "!>", "!~", "~*", "!~*", "IS":
@@ -377,7 +414,12 @@ public abstract class AbstractCondition implements Condition {
             case "~": {
                 // "~" is also the unary bitwise NOT ("WHERE ~flags & 4 = 0"), so it is read as the binary regex-match
                 // operator only when whitespace or a quoted literal (not an operand glued to it) follows.
-                if (afterNot || tokenEnd >= literal.length()) {
+                if (afterNot) {
+                    return false;
+                }
+
+                final int tokenEnd = SqlParser.nextTokenEndIndex(literal, tokenStart);
+                if (tokenEnd >= literal.length()) {
                     return false;
                 }
 
@@ -395,6 +437,7 @@ public abstract class AbstractCondition implements Condition {
                     return true;
                 }
 
+                final int tokenEnd = SqlParser.nextTokenEndIndex(literal, tokenStart);
                 final String next = SqlParser.nextToken(literal, tokenEnd);
                 return Strings.isNotEmpty(next) && !isPredicateOperatorToken(literal, next, tokenEnd, false);
             }
@@ -404,13 +447,20 @@ public abstract class AbstractCondition implements Condition {
                     return false;
                 }
 
+                final int tokenEnd = SqlParser.nextTokenEndIndex(literal, tokenStart);
                 final String next = SqlParser.nextToken(literal, tokenEnd);
                 final int nextQuoteIndex = indexOfQuoteChar(next);
                 return "TO".equalsIgnoreCase(nextQuoteIndex > 0 ? next.substring(0, nextQuoteIndex) : next);
             }
 
-            case "NOT":
-                return !afterNot && !gluedOperand && isPredicateOperatorToken(literal, SqlParser.nextToken(literal, tokenEnd), tokenEnd, true);
+            case "NOT": {
+                if (afterNot || gluedOperand) {
+                    return false;
+                }
+
+                final int tokenEnd = SqlParser.nextTokenEndIndex(literal, tokenStart);
+                return isPredicateOperatorToken(literal, SqlParser.nextToken(literal, tokenEnd), tokenEnd, true);
+            }
 
             default:
                 return false;
@@ -422,7 +472,8 @@ public abstract class AbstractCondition implements Condition {
      * database ({@code WHERE}, {@code HAVING}, {@code UNION}, {@code JOIN}), so it can never be an unquoted identifier.
      */
     private static boolean isReservedEverywhere(final String keyword) {
-        return "WHERE".equalsIgnoreCase(keyword) || "HAVING".equalsIgnoreCase(keyword) || "UNION".equalsIgnoreCase(keyword) || "JOIN".equalsIgnoreCase(keyword);
+        return equalsAsciiIgnoreCase("WHERE", keyword) || equalsAsciiIgnoreCase("HAVING", keyword) || equalsAsciiIgnoreCase("UNION", keyword)
+                || equalsAsciiIgnoreCase("JOIN", keyword);
     }
 
     /** Returns the word part of {@code token} before a glued quoted region ({@code BY"id"} → {@code BY}), or {@code token} itself. */
@@ -963,12 +1014,21 @@ public abstract class AbstractCondition implements Condition {
         int index = 0;
 
         for (final Object value : values) {
-            if (isRejectableValueOperand(value)) {
-                validateNonQuantifiedValueOperand(value, argumentName + "[" + rowIndex + "]", index);
-            }
-
+            validateNonQuantifiedValueOperand(value, argumentName, rowIndex, index);
             index++;
         }
+    }
+
+    /**
+     * Validates one element of a two-dimensional row/tuple list without eagerly concatenating the indexed
+     * argument name unless {@code operand} is actually rejected.
+     */
+    static <T> T validateNonQuantifiedValueOperand(final T operand, final String argumentName, final int rowIndex, final int elementIndex) {
+        if (isRejectableValueOperand(operand)) {
+            validateNonQuantifiedValueOperand(operand, argumentName + "[" + rowIndex + "][" + elementIndex + "]");
+        }
+
+        return operand;
     }
 
     /**
@@ -1032,32 +1092,46 @@ public abstract class AbstractCondition implements Condition {
         final Class<?> valueClass = value.getClass();
 
         if (valueClass.isArray()) {
-            final int length = Array.getLength(value);
-            final Class<?> componentType = valueClass.getComponentType();
+            if (value instanceof final Object[] source) {
+                final Class<?> componentType = valueClass.getComponentType();
 
-            if (componentType.isPrimitive()) {
-                final Object copy = Array.newInstance(componentType, length);
-                System.arraycopy(value, 0, copy, 0, length);
+                // A non-array final component type outside Date/Calendar (e.g. String[], Integer[]) cannot hold
+                // mutable snapshot targets or form a cycle, so a shallow clone is a complete snapshot.
+                if (source.length == 0 || (Modifier.isFinal(componentType.getModifiers()) && !componentType.isArray()
+                        && !Date.class.isAssignableFrom(componentType) && !Calendar.class.isAssignableFrom(componentType))) {
+                    return source.clone();
+                }
+
+                // Only reference arrays can form cycles. Allocate the traversal state lazily so ordinary
+                // scalar bindings, dates and primitive arrays do not allocate an unused identity map.
+                final IdentityHashMap<Object, Boolean> activeArrays = arraysBeingCopied == null ? new IdentityHashMap<>() : arraysBeingCopied;
+                if (activeArrays.put(source, Boolean.TRUE) != null) {
+                    throw new IllegalArgumentException("Cyclic object arrays are not supported as condition values");
+                }
+
+                final Object[] copy = source.clone();
+                try {
+                    for (int i = 0; i < source.length; i++) {
+                        copy[i] = snapshotMutableValue(source[i], activeArrays);
+                    }
+                } finally {
+                    activeArrays.remove(source);
+                }
+
                 return copy;
             }
 
-            // Only reference arrays can form cycles. Allocate the traversal state lazily so ordinary
-            // scalar bindings, dates and primitive arrays do not allocate an unused identity map.
-            final IdentityHashMap<Object, Boolean> activeArrays = arraysBeingCopied == null ? new IdentityHashMap<>() : arraysBeingCopied;
-            if (activeArrays.put(value, Boolean.TRUE) != null) {
-                throw new IllegalArgumentException("Cyclic object arrays are not supported as condition values");
-            }
-
-            final Object copy = Array.newInstance(componentType, length);
-            try {
-                for (int i = 0; i < length; i++) {
-                    Array.set(copy, i, snapshotMutableValue(Array.get(value, i), activeArrays));
-                }
-            } finally {
-                activeArrays.remove(value);
-            }
-
-            return copy;
+            return switch (value) {
+                case final byte[] a -> a.clone();
+                case final int[] a -> a.clone();
+                case final long[] a -> a.clone();
+                case final char[] a -> a.clone();
+                case final boolean[] a -> a.clone();
+                case final double[] a -> a.clone();
+                case final float[] a -> a.clone();
+                case final short[] a -> a.clone();
+                default -> throw new AssertionError("Unexpected array type: " + valueClass.getName());
+            };
         }
 
         if (value instanceof Date) {
@@ -1272,12 +1346,13 @@ public abstract class AbstractCondition implements Condition {
 
         final String literal = value.toString();
 
-        // Exact-class check: these JDK integral types' toString() is always -?[0-9]+, which the pattern accepts,
-        // so skip the per-number Matcher allocation; subclasses, floating types and BigDecimal still get checked.
+        // Exact-class check: these JDK numeric types' toString() (after checkFiniteNumber for Double/Float)
+        // always satisfies SQL_NUMBER_LITERAL_PATTERN, so skip the per-number Matcher allocation; subclasses
+        // and custom Number implementations still get checked.
         final Class<?> cls = value.getClass();
 
-        if (cls == Integer.class || cls == Long.class || cls == Short.class || cls == Byte.class || cls == BigInteger.class || cls == AtomicInteger.class
-                || cls == AtomicLong.class) {
+        if (cls == Integer.class || cls == Long.class || cls == Double.class || cls == Float.class || cls == Short.class || cls == Byte.class
+                || cls == BigDecimal.class || cls == BigInteger.class || cls == AtomicInteger.class || cls == AtomicLong.class) {
             return literal;
         }
 
@@ -1408,27 +1483,22 @@ public abstract class AbstractCondition implements Condition {
             case 3:
                 return SK.PARENTHESIS_L + propNames[0] + SK.COMMA_SPACE + propNames[1] + SK.COMMA_SPACE + propNames[2] + SK.PARENTHESIS_R;
 
-            default:
-                final StringBuilder sb = Objectory.createStringBuilder();
+            default: {
+                final StringBuilder sb = new StringBuilder(size * 16);
+                sb.append(SK._PARENTHESIS_L);
 
-                try {
-                    sb.append(SK._PARENTHESIS_L);
-
-                    for (int i = 0; i < size; i++) {
-                        if (i > 0) {
-                            sb.append(SK.COMMA_SPACE);
-                        }
-
-                        sb.append(propNames[i]);
+                for (int i = 0; i < size; i++) {
+                    if (i > 0) {
+                        sb.append(SK.COMMA_SPACE);
                     }
 
-                    sb.append(SK._PARENTHESIS_R);
-
-                    return sb.toString();
-
-                } finally {
-                    Objectory.recycle(sb);
+                    sb.append(propNames[i]);
                 }
+
+                sb.append(SK._PARENTHESIS_R);
+
+                return sb.toString();
+            }
         }
     }
 
@@ -1479,27 +1549,22 @@ public abstract class AbstractCondition implements Condition {
             case 3:
                 return SK.PARENTHESIS_L + it.next() + SK.COMMA_SPACE + it.next() + SK.COMMA_SPACE + it.next() + SK.PARENTHESIS_R;
 
-            default:
+            default: {
+                final StringBuilder sb = new StringBuilder(size * 16);
+                sb.append(SK._PARENTHESIS_L);
 
-                final StringBuilder sb = Objectory.createStringBuilder();
-
-                try {
-                    sb.append(SK._PARENTHESIS_L);
-
-                    for (int i = 0; i < size; i++) {
-                        if (i > 0) {
-                            sb.append(SK.COMMA_SPACE);
-                        }
-
-                        sb.append(it.next());
+                for (int i = 0; i < size; i++) {
+                    if (i > 0) {
+                        sb.append(SK.COMMA_SPACE);
                     }
 
-                    sb.append(SK._PARENTHESIS_R);
-
-                    return sb.toString();
-                } finally {
-                    Objectory.recycle(sb);
+                    sb.append(it.next());
                 }
+
+                sb.append(SK._PARENTHESIS_R);
+
+                return sb.toString();
+            }
         }
     }
 
@@ -1517,26 +1582,25 @@ public abstract class AbstractCondition implements Condition {
     protected static String createSortSpec(final String... propNames) {
         N.checkArgNotEmpty(propNames, cs.propNames);
 
-        for (final String propName : propNames) {
-            checkSortPropName(propName);
+        if (propNames.length == 1) {
+            checkSortPropName(propNames[0]);
+            return QueryUtil.terminateLineComment(propNames[0]);
         }
 
-        final StringBuilder sb = Objectory.createStringBuilder();
+        final StringBuilder sb = new StringBuilder(propNames.length * 16);
 
-        try {
-            int i = 0;
-            for (final String propName : propNames) {
-                if (i++ > 0) {
-                    sb.append(COMMA_SPACE);
-                }
+        for (int i = 0; i < propNames.length; i++) {
+            final String propName = propNames[i];
+            checkSortPropName(propName);
 
-                sb.append(QueryUtil.terminateLineComment(propName));
+            if (i > 0) {
+                sb.append(COMMA_SPACE);
             }
 
-            return sb.toString();
-        } finally {
-            Objectory.recycle(sb);
+            sb.append(QueryUtil.terminateLineComment(propName));
         }
+
+        return sb.toString();
     }
 
     /**
@@ -1565,7 +1629,7 @@ public abstract class AbstractCondition implements Condition {
      * Creates a sort expression for multiple properties, all using the same direction,
      * for use in ORDER BY or GROUP BY clauses.
      * This is an internal helper method used by {@link OrderBy} and {@link GroupBy} constructors.
-     * Property names are validated and copied in one traversal, so rendering uses exactly the
+     * Property names are validated and rendered in one traversal, so rendering uses exactly the
      * validated snapshot even when the supplied collection is live.
      *
      * <p>This method is protected and not intended for direct use by application code.
@@ -1574,29 +1638,24 @@ public abstract class AbstractCondition implements Condition {
      * @param propNames collection of property names (must not be {@code null} or empty and must not contain {@code null}, empty, blank, or comment-only elements, nor elements that end inside an unterminated block comment)
      * @param direction the sort direction to apply to all properties (must not be {@code null})
      * @return a comma-separated string of {@code "propName direction"} entries
-     * @throws IllegalArgumentException if {@code propNames} is {@code null}/empty, yields no elements when copied,
+     * @throws IllegalArgumentException if {@code propNames} is {@code null}/empty, yields no elements when iterated,
      *                                  or contains {@code null}, empty, blank, or comment-only elements or an element that ends inside an unterminated block comment, or if {@code direction} is {@code null}
      */
     protected static String createSortSpec(final Collection<String> propNames, final SortDirection direction) {
         N.checkArgNotEmpty(propNames, cs.propNames);
 
-        final List<String> validatedPropNames = new ArrayList<>(propNames.size());
+        StringBuilder sb = null;
+        int count = 0;
+
         for (final String propName : propNames) {
             checkSortPropName(propName);
-            validatedPropNames.add(propName);
-        }
-        N.checkArgNotEmpty(validatedPropNames, cs.propNames);
 
-        if (direction == null) {
-            throw new IllegalArgumentException("direction must not be null");
-        }
-
-        final StringBuilder sb = Objectory.createStringBuilder();
-
-        try {
-            int i = 0;
-            for (final String propName : validatedPropNames) {
-                if (i++ > 0) {
+            // A null direction is reported only after every property name has been validated (the historical order),
+            // so keep validating the remaining names without rendering anything.
+            if (direction != null) {
+                if (count == 0) {
+                    sb = new StringBuilder(Math.max(propNames.size(), 1) * 24);
+                } else {
                     sb.append(COMMA_SPACE);
                 }
 
@@ -1605,10 +1664,18 @@ public abstract class AbstractCondition implements Condition {
                 sb.append(direction);
             }
 
-            return sb.toString();
-        } finally {
-            Objectory.recycle(sb);
+            count++;
         }
+
+        if (count == 0) {
+            throw new IllegalArgumentException(cs.propNames + " must not be empty");
+        }
+
+        if (direction == null) {
+            throw new IllegalArgumentException("direction must not be null");
+        }
+
+        return sb.toString();
     }
 
     /**
@@ -1623,13 +1690,18 @@ public abstract class AbstractCondition implements Condition {
      * @param orders map of property names to their sort directions (must not be {@code null} or empty; keys must not be {@code null}, empty, blank, or comment-only,
      *               nor end inside an unterminated block comment, and entries and values must not be {@code null})
      * @return a comma-separated string of {@code "propName direction"} entries in map iteration order
-     * @throws IllegalArgumentException if {@code orders} is {@code null}/empty, contains a {@code null} entry,
+     * @throws IllegalArgumentException if {@code orders} is {@code null}/empty, yields no entries when iterated, contains a {@code null} entry,
      *                                  {@code null}, empty, blank, or comment-only keys, keys that end inside an unterminated block comment, or {@code null} values
      */
     protected static String createSortSpec(final Map<String, SortDirection> orders) {
-        N.checkArgNotEmpty(orders, cs.orders);
+        return createSortSpec(orders, cs.orders);
+    }
 
-        final List<Map.Entry<String, SortDirection>> validatedOrders = new ArrayList<>(orders.size());
+    static String createSortSpec(final Map<String, SortDirection> orders, final String argName) {
+        N.checkArgNotEmpty(orders, argName);
+
+        final StringBuilder sb = new StringBuilder(Math.max(orders.size(), 1) * 24);
+        int count = 0;
 
         for (final Map.Entry<String, SortDirection> entry : orders.entrySet()) {
             N.checkArgNotNull(entry, cs.entry);
@@ -1638,30 +1710,21 @@ public abstract class AbstractCondition implements Condition {
             final SortDirection direction = entry.getValue();
 
             checkSortEntry(propName, direction);
-            validatedOrders.add(new SimpleImmutableEntry<>(propName, direction));
-        }
 
-        final StringBuilder sb = Objectory.createStringBuilder();
-
-        try {
-            int i = 0;
-            for (final Map.Entry<String, SortDirection> entry : validatedOrders) {
-                final String propName = entry.getKey();
-                final SortDirection direction = entry.getValue();
-
-                if (i++ > 0) {
-                    sb.append(COMMA_SPACE);
-                }
-
-                sb.append(QueryUtil.terminateLineComment(propName));
-                sb.append(SPACE);
-                sb.append(direction);
+            if (count++ > 0) {
+                sb.append(COMMA_SPACE);
             }
 
-            return sb.toString();
-        } finally {
-            Objectory.recycle(sb);
+            sb.append(QueryUtil.terminateLineComment(propName));
+            sb.append(SPACE);
+            sb.append(direction);
         }
+
+        if (count == 0) {
+            throw new IllegalArgumentException(argName + " must not be empty");
+        }
+
+        return sb.toString();
     }
 
     /**

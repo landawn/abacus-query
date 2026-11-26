@@ -550,6 +550,47 @@ public class JoinTest extends TestBase {
     }
 
     @Test
+    void testProtectedSingleEntityConstructorValidatesOperatorBeforeJoinEntity() {
+        final IllegalArgumentException nullOp = assertThrows(IllegalArgumentException.class, () -> new TestJoin(null, "   ", ON_AB));
+        assertTrue(nullOp.getMessage().contains("operator"), nullOp.getMessage());
+
+        final IllegalArgumentException nonJoinOp = assertThrows(IllegalArgumentException.class, () -> new TestJoin(Operator.EQUAL, "   ", ON_AB));
+        assertTrue(nonJoinOp.getMessage().contains("Join operator"), nonJoinOp.getMessage());
+    }
+
+    @Test
+    void testAppendParametersTo() {
+        final byte[] payload = { 1, 2 };
+        final Join join = new Join("orders o", Filters.and(Filters.eq("o.status", "open"), Filters.eq("o.payload", payload)));
+        final List<Object> out = new java.util.ArrayList<>();
+        out.add("existing");
+
+        join.appendParametersTo(out);
+
+        assertEquals(3, out.size());
+        assertEquals("existing", out.get(0));
+        assertEquals("open", out.get(1));
+        assertTrue(Arrays.equals(new byte[] { 1, 2 }, (byte[]) out.get(2)));
+
+        // Mutating appended array copy must not leak into subsequent calls.
+        ((byte[]) out.get(2))[0] = 9;
+        assertTrue(Arrays.equals(new byte[] { 1, 2 }, (byte[]) join.parameters().get(1)));
+
+        // Conditionless join contributes nothing.
+        final List<Object> crossOut = new java.util.ArrayList<>();
+        new CrossJoin("products").appendParametersTo(crossOut);
+        assertTrue(crossOut.isEmpty());
+
+        // Criteria collects join parameters through appendParametersTo.
+        final Criteria criteria = Criteria.builder().join(join).where(Filters.eq("active", true)).build();
+        final List<Object> criteriaParams = criteria.parameters();
+        assertEquals(3, criteriaParams.size());
+        assertEquals("open", criteriaParams.get(0));
+        assertTrue(Arrays.equals(new byte[] { 1, 2 }, (byte[]) criteriaParams.get(1)));
+        assertEquals(true, criteriaParams.get(2));
+    }
+
+    @Test
     void testRegularJoinsUnaffectedByFix() {
         // Sanity check that the fix does not regress normal join rendering.
         Join j1 = new Join("orders", ON_AB);

@@ -133,6 +133,14 @@ public class SubQuerySnapshotTest extends TestBase {
     }
 
     @Test
+    void testEqualsSelfReturnsTrue() {
+        final SubQuerySnapshot value = new SubQuerySnapshot("SELECT id FROM users WHERE id = :id", Arrays.asList(1, new byte[] { 2, 3 }), SqlPolicy.NAMED_SQL,
+                true, true, Map.of("id", 1), Set.of("id"), Map.of("id", "#{id}"));
+
+        assertTrue(value.equals(value));
+    }
+
+    @Test
     void testEqualsAndHashCodeCompareNestedArrayBindingsByContent() {
         final SubQuerySnapshot first = snapshot(Arrays.asList(new byte[] { 1, 2 }, new Object[] { new int[] { 3 }, null }));
         final SubQuerySnapshot second = snapshot(Arrays.asList(new byte[] { 1, 2 }, new Object[] { new int[] { 3 }, null }));

@@ -3661,6 +3661,48 @@ public class SqlParserTest extends TestBase {
             assertReadGatesReject("WITH é select AS (SELECT 1) DELETE FROM t");
             assertReadGatesReject("WITH x select AS (SELECT 1) DELETE FROM t");
         }
+
+        @Test
+        void testQuotedAliasOrCastBeforeParenthesizedFunctionOrColumnIsAccepted() {
+            for (final String sql : List.of("SELECT a AS \"alias\", (REPLACE(b, 'x', 'y')) FROM t", "SELECT a AS [alias], (TRUNCATE(b, 2)) FROM t",
+                    "SELECT a AS \"x\", (delete IS NULL) FROM t", "SELECT CAST(a AS \"int\") + (REPLACE(b, 'x', 'y')) FROM t")) {
+                assertTrue(SqlParser.isSyntacticallyReadQuery(sql), sql);
+                assertTrue(SqlParser.isReadOrInsertQuery(sql), sql);
+            }
+
+            final String insertWithQuotedAlias = "INSERT INTO dst SELECT a AS \"alias\", (REPLACE(b, 'x', 'y')) FROM t";
+            assertFalse(SqlParser.isSyntacticallyReadQuery(insertWithQuotedAlias));
+            assertTrue(SqlParser.isReadOrInsertQuery(insertWithQuotedAlias));
+
+            // Double-parenthesized CTE body must still propagate statement-start state and reject mutations.
+            for (final String mutation : List.of("WITH c AS ((DELETE FROM t)) SELECT * FROM c", "WITH c AS ((DELETE FROM t))",
+                    "WITH c AS MATERIALIZED ((DELETE FROM t)) SELECT * FROM c")) {
+                assertReadGatesReject(mutation);
+            }
+
+            // Regression: once punctuation cleared the CTE-body flag, an invisible zero-width character between AS and '('
+            // let "AS <ZWSP>(TRUNCATE t)" pass the read gates. Format characters (Cf) now keep the CTE-body state.
+            for (final String hidden : List.of("WITH c AS \u200B(TRUNCATE t) SELECT 1", "WITH c AS \uFEFF(DROP TABLE t) SELECT 1",
+                    "WITH c AS \u180E(TRUNCATE t) SELECT 1", "WITH c MATERIALIZED \u200B(ALTER TABLE t ADD x INT) SELECT 1",
+                    "WITH c AS \u200B(UPDATE t SET a = 1 RETURNING *) SELECT * FROM c")) {
+                assertReadGatesReject(hidden);
+            }
+
+            // Visible punctuation still clears it, so the quoted-alias false-reject fix above is unaffected.
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT a AS \u200B\"alias\", (REPLACE(b, 'x', 'y')) FROM t"));
+        }
+
+        @Test
+        void testDeeplyNestedSelectIntoOverflowMask() {
+            final String open = "(".repeat(70);
+            final String close = ")".repeat(70);
+            final String selectInto = "SELECT " + open + "SELECT 1 INTO new_table" + close + " FROM t";
+            final String selectAfterFrom = "SELECT " + open + "SELECT 1 FROM u ORDER BY into" + close + " FROM t";
+
+            assertReadGatesReject(selectInto);
+            assertTrue(SqlParser.isSyntacticallyReadQuery(selectAfterFrom));
+            assertTrue(SqlParser.isReadOrInsertQuery(selectAfterFrom));
+        }
     }
 
     @Nested
@@ -4087,6 +4129,23 @@ public class SqlParserTest extends TestBase {
             assertTrue(SqlParser.tokenize("SELECT * FROM t1, -- c\n #t2").contains("#t2"));
             assertTrue(SqlParser.tokenize("SELECT * FROM t0, t1, #t2 x").contains("#t2"));
             assertTrue(SqlParser.tokenize("SELECT * FROM /* c */ t0, #t2 x").contains("#t2"));
+        }
+
+        @Test
+        void testParse_lineCommentsInsideListElementsAreCrossed() {
+            // Line comments within a list element (between name and alias, AS, or function arguments)
+            // must be crossed so a valid FROM-list temp table is kept...
+            for (final String sql : List.of("SELECT * FROM t1 -- comment\n a1, #t2", "SELECT * FROM t1 AS -- comment\n a1, #t2",
+                    "SELECT * FROM fn -- comment\n (1) a1, #t2")) {
+                assertTrue(SqlParser.tokenize(sql).contains("#t2"), sql);
+                assertEquals(sql.indexOf("#t2"), SqlParser.indexOfToken(sql, "#t2"), sql);
+            }
+
+            // ...and comment text like "-- '" cannot pair with an earlier quote to expose a fake FROM anchor.
+            for (final String sql : List.of("SELECT 'FROM' -- '\n a, #t", "SELECT 'FROM' -- '\n AS a, #t")) {
+                assertFalse(SqlParser.tokenize(sql).contains("#t"), sql);
+                assertEquals(-1, SqlParser.indexOfToken(sql, "#t"), sql);
+            }
         }
 
         @Test
@@ -6661,13 +6720,13 @@ public class SqlParserTest extends TestBase {
             final SqlParser.Tokenizer tokenizer = SqlParser
                     .tokenizer(SqlParser.TokenizerConfig.builder().withoutSeparator('\r').withoutSeparator('\n').build());
             final String sql = "--ignored\r\nword";
-            // Extraction consumes the first comment terminator; tokenize reprocesses it. A custom
+            // Extraction consumes the comment's line terminator (including CRLF); tokenize reprocesses it. A custom
             // configuration that removes newlines makes this existing distinction observable.
             assertEquals(List.of("\r\nword"), tokenizer.tokenize(sql));
-            assertEquals("\nword", tokenizer.nextToken(sql, 0));
+            assertEquals("word", tokenizer.nextToken(sql, 0));
             assertEquals(sql.length(), tokenizer.nextTokenEndIndex(sql, 0));
-            // Search trims target padding; neither the trimmed word nor the original target matches.
-            assertEquals(-1, tokenizer.indexOfToken(sql, "\nword", 0, true));
+            assertEquals(sql.indexOf("word"), tokenizer.indexOfToken(sql, "word", 0, true));
+            assertEquals(sql.indexOf("word"), tokenizer.indexOfToken(sql, "\nword", 0, true));
         }
 
         @Test
@@ -6839,6 +6898,37 @@ public class SqlParserTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> SqlParser.indexOfToken("SELECT 1", null, 0, true));
             assertThrows(IllegalArgumentException.class, () -> SqlParser.nextToken(null, 0));
             assertThrows(IllegalArgumentException.class, () -> SqlParser.nextTokenEndIndex(null, 0));
+        }
+
+        @Test
+        void testIndexOfToken_nonSeparatorWhitespaceInQuotedCompositeAndCrlfAndPaddedComposite() {
+            // Non-separator Java whitespace (U+3000) inside a quoted/bracketed span must stay intact in composite search.
+            assertEquals(0, SqlParser.indexOfToken("SELECT 'a\u3000b' FROM t", "SELECT 'a\u3000b'"));
+            assertEquals(0, SqlParser.indexOfToken("SELECT [a\u3000b] FROM t", "SELECT [a\u3000b]"));
+            assertEquals(0, SqlParser.indexOfToken("SELECT N'a\u3000b' FROM t", "SELECT N'a\u3000b'"));
+            // Outside a quoted/bracketed span, U+3000 still falls back to whitespace splitting.
+            assertEquals(0, SqlParser.indexOfToken("SELECT a b FROM t", "SELECT a\u3000b"));
+
+            // CRLF after a line comment is consumed completely, matching single-char '\n' and '\r'.
+            assertEquals(-1, SqlParser.indexOfToken("-- comment\r\nSELECT 1", "\n"));
+            assertEquals(-1, SqlParser.indexOfToken("-- comment\r\nSELECT 1", "\r"));
+            assertEquals(-1, SqlParser.indexOfToken("-- comment\nSELECT 1", "\n"));
+            assertEquals(12, SqlParser.indexOfToken("-- comment\r\nSELECT 1", "SELECT"));
+
+            // Padded composite tokens hit the normalized composite lookup cleanly.
+            assertEquals(16, SqlParser.indexOfToken("SELECT * FROM t ORDER BY id", " ORDER BY "));
+            assertEquals(16, SqlParser.indexOfToken("SELECT * FROM t ORDER BY id", " order by "));
+            assertEquals(16, SqlParser.indexOfToken("SELECT * FROM t ORDER BY id", " ORDER BY ", 0, true));
+            assertEquals(-1, SqlParser.indexOfToken("SELECT * FROM t ORDER BY id", " order by ", 0, true));
+            assertEquals(16, SqlParser.indexOfToken("SELECT * FROM t ORDER BY id", "\u3000ORDER BY\u3000"));
+
+            // Non-whitespace ASCII control characters (e.g. NUL) are word characters, not padding stripped by composite lookup.
+            assertEquals(-1, SqlParser.indexOfToken("SELECT * FROM t ORDER BY id", "\0ORDER BY"));
+            assertEquals(-1, SqlParser.indexOfToken("SELECT * FROM t ORDER BY id", "ORDER BY\0"));
+            assertEquals(16, SqlParser.indexOfToken("SELECT * FROM t \0ORDER BY id", "\0ORDER BY"));
+            assertEquals(16, SqlParser.indexOfToken("SELECT * FROM t ORDER BY\0 id", "ORDER BY\0"));
+            assertEquals(-1, SqlParser.indexOfToken("SELECT 1", "\0SELECT"));
+            assertEquals(7, SqlParser.indexOfToken("SELECT \0SELECT", "\0SELECT"));
         }
     }
 
@@ -7412,9 +7502,11 @@ public class SqlParserTest extends TestBase {
                 scan.setAccessible(true);
                 assertEquals(false, scan.invoke(null, "", SqlParser.defaultTokenizerConfig(), null), name);
             }
-            final var starts = SqlParser.class.getDeclaredMethod("collectQueryStartKeywords", String.class, SqlParser.TokenizerConfig.class, memoClass);
+            final var starts = SqlParser.class.getDeclaredMethod("containsStatementStartMutationVerb", String.class, SqlParser.TokenizerConfig.class, memoClass,
+                    boolean.class);
             starts.setAccessible(true);
-            assertEquals(List.of(), starts.invoke(null, "", SqlParser.defaultTokenizerConfig(), null));
+            assertEquals(false, starts.invoke(null, "", SqlParser.defaultTokenizerConfig(), null, false));
+            assertEquals(false, starts.invoke(null, "", SqlParser.defaultTokenizerConfig(), null, true));
             final var leading = SqlParser.class.getDeclaredMethod("getLeadingQueryKeywordIndex", String.class, SqlParser.TokenizerConfig.class, memoClass);
             leading.setAccessible(true);
             assertEquals(-1, leading.invoke(null, "", SqlParser.defaultTokenizerConfig(), null));

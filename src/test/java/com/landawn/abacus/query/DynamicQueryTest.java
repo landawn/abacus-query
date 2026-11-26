@@ -1776,6 +1776,27 @@ public class DynamicQueryTest extends TestBase {
         }
 
         @Test
+        void testAppendPlaceholders_cachedAndLargeNonCachedSequences() {
+            for (final int count : new int[] { 30, 31, 50, 100, 150, 1000, 1200 }) {
+                final String expectedPlaceholders = QueryUtil.placeholders(count);
+
+                final Builder whereBuilder = DynamicQuery.builder();
+                whereBuilder.select().append("*");
+                whereBuilder.from().append("t");
+                whereBuilder.where().append("id IN ").appendPlaceholders(count, "(", ")");
+                assertEquals("SELECT * FROM t WHERE id IN (" + expectedPlaceholders + ")", whereBuilder.build(), "where count=" + count);
+
+                final Builder havingBuilder = DynamicQuery.builder();
+                havingBuilder.select().append("dept");
+                havingBuilder.from().append("t");
+                havingBuilder.groupBy().append("dept");
+                havingBuilder.having().append("COUNT(*) IN ").appendPlaceholders(count, "(", ")");
+                assertEquals("SELECT dept FROM t GROUP BY dept HAVING COUNT(*) IN (" + expectedPlaceholders + ")", havingBuilder.build(),
+                        "having count=" + count);
+            }
+        }
+
+        @Test
         void testAppendPlaceholdersIsAHardRename() throws NoSuchMethodException {
             assertEquals(DynamicQuery.WhereClause.class, DynamicQuery.WhereClause.class.getMethod("appendPlaceholders", int.class).getReturnType());
             assertEquals(DynamicQuery.HavingClause.class, DynamicQuery.HavingClause.class.getMethod("appendPlaceholders", int.class).getReturnType());
@@ -2889,5 +2910,26 @@ public class DynamicQueryTest extends TestBase {
         call.accept(b.from());
         b.where().append("x = 1");
         return b.build();
+    }
+
+    @Test
+    void testAppendPlaceholdersNonCachedAndCachedBoundaries() {
+        for (final int count : new int[] { 31, 38, 39, 40, 64, 65, 200, 300, 500 }) {
+            final String expectedList = Collections.nCopies(count, "?").stream().reduce((a, b) -> a + ", " + b).orElse("");
+
+            final Builder oneArg = DynamicQuery.builder();
+            oneArg.select().append("*");
+            oneArg.from().append("t");
+            oneArg.where().append("id IN (").appendPlaceholders(count);
+            assertEquals("SELECT * FROM t WHERE id IN (" + expectedList, oneArg.build());
+
+            final Builder threeArg = DynamicQuery.builder();
+            threeArg.select().append("*");
+            threeArg.from().append("t");
+            threeArg.groupBy().append("g");
+            threeArg.where().append("id IN").appendPlaceholders(count, " (", ")");
+            threeArg.having().append("COUNT(*) IN").appendPlaceholders(count, " (", ") -- end");
+            assertEquals("SELECT * FROM t WHERE id IN (" + expectedList + ") GROUP BY g HAVING COUNT(*) IN (" + expectedList + ") -- end\n", threeArg.build());
+        }
     }
 }

@@ -42,7 +42,7 @@ package com.landawn.abacus.query.condition;
  * Is nullCheck = new Is("email", null);
  * // SQL: email IS NULL
  *
- * // Check against a custom expression
+ * // Standard SQL boolean truth value (UNKNOWN)
  * SqlExpression customExpr = Filters.expr("UNKNOWN");
  * Is unknownCheck = new Is("status", customExpr);
  * // SQL: status IS UNKNOWN
@@ -90,7 +90,7 @@ public class Is extends Binary {
      * Is activeCheck = new Is("active", true);
      * // SQL: active IS TRUE   (parameters: [])
      *
-     * // Custom database-specific value
+     * // Standard SQL boolean truth value (UNKNOWN)
      * SqlExpression unknownExpr = Filters.expr("UNKNOWN");
      * Is triStateCheck = new Is("verification_status", unknownExpr);
      * // SQL: verification_status IS UNKNOWN

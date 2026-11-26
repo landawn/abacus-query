@@ -14,6 +14,7 @@
 
 package com.landawn.abacus.query.condition;
 
+import java.lang.reflect.Array;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -273,14 +274,21 @@ public class NamedProperty {
         }
 
         if (values.length == 1 && values[0] != null && values[0].getClass().isArray() && !(values[0] instanceof byte[])) {
-            final int len = java.lang.reflect.Array.getLength(values[0]);
-            final List<Object> list = new ArrayList<>(len);
+            final Object array = values[0];
+            final int len = Array.getLength(array);
 
-            for (int i = 0; i < len; i++) {
-                list.add(java.lang.reflect.Array.get(values[0], i));
+            if (len == 0) {
+                // Same wording as N.checkArgNotEmpty, which the other equalsAny overloads (and HEAD's array path) report.
+                throw new IllegalArgumentException("'" + cs.values + "' cannot be null or empty");
             }
 
-            return equalsAny(list);
+            final List<Condition> conditions = new ArrayList<>(len);
+
+            for (int i = 0; i < len; i++) {
+                conditions.add(Filters.equal(propName, Array.get(array, i)));
+            }
+
+            return new Or(conditions, true);
         }
 
         final List<Condition> conditions = new ArrayList<>(values.length);
@@ -289,7 +297,7 @@ public class NamedProperty {
             conditions.add(Filters.equal(propName, propValue));
         }
 
-        return new Or(conditions);
+        return new Or(conditions, true);
     }
 
     /**
@@ -317,7 +325,7 @@ public class NamedProperty {
             conditions.add(Filters.equal(propName, propValue));
         }
 
-        return new Or(conditions);
+        return new Or(conditions, true);
     }
 
     /**
@@ -345,7 +353,7 @@ public class NamedProperty {
             conditions.add(Filters.equal(propName, propValue));
         }
 
-        return new Or(conditions);
+        return new Or(conditions, true);
     }
 
     /**
@@ -373,7 +381,7 @@ public class NamedProperty {
             conditions.add(Filters.equal(propName, propValue));
         }
 
-        return new Or(conditions);
+        return new Or(conditions, true);
     }
 
     /**
@@ -401,7 +409,7 @@ public class NamedProperty {
             conditions.add(Filters.equal(propName, propValue));
         }
 
-        return new Or(conditions);
+        return new Or(conditions, true);
     }
 
     /**
@@ -429,7 +437,7 @@ public class NamedProperty {
             conditions.add(Filters.equal(propName, propValue));
         }
 
-        return new Or(conditions);
+        return new Or(conditions, true);
     }
 
     /**
@@ -457,7 +465,7 @@ public class NamedProperty {
             conditions.add(Filters.equal(propName, propValue));
         }
 
-        return new Or(conditions);
+        return new Or(conditions, true);
     }
 
     /**
@@ -485,7 +493,7 @@ public class NamedProperty {
             conditions.add(Filters.equal(propName, propValue));
         }
 
-        return new Or(conditions);
+        return new Or(conditions, true);
     }
 
     /**
@@ -513,7 +521,7 @@ public class NamedProperty {
             conditions.add(Filters.equal(propName, propValue));
         }
 
-        return new Or(conditions);
+        return new Or(conditions, true);
     }
 
     /**
@@ -556,7 +564,7 @@ public class NamedProperty {
         // empty OR would silently erase the caller's intended predicate.
         N.checkArgNotEmpty(conditions, cs.values);
 
-        return new Or(conditions);
+        return new Or(conditions, true);
     }
 
     /**

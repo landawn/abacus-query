@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -2035,6 +2036,22 @@ public class CriteriaTest extends TestBase {
         }
 
         @Test
+        void testDistinctOnUnicodeSpaceOrControlOnlyColumnsFallBackToPlainDistinct() {
+            // Regression: Strings.isBlank does not treat NBSP/U+2007/U+202F or ASCII controls as blank, so such input
+            // rendered "DISTINCT ON (\u00A0)" -- an empty DISTINCT ON list. It now falls back like blank text, matching
+            // AbstractQueryBuilder.distinctOn.
+            for (final String spaceOnly : new String[] { "\u00A0", "\u2007", "\u202F", "\u0001", "\u0000", " \u00A0\t\u202F ", "\u3000", "/* c */ \u00A0",
+                    "-- c\n\u2007" }) {
+                assertEquals("DISTINCT", Criteria.builder().distinctOn(spaceOnly).build().selectModifier(), spaceOnly);
+                assertEquals("SELECT DISTINCT id FROM t", com.landawn.abacus.query.Dsl.PSC.select("id").distinctOn(spaceOnly).from("t").build().query(),
+                        spaceOnly);
+            }
+
+            // A real column padded with such characters is kept.
+            assertEquals("DISTINCT ON (\u00A0dept)", Criteria.builder().distinctOn("\u00A0dept").build().selectModifier());
+        }
+
+        @Test
         void testDistinctOnEmpty() {
             Criteria criteria = Criteria.builder().distinctOn("").build();
             assertEquals("DISTINCT", criteria.selectModifier());
@@ -2241,6 +2258,81 @@ public class CriteriaTest extends TestBase {
                     () -> Criteria.builder().where(new FakeClauseCondition(Operator.WHERE)));
 
             assertEquals("Invalid condition for where: operator WHERE requires a Clause", error.getMessage());
+        }
+
+        @Test
+        void testSelectModifierLineCommentWithZeroOneAndMultipleClauses() {
+            final Criteria empty = Criteria.builder().selectModifier("DISTINCT -- note").build();
+            assertEquals(" DISTINCT -- note", empty.toSql(NamingPolicy.NO_CHANGE));
+
+            final Criteria single = Criteria.builder().selectModifier("DISTINCT -- note").where(Filters.eq("active", true)).build();
+            assertEquals(" DISTINCT -- note\n WHERE active = true", single.toSql(NamingPolicy.NO_CHANGE));
+
+            final Criteria multi = Criteria.builder()
+                    .selectModifier("DISTINCT -- note")
+                    .orderBy("createdDate", SortDirection.DESC)
+                    .join("orders", Filters.on("users.id", "orders.userId"))
+                    .limit(10)
+                    .where(Filters.eq("active", true))
+                    .groupBy("dept")
+                    .having(Filters.gt("COUNT(*)", 1))
+                    .union(Filters.subQuery("SELECT id FROM archived"))
+                    .build();
+
+            assertEquals(" DISTINCT -- note\n JOIN orders ON users.id = orders.user_id WHERE active = true GROUP BY dept"
+                    + " HAVING count(*) > 1 UNION SELECT id FROM archived ORDER BY created_date DESC LIMIT 10", multi.toSql(NamingPolicy.SNAKE_CASE));
+        }
+
+        @Test
+        void testConstructorRejectsDuplicateOfEverySingletonClauseType() {
+            assertThrows(IllegalArgumentException.class, () -> new Criteria(null, List.of(new Where(Filters.eq("a", 1)), new Where(Filters.eq("b", 2)))));
+            assertThrows(IllegalArgumentException.class, () -> new Criteria(null, List.of(new GroupBy("a"), new GroupBy("b"))));
+            assertThrows(IllegalArgumentException.class, () -> new Criteria(null, List.of(new Having(Filters.gt("a", 1)), new Having(Filters.gt("b", 2)))));
+            assertThrows(IllegalArgumentException.class, () -> new Criteria(null, List.of(new OrderBy("a"), new OrderBy("b"))));
+            assertThrows(IllegalArgumentException.class, () -> new Criteria(null, List.of(new Limit(5), new Limit(10))));
+        }
+
+        @Test
+        void testEmptyConditionsAndFindConditionsReturnEmptySingleton() {
+            final Criteria empty = Criteria.builder().build();
+            assertSame(ImmutableList.empty(), empty.conditions());
+            assertSame(ImmutableList.empty(), empty.findConditions(null));
+            assertSame(ImmutableList.empty(), empty.findConditions(Operator.WHERE));
+
+            final Criteria withClauses = Criteria.builder()
+                    .join("o1", Filters.on("a", "b"))
+                    .join("o2", Filters.on("c", "d"))
+                    .where(Filters.eq("status", "active"))
+                    .build();
+            assertSame(ImmutableList.empty(), withClauses.findConditions(null));
+            assertSame(ImmutableList.empty(), withClauses.findConditions(Operator.HAVING));
+            assertEquals(2, withClauses.findConditions(Operator.JOIN).size());
+            assertEquals(1, withClauses.findConditions(Operator.WHERE).size());
+        }
+
+        @Test
+        void testSingleClauseCriteriaAppendParametersFastPath() {
+            final Criteria single = Criteria.builder().where(Filters.and(Filters.eq("a", 1), Filters.eq("b", 2))).build();
+            assertEquals(List.of(1, 2), single.parameters());
+
+            final List<Object> out = new ArrayList<>();
+            single.appendParametersTo(out);
+            assertEquals(List.of(1, 2), out);
+
+            assertSame(ImmutableList.empty(), Criteria.builder().limit(10).build().parameters());
+            assertEquals("DISTINCT", Criteria.builder().distinctOn("\u00A0").build().selectModifier());
+            assertEquals("DISTINCT ON (-- Keep comments\n/* x */ dept)",
+                    Criteria.builder().distinctOn("-- Keep comments\n/* x */ dept").build().selectModifier());
+
+            final Criteria replaced = Criteria.builder()
+                    .where(Filters.eq("a", 1))
+                    .having(Filters.eq("h", 2))
+                    .where(Filters.eq("a", 10))
+                    .having(Filters.eq("h", 20))
+                    .limit(5)
+                    .build();
+            assertEquals(" WHERE a = 10 HAVING h = 20 LIMIT 5", replaced.toSql(NamingPolicy.NO_CHANGE));
+            assertEquals(List.of(10, 20), replaced.parameters());
         }
 
         private static Equal equalWithHash(final int target) {

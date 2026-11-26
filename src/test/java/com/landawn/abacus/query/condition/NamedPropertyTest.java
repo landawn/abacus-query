@@ -1203,5 +1203,27 @@ public class NamedPropertyTest extends TestBase {
             assertEquals("code", startsWith.propName());
             assertTrue(startsWith.propValue().toString().endsWith("%"));
         }
+
+        @Test
+        void testEqualsAnyWithNullAndMutableElementsDefensivelyCopiesViaTrustedOr() {
+            final java.util.Date mutableDate = new java.util.Date(1_700_000_000_000L);
+            final Condition cond = NamedProperty.of("createdAt").equalsAny(Arrays.asList(mutableDate, null));
+            assertTrue(cond instanceof Or);
+            mutableDate.setTime(0L);
+            assertEquals(List.of(new java.util.Date(1_700_000_000_000L)), cond.parameters());
+        }
+
+        @Test
+        void testEqualsAnyEmptyArrayElementUsesStandardEmptyMessage() {
+            // The single-array-element path must report the same wording as every other equalsAny overload.
+            for (final Object emptyArray : new Object[] { new int[0], new Object[0], new String[0] }) {
+                final IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                        () -> NamedProperty.of("id").equalsAny(new Object[] { emptyArray }));
+                assertEquals("'values' cannot be null or empty", e.getMessage());
+            }
+
+            assertEquals("'values' cannot be null or empty",
+                    assertThrows(IllegalArgumentException.class, () -> NamedProperty.of("id").equalsAny(new int[0])).getMessage());
+        }
     }
 }

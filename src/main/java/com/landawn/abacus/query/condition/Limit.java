@@ -405,9 +405,6 @@ public class Limit extends Clause {
     /** SQL keywords upper-cased by {@link #normalizeAndFormat(String)}. */
     private static final Set<String> KEYWORDS = Set.of("LIMIT", "OFFSET", "FETCH", "FIRST", "NEXT", "ROW", "ROWS", "ONLY");
 
-    /** A run of one or more whitespace characters, collapsed to a single space during normalization. */
-    private static final Pattern WHITESPACE_RUN = Pattern.compile("\\s+");
-
     /** A non-negative integer-literal slot. */
     private static final String SLOT = "\\d+";
 
@@ -471,6 +468,10 @@ public class Limit extends Clause {
      * @return the parsed value, or {@code null} if the token is not a resolvable integer
      */
     private static Integer toInt(final String token) {
+        if (token.isEmpty()) {
+            return null;
+        }
+
         for (int i = 0, len = token.length(); i < len; i++) {
             if (!Character.isDigit(token.charAt(i))) {
                 return null;
@@ -517,36 +518,60 @@ public class Limit extends Clause {
      * @return the collapsed, keyword-upper-cased segment
      */
     private static String collapseAndUpperCaseKeywords(final String segment) {
-        if (segment.isEmpty()) {
+        final int len = segment.length();
+
+        if (len == 0) {
             return segment;
         }
 
-        final String collapsed = WHITESPACE_RUN.matcher(segment).replaceAll(" ");
-        final boolean leadingSpace = collapsed.charAt(0) == ' ';
-        final boolean trailingSpace = collapsed.length() > 1 && collapsed.charAt(collapsed.length() - 1) == ' ';
-        final String[] tokens = collapsed.trim().split(" ");
-        final StringBuilder sb = new StringBuilder(collapsed.length());
+        final StringBuilder sb = new StringBuilder(len);
+        int i = 0;
 
-        if (leadingSpace) {
-            sb.append(' ');
-        }
-
-        for (int i = 0; i < tokens.length; i++) {
-            if (i > 0) {
+        while (i < len) {
+            if (isAsciiWhitespace(segment.charAt(i))) {
                 sb.append(' ');
+
+                while (++i < len && isAsciiWhitespace(segment.charAt(i))) {
+                    // collapse contiguous whitespace runs into a single space
+                }
+            } else {
+                final int tokenStart = i;
+
+                while (++i < len && !isAsciiWhitespace(segment.charAt(i))) {
+                    // advance to end of token
+                }
+
+                final int tokenLen = i - tokenStart;
+
+                // Every character must be an ASCII letter: Unicode case folding would otherwise turn a non-keyword into one
+                // (U+0131 dotless i in "l\u0131m\u0131t" upper-cases to 'I'; the U+FB01 ligature in "\uFB01rst" to "FI").
+                if (tokenLen >= 3 && tokenLen <= 6 && isAsciiAlphaToken(segment, tokenStart, i)) {
+                    final String token = segment.substring(tokenStart, i);
+                    final String upper = token.toUpperCase(Locale.ROOT);
+                    sb.append(KEYWORDS.contains(upper) ? upper : token);
+                } else {
+                    sb.append(segment, tokenStart, i);
+                }
             }
-
-            final String token = tokens[i];
-            final String upper = token.toUpperCase(Locale.ROOT);
-
-            sb.append(KEYWORDS.contains(upper) ? upper : token);
-        }
-
-        if (trailingSpace) {
-            sb.append(' ');
         }
 
         return sb.toString();
+    }
+
+    /** Returns {@code true} if every character of {@code segment[start, end)} is an ASCII letter. */
+    private static boolean isAsciiAlphaToken(final String segment, final int start, final int end) {
+        for (int k = start; k < end; k++) {
+            if (!Strings.isAsciiAlpha(segment.charAt(k))) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /** Matches Java's default regex {@code \s} character class ({@code [ \t\n\x0B\f\r]}). */
+    private static boolean isAsciiWhitespace(final char ch) {
+        return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\f' || ch == '\u000B';
     }
 
     /**

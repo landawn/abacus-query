@@ -108,8 +108,8 @@ public class Binary extends ComposableCondition {
      * literals {@code Filters.isTrue(String)}/{@code Filters.isFalse(String)} use), so the truth value is
      * always rendered inline and never bound as a parameter.
      */
-    private static final String SQL_TRUE_LITERAL = "TRUE";
-    private static final String SQL_FALSE_LITERAL = "FALSE";
+    private static final SqlExpression SQL_TRUE = SqlExpression.of("TRUE");
+    private static final SqlExpression SQL_FALSE = SqlExpression.of("FALSE");
 
     /**
      * The property (column) name on the left-hand side of this binary condition;
@@ -352,6 +352,45 @@ public class Binary extends ComposableCondition {
     }
 
     /**
+     * Appends this condition's bound parameters directly to {@code out}, matching {@link #parameters()}
+     * semantics without materializing an intermediate list per binary leaf in an enclosing composite.
+     *
+     * @param out the list to append to (must not be {@code null})
+     */
+    @Override
+    protected void appendParametersTo(final List<Object> out) {
+        final Operator op = operator();
+
+        if (op == null || (propValue == null
+                && (op == Operator.EQUAL || op == Operator.NOT_EQUAL || op == Operator.NOT_EQUAL_ANSI || op == Operator.IS || op == Operator.IS_NOT))) {
+            return;
+        }
+
+        if (isCollectionOperator(op) && propValue instanceof final Collection<?> values) {
+            if (isCollectionOperator(operator) && !rebuildParametersPerCall) {
+                out.addAll(values);
+                return;
+            }
+
+            for (final Object value : values) {
+                if (value instanceof Condition) {
+                    appendParametersOf((Condition) value, out);
+                } else {
+                    out.add(snapshotMutableValue(value));
+                }
+            }
+
+            return;
+        }
+
+        if (propValue instanceof Condition) {
+            appendParametersOf((Condition) propValue, out);
+        } else {
+            out.add(rebuildParametersPerCall ? snapshotMutableValue(propValue) : propValue);
+        }
+    }
+
+    /**
      * Builds the parameter list returned by {@link #parameters()}, applying the rules described there.
      * The result is memoized unless the value is or contains a snapshot-mutable value (array, {@code Date},
      * {@code Calendar}) or a nested {@link Condition}, in which case it is rebuilt on every call so each caller
@@ -384,13 +423,13 @@ public class Binary extends ComposableCondition {
 
             for (final Object value : values) {
                 if (value instanceof Condition) {
-                    parameters.addAll(((Condition) value).parameters());
+                    appendParametersOf((Condition) value, parameters);
                 } else {
                     parameters.add(snapshotMutableValue(value));
                 }
             }
 
-            return ImmutableList.wrap(parameters);
+            return parameters.isEmpty() ? ImmutableList.empty() : ImmutableList.wrap(parameters);
         }
 
         if (propValue instanceof Condition) {
@@ -460,7 +499,7 @@ public class Binary extends ComposableCondition {
         final String opStr = op == null ? Strings.NULL : op.toString();
 
         if (isCollectionOperator(op) && propValue instanceof final Collection<?> values) {
-            return renderedPropName + SK._SPACE + opStr + SK._SPACE + formatCollection(values, effectiveNamingPolicy);
+            return formatCollectionCondition(renderedPropName, opStr, values, effectiveNamingPolicy);
         }
 
         return renderedPropName + SK._SPACE + opStr + SK._SPACE + formatParameter(propValue, effectiveNamingPolicy);
@@ -573,7 +612,7 @@ public class Binary extends ComposableCondition {
                 // Normalize to the SQL truth-value keyword so every rendering path (toSql and the
                 // parameterized/named builders) emits `x IS TRUE` and never binds the Boolean as a
                 // parameter (`x IS ?` is not valid SQL). Same literals as Filters.isTrue/isFalse.
-                return SqlExpression.of(((Boolean) propValue) ? SQL_TRUE_LITERAL : SQL_FALSE_LITERAL);
+                return ((Boolean) propValue) ? SQL_TRUE : SQL_FALSE;
             }
 
             if (propValue instanceof SqlExpression) {
@@ -642,21 +681,23 @@ public class Binary extends ComposableCondition {
     }
 
     /**
-     * Renders the values of an {@code IN}/{@code NOT IN} operand as a parenthesized, comma-separated list
-     * of formatted parameter literals.
+     * Renders an {@code IN}/{@code NOT IN} condition with a collection operand in a single pre-sized buffer.
      *
+     * @param renderedPropName the rendered left-hand property name
+     * @param opStr the rendered operator token ({@code IN} or {@code NOT IN})
      * @param values the non-empty membership values
      * @param namingPolicy the naming policy applied to condition-valued elements
-     * @return the parenthesized value list (e.g. {@code "(1, 'a', 3)"})
+     * @return the rendered condition string (e.g. {@code "id IN (1, 'a', 3)"})
      * @throws IllegalArgumentException if a value is a non-finite number or has an invalid numeric literal,
      *         or a nested structured subquery has an invalid entity class
      * @throws UnsupportedOperationException if a structured subquery inspects bean metadata that uses
      *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
      * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
      */
-    private static String formatCollection(final Collection<?> values, final NamingPolicy namingPolicy) {
-        final StringBuilder sb = new StringBuilder();
-        sb.append(SK._PARENTHESIS_L);
+    private static String formatCollectionCondition(final String renderedPropName, final String opStr, final Collection<?> values,
+            final NamingPolicy namingPolicy) {
+        final StringBuilder sb = new StringBuilder(renderedPropName.length() + opStr.length() + 4 + values.size() * 8);
+        sb.append(renderedPropName).append(SK._SPACE).append(opStr).append(SK._SPACE).append(SK._PARENTHESIS_L);
 
         int i = 0;
         for (final Object value : values) {

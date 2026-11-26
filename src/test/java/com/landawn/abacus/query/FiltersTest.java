@@ -528,6 +528,15 @@ public class FiltersTest extends TestBase {
             assertNotNull(desc);
             assertEquals(Operator.ORDER_BY, desc.operator());
             assertTrue(desc.toString().contains("score DESC"), desc.toString());
+
+            assertThrows(IllegalArgumentException.class, () -> Filters.groupByAsc((String[]) null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.groupByAsc(new String[0]));
+            assertThrows(IllegalArgumentException.class, () -> Filters.groupByDesc((String[]) null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.groupByDesc(new String[0]));
+            assertThrows(IllegalArgumentException.class, () -> Filters.orderByAsc((String[]) null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.orderByAsc(new String[0]));
+            assertThrows(IllegalArgumentException.class, () -> Filters.orderByDesc((String[]) null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.orderByDesc(new String[0]));
         }
 
         @Test
@@ -1650,6 +1659,44 @@ public class FiltersTest extends TestBase {
         }
 
         @Test
+        void testAnyOfAllEqualHomogeneousAndHeterogeneousEntities() {
+            // Homogeneous entities share one resolved BeanInfo/PropInfo[] snapshot.
+            final Account a1 = new Account().setId(1L).setFirstName("Ada");
+            final Account a2 = new Account().setId(2L).setFirstName("Grace");
+            final Account a3 = new Account().setId(3L).setFirstName("Alan");
+
+            final Or homogeneous = Filters.anyOfAllEqual(Arrays.asList(a1, a2, a3), Arrays.asList("id", "firstName"));
+            assertEquals(3, homogeneous.conditions().size());
+            assertEquals(Arrays.asList(1L, "Ada", 2L, "Grace", 3L, "Alan"), homogeneous.parameters());
+
+            // Heterogeneous runtime bean classes resolve per-class metadata and read each row through its own class.
+            final NamedBeanA beanA = new NamedBeanA("alpha");
+            final NamedBeanB beanB = new NamedBeanB("beta");
+            final NamedBeanA beanA2 = new NamedBeanA("gamma");
+
+            final Or heterogeneous = Filters.anyOfAllEqual(Arrays.asList(beanA, beanB, beanA2), Collections.singletonList("name"));
+            assertEquals(3, heterogeneous.conditions().size());
+            assertEquals(Arrays.asList("alpha", "beta", "gamma"), heterogeneous.parameters());
+
+            // Single-arg overload with heterogeneous runtime classes sharing the first class's selectable properties.
+            final Or singleArgHetero = Filters.anyOfAllEqual(Arrays.asList(beanA, beanB));
+            assertEquals(Arrays.asList("alpha", "beta"), singleArgHetero.parameters());
+
+            // An unreadable property on a later distinct runtime class must fail before invoking any getter on earlier rows.
+            final Validation.CountingBean counting = new Validation.CountingBean();
+            assertThrows(IllegalArgumentException.class,
+                    () -> Filters.anyOfAllEqual(Arrays.asList(counting, new NoSelectableProperty()), Collections.singletonList("name")));
+            assertEquals(0, counting.reads);
+
+            // Nested property path falls back to BeanInfo.getPropValue(entity, propName).
+            final NestedOwnerBean owner1 = new NestedOwnerBean(new NamedBeanA("nested1"));
+            final NestedOwnerBean owner2 = new NestedOwnerBean(new NamedBeanA("nested2"));
+            final Or nestedOr = Filters.anyOfAllEqual(Arrays.asList(owner1, owner2), Collections.singletonList("child.name"));
+            assertEquals(Arrays.asList("nested1", "nested2"), nestedOr.parameters());
+            assertEquals(Collections.singletonList("nested1"), Filters.allEqual(owner1, Collections.singletonList("child.name")).parameters());
+        }
+
+        @Test
         void testEntityEqualFactoriesRejectNullPropertyNameWithIllegalArgumentException() {
             // D6: a null name is an IllegalArgumentException, not a NullPointerException
             Account account = new Account().setId(7L).setFirstName("Jane");
@@ -2747,6 +2794,114 @@ public class FiltersTest extends TestBase {
             assertNotNull(notIn);
             assertEquals(2, notIn.parameters().size());
         }
+
+        @Test
+        void testPrimitiveArrayInAndNotInValidationAndValues() {
+            // Verify all 8 primitive-array overloads preserve exact boxed values (including single-element byte[]).
+            assertEquals(Arrays.asList(true, false), Filters.in("b", new boolean[] { true, false }).values());
+            assertEquals(Arrays.asList('A', 'B'), Filters.in("c", new char[] { 'A', 'B' }).values());
+            assertEquals(Collections.singletonList((byte) 7), Filters.in("by", new byte[] { 7 }).values());
+            assertEquals(Arrays.asList((short) 1, (short) 2), Filters.in("s", new short[] { 1, 2 }).values());
+            assertEquals(Arrays.asList(1, 2), Filters.in("i", new int[] { 1, 2 }).values());
+            assertEquals(Arrays.asList(10L, 20L), Filters.in("l", new long[] { 10L, 20L }).values());
+            assertEquals(Arrays.asList(1.5f, 2.5f), Filters.in("f", new float[] { 1.5f, 2.5f }).values());
+            assertEquals(Arrays.asList(1.25, 2.75), Filters.in("d", new double[] { 1.25, 2.75 }).values());
+
+            assertEquals(Arrays.asList(false), Filters.notIn("b", new boolean[] { false }).values());
+            assertEquals(Arrays.asList('Z'), Filters.notIn("c", new char[] { 'Z' }).values());
+            assertEquals(Collections.singletonList((byte) 9), Filters.notIn("by", new byte[] { 9 }).values());
+            assertEquals(Arrays.asList((short) 3), Filters.notIn("s", new short[] { 3 }).values());
+            assertEquals(Arrays.asList(4, 5), Filters.notIn("i", new int[] { 4, 5 }).values());
+            assertEquals(Arrays.asList(30L), Filters.notIn("l", new long[] { 30L }).values());
+            assertEquals(Arrays.asList(0.5f), Filters.notIn("f", new float[] { 0.5f }).values());
+            assertEquals(Arrays.asList(3.5), Filters.notIn("d", new double[] { 3.5 }).values());
+
+            // Empty primitive arrays are rejected for both in and notIn.
+            assertThrows(IllegalArgumentException.class, () -> Filters.in("b", new boolean[0]));
+            assertThrows(IllegalArgumentException.class, () -> Filters.in("c", new char[0]));
+            assertThrows(IllegalArgumentException.class, () -> Filters.in("by", new byte[0]));
+            assertThrows(IllegalArgumentException.class, () -> Filters.in("s", new short[0]));
+            assertThrows(IllegalArgumentException.class, () -> Filters.in("i", new int[0]));
+            assertThrows(IllegalArgumentException.class, () -> Filters.in("l", new long[0]));
+            assertThrows(IllegalArgumentException.class, () -> Filters.in("f", new float[0]));
+            assertThrows(IllegalArgumentException.class, () -> Filters.in("d", new double[0]));
+            assertThrows(IllegalArgumentException.class, () -> Filters.notIn("b", new boolean[0]));
+            assertThrows(IllegalArgumentException.class, () -> Filters.notIn("c", new char[0]));
+            assertThrows(IllegalArgumentException.class, () -> Filters.notIn("by", new byte[0]));
+            assertThrows(IllegalArgumentException.class, () -> Filters.notIn("s", new short[0]));
+            assertThrows(IllegalArgumentException.class, () -> Filters.notIn("i", new int[0]));
+            assertThrows(IllegalArgumentException.class, () -> Filters.notIn("l", new long[0]));
+            assertThrows(IllegalArgumentException.class, () -> Filters.notIn("f", new float[0]));
+            assertThrows(IllegalArgumentException.class, () -> Filters.notIn("d", new double[0]));
+
+            // Null primitive arrays are rejected for both in and notIn.
+            assertThrows(IllegalArgumentException.class, () -> Filters.in("b", (boolean[]) null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.in("c", (char[]) null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.in("by", (byte[]) null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.in("s", (short[]) null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.in("i", (int[]) null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.in("l", (long[]) null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.in("f", (float[]) null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.in("d", (double[]) null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.notIn("b", (boolean[]) null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.notIn("c", (char[]) null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.notIn("by", (byte[]) null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.notIn("s", (short[]) null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.notIn("i", (int[]) null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.notIn("l", (long[]) null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.notIn("f", (float[]) null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.notIn("d", (double[]) null));
+
+            // Blank property name is checked before values.
+            assertThrows(IllegalArgumentException.class, () -> Filters.in(" ", new int[] { 1 }));
+            assertThrows(IllegalArgumentException.class, () -> Filters.in(" ", (int[]) null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.notIn(" ", new long[] { 1L }));
+            assertThrows(IllegalArgumentException.class, () -> Filters.notIn(" ", new long[0]));
+        }
+
+        @Test
+        void testPrimitiveArrayInAndNotInDoNotAliasTheCallersArray() {
+            // The primitive overloads pass a live List view over the caller's array to the In/NotIn constructor, which
+            // must copy it: mutating the array afterwards must not change the condition's values, SQL, or equality.
+            final int[] ints = { 1, 2, 3 };
+            final In in = Filters.in("x", ints);
+            final String sql = in.toString();
+            final int hash = in.hashCode();
+            ints[0] = 99;
+            assertEquals(Arrays.asList(1, 2, 3), in.values());
+            assertEquals(Arrays.asList(1, 2, 3), in.parameters());
+            assertEquals(sql, in.toString());
+            assertEquals(hash, in.hashCode());
+            assertEquals(Filters.in("x", new int[] { 1, 2, 3 }), in);
+
+            final double[] doubles = { 1.5, 2.5 };
+            final NotIn notIn = Filters.notIn("y", doubles);
+            doubles[1] = -1;
+            assertEquals(Arrays.asList(1.5, 2.5), notIn.values());
+
+            final char[] chars = { 'a', 'b' };
+            final In charIn = Filters.in("c", chars);
+            chars[0] = 'z';
+            assertEquals(Arrays.asList('a', 'b'), charIn.values());
+
+            final boolean[] flags = { true };
+            final NotIn flagNotIn = Filters.notIn("f", flags);
+            flags[0] = false;
+            assertEquals(Arrays.asList(true), flagNotIn.values());
+        }
+
+        @Test
+        void testInAndNotInLoneObjectArrayFastPath() {
+            assertEquals("status IN ('active', 'pending')", Filters.in("status", (Object) new String[] { "active", "pending" }).toString());
+            assertEquals("status NOT IN ('closed', 'deleted')", Filters.notIn("status", (Object) new String[] { "closed", "deleted" }).toString());
+            assertThrows(IllegalArgumentException.class, () -> Filters.in("status", (Object) new String[0]));
+            assertThrows(IllegalArgumentException.class, () -> Filters.notIn("status", (Object) new String[0]));
+            assertThrows(IllegalArgumentException.class, () -> Filters.in("status", (Object) new String[] { "ok", null }));
+
+            final Object[] cyclic = new Object[1];
+            cyclic[0] = cyclic;
+            assertThrows(IllegalArgumentException.class, () -> Filters.in("x", (Object) cyclic));
+        }
     }
 
     @Nested
@@ -3515,6 +3670,63 @@ public class FiltersTest extends TestBase {
 
         public void setValue(final String value) {
             this.value = value;
+        }
+    }
+
+    public static class NamedBeanA {
+        private String name;
+
+        public NamedBeanA() {
+        }
+
+        public NamedBeanA(final String name) {
+            this.name = name;
+        }
+
+        public String getName() {
+            return name;
+        }
+
+        public void setName(final String name) {
+            this.name = name;
+        }
+    }
+
+    public static class NamedBeanB {
+        private String name;
+
+        public NamedBeanB() {
+        }
+
+        public NamedBeanB(final String name) {
+            this.name = name;
+        }
+
+        public String getName() {
+            return name;
+        }
+
+        public void setName(final String name) {
+            this.name = name;
+        }
+    }
+
+    public static class NestedOwnerBean {
+        private NamedBeanA child;
+
+        public NestedOwnerBean() {
+        }
+
+        public NestedOwnerBean(final NamedBeanA child) {
+            this.child = child;
+        }
+
+        public NamedBeanA getChild() {
+            return child;
+        }
+
+        public void setChild(final NamedBeanA child) {
+            this.child = child;
         }
     }
 }

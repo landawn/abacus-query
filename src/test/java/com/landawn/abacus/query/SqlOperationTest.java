@@ -390,4 +390,26 @@ public class SqlOperationTest extends TestBase {
         assertNotNull(values);
         assertEquals(17, values.length);
     }
+
+    @Test
+    void testOfCaseInsensitiveHitsAndLowercaseMisses() {
+        for (final SqlOperation op : SqlOperation.values()) {
+            assertSame(op, SqlOperation.of(op.sqlToken()));
+            assertSame(op, SqlOperation.of(op.sqlToken().toLowerCase(java.util.Locale.ROOT)));
+            assertSame(op, SqlOperation.of(op.name()));
+            assertSame(op, SqlOperation.of(op.name().toLowerCase(java.util.Locale.ROOT)));
+        }
+
+        assertSame(SqlOperation.SELECT, SqlOperation.of("SeLeCt"));
+        assertSame(SqlOperation.UPDATE, SqlOperation.of("uPdAtE"));
+        assertSame(SqlOperation.BEGIN_TRANSACTION, SqlOperation.of("bEgIn TrAnSaCtIoN"));
+        assertSame(SqlOperation.BEGIN_TRANSACTION, SqlOperation.of("BeGiN_tRaNsAcTiOn"));
+        assertSame(SqlOperation.UNKNOWN, SqlOperation.of("uNkNoWn"));
+
+        // Already-lowercase misses take the single-lookup fast path and still return null.
+        assertNull(SqlOperation.of("truncate"));
+        assertNull(SqlOperation.of("unknown_op"));
+        assertNull(SqlOperation.of("select "));
+        assertNull(SqlOperation.of(""));
+    }
 }

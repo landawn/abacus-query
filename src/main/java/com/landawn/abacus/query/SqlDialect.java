@@ -370,8 +370,13 @@ public class SqlDialect {
          */
         public boolean isVersionAtLeast(final String minVersion) {
             final long[] mine = parseVersionComponents(version());
+
+            if (mine == null) {
+                return false;
+            }
+
             final long[] other = parseVersionComponents(minVersion);
-            return mine != null && other != null && compareVersionComponents(mine, other) >= 0;
+            return other != null && compareVersionComponents(mine, other) >= 0;
         }
 
         /**
@@ -391,8 +396,13 @@ public class SqlDialect {
          */
         public boolean isVersionAtMost(final String maxVersion) {
             final long[] mine = parseVersionComponents(version());
+
+            if (mine == null) {
+                return false;
+            }
+
             final long[] other = parseVersionComponents(maxVersion);
-            return mine != null && other != null && compareVersionComponents(mine, other) <= 0;
+            return other != null && compareVersionComponents(mine, other) <= 0;
         }
 
         /**
@@ -413,19 +423,34 @@ public class SqlDialect {
             }
 
             int end = 0;
+            int componentCount = 1;
 
-            while (end < trimmed.length() && (Character.isDigit(trimmed.charAt(end)) || trimmed.charAt(end) == '.')) {
+            while (end < trimmed.length()) {
+                final char ch = trimmed.charAt(end);
+
+                if (ch == '.') {
+                    componentCount++;
+                } else if (!Character.isDigit(ch)) {
+                    break;
+                }
+
                 end++;
             }
 
-            // Retain trailing empty components so malformed versions such as "8." and "8.."
-            // are rejected instead of silently comparing as version 8.
-            final String[] parts = trimmed.substring(0, end).split("\\.", -1);
-            final long[] components = new long[parts.length];
+            // Reject empty components (e.g. "8.", "8..0") rather than silently comparing them as version 8.
+            final long[] components = new long[componentCount];
+            int start = 0;
 
             try {
-                for (int i = 0; i < parts.length; i++) {
-                    components[i] = Long.parseLong(parts[i]);
+                for (int i = 0; i < componentCount; i++) {
+                    final int dotPos = i + 1 == componentCount ? end : trimmed.indexOf('.', start);
+
+                    if (dotPos == start) {
+                        return null;
+                    }
+
+                    components[i] = Long.parseLong(trimmed, start, dotPos, 10);
+                    start = dotPos + 1;
                 }
             } catch (final NumberFormatException e) {
                 return null;

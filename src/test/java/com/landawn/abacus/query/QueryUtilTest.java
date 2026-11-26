@@ -4,7 +4,9 @@ import static com.landawn.abacus.query.Dsl.PSC;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
@@ -222,12 +224,13 @@ public class QueryUtilTest extends TestBase {
         @Test
         void testConvertIdentifierQualifiedIdentityAndConversionBoundaries() {
             // Qualified ASCII names need no temporary segments when snake-case conversion is an identity.
-            for (final String name : new String[] { "u.id", "schema.table.name", "a..b", ".id.", "." }) {
+            for (final String name : new String[] { "u.id", "u.first_name", "u._first_name_", "_u.a_b_", "schema.table.name", "a..b", ".id.", "." }) {
                 assertSame(name, QueryUtil.convertIdentifier(name, NamingPolicy.SNAKE_CASE));
             }
             // The identity path must not bypass per-segment conversion or edge-underscore preservation.
             assertEquals("acc.id", QueryUtil.convertIdentifier("acc.Id", NamingPolicy.SNAKE_CASE));
             assertEquals("u.first_name", QueryUtil.convertIdentifier("u.firstName", NamingPolicy.SNAKE_CASE));
+            assertEquals("u.first_name", QueryUtil.convertIdentifier("u.first__name", NamingPolicy.SNAKE_CASE));
             assertEquals("u._first_name_", QueryUtil.convertIdentifier("u._firstName_", NamingPolicy.SNAKE_CASE));
             assertEquals("u.a_b", QueryUtil.convertIdentifier("u.a__b", NamingPolicy.SNAKE_CASE));
             assertEquals("u.名称", QueryUtil.convertIdentifier("u.名称", NamingPolicy.SNAKE_CASE));
@@ -354,6 +357,7 @@ public class QueryUtilTest extends TestBase {
             ImmutableMap<String, String> result = QueryUtil.propToColumnNameMap(SelfReferentialEntity.class, NamingPolicy.SNAKE_CASE);
 
             assertEquals("id", result.get("id"));
+            assertFalse(result.containsKey("parent.id"));
             assertFalse(result.containsKey("parent.parent"));
         }
 
@@ -617,7 +621,30 @@ public class QueryUtilTest extends TestBase {
 
     @Nested
     class FragmentScanning {
-        // R13-01: a "#{"/"${" token opens a binding only when some later token closes a brace; the unterminated ones are
+        @Test
+        void testBlankOrControlOrSpaceOnlyAndSqlTokenOutsideCommentsContracts() {
+            for (final String blank : new String[] { null, "", "   ", "\u00A0", "\u2007\u202F", "\u3000", "\u0001\u0000", "\t\r\n", "\u007F",
+                    " \u007F\u0001 " }) {
+                assertTrue(QueryUtil.isBlankOrControlOrSpaceOnly(blank), String.valueOf(blank));
+                // null is accepted (distinctOn(null) falls back exactly like blank text) and reports no token.
+                assertFalse(QueryUtil.hasSqlTokenOutsideComments(blank), String.valueOf(blank));
+            }
+
+            assertFalse(QueryUtil.isBlankOrControlOrSpaceOnly("a"));
+            assertFalse(QueryUtil.isBlankOrControlOrSpaceOnly("\u00A0x"));
+
+            for (final String commentOnly : new String[] { "-- c", "# c", "/* c */", " /* a */ -- b", "-- Keep comments", "/* unterminated" }) {
+                assertFalse(QueryUtil.hasSqlTokenOutsideComments(commentOnly), commentOnly);
+            }
+
+            for (final String withToken : new String[] { "a", "a -- c", "/* c */ b", "$$x$$", "'-- not a comment'" }) {
+                assertTrue(QueryUtil.hasSqlTokenOutsideComments(withToken), withToken);
+            }
+
+            assertThrows(IllegalArgumentException.class, () -> QueryUtil.hasSqlTokenOutsideComments(null, "a"));
+        }
+
+        // R13-01:a "#{"/"${" token opens a binding only when some later token closes a brace; the unterminated ones are
         // converted like ordinary text. The closing index is memoized, so many unterminated markers render in linear time.
         @Test
         void testAppendRawExpressionKeepsUnterminatedMarkersOutOfBindingsAndRendersThemLinearly() {
@@ -840,6 +867,33 @@ public class QueryUtilTest extends TestBase {
             // Fail-closed trade-offs: one reading sees an open comment.
             assertTrue(QueryUtil.hasUnterminatedBlockComment("[a/*b]"));
             assertTrue(QueryUtil.hasUnterminatedBlockComment("a # note /*"));
+        }
+
+        @Test
+        void testHasUnterminatedBlockCommentCrLfVsLoneCrAndBackslashGating() {
+            // CRLF line endings terminate line comments identically across CR readings.
+            assertFalse(QueryUtil.hasUnterminatedBlockComment("a -- c\r\n/* ok */"));
+            assertTrue(QueryUtil.hasUnterminatedBlockComment("a -- c\r\n/* open"));
+            assertFalse(QueryUtil.hasUnterminatedBlockComment("a # c\r\n/* ok */"));
+            assertTrue(QueryUtil.hasUnterminatedBlockComment("a # c\r\n/* open"));
+
+            // Lone '\r' before the last '/*' still triggers the CR reading; '\r' after '/*' cannot expose another opener.
+            assertTrue(QueryUtil.hasUnterminatedBlockComment("a -- c\r/* open"));
+            assertTrue(QueryUtil.hasUnterminatedBlockComment("a # c\r/* open"));
+            assertFalse(QueryUtil.hasUnterminatedBlockComment("a -- c\r/* ok */"));
+            assertFalse(QueryUtil.hasUnterminatedBlockComment("a /* ok */ -- c\r"));
+
+            // Backslash without any quote delimiter cannot alter quote scanning; with quotes it still runs both readings.
+            assertFalse(QueryUtil.hasUnterminatedBlockComment("a \\ /* ok */"));
+            assertTrue(QueryUtil.hasUnterminatedBlockComment("a \\ /* open"));
+            assertTrue(QueryUtil.hasUnterminatedBlockComment("'a\\'/*'"));
+            assertTrue(QueryUtil.hasUnterminatedBlockComment("\"a\\\"/*\""));
+            assertTrue(QueryUtil.hasUnterminatedBlockComment("`a\\`/*`"));
+            assertFalse(QueryUtil.hasUnterminatedBlockComment("'a\\'/* */'"));
+
+            // Combining multiple active reading flags still enumerates every relevant submask.
+            assertFalse(QueryUtil.hasUnterminatedBlockComment("$$a$$ [b] # c\r/* /* ok */ */"));
+            assertTrue(QueryUtil.hasUnterminatedBlockComment("$$a$$ [b] # c\r/* /* open */"));
         }
 
         // Regression: QueryUtil.terminateLineComment (used by every condition renderer) missed a comment after a dollar-quoted
@@ -1493,6 +1547,25 @@ public class QueryUtilTest extends TestBase {
         }
 
         @Test
+        void testChainedSubscriptsAfterNumericLowerBoundSlice() {
+            final int[] verbatimFrom = new int[1];
+            assertEquals("arr[1:matrix[row_idx][col_idx]]", renderRaw("arr[1:matrix[rowIdx][colIdx]]", false, verbatimFrom));
+            assertEquals("arr[1:matrix[row_idx][col_idx][depth_idx]]", renderRaw("arr[1:matrix[rowIdx][colIdx][depthIdx]]", false, verbatimFrom));
+            assertEquals("arr[1:t.[colName]]", renderRaw("arr[1:t.[colName]]", false, verbatimFrom));
+            assertEquals("arr[1:tag_count]", renderRaw("arr[1:tagCount]", false, verbatimFrom));
+        }
+
+        @Test
+        void testTrailingAsciiSpacePreservedAfterNonAsciiSpace() {
+            final int[] verbatimFrom = new int[1];
+            assertEquals("first_name ", renderRaw("firstName\u3000 ", false, verbatimFrom));
+            assertEquals("first_name", renderRaw("firstName\u3000", false, verbatimFrom));
+            assertEquals("first_name ", renderRaw("firstName \u3000", false, verbatimFrom));
+            assertEquals("first_name ", renderRaw("firstName\u3000 \u3000", false, verbatimFrom));
+            assertEquals("first_name = last_name ", renderRaw("firstName\u3000 = lastName\u3000 ", false, verbatimFrom));
+        }
+
+        @Test
         void testUnicodeEscapeClausesRejectTruncationAndWhitespaceEscapes() {
             final var columns = QueryUtil.propToColumnInfoMap(IncompleteUnicodeColumns.class, NamingPolicy.NO_CHANGE);
             for (final String property : List.of("unclosed", "missingLiteral", "trailingBackslash", "formFeed", "carriageReturn", "tab")) {
@@ -1520,6 +1593,52 @@ public class QueryUtilTest extends TestBase {
             for (final ImmutableMap<String, QueryUtil.ColumnInfo> result : results) {
                 assertSame(results.get(0), result);
             }
+        }
+
+        @Test
+        void testColumnInfoBuildResolvesBeanInfoBeforeTakingTheClassMapLock() throws Exception {
+            // Regression: propToColumnInfoMap called ParserUtil.getBeanInfo while holding the per-class policy map's monitor.
+            // After a beanInfoPool eviction getBeanInfo takes ParserUtil's global pool monitor (and may run user code there),
+            // so the lookup must not hold the class map lock while it waits for that monitor.
+            final Class<?> entityClass = ColumnInfoLockOrderEntity.class;
+            QueryUtil.propToColumnNameMap(entityClass, NamingPolicy.SNAKE_CASE); // warm the name map: its cache hit needs no BeanInfo
+
+            final Field poolField = ParserUtil.class.getDeclaredField("beanInfoPool");
+            poolField.setAccessible(true);
+            final Map<?, ?> beanInfoPool = (Map<?, ?>) poolField.get(null);
+            beanInfoPool.remove(entityClass); // simulate an eviction
+
+            final AtomicReference<Throwable> failure = new AtomicReference<>();
+            final Thread lookup = new Thread(() -> {
+                try {
+                    QueryUtil.propToColumnInfoMap(entityClass, NamingPolicy.SNAKE_CASE);
+                } catch (final Throwable e) {
+                    failure.set(e);
+                }
+            });
+
+            synchronized (beanInfoPool) {
+                lookup.start();
+                final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+
+                while (lookup.getState() != Thread.State.BLOCKED && lookup.isAlive() && System.nanoTime() < deadline) {
+                    Thread.onSpinWait();
+                }
+
+                assertEquals(Thread.State.BLOCKED, lookup.getState(), "lookup should wait for ParserUtil's pool monitor");
+                final java.lang.management.ThreadInfo info = java.lang.management.ManagementFactory.getThreadMXBean()
+                        .getThreadInfo(new long[] { lookup.getId() }, true, false)[0];
+
+                for (final java.lang.management.MonitorInfo monitor : info.getLockedMonitors()) {
+                    assertNotEquals(java.util.concurrent.atomic.AtomicReferenceArray.class.getName(), monitor.getClassName(),
+                            "propToColumnInfoMap must not hold the class map lock while resolving BeanInfo");
+                }
+            }
+
+            lookup.join(TimeUnit.SECONDS.toMillis(20));
+            assertFalse(lookup.isAlive());
+            assertNull(failure.get());
+            assertTrue(QueryUtil.propToColumnInfoMap(entityClass, NamingPolicy.SNAKE_CASE).containsKey("first.firstName"));
         }
 
         @Test
@@ -2144,6 +2263,9 @@ public class QueryUtilTest extends TestBase {
     }
 
     public static class ConcurrentColumnEntity extends ConcurrentMetadataBase {
+    }
+
+    public static class ColumnInfoLockOrderEntity extends ConcurrentMetadataBase {
     }
 
     public static class ConcurrentNameEntity extends ConcurrentMetadataBase {
@@ -3225,5 +3347,26 @@ public class QueryUtilTest extends TestBase {
         verbatimFrom[0] = QueryUtil.appendRawExpression(sb, expr, tokenizer.tokenize(expr), tokenizer, backslashEscapesOnly, snake, snake);
 
         return sb.toString();
+    }
+
+    @Table(name = "nbsp_tbl", alias = "\u00A0")
+    static class NbspAliasBean {
+        private long id;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+    }
+
+    @Test
+    void testTableAliasAndNameIgnoreNbspOnlyAlias() {
+        assertEquals("", QueryUtil.tableAlias(NbspAliasBean.class));
+        assertEquals("nbsp_tbl", QueryUtil.tableNameAndAlias(NbspAliasBean.class));
+        assertEquals("SELECT id FROM nbsp_tbl WHERE id = 1",
+                Filters.subQuery(NbspAliasBean.class, List.of("id"), Filters.expr("id = 1")).toSql(NamingPolicy.SNAKE_CASE));
     }
 }

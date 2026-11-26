@@ -277,6 +277,34 @@ public class AbstractInSubQueryTest extends TestBase {
 
             assertEquals(condition.toSql(NamingPolicy.NO_CHANGE), condition.toSql(null));
         }
+
+        @Test
+        void testAppendParametersToDelegatesToSubQuery() {
+            final SubQuery structured = Filters.subQuery("users", List.of("id"), Filters.and(Filters.eq("status", "ACTIVE"), Filters.gt("age", 18)));
+            final InSubQuery inStructured = new InSubQuery("userId", structured);
+
+            final List<Object> out = new java.util.ArrayList<>();
+            inStructured.appendParametersTo(out);
+            assertEquals(List.of("ACTIVE", 18), out);
+
+            // Nested inside And so AbstractCondition.appendParametersOf routes through AbstractInSubQuery.appendParametersTo.
+            assertEquals(List.of("A", "ACTIVE", 18, "B"), Filters.and(Filters.eq("x", "A"), inStructured, Filters.eq("y", "B")).parameters());
+
+            // Raw subquery with mutable array binding hands out fresh defensive copies through appendParametersTo.
+            final InSubQuery inRawArray = new InSubQuery("id", new SubQuery("SELECT id FROM t WHERE bin = ?", List.of(new byte[] { 1, 2 })));
+            final List<Object> firstOut = new java.util.ArrayList<>();
+            inRawArray.appendParametersTo(firstOut);
+            ((byte[]) firstOut.get(0))[0] = 9;
+
+            final List<Object> secondOut = new java.util.ArrayList<>();
+            inRawArray.appendParametersTo(secondOut);
+            assertTrue(Arrays.equals(new byte[] { 1, 2 }, (byte[]) secondOut.get(0)));
+
+            // Uninitialized default-constructed instance appends nothing.
+            final List<Object> emptyOut = new java.util.ArrayList<>();
+            new TestAbstractInSubQuery().appendParametersTo(emptyOut);
+            assertTrue(emptyOut.isEmpty());
+        }
     }
 
     private static final class NominallyNonEmptyCollection<E> extends AbstractCollection<E> {

@@ -14,8 +14,6 @@
 
 package com.landawn.abacus.query.condition;
 
-import com.landawn.abacus.query.Filters;
-
 /**
  * Represents a condition that checks if a numeric property value is NaN (Not a Number).
  * This class extends {@link Is} to provide a specialized condition for checking NaN values
@@ -87,7 +85,7 @@ public class IsNaN extends Is {
      * It is shared across instances and referenced by {@link IsNotNaN} to reduce
      * memory overhead and ensure consistency in SQL generation.
      */
-    static final SqlExpression NAN = Filters.expr("NAN");
+    static final SqlExpression NAN = SqlExpression.of("NAN");
 
     /**
      * Default constructor for serialization frameworks like Kryo.

@@ -2124,6 +2124,33 @@ public class SqlExpressionTest extends TestBase {
                     () -> function.invoke(null, "COUNT", new Object[] { comment }));
             assertEquals("Argument 1 of COUNT() must not be blank or consist only of SQL comments", wrapped.getCause().getMessage());
         }
+
+        @Test
+        void testLinkTerminatesLineCommentOnEveryOperandIncludingTheLast() {
+            assertEquals("a -- c\n + 1", SqlExpression.plus(SqlExpression.of("a -- c"), 1));
+            // The final operand (and a lone operand) is terminated too: the result is extended by callers.
+            assertEquals("1 + a -- c\n", SqlExpression.plus(1, SqlExpression.of("a -- c")));
+            assertEquals("a -- c\n", SqlExpression.plus(SqlExpression.of("a -- c")));
+            assertEquals("a -- c\n + b -- d\n + c -- e\n",
+                    SqlExpression.plus(SqlExpression.of("a -- c"), SqlExpression.of("b -- d"), SqlExpression.of("c -- e")));
+            assertEquals("a -- c\n, b -- d\n", SqlExpression.link(", ", SqlExpression.of("a -- c"), SqlExpression.of("b -- d")));
+            assertEquals("flags & mask # m\n", SqlExpression.bitwiseAnd(SqlExpression.of("flags"), SqlExpression.of("mask # m")));
+            // Fragments without a line comment are unchanged (no spurious newline).
+            assertEquals("a + b", SqlExpression.plus(SqlExpression.of("a"), SqlExpression.of("b")));
+            assertEquals("a", SqlExpression.plus(SqlExpression.of("a")));
+        }
+
+        @Test
+        void testLinkResultExtendedByCallerKeepsAppendedPredicate() {
+            // Regression: an unterminated final-operand comment swallowed the appended "> 10", rendering "WHERE a + b ".
+            final String sum = SqlExpression.plus(SqlExpression.of("a"), SqlExpression.of("b -- note"));
+            final String sql = com.landawn.abacus.query.Dsl.PSC.select("id").from("t").where(Filters.expr(sum + " > 10")).build().query();
+            assertTrue(sql.endsWith("> 10"), sql);
+
+            final String masked = SqlExpression.bitwiseAnd(SqlExpression.of("flags"), SqlExpression.of("mask -- m"));
+            final String sql2 = com.landawn.abacus.query.Dsl.PSC.select("id").from("t").where(Filters.expr(masked + " = 4")).build().query();
+            assertTrue(sql2.endsWith("= 4"), sql2);
+        }
     }
 
     private static Number customNumber(final String literal) {

@@ -41,7 +41,7 @@ package com.landawn.abacus.query.condition;
  * IsNot notNull = new IsNot("email", null);
  * // SQL: email IS NOT NULL
  *
- * // Check if not a specific expression value
+ * // Standard SQL boolean truth value (UNKNOWN)
  * SqlExpression unknownExpr = Filters.expr("UNKNOWN");
  * IsNot notUnknown = new IsNot("status", unknownExpr);
  * // SQL: status IS NOT UNKNOWN
@@ -88,7 +88,7 @@ public class IsNot extends Binary {
      * IsNot notFalse = new IsNot("active", false);
      * // SQL: active IS NOT FALSE   (parameters: [])
      *
-     * // Check if not a custom value
+     * // Standard SQL boolean truth value (UNKNOWN)
      * SqlExpression unknownExpr = Filters.expr("UNKNOWN");
      * IsNot notUnknown = new IsNot("verification_status", unknownExpr);
      * // SQL: verification_status IS NOT UNKNOWN

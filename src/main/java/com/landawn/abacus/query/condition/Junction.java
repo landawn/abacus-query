@@ -21,6 +21,7 @@ import static com.landawn.abacus.util.SK._SPACE;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 
 import com.landawn.abacus.query.QueryUtil;
@@ -41,7 +42,7 @@ import com.landawn.abacus.util.Strings;
  * The public constructors enforce this contract via {@code validateConstructorOperand} and
  * reject {@link Criteria} and clause-operator conditions by throwing
  * {@link IllegalArgumentException}. Only the package-private marker constructor (used for
- * trusted, already-validated fluent chaining) skips this validation.
+ * trusted, already-validated internal construction and fluent chaining) skips this validation.
  * 
  * <p>This class serves as the parent for specific junction types:
  * <ul>
@@ -119,16 +120,16 @@ public class Junction extends ComposableCondition {
     }
 
     /**
-     * Trusted package-private constructor that adopts an already-validated, freshly-allocated and
-     * non-leaked condition list without re-running per-element validation. Used by fluent
-     * {@code and()}/{@code or()} chaining in subclasses to avoid a second defensive copy on each
-     * call. The {@code marker} parameter only serves to distinguish this constructor's signature.
+     * Trusted package-private constructor that adopts an already-validated condition list without
+     * re-running per-element validation. Used by fluent {@code and()}/{@code or()} chaining and
+     * trusted package-internal factories to avoid a second defensive copy. The {@code marker}
+     * parameter only serves to distinguish this constructor's signature.
      *
      * <p>The supplied list is taken over directly (not copied); callers must pass a private,
-     * freshly created list that they will not retain or mutate afterwards.</p>
+     * freshly created (or unmodifiable) list that they will not retain or mutate afterwards.</p>
      *
      * @param operator the composable operator (must be {@link Operator#AND} or {@link Operator#OR})
-     * @param ownedValidatedConditions a freshly created list whose elements have already been validated
+     * @param ownedValidatedConditions an already-validated list of conditions owned by this junction
      * @param marker disambiguation marker (ignored)
      * @throws IllegalArgumentException if {@code operator} is {@code null} or is not {@link Operator#AND} or {@link Operator#OR}
      */
@@ -182,7 +183,7 @@ public class Junction extends ComposableCondition {
     public Junction(final Operator operator, final Condition... conditions) {
         super(operator);
         validateJunctionOperator(operator);
-        this.conditions = validateAndCopy(conditions == null ? null : Arrays.asList(conditions));
+        this.conditions = validateAndCopy(conditions);
     }
 
     /**
@@ -251,6 +252,10 @@ public class Junction extends ComposableCondition {
      * @return an immutable view of the list of conditions in this junction
      */
     public ImmutableList<Condition> conditions() {
+        if (conditions.isEmpty()) {
+            return ImmutableList.empty();
+        }
+
         ImmutableList<Condition> view = cachedConditionsView;
 
         if (view == null) {
@@ -262,12 +267,38 @@ public class Junction extends ComposableCondition {
     }
 
     /**
-     * Validates each element via {@code validateConstructorOperand} (in iteration order) and returns a
+     * Validates each element via {@code validateConstructorOperand} (in index order) and returns a
      * freshly allocated snapshot list for the {@link #conditions} field. A {@code null} or empty input
-     * yields an empty list (treated as no conditions).
+     * yields {@link Collections#emptyList()}.
      *
      * @param conditions the conditions to validate and copy; may be {@code null} or empty
-     * @return a freshly allocated list holding the validated conditions
+     * @return a list holding the validated conditions
+     * @throws IllegalArgumentException if any element is {@code null}, or is or contains a non-predicate
+     *         component (a {@link Criteria}, a clause, an {@code ON}/{@code USING} connector, an
+     *         {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery},
+     *         or a blank or comment-only {@link SqlExpression})
+     */
+    private static List<Condition> validateAndCopy(final Condition... conditions) {
+        if (N.isEmpty(conditions)) {
+            return Collections.emptyList();
+        }
+
+        final List<Condition> snapshot = new ArrayList<>(conditions.length);
+
+        for (int i = 0; i < conditions.length; i++) {
+            snapshot.add(validateConstructorOperand(conditions[i]));
+        }
+
+        return snapshot;
+    }
+
+    /**
+     * Validates each element via {@code validateConstructorOperand} (in iteration order) and returns a
+     * freshly allocated snapshot list for the {@link #conditions} field. A {@code null} or empty input
+     * yields {@link Collections#emptyList()}.
+     *
+     * @param conditions the conditions to validate and copy; may be {@code null} or empty
+     * @return a list holding the validated conditions
      * @throws IllegalArgumentException if any element is {@code null}, or is or contains a non-predicate
      *         component (a {@link Criteria}, a clause, an {@code ON}/{@code USING} connector, an
      *         {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery},
@@ -275,7 +306,7 @@ public class Junction extends ComposableCondition {
      */
     private static List<Condition> validateAndCopy(final Collection<? extends Condition> conditions) {
         if (N.isEmpty(conditions)) {
-            return new ArrayList<>();
+            return Collections.emptyList();
         }
 
         final List<Condition> snapshot = new ArrayList<>(conditions.size());
@@ -284,7 +315,7 @@ public class Junction extends ComposableCondition {
             snapshot.add(validateConstructorOperand(condition));
         }
 
-        return snapshot;
+        return snapshot.isEmpty() ? Collections.emptyList() : snapshot;
     }
 
     /**
@@ -348,11 +379,15 @@ public class Junction extends ComposableCondition {
      */
     @Override
     public ImmutableList<Object> parameters() {
+        if (conditions.isEmpty()) {
+            return ImmutableList.empty();
+        }
+
         final List<Object> parameters = new ArrayList<>(conditions.size());
 
         appendChildParameters(parameters);
 
-        return ImmutableList.wrap(parameters);
+        return parameters.isEmpty() ? ImmutableList.empty() : ImmutableList.wrap(parameters);
     }
 
     /**
@@ -371,8 +406,53 @@ public class Junction extends ComposableCondition {
     }
 
     private void appendChildParameters(final List<Object> out) {
-        for (final Condition condition : conditions) {
-            appendParametersOf(condition, out);
+        // Walk nested concrete Junction/And/Or trees iteratively using (list, nextIndex) frames
+        // bounded by nesting depth (not sibling width) so deeply nested chains never overflow the
+        // JVM stack, while still routing user subclasses through appendParametersOf.
+        ArrayList<List<Condition>> listStack = null;
+        int[] indexStack = null;
+        List<Condition> currentList = conditions;
+        int index = 0;
+
+        while (true) {
+            if (index < currentList.size()) {
+                final Condition child = currentList.get(index++);
+
+                if (child == null) {
+                    continue;
+                }
+
+                final Class<?> childClass = child.getClass();
+
+                if (childClass == And.class || childClass == Or.class || childClass == Junction.class) {
+                    final List<Condition> nested = ((Junction) child).conditions;
+
+                    if (!nested.isEmpty()) {
+                        if (index < currentList.size()) {
+                            if (listStack == null) {
+                                listStack = new ArrayList<>(4);
+                                indexStack = new int[4];
+                            } else if (listStack.size() == indexStack.length) {
+                                indexStack = Arrays.copyOf(indexStack, indexStack.length * 2);
+                            }
+
+                            indexStack[listStack.size()] = index;
+                            listStack.add(currentList);
+                        }
+
+                        currentList = nested;
+                        index = 0;
+                    }
+                } else {
+                    appendParametersOf(child, out);
+                }
+            } else if (listStack != null && !listStack.isEmpty()) {
+                final int last = listStack.size() - 1;
+                currentList = listStack.remove(last);
+                index = indexStack[last];
+            } else {
+                return;
+            }
         }
     }
 

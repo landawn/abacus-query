@@ -312,6 +312,26 @@ public class AbstractConditionTest extends TestBase {
         }
 
         @Test
+        void testNaturalJoinVariantsAndGuardedOuterKeyword() {
+            for (final String clause : Arrays.asList("NATURAL JOIN orders", "NATURAL INNER JOIN orders", "NATURAL LEFT JOIN orders",
+                    "NATURAL LEFT OUTER JOIN orders", "NATURAL RIGHT JOIN orders", "NATURAL RIGHT OUTER JOIN orders", "NATURAL FULL JOIN orders",
+                    "NATURAL FULL OUTER JOIN orders", "natural /* c */ left /* c */ outer /* c */ join\"orders\"")) {
+                assertTrue(AbstractCondition.isClause(Filters.expr(clause)), clause);
+                assertThrows(IllegalArgumentException.class, () -> Filters.eq("active", true).and(Filters.expr(clause)), clause);
+            }
+
+            for (final String nonClause : Arrays.asList("ORDER OUTER BY x", "GROUP OUTER BY x", "FOR OUTER UPDATE", "INNER OUTER JOIN t", "CROSS OUTER JOIN t",
+                    "NATURAL OUTER JOIN t", "NATURAL INNER OUTER JOIN t", "NATURAL CROSS JOIN t", "NATURAL LEFT", "NATURAL LEFT OUTER", "NATURAL INNER")) {
+                assertFalse(AbstractCondition.isClause(Filters.expr(nonClause)), nonClause);
+            }
+
+            // ASCII-only matching rejects non-ASCII Unicode foldings just like Operator.of(Locale.ROOT).
+            assertFalse(AbstractCondition.isClause("L\u0130MIT"));
+            assertFalse(AbstractCondition.isClause("L\u0131MIT"));
+            assertFalse(AbstractCondition.isClause("ORDER B\u017F"));
+        }
+
+        @Test
         void testPropertyLineCommentsDoNotConsumePredicateSyntax() {
             final String propName = "id -- trailing comment";
             final String prefix = propName + "\n ";
@@ -915,6 +935,106 @@ public class AbstractConditionTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> AbstractCondition.createSortSpec(propNames, SortDirection.ASC));
             assertThrows(IllegalArgumentException.class, () -> new OrderBy(propNames, SortDirection.ASC));
             assertThrows(IllegalArgumentException.class, () -> new GroupBy(propNames, SortDirection.ASC));
+
+            // Property-name / empty-snapshot validation still precedes direction == null.
+            final IllegalArgumentException blankFirst = assertThrows(IllegalArgumentException.class,
+                    () -> AbstractCondition.createSortSpec(Arrays.asList("   "), null));
+            assertTrue(blankFirst.getMessage().contains("Property name"), blankFirst.getMessage());
+
+            final IllegalArgumentException emptyFirst = assertThrows(IllegalArgumentException.class, () -> AbstractCondition.createSortSpec(propNames, null));
+            assertFalse(emptyFirst.getMessage().contains("direction"), emptyFirst.getMessage());
+
+            // Regression: direction == null was reported right after the FIRST name, hiding an invalid later name.
+            for (final List<String> names : Arrays.asList(Arrays.asList("a", " "), Arrays.asList("a", null), Arrays.asList("a", "b", "-- c"))) {
+                final IllegalArgumentException laterNameFirst = assertThrows(IllegalArgumentException.class,
+                        () -> AbstractCondition.createSortSpec(names, null));
+                assertFalse(laterNameFirst.getMessage().contains("direction"), laterNameFirst.getMessage());
+                assertThrows(IllegalArgumentException.class, () -> new OrderBy(names, null));
+            }
+
+            final IllegalArgumentException directionLast = assertThrows(IllegalArgumentException.class,
+                    () -> AbstractCondition.createSortSpec(Arrays.asList("a", "b"), null));
+            assertEquals("direction must not be null", directionLast.getMessage());
+            assertEquals("a ASC, b ASC", AbstractCondition.createSortSpec(Arrays.asList("a", "b"), SortDirection.ASC));
+        }
+
+        @Test
+        void testSortMapRejectsAnEmptySnapshot() {
+            final Map<String, SortDirection> orders = new AbstractMap<>() {
+                @Override
+                public Set<Entry<String, SortDirection>> entrySet() {
+                    return Collections.emptySet();
+                }
+
+                @Override
+                public int size() {
+                    return 1;
+                }
+            };
+
+            assertThrows(IllegalArgumentException.class, () -> AbstractCondition.createSortSpec(orders));
+            assertThrows(IllegalArgumentException.class, () -> new OrderBy(orders));
+            assertThrows(IllegalArgumentException.class, () -> new GroupBy(orders));
+            assertThrows(IllegalArgumentException.class, () -> Criteria.builder().orderBy(orders));
+
+            // The reported problem is the empty snapshot itself (an earlier release surfaced a misleading
+            // 'Condition SqlExpression "" cannot be nested inside a clause' from rendering the empty spec).
+            assertEquals("orders must not be empty", assertThrows(IllegalArgumentException.class, () -> new OrderBy(orders)).getMessage());
+            assertEquals("orders must not be empty", assertThrows(IllegalArgumentException.class, () -> AbstractCondition.createSortSpec(orders)).getMessage());
+        }
+
+        @Test
+        void testSortCollectionEmptySnapshotMessageNamesTheArgument() {
+            final Collection<String> propNames = new AbstractCollection<>() {
+                @Override
+                public Iterator<String> iterator() {
+                    return List.<String> of().iterator();
+                }
+
+                @Override
+                public int size() {
+                    return 2;
+                }
+            };
+
+            assertEquals("propNames must not be empty",
+                    assertThrows(IllegalArgumentException.class, () -> new OrderBy(propNames, SortDirection.DESC)).getMessage());
+            assertEquals("propNames must not be empty",
+                    assertThrows(IllegalArgumentException.class, () -> new GroupBy(propNames, SortDirection.ASC)).getMessage());
+        }
+
+        @Test
+        void testSnapshotMutableValueHandlesFinalComponentAndNestedArrays() {
+            // Final non-Date/Calendar component types (String[], Integer[]) are shallow-cloned into an isolated array.
+            final String[] strings = { "a", "b" };
+            final String[] stringCopy = (String[]) AbstractCondition.snapshotMutableValue(strings);
+            assertNotSame(strings, stringCopy);
+            assertEquals(String[].class, stringCopy.getClass());
+            assertArrayEquals(strings, stringCopy);
+            stringCopy[0] = "changed";
+            assertEquals("a", strings[0]);
+
+            // Empty reference arrays are cloned and keep their runtime component type.
+            final Date[] emptyDates = new Date[0];
+            final Date[] emptyDatesCopy = (Date[]) AbstractCondition.snapshotMutableValue(emptyDates);
+            assertNotSame(emptyDates, emptyDatesCopy);
+            assertEquals(Date[].class, emptyDatesCopy.getClass());
+
+            // Nested primitive arrays (int[][]) have a final array component type and must still be deep-copied.
+            final int[][] matrix = { { 1, 2 }, { 3, 4 } };
+            final int[][] matrixCopy = (int[][]) AbstractCondition.snapshotMutableValue(matrix);
+            assertNotSame(matrix, matrixCopy);
+            assertNotSame(matrix[0], matrixCopy[0]);
+            matrixCopy[0][0] = 99;
+            assertEquals(1, matrix[0][0]);
+
+            // A final Date subclass array must still clone each Date element rather than taking the shallow-clone fast path.
+            final FinalDate[] finalDates = { new FinalDate(1_000L) };
+            final FinalDate[] finalDatesCopy = (FinalDate[]) AbstractCondition.snapshotMutableValue(finalDates);
+            assertNotSame(finalDates, finalDatesCopy);
+            assertNotSame(finalDates[0], finalDatesCopy[0]);
+            finalDatesCopy[0].setTime(9_000L);
+            assertEquals(1_000L, finalDates[0].getTime());
         }
 
         @Test
@@ -1367,6 +1487,16 @@ public class AbstractConditionTest extends TestBase {
             };
             assertThrows(IllegalArgumentException.class, () -> AbstractCondition.formatNumberLiteral(atomicSmuggler));
 
+            final BigDecimal bigDecimalSmuggler = new BigDecimal("1.5") {
+                private static final long serialVersionUID = 1L;
+
+                @Override
+                public String toString() {
+                    return "1.5 OR 1=1";
+                }
+            };
+            assertThrows(IllegalArgumentException.class, () -> AbstractCondition.formatNumberLiteral(bigDecimalSmuggler));
+
             // rendering through a real condition is unchanged
             assertEquals("id IN (1, 2, 10)", Filters.in("id", 1, 2L, BigInteger.TEN).toString());
             assertEquals("id = -3", Filters.eq("id", new AtomicLong(-3)).toString());
@@ -1754,6 +1884,14 @@ public class AbstractConditionTest extends TestBase {
                 return literal;
             }
         };
+    }
+
+    private static final class FinalDate extends Date {
+        private static final long serialVersionUID = 1L;
+
+        FinalDate(final long time) {
+            super(time);
+        }
     }
 
     // Create a concrete implementation for testing

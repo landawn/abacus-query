@@ -593,6 +593,58 @@ public class AbstractInTest extends TestBase {
     @Nested
     class UncoveredPaths {
         @Test
+        void testRowValueRowsAreSnapshotBeforeAnyRowIsRead() {
+            // Regression: the outer rows were iterated while reading each row, and reading a row runs caller code. An
+            // ArrayList whose last row is removed while its iterator sits on the row before ends the loop early without a
+            // ConcurrentModificationException, so the predicate silently lost a row ([10, 20] instead of [10, 20, 30, 40]).
+            final List<Collection<?>> rows = new ArrayList<>();
+            final Collection<Integer> first = new AbstractCollection<>() {
+                @Override
+                public Iterator<Integer> iterator() {
+                    if (rows.size() > 1) {
+                        rows.remove(1);
+                    }
+
+                    return List.of(10, 20).iterator();
+                }
+
+                @Override
+                public int size() {
+                    return 2;
+                }
+            };
+            rows.add(first);
+            rows.add(List.of(30, 40));
+
+            final In in = new In(List.of("a", "b"), rows);
+            assertEquals(List.of(10, 20, 30, 40), in.parameters());
+            assertEquals("(a, b) IN ((10, 20), (30, 40))", in.toString());
+
+            rows.clear();
+            rows.add(first);
+            rows.add(List.of(30, 40));
+            assertEquals(List.of(10, 20, 30, 40), new NotIn(List.of("a", "b"), rows).parameters());
+        }
+
+        @Test
+        void testFirstInvalidElementInIterationOrderIsReported() {
+            // Elements are validated one at a time in index order, so the earliest bad element wins even when a later
+            // element has a different problem (an earlier phase-by-phase pass reported cyclic arrays before nulls).
+            final Object[] cyclic = new Object[1];
+            cyclic[0] = cyclic;
+
+            final IllegalArgumentException nullFirst = assertThrows(IllegalArgumentException.class, () -> new In("x", Arrays.asList(null, cyclic)));
+            assertTrue(nullFirst.getMessage().contains("null found at index 0"), nullFirst.getMessage());
+
+            final IllegalArgumentException conditionFirst = assertThrows(IllegalArgumentException.class,
+                    () -> new In("x", Arrays.asList(Filters.eq("a", 1), null)));
+            assertTrue(conditionFirst.getMessage().startsWith("values[0]"), conditionFirst.getMessage());
+
+            final IllegalArgumentException laterNull = assertThrows(IllegalArgumentException.class, () -> new In("x", Arrays.asList(1, null)));
+            assertTrue(laterNull.getMessage().contains("null found at index 1"), laterNull.getMessage());
+        }
+
+        @Test
         void testHashCollapsesAZeroSumToOne() {
             final In probe = new In("status", List.of(0));
             int prefix = 17;
@@ -615,6 +667,82 @@ public class AbstractInTest extends TestBase {
 
             assertFalse(valued.equals(cleared));
             assertFalse(cleared.equals(valued));
+        }
+
+        @Test
+        void testAppendParametersToCoversScalarRowValueMutableAndSubQueryForms() {
+            final In scalar = new In("id", List.of(1, 2, 3));
+            final List<Object> scalarOut = new ArrayList<>();
+            scalar.appendParametersTo(scalarOut);
+            assertEquals(List.of(1, 2, 3), scalarOut);
+            assertEquals(List.of("a", 1, 2, 3, "b"), Filters.and(Filters.eq("x", "a"), scalar, Filters.eq("y", "b")).parameters());
+
+            final In rowValue = new In(List.of("a", "b"), List.of(List.of(1, 2), List.of(3, 4)));
+            final List<Object> rowOut = new ArrayList<>();
+            rowValue.appendParametersTo(rowOut);
+            assertEquals(List.of(1, 2, 3, 4), rowOut);
+            assertEquals(List.of(0, 1, 2, 3, 4, 5), Filters.and(Filters.eq("k", 0), rowValue, Filters.eq("m", 5)).parameters());
+
+            // Mutable arrays and nested SubQuery elements.
+            final SubQuery sub = Filters.subQuery("t", List.of("id"), Filters.eq("tag", "v"));
+            final In mixed = new In("col", List.of(new byte[] { 7 }, sub));
+            final List<Object> mixedOut1 = new ArrayList<>();
+            mixed.appendParametersTo(mixedOut1);
+            ((byte[]) mixedOut1.get(0))[0] = 9;
+            assertEquals("v", mixedOut1.get(1));
+
+            final List<Object> mixedOut2 = new ArrayList<>();
+            mixed.appendParametersTo(mixedOut2);
+            assertTrue(Arrays.equals(new byte[] { 7 }, (byte[]) mixedOut2.get(0)));
+            assertEquals("v", mixedOut2.get(1));
+
+            // Uninitialized default-constructed instance appends nothing.
+            final List<Object> emptyOut = new ArrayList<>();
+            new EmptyAbstractIn().appendParametersTo(emptyOut);
+            assertTrue(emptyOut.isEmpty());
+        }
+
+        @Test
+        void testScalarModeSharesMemoizedImmutableListBetweenValuesAndParameters() {
+            final In valuesFirst = new In("id", List.of(10, 20));
+            assertSame(valuesFirst.values(), valuesFirst.parameters());
+
+            final In paramsFirst = new In("id", List.of(10, 20));
+            assertSame(paramsFirst.parameters(), paramsFirst.values());
+        }
+
+        @Test
+        void testRowValueCollectionFailsFastBeforeIteratingWhenSizeDisagreesWithArity() {
+            final boolean[] iteratorCalled = { false };
+            final Collection<Object> wrongSized = new AbstractCollection<>() {
+                @Override
+                public Iterator<Object> iterator() {
+                    iteratorCalled[0] = true;
+                    return Arrays.<Object> asList(1, 2, 3).iterator();
+                }
+
+                @Override
+                public int size() {
+                    return 3;
+                }
+            };
+
+            final IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                    () -> new TestRowAbstractIn(List.of("a", "b"), List.of(wrongSized)));
+            assertTrue(error.getMessage().endsWith("but found 3"), error.getMessage());
+            assertFalse(iteratorCalled[0], "Mismatched Collection.size() should fail before iterating");
+        }
+
+        @Test
+        void testRowValueMapRowWithValidNonNullValuesAndMissingKeyCheck() {
+            final Map<String, Object> validRow = new LinkedHashMap<>();
+            validRow.put("a", 1);
+            validRow.put("b", "two");
+            final TestRowAbstractIn condition = new TestRowAbstractIn(List.of("a", "b"), List.of(validRow));
+
+            assertEquals("(a, b) IN ((1, 'two'))", condition.toSql(NamingPolicy.NO_CHANGE));
+            assertEquals(List.of(1, "two"), condition.parameters());
+            assertThrows(UnsupportedOperationException.class, () -> ((List<Object>) condition.values()).add(List.of(3, "four")));
         }
     }
 

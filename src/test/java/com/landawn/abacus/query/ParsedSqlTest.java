@@ -1852,6 +1852,42 @@ public class ParsedSqlTest extends TestBase {
                 assertEquals(1, parsed.parameterCount());
             }
         }
+
+        // Regression: a split "#" token from "##{" matched an earlier "#" line comment in locateToken, misaligning offsets.
+        @Test
+        void testSplitHashFromDoubleHashMybatisDoesNotMatchEarlierHashComment() {
+            final String positionalSql = "SELECT a # #{} AND b = ?\n##{} AND b = ?";
+            final ParsedSql positional = ParsedSql.parse(positionalSql);
+            assertEquals(1, positional.parameterCount());
+            assertArrayEquals(new int[] { positionalSql.lastIndexOf('?') }, positional.positionalParameterOffsets());
+
+            final String namedSql = "SELECT a # #{id} AND b = 1\n##{id}\nAND b = 1";
+            final ParsedSql named = ParsedSql.parse(namedSql);
+            assertEquals(1, named.parameterCount());
+            assertEquals(List.of("id"), named.namedParameters());
+            assertEquals("SELECT a #?\nAND b = 1", named.parameterizedSql());
+        }
+
+        // Regression: splitIbatisBindingEnd stopped at the first '}' in a chained "}#{" token, leaking metadata '?' or ')'
+        // from the following split MyBatis binding into QuestionMarkClassifier and parenthesis matching.
+        @Test
+        void testChainedSplitMybatisBindingsKeepMetadataOutOfQuestionMarkClassification() {
+            final ParsedSql chainedQuestion = ParsedSql.parse("SELECT #{ a }#{ b, x = ? } FROM t");
+            assertEquals("SELECT ? ? FROM t", chainedQuestion.parameterizedSql());
+            assertEquals(List.of("a", "b"), chainedQuestion.namedParameters());
+            assertEquals(2, chainedQuestion.parameterCount());
+
+            final ParsedSql tripleChained = ParsedSql.parse("SELECT #{ a }#{ b }#{ c, x = ? } FROM t");
+            assertEquals("SELECT ? ? ? FROM t", tripleChained.parameterizedSql());
+            assertEquals(List.of("a", "b", "c"), tripleChained.namedParameters());
+            assertEquals(3, tripleChained.parameterCount());
+
+            final ParsedSql chainedParenInGeometricCast = ParsedSql.parse("SELECT ?- (#{ a }#{ b, x = ) })::line FROM t");
+            assertEquals("SELECT ?- (? ?)::line FROM t", chainedParenInGeometricCast.parameterizedSql());
+            assertEquals(List.of("a", "b"), chainedParenInGeometricCast.namedParameters());
+            assertEquals(2, chainedParenInGeometricCast.parameterCount());
+            assertArrayEquals(new int[0], chainedParenInGeometricCast.positionalParameterOffsets());
+        }
     }
 
     @Nested
@@ -2277,6 +2313,26 @@ public class ParsedSqlTest extends TestBase {
         void testParsedSql_parseNamedParameters() {
             ParsedSql ps1 = ParsedSql.parse("SELECT * FROM users WHERE id = :userId");
             assertEquals("SELECT * FROM users WHERE id = ?", ps1.parameterizedSql());
+        }
+
+        // Regression: hasQuotedCastSuffix rejected any token containing '[', dropping bindings cast to quoted array types
+        // or quoted type names containing '['.
+        @Test
+        void testQuotedCastSuffixWithBracketsStillBindsPrecedingParameter() {
+            for (final String sql : List.of("SELECT :val::\"int4\"[] FROM t", "SELECT #{val}::\"int4\"[] FROM t", "SELECT :val::\"my[type]\" FROM t",
+                    "SELECT #{val}::\"my[type]\" FROM t", "SELECT :val::\"a:b\"[] FROM t")) {
+                final ParsedSql parsed = ParsedSql.parse(sql);
+                assertEquals(1, parsed.parameterCount(), sql);
+                assertEquals(List.of("val"), parsed.namedParameters(), sql);
+                assertEquals(sql.replace(":val", "?").replace("#{val}", "?"), parsed.parameterizedSql(), sql);
+            }
+
+            // A bracket-quoted identifier opening before "::" must still remain unparameterized.
+            for (final String quoted : List.of("SELECT [col::\"text\"] FROM t", "SELECT t.[:val]::\"text\" FROM t", "SELECT [#{val}::\"text\"] FROM t")) {
+                final ParsedSql parsed = ParsedSql.parse(quoted);
+                assertEquals(0, parsed.parameterCount(), quoted);
+                assertEquals(List.of(), parsed.namedParameters(), quoted);
+            }
         }
     }
 
@@ -3238,6 +3294,126 @@ public class ParsedSqlTest extends TestBase {
             }
         }
 
+        // Regression: VALUE in JSON_OBJECT/JSON_OBJECTAGG was not recognized by leadsMarkerAsKeyword, so compact operators
+        // or postfix clauses after "VALUE ?" (e.g. "VALUE ?||'_x'", "VALUE ?-1") were misclassified as JSON '?' operators.
+        @Test
+        void testParse_jsonObjectValueKeywordLeadsPlaceholderUnlessColumnOperand() {
+            for (final String sql : List.of("SELECT JSON_OBJECT('k' VALUE ?||'_x') FROM t", "SELECT JSON_OBJECT('k' VALUE ?-1) FROM t",
+                    "SELECT JSON_OBJECT('k' VALUE ? COLLATE \"C\") FROM t", "SELECT JSON_OBJECTAGG(k VALUE ?||'_x') FROM t",
+                    "SELECT ARRAY[JSON_OBJECT('k' VALUE ?||'_x')] FROM t")) {
+                final ParsedSql parsed = ParsedSql.parse(sql);
+                assertEquals(1, parsed.parameterCount(), sql);
+                assertArrayEquals(new int[] { sql.indexOf('?') }, parsed.positionalParameterOffsets(), sql);
+            }
+
+            for (final String sql : List.of("SELECT JSON_OBJECT(KEY ? VALUE ?||'_x') FROM t", "SELECT JSON_OBJECT(KEY ?||'_k' VALUE ?||'_v') FROM t",
+                    "SELECT JSON_OBJECT('k' VALUE ?-1, 'm' VALUE ?||'_x') FROM t")) {
+                final ParsedSql parsed = ParsedSql.parse(sql);
+                assertEquals(2, parsed.parameterCount(), sql);
+                assertArrayEquals(new int[] { sql.indexOf('?'), sql.lastIndexOf('?') }, parsed.positionalParameterOffsets(), sql);
+            }
+
+            assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("SELECT JSON_OBJECT('k' VALUE ?||'_x'), :other FROM t"));
+            // Explicit unary geometric operator after VALUE stays an operator, not a placeholder.
+            assertEquals(0, ParsedSql.parse("SELECT JSON_OBJECT('k' VALUE ?- lseg '(0,0),(1,0)') FROM t").parameterCount());
+
+            // A column named value in column-operand position inside JSON_OBJECT keeps its JSON-operator reading.
+            for (final String sql : List.of("SELECT JSON_OBJECT(value ? 'k' VALUE 1) FROM t", "SELECT JSON_OBJECT('a' VALUE 1, value ? 'k' VALUE 2) FROM t",
+                    "SELECT JSON_OBJECT('k' VALUE value ? 'x') FROM t", "SELECT JSON_OBJECT(KEY value ? 'x' VALUE 1) FROM t",
+                    "SELECT JSON_OBJECT('k': value ? 'x') FROM t", "SELECT JSON_OBJECT(k: value ? 'x') FROM t", "SELECT JSON_OBJECT(t.k: value ? 'x') FROM t",
+                    "SELECT JSON_OBJECT(k: values ? 'x') FROM t", "SELECT ARRAY[JSON_OBJECT(k: value ? 'x')] FROM t",
+                    "SELECT JSON_OBJECT('k' VALUE 1 + value ? 'x') FROM t", "SELECT JSON_OBJECT('k' VALUE t. value ? 'x') FROM t")) {
+                assertEquals(0, ParsedSql.parse(sql).parameterCount(), sql);
+            }
+
+            assertEquals(List.of("key", "id"), ParsedSql.parse("SELECT JSON_OBJECT('k' VALUE value ? :key) FROM t WHERE id = :id").namedParameters());
+            assertEquals(List.of("key", "id"), ParsedSql.parse("SELECT JSON_OBJECT(k: value ? :key) FROM t WHERE id = :id").namedParameters());
+            assertEquals(List.of("key", "id"), ParsedSql.parse("SELECT JSON_OBJECT(t.k: value ? :key) FROM t WHERE id = :id").namedParameters());
+        }
+
+        @Test
+        void testParse_jsonObjectValueColumnAfterHashOperatorsAndValueNamedKeys() {
+            // Regression: '#' was not an operator character, so in "doc #> value ? 'x'" the column value after PostgreSQL's
+            // #> path operator was read as the entry's VALUE keyword and the jsonb '?' counted as a placeholder.
+            for (final String sql : List.of("SELECT JSON_OBJECT('k' VALUE doc #> value ? 'x') FROM t",
+                    "SELECT JSON_OBJECT('k' VALUE doc #>> value ? 'x') FROM t", "SELECT JSON_OBJECT('k' VALUE doc #- value ? 'x') FROM t",
+                    "SELECT JSON_OBJECT('k' VALUE flags # value ? 'x') FROM t", "SELECT JSON_OBJECT('k' VALUE value ? 'x') FROM t",
+                    "SELECT JSON_OBJECT(KEY 'k' VALUE value ? 'x') FROM t", "SELECT JSON_OBJECT('k' VALUE key ? 'x') FROM t",
+                    "SELECT JSON_OBJECT(KEY 'k' VALUE key ?| array['x']) FROM t",
+                    // The KEY keyword opening the entry, whose VALUE keyword still follows the marker in the same entry
+                    "SELECT JSON_OBJECT(KEY value ? 'x' VALUE 1) FROM t", "SELECT JSON_OBJECT(KEY value ?| array['x'] VALUE 1, 'b' VALUE 2) FROM t")) {
+                assertEquals(0, ParsedSql.parse(sql).parameterCount(), sql);
+            }
+
+            // A key column named value ("KEY value", or value opening the entry) is followed by the VALUE keyword, so the
+            // marker after it is a placeholder; this was previously counted as zero.
+            for (final String sql : List.of("SELECT JSON_OBJECT(KEY value VALUE ?-1) FROM t", "SELECT JSON_OBJECT(KEY value VALUE ?) FROM t",
+                    "SELECT JSON_OBJECT(value VALUE ?) FROM t", "SELECT JSON_OBJECT('a' VALUE 1, value VALUE ?||'_x') FROM t",
+                    "SELECT JSON_OBJECTAGG(KEY value VALUE ?) FROM t",
+                    // key-named key columns and key expressions ending in a value column (after an operator or a dot)
+                    "SELECT JSON_OBJECT(KEY key VALUE ?-1) FROM t", "SELECT JSON_OBJECT(KEY prefix || value VALUE ?-1) FROM t",
+                    "SELECT JSON_OBJECT(KEY t.value VALUE ?-1) FROM t", "SELECT JSON_OBJECT(KEY t. key VALUE ?||'_x') FROM t",
+                    // A column named key opening the entry: no VALUE keyword follows in the entry, so this VALUE is it
+                    "SELECT JSON_OBJECT(key VALUE ?-1) FROM t", "SELECT JSON_OBJECT(key VALUE ?-1 + value) FROM t",
+                    "SELECT JSON_OBJECT('a' VALUE 1, key VALUE ?||'_x') FROM t", "SELECT JSON_OBJECT(key VALUE ?-f(value, 1)) FROM t")) {
+                final ParsedSql parsed = ParsedSql.parse(sql);
+                assertEquals(1, parsed.parameterCount(), sql);
+                assertArrayEquals(new int[] { sql.lastIndexOf('?') }, parsed.positionalParameterOffsets(), sql);
+            }
+        }
+
+        @Test
+        void testJsonEntrySeparatorAfterQuestionOperator() {
+            for (final String entry : List.of("KEY value ? 'x' : ?", "KEY value ? rightKey:?", "KEY value ? 'x':?", "KEY value ?| array['x'] /* comment */ : ?",
+                    "KEY value ? 'x'::text:?", "KEY value ? value VALUE ?")) {
+                final String sql = "SELECT JSON_OBJECT(" + entry + ") FROM t";
+                assertArrayEquals(new int[] { sql.lastIndexOf('?') }, ParsedSql.parse(sql).positionalParameterOffsets(), sql);
+            }
+
+            // The expression already follows the separator. CASE operands, casts, slices and later entries
+            // can contain the spelling VALUE or a colon without changing what the first marker binds.
+            for (final String expression : List.of("?-1 + CASE WHEN flag THEN value ELSE 0 END", "?-1 + CASE WHEN value > 0 THEN 1 ELSE value END",
+                    "?-1 BETWEEN value AND 10", "?-1 + amount::int", "?-1 + nums[1:3]", "?||'a:b'", "?-1, 'other':2")) {
+                final String sql = "SELECT JSON_OBJECT(key VALUE " + expression + ") FROM t";
+                assertArrayEquals(new int[] { sql.indexOf('?') }, ParsedSql.parse(sql).positionalParameterOffsets(), sql);
+            }
+            final String aggregate = "SELECT JSON_OBJECTAGG(KEY value ? 'x' : ?) FROM t";
+            assertArrayEquals(new int[] { aggregate.lastIndexOf('?') }, ParsedSql.parse(aggregate).positionalParameterOffsets());
+            // A comma within the binding metadata does not end the entry.
+            final ParsedSql myBatis = ParsedSql.parse("SELECT JSON_OBJECT(KEY value ? #{ rhs, jdbcType=VARCHAR } VALUE 1) FROM t");
+            assertEquals(List.of("rhs"), myBatis.namedParameters());
+            assertEquals("SELECT JSON_OBJECT(KEY value ? ? VALUE 1) FROM t", myBatis.parameterizedSql());
+        }
+
+        @Test
+        void testNestedSubscriptCommentsPreserveOnlyLiveBindings() {
+            final String comment = "/* outer /* inner */ ] [ ? :fake #{fake} */";
+            final String sql = "SELECT arr[1 " + comment + " + :idx][2] FROM t";
+            final ParsedSql named = ParsedSql.parse(sql);
+            assertEquals(List.of("idx"), named.namedParameters());
+            assertEquals(sql.replace(":idx", "?"), named.parameterizedSql());
+            assertArrayEquals(new int[] { sql.indexOf('['), sql.indexOf("[2]") }, ParsedSql.subscriptOpeningOffsets(sql));
+            final String positional = sql.replace(":idx", "?");
+            assertArrayEquals(new int[] { positional.lastIndexOf('?') }, ParsedSql.parse(positional).positionalParameterOffsets());
+        }
+
+        @Test
+        void testParse_qualifiedBracketIdentifierAfterCastDoesNotExposeMarkers() {
+            for (final String sql : List.of("SELECT x::t.[a:b\"] FROM t", "SELECT :val::t.[a:b\"] FROM t", "SELECT x::t.[#{fake}\"] FROM t")) {
+                final ParsedSql parsed = ParsedSql.parse(sql);
+                assertEquals(sql, parsed.parameterizedSql(), sql);
+                assertEquals(0, parsed.parameterCount(), sql);
+            }
+
+            final ParsedSql arrayCast = ParsedSql.parse("SELECT :x::\"int4\"[] FROM t");
+            assertEquals("SELECT ?::\"int4\"[] FROM t", arrayCast.parameterizedSql());
+            assertEquals(List.of("x"), arrayCast.namedParameters());
+
+            final ParsedSql bracketInType = ParsedSql.parse("SELECT :x::schema.\"my[type]\" FROM t");
+            assertEquals("SELECT ?::schema.\"my[type]\" FROM t", bracketInType.parameterizedSql());
+            assertEquals(List.of("x"), bracketInType.namedParameters());
+        }
+
         // Regression: in JSON_OBJECT(KEY ? VALUE ...) the key placeholder was read as a JSON '?' operator.
         @Test
         void testParse_jsonObjectKeyValuePlaceholders() {
@@ -4165,6 +4341,38 @@ public class ParsedSqlTest extends TestBase {
             assertTrue(parsed.namedParameters().isEmpty());
         }
 
+        @Test
+        void testFastRejectNonDataOperationLeadingAsciiKeywords() {
+            final String[][] nonDataOps = { { "COMMIT", "COMMIT" }, { "BEGIN; ;", "BEGIN" }, { "CREATE(a :x)", "CREATE(a :x)" }, { "SET, :x", "SET, :x" },
+                    { "ALTER TABLE users ADD COLUMN name VARCHAR(50) DEFAULT ':x';", "ALTER TABLE users ADD COLUMN name VARCHAR(50) DEFAULT ':x'" },
+                    { "DROP\tTABLE\nusers;", "DROP\tTABLE\nusers" }, { "SELECT_EXTRA FROM t WHERE a = :a", "SELECT_EXTRA FROM t WHERE a = :a" },
+                    { "GRANT SELECT ON t TO :role ;", "GRANT SELECT ON t TO :role" } };
+
+            for (final String[] entry : nonDataOps) {
+                final ParsedSql parsed = ParsedSql.parse(entry[0], null);
+                assertFalse(parsed.isDataOperation(), entry[0]);
+                assertEquals(entry[1], parsed.parameterizedSql(), entry[0]);
+                assertEquals(0, parsed.parameterCount(), entry[0]);
+                assertEquals(List.of(), parsed.namedParameters(), entry[0]);
+                assertArrayEquals(new int[0], parsed.positionalParameterOffsets(), entry[0]);
+            }
+
+            // Data-operation prefixes, including EXPLAIN without a following data-op verb, must not be fast-rejected.
+            final ParsedSql explainOnly = ParsedSql.parse("EXPLAIN SHOW TABLES");
+            assertTrue(explainOnly.isDataOperation());
+            assertEquals("EXPLAIN SHOW TABLES", explainOnly.parameterizedSql());
+            assertEquals(0, explainOnly.parameterCount());
+
+            final ParsedSql valuesParen = ParsedSql.parse("VALUES(:a)");
+            assertTrue(valuesParen.isDataOperation());
+            assertEquals("VALUES(?)", valuesParen.parameterizedSql());
+            assertEquals(List.of("a"), valuesParen.namedParameters());
+
+            assertTrue(ParsedSql.parse("SELECT;").isDataOperation());
+            assertFalse(ParsedSql.parse("N':a'").isDataOperation());
+            assertEquals(0, ParsedSql.parse("N':a'").parameterCount());
+        }
+
         // Regression: a statement verb glued to a quoted name or bracket group (SELECT"a") was not recognized, so no marker was converted.
         @Test
         void testParse_statementVerbGluedToQuotedNameIsDataOperation() {
@@ -5042,6 +5250,28 @@ public class ParsedSqlTest extends TestBase {
                 assertArrayEquals(new int[] { sql.indexOf('?'), sql.lastIndexOf('?') }, parsed.positionalParameterOffsets(), sql);
                 assertEquals(sql, parsed.parameterizedSql(), sql);
             }
+        }
+
+        // Regression: collectSubscriptPositionalParameterIndexes split "?#{" but consumed "##{" as the "##" operator,
+        // leaking question marks from MyBatis metadata into positional parameter classification.
+        @Test
+        void testSubscriptDoubleHashBeforeMybatisMarkerKeepsMetadataOutOfPositionalClassification() {
+            final ParsedSql parsed = ParsedSql.parse("SELECT ARRAY[a ##{b, x = ?}] FROM t");
+            assertEquals("SELECT ARRAY[a #?] FROM t", parsed.parameterizedSql());
+            assertEquals(List.of("b"), parsed.namedParameters());
+            assertEquals(1, parsed.parameterCount());
+            assertArrayEquals(new int[0], parsed.positionalParameterOffsets());
+
+            final ParsedSql withOptions = ParsedSql.parse("SELECT ARRAY[a ##{b, jdbcType=VARCHAR, x=?}] FROM t");
+            assertEquals("SELECT ARRAY[a #?] FROM t", withOptions.parameterizedSql());
+            assertEquals(List.of("b"), withOptions.namedParameters());
+            assertEquals(1, withOptions.parameterCount());
+
+            // A genuine "##" operator before a positional '?' inside a subscript still counts the positional parameter.
+            final String positionalSql = "SELECT ARRAY[a ## ?] FROM t";
+            final ParsedSql positional = ParsedSql.parse(positionalSql);
+            assertEquals(1, positional.parameterCount());
+            assertArrayEquals(new int[] { positionalSql.indexOf('?') }, positional.positionalParameterOffsets());
         }
     }
 

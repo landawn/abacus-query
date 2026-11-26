@@ -83,6 +83,32 @@ public class ComposableConditionTest extends TestBase {
         assertEquals(2, result.conditions().size());
         assertTrue(result.conditions().get(0) instanceof And);
         assertTrue(result.conditions().get(1) instanceof And);
+
+        final Or expected = new Or(new And(left, new Not(right)), new And(new Not(left), right));
+        assertEquals(expected, result);
+        assertEquals(expected.hashCode(), result.hashCode());
+        assertEquals(expected.toSql(NamingPolicy.NO_CHANGE), result.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals(java.util.List.of("ACTIVE", "ADMIN", "ACTIVE", "ADMIN"), result.parameters());
+    }
+
+    @Test
+    void testAndOrTrustedConstructionMatchesPublicConstructors() {
+        final Equal left = new Equal("status", "ACTIVE");
+        final Equal right = new Equal("type", "ADMIN");
+
+        final And andResult = left.and(right);
+        final And andExpected = new And(left, right);
+        assertEquals(andExpected, andResult);
+        assertEquals(andExpected.hashCode(), andResult.hashCode());
+        assertEquals(java.util.List.of("ACTIVE", "ADMIN"), andResult.parameters());
+        assertEquals("((status = 'ACTIVE') AND (type = 'ADMIN'))", andResult.toSql(NamingPolicy.NO_CHANGE));
+
+        final Or orResult = left.or(right);
+        final Or orExpected = new Or(left, right);
+        assertEquals(orExpected, orResult);
+        assertEquals(orExpected.hashCode(), orResult.hashCode());
+        assertEquals(java.util.List.of("ACTIVE", "ADMIN"), orResult.parameters());
+        assertEquals("((status = 'ACTIVE') OR (type = 'ADMIN'))", orResult.toSql(NamingPolicy.NO_CHANGE));
     }
 
     @Test

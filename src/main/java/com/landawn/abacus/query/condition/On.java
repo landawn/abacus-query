@@ -18,7 +18,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
-import com.landawn.abacus.query.Filters;
 import com.landawn.abacus.query.QueryUtil;
 import com.landawn.abacus.query.cs;
 import com.landawn.abacus.util.N;
@@ -278,7 +277,7 @@ public class On extends Cell {
         checkOnPropName(leftPropName, "leftPropName");
         checkOnPropName(rightPropName, "rightPropName");
 
-        return new Equal(leftPropName, Filters.expr(rightPropName));
+        return new Equal(leftPropName, SqlExpression.of(rightPropName));
     }
 
     /**
@@ -291,7 +290,7 @@ public class On extends Cell {
      * @throws IllegalArgumentException if {@code propName} consists only of SQL comments or contains an unterminated block comment
      */
     private static void checkOnPropName(final String propName, final String argName) {
-        if (isEmptyPredicate(Filters.expr(propName))) {
+        if (isEmptyLiteral(propName)) {
             throw new IllegalArgumentException(argName + " must not consist only of SQL comments: " + propName);
         }
 
@@ -345,6 +344,6 @@ public class On extends Cell {
             throw new IllegalArgumentException("propNamePairs must not be null or empty");
         }
 
-        return conds.size() == 1 ? conds.get(0) : Filters.and(conds);
+        return conds.size() == 1 ? conds.get(0) : new And(conds, true);
     }
 }

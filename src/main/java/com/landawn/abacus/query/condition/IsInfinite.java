@@ -14,8 +14,6 @@
 
 package com.landawn.abacus.query.condition;
 
-import com.landawn.abacus.query.Filters;
-
 /**
  * Represents a condition that checks if a numeric property value is infinite.
  * This class extends {@link Is} to provide a specialized condition for checking
@@ -86,7 +84,7 @@ public class IsInfinite extends Is {
      * It is shared across instances and referenced by {@link IsNotInfinite} to reduce
      * memory overhead and ensure consistency in SQL generation.
      */
-    static final SqlExpression INFINITE = Filters.expr("INFINITE");
+    static final SqlExpression INFINITE = SqlExpression.of("INFINITE");
 
     /**
      * Default constructor for serialization frameworks like Kryo.

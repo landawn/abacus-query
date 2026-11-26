@@ -609,6 +609,56 @@ public class BinaryTest extends TestBase {
             String value = condition.propValueAs(String.class);
             assertEquals("Alice", value);
         }
+
+        @Test
+        void testAppendParametersToInCompositeConditions() {
+            final Date date = new Date(1_000L);
+            final byte[] bytes = { 1, 2 };
+            final SubQuery subQuery = new SubQuery("users", List.of("id"), Filters.eq("active", true));
+
+            final And composite = Filters.and(Filters.eq("name", "Alice"), Filters.eq("deletedAt", null), Filters.is("enabled", true),
+                    Filters.eq("createdAt", date), Filters.eq("payload", bytes), Filters.eq("userId", subQuery), new Binary("id", Operator.IN, List.of(10, 20)),
+                    new Binary("mixed", Operator.NOT_IN, List.of(bytes, subQuery, 30)));
+
+            final List<Object> firstCall = composite.parameters();
+            assertEquals(9, firstCall.size());
+            assertEquals("Alice", firstCall.get(0));
+            assertEquals(1_000L, ((Date) firstCall.get(1)).getTime());
+            assertArrayEquals(new byte[] { 1, 2 }, (byte[]) firstCall.get(2));
+            assertEquals(true, firstCall.get(3));
+            assertEquals(10, firstCall.get(4));
+            assertEquals(20, firstCall.get(5));
+            assertArrayEquals(new byte[] { 1, 2 }, (byte[]) firstCall.get(6));
+            assertEquals(true, firstCall.get(7));
+            assertEquals(30, firstCall.get(8));
+
+            // Mutating defensive copies returned via appendParametersTo must not affect subsequent calls.
+            ((Date) firstCall.get(1)).setTime(9_000L);
+            ((byte[]) firstCall.get(2))[0] = 9;
+            ((byte[]) firstCall.get(6))[1] = 9;
+
+            final List<Object> secondCall = composite.parameters();
+            assertEquals(1_000L, ((Date) secondCall.get(1)).getTime());
+            assertArrayEquals(new byte[] { 1, 2 }, (byte[]) secondCall.get(2));
+            assertArrayEquals(new byte[] { 1, 2 }, (byte[]) secondCall.get(6));
+
+            // Also verify inside Or with a quantified SubQuery and uninitialized Binary (null operator).
+            final Or orComposite = Filters.or(Filters.gt("score", Filters.any(subQuery)), Filters.eq("tag", "vip"));
+            assertEquals(List.of(true, "vip"), orComposite.parameters());
+
+            final List<Object> uninitOut = new ArrayList<>();
+            new Binary().appendParametersTo(uninitOut);
+            assertTrue(uninitOut.isEmpty());
+
+            // A Binary subclass overriding only parameters() stays authoritative when nested.
+            final Binary customParams = new Binary("a", Operator.EQUAL, 1) {
+                @Override
+                public ImmutableList<Object> parameters() {
+                    return ImmutableList.of("override");
+                }
+            };
+            assertEquals(List.of("override", 2), Filters.and(customParams, Filters.eq("b", 2)).parameters());
+        }
     }
 
     @Nested

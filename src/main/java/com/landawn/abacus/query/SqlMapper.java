@@ -182,8 +182,8 @@ public final class SqlMapper {
     private final Map<String, ParsedSql> sqlMap = new LinkedHashMap<>();
 
     /**
-     * Immutable attribute maps keyed by SQL id; every id registered in {@link #sqlMap} has an entry
-     * here (possibly {@link ImmutableMap#empty()} when the SQL was added without attributes).
+     * Immutable non-empty attribute maps keyed by SQL id. Ids registered in {@link #sqlMap} without
+     * attributes are omitted so attribute-free mappings pay no map-entry overhead.
      */
     private final Map<String, ImmutableMap<String, String>> attrsMap = new HashMap<>();
 
@@ -520,6 +520,10 @@ public final class SqlMapper {
      * @return an immutable snapshot of all SQL identifiers in this mapper, maintaining insertion order
      */
     public ImmutableSet<String> ids() {
+        if (sqlMap.isEmpty()) {
+            return ImmutableSet.empty();
+        }
+
         // Snapshot the keys into a private LinkedHashSet, which keeps the documented insertion
         // order, and wrap it: nothing else references the copy, so wrap(...) is safe and makes
         // exactly one copy.
@@ -609,7 +613,13 @@ public final class SqlMapper {
             return null; // NOSONAR
         }
 
-        return attrsMap.get(id);
+        final ImmutableMap<String, String> attrs = attrsMap.get(id);
+
+        if (attrs != null) {
+            return attrs;
+        }
+
+        return sqlMap.containsKey(id) ? ImmutableMap.empty() : null; // NOSONAR
     }
 
     /**
@@ -637,7 +647,6 @@ public final class SqlMapper {
         N.checkArgNotNull(sql, cs.sql);
 
         sqlMap.put(id, sql);
-        attrsMap.put(id, ImmutableMap.empty());
 
         if (logger.isDebugEnabled()) {
             logger.debug("Added SQL mapping: id='{}'", id);
@@ -668,8 +677,8 @@ public final class SqlMapper {
      *                                  {@link #MAX_ID_LENGTH} characters, or already exists; if {@code sql} is {@code null};
      *                                  or if {@code attributes} contains a {@code null}/empty/invalid or namespace-qualified
      *                                  XML attribute name, or a {@code null} value
-     * @throws UncheckedException if {@code attributes} is nonempty and the XML parser cannot be configured
-     *         to validate its attribute names
+     * @throws UncheckedException if {@code attributes} contains a name requiring DOM fallback validation and the XML
+     *         parser cannot be configured
      */
     public void add(final String id, final ParsedSql sql, final Map<String, String> attributes) {
         checkId(id);
@@ -677,7 +686,10 @@ public final class SqlMapper {
 
         final ImmutableMap<String, String> immutableAttrs = copyAttributes(attributes, true);
         sqlMap.put(id, sql);
-        attrsMap.put(id, immutableAttrs);
+
+        if (!immutableAttrs.isEmpty()) {
+            attrsMap.put(id, immutableAttrs);
+        }
 
         if (logger.isDebugEnabled()) {
             logger.debug("Added SQL mapping: id='{}'", id);
@@ -731,8 +743,8 @@ public final class SqlMapper {
      *                                  or is rejected by {@link ParsedSql#parse(String)} (blank SQL, mixed parameter styles,
      *                                  or malformed parameters); or if {@code attributes} contains a {@code null}/empty/invalid
      *                                  or namespace-qualified XML attribute name, or a {@code null} value
-     * @throws UncheckedException if {@code attributes} is nonempty and the XML parser cannot be configured
-     *         to validate its attribute names
+     * @throws UncheckedException if {@code attributes} contains a name requiring DOM fallback validation and the XML
+     *         parser cannot be configured
      */
     public void add(final String id, final String sql, final Map<String, String> attributes) {
         add(id, sql, attributes, true);
@@ -749,7 +761,10 @@ public final class SqlMapper {
         final ParsedSql parsedSql = ParsedSql.parse(sql);
         final ImmutableMap<String, String> immutableAttrs = copyAttributes(attributes, validateNames);
         sqlMap.put(id, parsedSql);
-        attrsMap.put(id, immutableAttrs);
+
+        if (!immutableAttrs.isEmpty()) {
+            attrsMap.put(id, immutableAttrs);
+        }
 
         if (logger.isDebugEnabled()) {
             logger.debug("Added SQL mapping: id='{}'", id);
@@ -786,8 +801,8 @@ public final class SqlMapper {
      * @param validateNames whether to check each name against the XML Name grammar; {@code false} only for
      *        attributes read out of a parsed XML 1.0 document, which are valid by construction
      * @return an immutable copy of {@code attrs}, or an empty immutable map if {@code attrs} is {@code null} or empty
-     * @throws UncheckedException if {@code attrs} is nonempty, {@code validateNames} is {@code true} and the XML
-     *         parser cannot be configured to validate its attribute names
+     * @throws UncheckedException if {@code validateNames} is {@code true}, an attribute name is not a plain ASCII XML Name
+     *         (so it needs the DOM fallback validation), and the XML parser cannot be configured
      * @throws IllegalArgumentException if an attribute name is {@code null}, empty, namespace-qualified,
      *         or (when {@code validateNames}) not a valid XML attribute name, or if an attribute value is {@code null}
      */
@@ -818,13 +833,19 @@ public final class SqlMapper {
      * Validates {@code name} against the XML Name grammar.
      *
      * @param name the attribute name to validate
-     * @throws UncheckedException if the XML parser cannot be configured on the first call
+     * @throws UncheckedException if {@code name} requires DOM fallback validation and the XML parser cannot be configured
      * @throws IllegalArgumentException if {@code name} is not a valid XML attribute name
      */
     private static void checkXmlAttributeName(final String name) {
-        // Delegate XML Name validation to the same DOM implementation used by saveTo(...), rather than maintaining
-        // an incomplete ASCII-only approximation of the XML Name grammar. One document is created lazily and shared
-        // (a DocumentBuilder per call was the dominant cost of add); DOM nodes are not thread-safe, hence the lock.
+        // Lock-free fast path for ordinary ASCII XML 1.0 Names (":" and "xmlns" are already rejected by copyAttributes).
+        if (isAsciiXmlAttributeName(name)) {
+            return;
+        }
+
+        // Delegate full XML Name validation (including non-ASCII Unicode NameStartChar/NameChar ranges and
+        // invalid-name rejection) to the same DOM implementation used by saveTo(...). One document is created
+        // lazily and shared (a DocumentBuilder per call was the dominant cost of add); DOM nodes are not
+        // thread-safe, hence the lock.
         synchronized (VALIDATION_LOCK) {
             if (validationDocument == null) {
                 validationDocument = XmlUtil.createDOMParser(true, true).newDocument();
@@ -836,6 +857,31 @@ public final class SqlMapper {
                 throw new IllegalArgumentException("Invalid XML attribute name: " + name, e);
             }
         }
+    }
+
+    /** Returns {@code true} if {@code name} matches the non-colon ASCII XML 1.0 Name grammar {@code [A-Za-z_][A-Za-z0-9_.-]*}. */
+    private static boolean isAsciiXmlAttributeName(final String name) {
+        final int len = name.length();
+
+        if (len == 0) {
+            return false;
+        }
+
+        final char first = name.charAt(0);
+
+        if (!((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') || first == '_')) {
+            return false;
+        }
+
+        for (int i = 1; i < len; i++) {
+            final char ch = name.charAt(i);
+
+            if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' || ch == '.')) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
@@ -952,7 +998,7 @@ public final class SqlMapper {
         }
 
         try (OutputStream os = new FileOutputStream(file)) {
-            saveTo(os);
+            saveValidatedTo(os);
         } catch (final IOException e) {
             throw new UncheckedIOException(e);
         }
@@ -1010,7 +1056,11 @@ public final class SqlMapper {
     public void saveTo(final OutputStream outputStream) {
         N.checkArgNotNull(outputStream, cs.outputStream);
         checkXmlContent();
+        saveValidatedTo(outputStream);
+    }
 
+    /** Serializes this mapper after {@link #checkXmlContent()} has already verified all entries. */
+    private void saveValidatedTo(final OutputStream outputStream) {
         try {
             final Document doc = XmlUtil.createDOMParser(true, true).newDocument();
             final Element sqlMapperNode = doc.createElement(SqlMapper.SQL_MAPPER);
@@ -1083,12 +1133,19 @@ public final class SqlMapper {
      */
     private void checkXmlContent() {
         for (final Map.Entry<String, ParsedSql> entry : sqlMap.entrySet()) {
-            checkXmlCharacters(entry.getKey(), "SQL identifier");
-            checkXmlCharacters(entry.getValue().originalSql(), "SQL body for '" + entry.getKey() + "'");
+            final String id = entry.getKey();
+            checkXmlCharacters(id, null, null);
+            checkXmlCharacters(entry.getValue().originalSql(), id, null);
 
-            for (final Map.Entry<String, String> attribute : attrsMap.get(entry.getKey()).entrySet()) {
-                if (!ID.equals(attribute.getKey())) {
-                    checkXmlCharacters(attribute.getValue(), "Attribute '" + attribute.getKey() + "' for '" + entry.getKey() + "'");
+            final ImmutableMap<String, String> attrs = attrsMap.get(id);
+
+            if (attrs != null) {
+                for (final Map.Entry<String, String> attribute : attrs.entrySet()) {
+                    final String attrName = attribute.getKey();
+
+                    if (!ID.equals(attrName)) {
+                        checkXmlCharacters(attribute.getValue(), id, attrName);
+                    }
                 }
             }
         }
@@ -1096,17 +1153,21 @@ public final class SqlMapper {
 
     /**
      * Validates XML 1.0 text without depending on a serializer's handling of malformed UTF-16.
+     * Diagnostic descriptions are built lazily only when an invalid character is encountered.
      *
      * @param value the stored non-null value to inspect
-     * @param description the context used to identify invalid stored content
+     * @param sqlId the owning SQL identifier, or {@code null} when checking the identifier itself
+     * @param attrName the attribute name, or {@code null} when checking the identifier or SQL body
      * @throws IllegalStateException if {@code value} contains a character that XML 1.0 cannot represent
      */
-    private static void checkXmlCharacters(final String value, final String description) {
+    private static void checkXmlCharacters(final String value, final String sqlId, final String attrName) {
         for (int index = 0; index < value.length();) {
             final int codePoint = value.codePointAt(index);
 
             if (!(codePoint == '\t' || codePoint == '\n' || codePoint == '\r' || codePoint >= 0x20 && codePoint <= 0xD7FF
                     || codePoint >= 0xE000 && codePoint <= 0xFFFD || codePoint >= 0x10000)) {
+                final String description = attrName != null ? "Attribute '" + attrName + "' for '" + sqlId + "'"
+                        : sqlId != null ? "SQL body for '" + sqlId + "'" : "SQL identifier";
                 throw new IllegalStateException(description + " contains an invalid XML 1.0 character at index " + index + ": U+"
                         + Integer.toHexString(codePoint).toUpperCase(Locale.ROOT));
             }

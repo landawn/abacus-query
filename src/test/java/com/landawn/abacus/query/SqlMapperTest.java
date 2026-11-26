@@ -331,6 +331,34 @@ public class SqlMapperTest extends TestBase {
         }
 
         @Test
+        void testAsciiAndNonAsciiXmlAttributeNames() {
+            final SqlMapper mapper = new SqlMapper();
+            final Map<String, String> attrs = new LinkedHashMap<>();
+            attrs.put("_flag", "true");
+            attrs.put("data-id", "42");
+            attrs.put("v1.0_beta", "yes");
+            attrs.put("résumé", "ok");
+            attrs.put("名前", "太郎");
+
+            mapper.add("q", "SELECT 1", attrs);
+
+            final ImmutableMap<String, String> stored = mapper.attributes("q");
+            assertEquals(attrs, stored);
+
+            for (final String invalid : Arrays.asList("-bad", ".bad", "0bad", "a/b", "a@b", "a\u2070")) {
+                final IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> mapper.add("invalid", "SELECT 1", Map.of(invalid, "1")),
+                        invalid);
+                assertEquals("Invalid XML attribute name: " + invalid, e.getMessage());
+            }
+
+            final ByteArrayOutputStream out = new ByteArrayOutputStream();
+            mapper.saveTo(out);
+            final SqlMapper reloaded = SqlMapper.loadFrom(new ByteArrayInputStream(out.toByteArray()));
+            assertEquals(mapper, reloaded);
+            assertEquals(attrs, reloaded.attributes("q"));
+        }
+
+        @Test
         void testSqlMapper_addWithAttrs() {
             SqlMapper mapper = new SqlMapper();
             Map<String, String> attrs = new HashMap<>();
@@ -476,6 +504,45 @@ public class SqlMapperTest extends TestBase {
             int hash1 = mapper.hashCode();
             int hash2 = mapper.hashCode();
             assertEquals(hash1, hash2);
+        }
+
+        @Test
+        void testSparseAttributesEqualityCopyAndReAdd() throws IOException {
+            final SqlMapper noAttrsParsed = new SqlMapper();
+            noAttrsParsed.add("q", ParsedSql.parse("SELECT 1"));
+
+            final SqlMapper nullAttrsParsed = new SqlMapper();
+            nullAttrsParsed.add("q", ParsedSql.parse("SELECT 1"), null);
+
+            final SqlMapper emptyAttrsParsed = new SqlMapper();
+            emptyAttrsParsed.add("q", ParsedSql.parse("SELECT 1"), Map.of());
+
+            final SqlMapper emptyAttrsText = new SqlMapper();
+            emptyAttrsText.add("q", "SELECT 1", Map.of());
+
+            final SqlMapper replacedWithEmpty = new SqlMapper();
+            replacedWithEmpty.add("q", "SELECT 1", Map.of("timeout", "10"));
+            assertEquals("10", replacedWithEmpty.attributes("q").get("timeout"));
+            replacedWithEmpty.remove("q");
+            assertNull(replacedWithEmpty.attributes("q"));
+            replacedWithEmpty.add("q", "SELECT 1", Map.of());
+
+            final File file = new File(tempDir, "sparse-attrs.xml");
+            noAttrsParsed.saveTo(file);
+            final SqlMapper reloaded = SqlMapper.loadFrom(file);
+
+            for (final SqlMapper candidate : Arrays.asList(noAttrsParsed, nullAttrsParsed, emptyAttrsParsed, emptyAttrsText, replacedWithEmpty,
+                    noAttrsParsed.copy(), reloaded)) {
+                assertEquals(noAttrsParsed, candidate);
+                assertEquals(noAttrsParsed.hashCode(), candidate.hashCode());
+                assertNotNull(candidate.attributes("q"));
+                assertTrue(candidate.attributes("q").isEmpty());
+                assertNull(candidate.attributes("missing"));
+            }
+
+            final SqlMapper withAttr = new SqlMapper();
+            withAttr.add("q", "SELECT 1", Map.of("timeout", "10"));
+            assertNotEquals(noAttrsParsed, withAttr);
         }
 
         @Test
@@ -1051,8 +1118,14 @@ public class SqlMapperTest extends TestBase {
         @Test
         void testKeySetEmpty() {
             SqlMapper mapper = new SqlMapper();
-            assertNotNull(mapper.ids());
-            assertTrue(mapper.ids().isEmpty());
+            ImmutableSet<String> emptyIds = mapper.ids();
+            assertNotNull(emptyIds);
+            assertSame(ImmutableSet.empty(), emptyIds);
+            assertTrue(emptyIds.isEmpty());
+
+            mapper.add("query1", ParsedSql.parse("SELECT 1"));
+            assertTrue(emptyIds.isEmpty());
+            assertEquals(1, mapper.ids().size());
         }
 
         @Test
@@ -1338,6 +1411,16 @@ public class SqlMapperTest extends TestBase {
 
             IllegalStateException e = assertThrows(IllegalStateException.class, () -> mapper.saveTo(new ByteArrayOutputStream()));
             assertTrue(e.getMessage().contains("Attribute 'k' for 'q'"));
+
+            SqlMapper badBody = new SqlMapper();
+            badBody.add("q", "SELECT '\u0001'");
+            IllegalStateException bodyError = assertThrows(IllegalStateException.class, () -> badBody.saveTo(new ByteArrayOutputStream()));
+            assertTrue(bodyError.getMessage().contains("SQL body for 'q'"));
+
+            SqlMapper badId = new SqlMapper();
+            badId.add("q\u0001", "SELECT 1");
+            IllegalStateException idError = assertThrows(IllegalStateException.class, () -> badId.saveTo(new ByteArrayOutputStream()));
+            assertTrue(idError.getMessage().contains("SQL identifier"));
         }
 
         @Test

@@ -73,7 +73,6 @@ import com.landawn.abacus.query.cs;
 import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.N;
 import com.landawn.abacus.util.NamingPolicy;
-import com.landawn.abacus.util.Objectory;
 import com.landawn.abacus.util.SK;
 import com.landawn.abacus.util.Strings;
 
@@ -314,7 +313,7 @@ public class SqlExpression extends ComposableCondition {
     /**
      * Creates an equality expression between the given expression and a value.
      * This is useful for building dynamic SQL conditions programmatically.
-     * If {@code value} is {@code null}, the result is rendered as {@code "literal IS NULL"} instead of {@code "literal = null"}.
+     * If {@code value} is {@code null}, the result is rendered as {@code "expr IS NULL"} instead of {@code "expr = null"}.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -371,7 +370,7 @@ public class SqlExpression extends ComposableCondition {
 
     /**
      * Creates a not-equal expression between the given expression and a value.
-     * If {@code value} is {@code null}, the result is rendered as {@code "literal IS NOT NULL"} instead of {@code "literal != null"}.
+     * If {@code value} is {@code null}, the result is rendered as {@code "expr IS NOT NULL"} instead of {@code "expr != null"}.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -753,7 +752,7 @@ public class SqlExpression extends ComposableCondition {
      */
     public static String isNull(final String expr) {
         checkExpr(expr);
-        return link2(Operator.IS, expr, NULL_KEYWORD);
+        return QueryUtil.terminateLineComment(expr) + SK._SPACE + Operator.IS.sqlToken() + SK._SPACE + NULL_KEYWORD;
     }
 
     /**
@@ -771,7 +770,7 @@ public class SqlExpression extends ComposableCondition {
      */
     public static String isNotNull(final String expr) {
         checkExpr(expr);
-        return link2(Operator.IS_NOT, expr, NULL_KEYWORD);
+        return QueryUtil.terminateLineComment(expr) + SK._SPACE + Operator.IS_NOT.sqlToken() + SK._SPACE + NULL_KEYWORD;
     }
 
     /**
@@ -1230,25 +1229,13 @@ public class SqlExpression extends ComposableCondition {
 
         if (value == null) {
             if (operator == Operator.EQUAL) {
-                return isNull(literal);
+                return QueryUtil.terminateLineComment(literal) + SK._SPACE + Operator.IS.sqlToken() + SK._SPACE + NULL_KEYWORD;
             } else if (operator == Operator.NOT_EQUAL || operator == Operator.NOT_EQUAL_ANSI) {
-                return isNotNull(literal);
+                return QueryUtil.terminateLineComment(literal) + SK._SPACE + Operator.IS_NOT.sqlToken() + SK._SPACE + NULL_KEYWORD;
             }
         }
 
-        final StringBuilder sb = Objectory.createStringBuilder();
-
-        try {
-            sb.append(QueryUtil.terminateLineComment(literal));
-            sb.append(SK._SPACE);
-            sb.append(operator.sqlToken());
-            sb.append(SK._SPACE);
-            sb.append(renderValue(value));
-
-            return sb.toString();
-        } finally {
-            Objectory.recycle(sb);
-        }
+        return QueryUtil.terminateLineComment(literal) + SK._SPACE + operator.sqlToken() + SK._SPACE + renderValue(value);
     }
 
     /**
@@ -1277,24 +1264,9 @@ public class SqlExpression extends ComposableCondition {
         checkOperand(min, "minValue");
         checkOperand(max, "maxValue");
 
-        final StringBuilder sb = Objectory.createStringBuilder();
-
-        try {
-            sb.append(QueryUtil.terminateLineComment(literal));
-            sb.append(SK._SPACE);
-            sb.append(operator.sqlToken());
-            sb.append(SK._SPACE);
-            // Preserve StringBuilder's literal "null" for a custom renderer that returns null.
-            sb.append(QueryUtil.terminateLineComment(String.valueOf(renderValue(min))));
-            sb.append(SK._SPACE);
-            sb.append(SK.AND);
-            sb.append(SK._SPACE);
-            sb.append(renderValue(max));
-
-            return sb.toString();
-        } finally {
-            Objectory.recycle(sb);
-        }
+        // Preserve StringBuilder's literal "null" for a custom renderer that returns null.
+        return QueryUtil.terminateLineComment(literal) + SK._SPACE + operator.sqlToken() + SK._SPACE
+                + QueryUtil.terminateLineComment(String.valueOf(renderValue(min))) + SK._SPACE + SK.AND + SK._SPACE + renderValue(max);
     }
 
     /**
@@ -1312,19 +1284,7 @@ public class SqlExpression extends ComposableCondition {
         N.checkArgNotNull(operator, cs.operator);
         checkExpr(literal);
 
-        final StringBuilder sb = Objectory.createStringBuilder();
-
-        try {
-            sb.append(QueryUtil.terminateLineComment(literal));
-            sb.append(SK._SPACE);
-            sb.append(operator.sqlToken());
-            sb.append(SK._SPACE);
-            sb.append(operatorPostfix);
-
-            return sb.toString();
-        } finally {
-            Objectory.recycle(sb);
-        }
+        return QueryUtil.terminateLineComment(literal) + SK._SPACE + operator.sqlToken() + SK._SPACE + operatorPostfix;
     }
 
     /**
@@ -1345,9 +1305,8 @@ public class SqlExpression extends ComposableCondition {
             return Strings.EMPTY;
         }
 
-        if (literals.length > 1) {
-            N.checkArgNotNull(operator, cs.operator);
-        }
+        final String opToken = literals.length > 1 ? N.checkArgNotNull(operator, cs.operator).sqlToken() : null;
+        int capacity = literals.length * 3 + (opToken == null ? 0 : (literals.length - 1) * (opToken.length() + 2));
 
         for (int i = 0; i < literals.length; i++) {
             if (Strings.isBlank(literals[i])) {
@@ -1357,29 +1316,27 @@ public class SqlExpression extends ComposableCondition {
             if (isEmptyLiteral(literals[i])) {
                 throw new IllegalArgumentException("exprs[" + i + "] must not consist only of SQL comments: " + literals[i]);
             }
+
+            capacity += literals[i].length();
         }
 
-        final StringBuilder sb = Objectory.createStringBuilder();
+        final StringBuilder sb = new StringBuilder(capacity);
 
-        try {
-            for (int i = 0; i < literals.length; i++) {
-                if (i > 0) {
-                    sb.append(SK._SPACE);
-                    sb.append(operator.sqlToken());
-                    sb.append(SK._SPACE);
-                }
-
-                // Parenthesizing each operand preserves its internal precedence when callers
-                // nest OR inside AND (or vice versa) without requiring an expression parser here.
-                sb.append('(');
-                sb.append(QueryUtil.terminateLineComment(literals[i]));
-                sb.append(')');
+        for (int i = 0; i < literals.length; i++) {
+            if (i > 0) {
+                sb.append(SK._SPACE);
+                sb.append(opToken);
+                sb.append(SK._SPACE);
             }
 
-            return sb.toString();
-        } finally {
-            Objectory.recycle(sb);
+            // Parenthesizing each operand preserves its internal precedence when callers
+            // nest OR inside AND (or vice versa) without requiring an expression parser here.
+            sb.append('(');
+            sb.append(QueryUtil.terminateLineComment(literals[i]));
+            sb.append(')');
         }
+
+        return sb.toString();
     }
 
     /**
@@ -1387,6 +1344,9 @@ public class SqlExpression extends ComposableCondition {
      * Each object is rendered through {@link #renderValue(Object)}. The {@code linkedSymbol}
      * is automatically padded with surrounding spaces unless it is already
      * {@link com.landawn.abacus.util.SK#SPACE} or {@link com.landawn.abacus.util.SK#COMMA_SPACE}.
+     * Every rendered operand that ends inside a {@code --} or {@code #} line comment, the last one included, is
+     * followed by a line feed, so text a caller appends to the result ({@code plus(a, b) + " > 10"}) is never swallowed
+     * by the comment.
      *
      * @param linkedSymbol the symbol to use for linking (e.g. {@code "+"}, {@code "*"}, {@code "&"})
      * @param objects the objects to link; a {@code null} or empty array yields an empty string
@@ -1399,7 +1359,7 @@ public class SqlExpression extends ComposableCondition {
      *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
      * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
      */
-    static String link(String linkedSymbol, final Object... objects) {
+    static String link(final String linkedSymbol, final Object... objects) {
         if (N.isEmpty(objects)) {
             return Strings.EMPTY;
         }
@@ -1408,25 +1368,30 @@ public class SqlExpression extends ComposableCondition {
             checkOperand(objects[i], "operands[" + i + "]");
         }
 
-        if (!(SPACE.equals(linkedSymbol) || COMMA_SPACE.equals(linkedSymbol))) {
-            linkedSymbol = SK._SPACE + linkedSymbol + SK._SPACE;
+        // Every operand, including the last (and a lone one), gets a trailing line comment terminated: the
+        // returned String is public API that callers extend (e.g. link(...) + " > 10"), and anything appended
+        // after an unterminated "--"/"#" comment would be swallowed silently, widening the predicate.
+        if (objects.length == 1) {
+            return QueryUtil.terminateLineComment(String.valueOf(renderValue(objects[0])));
         }
 
-        final StringBuilder sb = Objectory.createStringBuilder();
+        final boolean padSymbol = !(SPACE.equals(linkedSymbol) || COMMA_SPACE.equals(linkedSymbol));
+        final int symbolWidth = linkedSymbol == null ? 4 : linkedSymbol.length();
+        final StringBuilder sb = new StringBuilder(objects.length * (16 + symbolWidth));
 
-        try {
-            for (int i = 0; i < objects.length; i++) {
-                if (i > 0) {
+        for (int i = 0; i < objects.length; i++) {
+            if (i > 0) {
+                if (padSymbol) {
+                    sb.append(SK._SPACE).append(linkedSymbol).append(SK._SPACE);
+                } else {
                     sb.append(linkedSymbol);
                 }
-
-                sb.append(QueryUtil.terminateLineComment(String.valueOf(renderValue(objects[i]))));
             }
 
-            return sb.toString();
-        } finally {
-            Objectory.recycle(sb);
+            sb.append(QueryUtil.terminateLineComment(String.valueOf(renderValue(objects[i]))));
         }
+
+        return sb.toString();
     }
 
     /**
@@ -2151,6 +2116,34 @@ public class SqlExpression extends ComposableCondition {
         return ImmutableList.empty();
     }
 
+    @Override
+    protected void appendParametersTo(final List<Object> out) {
+        // SqlExpression carries no bind parameters.
+    }
+
+    private static String function(final String functionName, final String arg) {
+        checkFunctionArg(functionName, 1, arg);
+
+        return functionName + SK._PARENTHESIS_L + QueryUtil.terminateLineComment(arg) + SK._PARENTHESIS_R;
+    }
+
+    private static String function(final String functionName, final String arg1, final String arg2) {
+        checkFunctionArg(functionName, 1, arg1);
+        checkFunctionArg(functionName, 2, arg2);
+
+        return functionName + SK._PARENTHESIS_L + QueryUtil.terminateLineComment(arg1) + COMMA_SPACE + QueryUtil.terminateLineComment(arg2) + SK._PARENTHESIS_R;
+    }
+
+    private static void checkFunctionArg(final String functionName, final int argNumber, final String arg) {
+        if (Strings.isBlank(arg)) {
+            throw new IllegalArgumentException("Argument " + argNumber + " of " + functionName + "() must not be null or blank");
+        }
+
+        if (isEmptyLiteral(arg)) {
+            throw new IllegalArgumentException("Argument " + argNumber + " of " + functionName + "() must not be blank or consist only of SQL comments");
+        }
+    }
+
     /**
      * Renders a SQL function call of the form {@code "FUNC(arg1, arg2, ...)"}.
      * Each argument is converted via {@link N#stringOf(Object)} and emitted verbatim
@@ -2164,37 +2157,34 @@ public class SqlExpression extends ComposableCondition {
      */
     private static String function(final String functionName, final Object... args) {
         for (int i = 0; i < args.length; i++) {
-            if (args[i] == null || (args[i] instanceof String str && Strings.isBlank(str))) {
+            final Object arg = args[i];
+
+            if (arg == null) {
                 throw new IllegalArgumentException("Argument " + (i + 1) + " of " + functionName + "() must not be null or blank");
             }
 
-            if (args[i] instanceof String str ? isEmptyLiteral(str) : args[i] instanceof SqlExpression expr && isEmptyLiteral(expr.literal())) {
+            if (arg instanceof final String str) {
+                checkFunctionArg(functionName, i + 1, str);
+            } else if (arg instanceof final SqlExpression expr && isEmptyLiteral(expr.literal())) {
                 throw new IllegalArgumentException("Argument " + (i + 1) + " of " + functionName + "() must not be blank or consist only of SQL comments");
             }
         }
 
-        final StringBuilder sb = Objectory.createStringBuilder();
+        final StringBuilder sb = new StringBuilder(functionName.length() + 2 + args.length * 16);
+        sb.append(functionName);
+        sb.append(SK._PARENTHESIS_L);
 
-        try {
-            sb.append(functionName);
-
-            sb.append(SK._PARENTHESIS_L);
-
-            for (int i = 0; i < args.length; i++) {
-                if (i > 0) {
-                    sb.append(COMMA_SPACE);
-                }
-
-                sb.append(QueryUtil.terminateLineComment(N.stringOf(args[i])));
+        for (int i = 0; i < args.length; i++) {
+            if (i > 0) {
+                sb.append(COMMA_SPACE);
             }
 
-            sb.append(SK._PARENTHESIS_R);
-
-            return sb.toString();
-
-        } finally {
-            Objectory.recycle(sb);
+            sb.append(QueryUtil.terminateLineComment(N.stringOf(args[i])));
         }
+
+        sb.append(SK._PARENTHESIS_R);
+
+        return sb.toString();
     }
 
     /**
@@ -2372,20 +2362,15 @@ public class SqlExpression extends ComposableCondition {
             }
         }
 
-        final StringBuilder sb = Objectory.createStringBuilder();
+        final StringBuilder sb = new StringBuilder(literal.length() + 16);
+        // The token loop is shared with the query builders (QueryUtil.appendRawExpression), so both rendering
+        // paths treat markers, literals, glued subscripts/casts and escape-dependent quotes identically. This
+        // dialect-neutral rendering cannot know whether a backslash escapes a quote, so it checks both readings.
+        final UnaryOperator<String> converter = word -> isSqlKeyword(word) ? word : QueryUtil.convertIdentifier(word, effectiveNamingPolicy);
 
-        try {
-            // The token loop is shared with the query builders (QueryUtil.appendRawExpression), so both rendering
-            // paths treat markers, literals, glued subscripts/casts and escape-dependent quotes identically. This
-            // dialect-neutral rendering cannot know whether a backslash escapes a quote, so it checks both readings.
-            final UnaryOperator<String> converter = word -> isSqlKeyword(word) ? word : QueryUtil.convertIdentifier(word, effectiveNamingPolicy);
+        QueryUtil.appendRawExpression(sb, literal, words, SqlParser.tokenizer(), false, converter, converter);
 
-            QueryUtil.appendRawExpression(sb, literal, words, SqlParser.tokenizer(), false, converter, converter);
-
-            return sb.toString();
-        } finally {
-            Objectory.recycle(sb);
-        }
+        return sb.toString();
     }
 
     /**

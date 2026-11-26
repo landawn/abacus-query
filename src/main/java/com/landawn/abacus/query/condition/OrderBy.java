@@ -226,7 +226,7 @@ public class OrderBy extends Clause {
      *
      * @param propNames collection of property names to sort by. Must not be {@code null} or empty and must not contain {@code null}, empty, or blank elements.
      * @param direction the sort direction to apply to all properties. Must not be {@code null}.
-     * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, yields no elements when copied, or contains
+     * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, yields no elements when iterated, or contains
      *                                  {@code null}, empty, blank, or comment-only elements or an element that ends inside an
      *                                  unterminated block comment,
      *                                  if {@code direction} is {@code null}, or if the first property name begins with a SQL clause
@@ -260,7 +260,7 @@ public class OrderBy extends Clause {
      *               {@code LinkedHashMap} (or another order-preserving map) so that the sort priority
      *               matches insertion order. Must not be {@code null} or empty; keys must not be {@code null}, empty, or blank and values must not be
      *               {@code null}.
-     * @throws IllegalArgumentException if {@code orders} is {@code null}, empty, contains a {@code null} entry,
+     * @throws IllegalArgumentException if {@code orders} is {@code null}, empty, yields no entries when iterated, contains a {@code null} entry,
      *                                  or contains {@code null}, empty, blank, or comment-only keys, keys that end inside an
      *                                  unterminated block comment, or {@code null} values, or if the first key begins with a SQL clause keyword (for example
      *                                  {@code WHERE}, {@code JOIN}, {@code LIMIT}, or {@code UNION}) or with {@code ON}/{@code USING},

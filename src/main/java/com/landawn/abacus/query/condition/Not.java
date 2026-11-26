@@ -127,4 +127,17 @@ public class Not extends ComposableCell {
     public Not(final Condition condition) {
         super(Operator.NOT, validateComposableOperand(condition, "not"));
     }
+
+    /**
+     * Trusted package-private constructor used by package-internal composition helpers (such as
+     * {@link ComposableCondition#xor(Condition)}) after validating the operand once, avoiding
+     * redundant recursive validation of the already-validated condition subtree.
+     *
+     * @param validatedCondition an already-validated, non-{@code null} composable condition
+     * @param marker disambiguation marker (ignored)
+     */
+    @SuppressWarnings("unused")
+    Not(final Condition validatedCondition, final boolean marker) {
+        super(Operator.NOT, validatedCondition);
+    }
 }

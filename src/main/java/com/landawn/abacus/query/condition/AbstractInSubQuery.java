@@ -231,6 +231,17 @@ public abstract class AbstractInSubQuery extends ComposableCondition {
     }
 
     /**
+     * Appends the subquery's bound parameters to {@code out}, recursing through
+     * {@link #appendParametersOf(Condition, List)} to avoid intermediate parameter list copies.
+     *
+     * @param out the list to append to (must not be {@code null})
+     */
+    @Override
+    protected void appendParametersTo(final List<Object> out) {
+        appendParametersOf(subQuery, out);
+    }
+
+    /**
      * Generates the hash code for this condition.
      * It is recomputed on every call because the wrapped structured subquery may contain retained
      * mutable parameter values; caching its hash here would preserve a stale transitive hash.
@@ -345,7 +356,7 @@ public abstract class AbstractInSubQuery extends ComposableCondition {
             final int size = propNames.size();
 
             if (size == 1) {
-                final String singleProp = propNames.iterator().next();
+                final String singleProp = propNames.get(0);
 
                 return QueryUtil.terminateLineComment(QueryUtil.convertIdentifier(singleProp, effectiveNamingPolicy)) + SK._SPACE + opStr
                         + SK.SPACE_PARENTHESIS_L + subQueryString + SK.PARENTHESIS_R;

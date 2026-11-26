@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -9206,6 +9207,295 @@ public class DslTest extends TestBase {
             assertEquals(before, AbstractQueryBuilder.activeStringBuilderCounter.get());
             assertEquals("SELECT id FROM account", PSC.select("id").from("account").build().query());
         }
+
+        @Test
+        void testSelectFromValidatesIncludedSubEntityTableAliases() {
+            final int before = AbstractQueryBuilder.activeStringBuilderCounter.get();
+
+            // selectFrom(Class, ...) rejects an included sub-entity whose @Table alias contains a comment token.
+            final IllegalArgumentException singleErr = assertThrows(IllegalArgumentException.class, () -> PSC.selectFrom(CommentAliasSubParent.class, true));
+            assertTrue(singleErr.getMessage().contains("CommentAliasSubChild"), singleErr.getMessage());
+            assertEquals(0, singleErr.getSuppressed().length);
+            assertEquals(before, AbstractQueryBuilder.activeStringBuilderCounter.get());
+
+            // selectFrom(List<Selection>) also rejects an included sub-entity whose @Table alias contains a comment token.
+            final Selection parentSel = Selection.builder(CommentAliasSubParent.class).tableAlias("p").includeSubEntityProperties(true).build();
+            final IllegalArgumentException multiErr = assertThrows(IllegalArgumentException.class, () -> PSC.selectFrom(List.of(parentSel)));
+            assertTrue(multiErr.getMessage().contains("CommentAliasSubChild"), multiErr.getMessage());
+            assertEquals(0, multiErr.getSuppressed().length);
+            assertEquals(before, AbstractQueryBuilder.activeStringBuilderCounter.get());
+
+            // select(Class, true).from(...) and select(List<Selection>).from(...) also reject unsafe sub-entity aliases.
+            final SqlBuilder manualSingle = PSC.select(CommentAliasSubParent.class, true);
+            assertThrows(IllegalArgumentException.class, () -> manualSingle.from("comment_alias_parent p, comment_alias_child c"));
+            manualSingle.releaseResources();
+            assertEquals(before, AbstractQueryBuilder.activeStringBuilderCounter.get());
+
+            // When the sub-entity property is excluded, its @Table alias is not emitted and is not rejected.
+            assertEquals("SELECT p.id AS \"id\" FROM comment_alias_parent p",
+                    PSC.selectFrom(CommentAliasSubParent.class, true, Set.of("child")).build().query());
+            assertEquals(before, AbstractQueryBuilder.activeStringBuilderCounter.get());
+
+            // On H2, a sub-entity @Table alias containing "//" is also rejected on both selectFrom paths.
+            final Dsl h2 = Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of("H2")).build());
+            final IllegalArgumentException h2Single = assertThrows(IllegalArgumentException.class, () -> h2.selectFrom(H2SlashAliasSubParent.class, true));
+            assertTrue(h2Single.getMessage().contains("H2SlashAliasSubChild"), h2Single.getMessage());
+            assertEquals(0, h2Single.getSuppressed().length);
+            assertEquals(before, AbstractQueryBuilder.activeStringBuilderCounter.get());
+
+            final Selection h2Sel = Selection.builder(H2SlashAliasSubParent.class).tableAlias("p").includeSubEntityProperties(true).build();
+            final IllegalArgumentException h2Multi = assertThrows(IllegalArgumentException.class, () -> h2.selectFrom(List.of(h2Sel)));
+            assertTrue(h2Multi.getMessage().contains("H2SlashAliasSubChild"), h2Multi.getMessage());
+            assertEquals(0, h2Multi.getSuppressed().length);
+            assertEquals(before, AbstractQueryBuilder.activeStringBuilderCounter.get());
+
+            // Sub-entity @Table comment aliases must also be rejected across select(Map), expressions, WHERE, ORDER BY, and 2nd-level nesting.
+            final SqlBuilder mapBuilder = PSC.select(Map.of("child.label", "lbl"));
+            assertThrows(IllegalArgumentException.class, () -> mapBuilder.from(CommentAliasSubParent.class));
+            mapBuilder.releaseResources();
+
+            final SqlBuilder exprBuilder = PSC.select("1 + child.id");
+            assertThrows(IllegalArgumentException.class, () -> exprBuilder.from(CommentAliasSubParent.class));
+            exprBuilder.releaseResources();
+
+            final SqlBuilder delBuilder = PSC.deleteFrom(CommentAliasSubParent.class);
+            assertThrows(IllegalArgumentException.class, () -> delBuilder.where(Filters.eq("child.label", "x")));
+            delBuilder.releaseResources();
+
+            final SqlBuilder orderBuilder = PSC.select("id").from(CommentAliasSubParent.class);
+            assertThrows(IllegalArgumentException.class, () -> orderBuilder.orderBy("child"));
+            orderBuilder.releaseResources();
+
+            // selectFrom(GrandParent, true) expands only 1st-level sub-entity properties (mid.id), so unused 2nd-level child is not rejected;
+            // explicitly referencing mid.child.label in SELECT or WHERE rejects the 2nd-level sub-entity's comment alias.
+            assertEquals("SELECT gp.id AS \"id\", p.id AS \"mid.id\" FROM comment_alias_grand_parent gp, comment_alias_parent p",
+                    PSC.selectFrom(CommentAliasGrandParent.class, true).build().query());
+            final SqlBuilder grandSelect = PSC.select("mid.child.label");
+            assertThrows(IllegalArgumentException.class, () -> grandSelect.from(CommentAliasGrandParent.class));
+            grandSelect.releaseResources();
+            final SqlBuilder grandWhere = PSC.select("id").from(CommentAliasGrandParent.class);
+            assertThrows(IllegalArgumentException.class, () -> grandWhere.where(Filters.eq("mid.child.label", "x")));
+            grandWhere.releaseResources();
+
+            // Blank/control/NBSP mapped table names, NBSP aliases, and per-entity unterminated block comments.
+            assertEquals("SELECT id AS \"id\", label AS \"label\" FROM nbsp_alias_entity", PSC.selectFrom(NbspAliasEntity.class).build().query());
+            assertThrows(IllegalArgumentException.class, () -> PSC.selectFrom(BlankTableWithAliasEntity.class));
+            assertThrows(IllegalArgumentException.class, () -> PSC.selectFrom(NbspOnlyTableEntity.class, "u"));
+            final NbspOnlyTableEntity nbspEntity = new NbspOnlyTableEntity();
+            nbspEntity.setLabel("x");
+            final SqlBuilder intoBlank = PSC.insert(nbspEntity);
+            assertThrows(IllegalArgumentException.class, () -> intoBlank.into(NbspOnlyTableEntity.class));
+            intoBlank.releaseResources();
+            final SqlBuilder joinBlank = PSC.select("id").from("t");
+            assertThrows(IllegalArgumentException.class, () -> joinBlank.innerJoin(BlankTableWithAliasEntity.class));
+            joinBlank.releaseResources();
+            assertThrows(IllegalArgumentException.class, () -> PSC.selectFrom(Selection.builder(NbspOnlyTableEntity.class).tableAlias("u").build()));
+            assertThrows(IllegalArgumentException.class, () -> PSC.selectFrom(Selection.builder(PlainSubChild.class).tableAlias("\u00A0").build()));
+            assertThrows(IllegalArgumentException.class, () -> PSC.select(Map.of("id", "\u00A0")));
+            assertThrows(IllegalArgumentException.class, () -> PSC.selectFrom(
+                    List.of(Selection.builder(OpenBlockCommentTableEntity.class).build(), Selection.builder(ClosingQuoteCommentTableEntity.class).build())));
+            assertEquals(before, AbstractQueryBuilder.activeStringBuilderCounter.get());
+        }
+
+        @Test
+        void testPaddedExplicitAliasIsEmittedAsTheAliasColumnsAreQualifiedWith() {
+            // Regression: the alias parser treats NBSP/U+2007/U+202F padding as a separator and qualified columns with the
+            // stripped alias ("x.id") while FROM/JOIN emitted the padded text ("acct \u00A0x"), which MySQL, PostgreSQL and
+            // SQLite read as the identifier "\u00A0x" -- so the qualifier named no FROM item.
+            for (final String alias : List.of("\u00A0x", "x\u00A0", " \u2007x\u202F ")) {
+                assertEquals("SELECT x.id AS \"id\", x.label AS \"label\" FROM plain_sub_child x WHERE x.label = ?",
+                        PSC.select("id", "label").from(PlainSubChild.class, alias).where(Filters.eq("label", 1)).build().query(), alias);
+                assertEquals("SELECT x.id AS \"id\", x.label AS \"label\" FROM plain_sub_child x", PSC.selectFrom(PlainSubChild.class, alias).build().query(),
+                        alias);
+                assertEquals("SELECT id FROM t INNER JOIN plain_sub_child x ON t.id = x.id",
+                        PSC.select("id").from("t").innerJoin(PlainSubChild.class, alias).on("t.id = x.id").build().query(), alias);
+            }
+
+            // A Selection alias qualifies its columns verbatim, so its FROM reference keeps it verbatim as well (consistent).
+            assertEquals("SELECT x\u00A0.id AS \"id\", x\u00A0.label AS \"label\" FROM plain_sub_child x\u00A0",
+                    PSC.selectFrom(Selection.builder(PlainSubChild.class).tableAlias("x\u00A0").build()).build().query());
+        }
+
+        @Test
+        void testUnsafeSubEntityAliasIsValidatedOnlyWhereItIsEmitted() {
+            // Regression: a sub-entity's unsafe @Table alias was rejected even for an explicitly qualified @Column("y.q"),
+            // which never renders that alias. Paths and expansions that do emit it are still rejected.
+            assertEquals("SELECT y.q AS \"bc.q\", id AS \"id\" FROM qualified_col_parent",
+                    PSC.select("bc.q", "id").from(QualifiedColParent.class).build().query());
+            assertEquals("SELECT id AS \"id\" FROM qualified_col_parent WHERE y.q = ?",
+                    PSC.select("id").from(QualifiedColParent.class).where(Filters.eq("bc.q", 1)).build().query());
+            assertEquals("SELECT id FROM t INNER JOIN qualified_col_parent x ON t.id = x.id WHERE y.q = ?",
+                    PSC.select("id").from("t").innerJoin(QualifiedColParent.class, "x").on("t.id = x.id").where(Filters.eq("x.bc.q", 1)).build().query());
+
+            final SqlBuilder emitsAliasInWhere = PSC.select("id").from(QualifiedColParent.class);
+            assertThrows(IllegalArgumentException.class, () -> emitsAliasInWhere.where(Filters.eq("bc.id", 1)));
+            emitsAliasInWhere.releaseResources();
+
+            final SqlBuilder emitsAliasInSelect = PSC.select("bc.id");
+            assertThrows(IllegalArgumentException.class, () -> emitsAliasInSelect.from(QualifiedColParent.class));
+            emitsAliasInSelect.releaseResources();
+
+            // Expanding the sub-entity root renders "b--x.id" for its unqualified id column, so it is rejected too.
+            final SqlBuilder expandsRoot = PSC.select("bc");
+            assertThrows(IllegalArgumentException.class, () -> expandsRoot.from(QualifiedColParent.class));
+            expandsRoot.releaseResources();
+
+            // A sub-entity whose every column is explicitly qualified never emits its alias when expanded.
+            assertEquals("SELECT id AS \"id\", y.q AS \"oc.q\" FROM only_qualified_parent",
+                    PSC.select("id", "oc").from(OnlyQualifiedParent.class).build().query());
+
+            // The Selection overloads validate the same way: an explicitly qualified sub-entity column never renders the
+            // child's unsafe alias (an up-front check used to reject it), while one that renders it is still rejected.
+            assertEquals("SELECT y.q AS \"oc.q\" FROM only_qualified_parent JOIN y ON y.id = only_qualified_parent.id",
+                    PSC.select(Selection.builder(OnlyQualifiedParent.class).includedPropNames(List.of("oc.q")).build())
+                            .from("only_qualified_parent JOIN y ON y.id = only_qualified_parent.id")
+                            .build()
+                            .query());
+            assertEquals("SELECT y.q AS \"bc.q\" FROM qualified_col_parent",
+                    PSC.select(Selection.builder(QualifiedColParent.class).includedPropNames(List.of("bc.q")).build())
+                            .from("qualified_col_parent")
+                            .build()
+                            .query());
+            final SqlBuilder selectionEmitsAlias = PSC.select(Selection.builder(QualifiedColParent.class).includedPropNames(List.of("bc.id")).build());
+            assertThrows(IllegalArgumentException.class, () -> selectionEmitsAlias.from("qualified_col_parent"));
+            selectionEmitsAlias.releaseResources();
+
+            // A generated FROM clause lists the sub-entity table with its alias, so selectFrom(Selection) still rejects it.
+            assertThrows(IllegalArgumentException.class,
+                    () -> PSC.selectFrom(Selection.builder(QualifiedColParent.class).includedPropNames(List.of("bc.q")).build()));
+        }
+
+        @Test
+        void testSelectFromSelectionsResolvesSubEntityTablesOnlyWhileGeneratingFrom() {
+            final com.landawn.abacus.util.NamingPolicy snake = com.landawn.abacus.util.NamingPolicy.SNAKE_CASE;
+            final List<Selection> selections = new ArrayList<>(List.of(Selection.builder(SafeSubParent.class).includeSubEntityProperties(true).build(),
+                    Selection.builder(QualifiedColParent.class).tableAlias("q").build()));
+            final SqlBuilder.ListedSubEntityMemo memo = new SqlBuilder.ListedSubEntityMemo(selections, snake);
+            assertSame(memo.get(0), memo.get(0));
+            assertTrue(memo.get(0).containsKey("child"));
+            final String expectedFrom = AbstractQueryBuilder.getFromClause(selections, snake);
+            assertEquals("safe_sub_parent, plain_sub_child c, qualified_col_parent q", expectedFrom);
+            assertEquals(expectedFrom, AbstractQueryBuilder.getFromClause(selections, snake, memo));
+            // A memo built for another naming policy or another list is ignored rather than misapplied.
+            assertEquals(expectedFrom, AbstractQueryBuilder.getFromClause(selections, snake,
+                    new SqlBuilder.ListedSubEntityMemo(selections, com.landawn.abacus.util.NamingPolicy.NO_CHANGE)));
+            assertEquals(expectedFrom,
+                    AbstractQueryBuilder.getFromClause(selections, snake, new SqlBuilder.ListedSubEntityMemo(new ArrayList<>(selections), snake)));
+
+            // End to end, the alias-less sub-entity selection still falls back to its @Table alias ("sp").
+            final SqlBuilder generated = PSC.selectFrom(selections);
+            // The select-list render recognizes the selections whose sub-entity tables generating the FROM clause already
+            // resolved and validated, and skips its own second resolution (a caller-written FROM clause still gets it).
+            assertSame(generated._multiSelects, generated._subEntityValidatedMultiSelects);
+            final String sql = generated.build().query();
+            assertTrue(sql.contains("FROM safe_sub_parent sp, plain_sub_child c, qualified_col_parent q"), sql);
+
+            final SqlBuilder callerFrom = PSC.select(selections).from("safe_sub_parent sp");
+            assertTrue(callerFrom._subEntityValidatedMultiSelects == null);
+            callerFrom.releaseResources();
+        }
+
+        @Test
+        void testSelectListSkipsSubEntityValidationOnlyForMarkedSelections() {
+            // Both properties map to the same table reference, so running the validator is observable.
+            // Exercise the render stage in isolation: the factory test above verifies which list it marks.
+            final Selection selection = Selection.builder(AbstractQueryBuilderTest.SubEntityPerson.class)
+                    .tableAlias("p")
+                    .includedPropNames(List.of("homeAddress.city", "workAddress.city"))
+                    .build();
+            final SqlBuilder builder = PSC.select(List.of(selection));
+            try {
+                builder._subEntityValidatedMultiSelects = new ArrayList<>(builder._multiSelects);
+                final String from = "person p, address ad";
+                final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> builder.from(from));
+                assertTrue(ex.getMessage().contains("same table reference"), ex.getMessage());
+
+                builder._subEntityValidatedMultiSelects = builder._multiSelects;
+                assertEquals("SELECT ad.city AS \"homeAddress.city\", ad.city AS \"workAddress.city\" FROM " + from, builder.from(from).build().query());
+            } finally {
+                builder.releaseResources();
+            }
+        }
+
+        @Test
+        void testSelectFromValidatesDialectAwareLineCommentTableNamesWithSubEntitiesAndSelections() {
+            final Dsl mysql = Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of("MySQL")).build());
+            final Dsl mariadb = Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of("MariaDB")).build());
+            final Dsl sqlServer = Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of("Microsoft SQL Server")).build());
+            final int before = AbstractQueryBuilder.activeStringBuilderCounter.get();
+
+            for (final Dsl dsl : List.of(mysql, mariadb)) {
+                // Primary entity mapped to #tmp with sub-entity tables enabled.
+                final IllegalArgumentException rootErr = assertThrows(IllegalArgumentException.class, () -> dsl.selectFrom(HashTempRootParent.class, true));
+                assertEquals("tableName must not end inside a line comment: #tmp", rootErr.getMessage());
+                assertEquals(0, rootErr.getSuppressed().length);
+
+                // Included sub-entity mapped to #tmp.
+                final IllegalArgumentException subErr = assertThrows(IllegalArgumentException.class, () -> dsl.selectFrom(HashTempSubParent.class, true));
+                assertEquals("tableName must not end inside a line comment: #tmp", subErr.getMessage());
+                assertEquals(0, subErr.getSuppressed().length);
+
+                // selectFrom(List<Selection>) with primary or sub-entity mapped to #tmp.
+                final Selection rootSel = Selection.builder(HashTempRootParent.class).tableAlias("p").includeSubEntityProperties(true).build();
+                final IllegalArgumentException selRootErr = assertThrows(IllegalArgumentException.class, () -> dsl.selectFrom(List.of(rootSel)));
+                assertEquals("tableName must not end inside a line comment: #tmp", selRootErr.getMessage());
+                assertEquals(0, selRootErr.getSuppressed().length);
+
+                final Selection subSel = Selection.builder(HashTempSubParent.class).tableAlias("p").includeSubEntityProperties(true).build();
+                final IllegalArgumentException selSubErr = assertThrows(IllegalArgumentException.class, () -> dsl.selectFrom(List.of(subSel)));
+                assertEquals("tableName must not end inside a line comment: #tmp", selSubErr.getMessage());
+                assertEquals(0, selSubErr.getSuppressed().length);
+
+                assertEquals(before, AbstractQueryBuilder.activeStringBuilderCounter.get());
+            }
+
+            // SQL Server and dialect-agnostic default treat #tmp as a temporary table name.
+            for (final Dsl dsl : List.of(PSC, sqlServer)) {
+                assertTrue(dsl.selectFrom(HashTempRootParent.class, true).build().query().contains("FROM #tmp p, plain_sub_child c"));
+                assertTrue(dsl.selectFrom(HashTempSubParent.class, true).build().query().contains("FROM hash_sub_parent p, #tmp"));
+                final Selection subSel = Selection.builder(HashTempSubParent.class).tableAlias("p").includeSubEntityProperties(true).build();
+                assertTrue(dsl.selectFrom(List.of(subSel)).build().query().contains("FROM hash_sub_parent p, #tmp"));
+            }
+        }
+
+        @Test
+        void testEntityDmlFactoriesRejectControlOrSpaceOnlyMappedTableNamesBeforeAllocatingBuilder() {
+            final int before = AbstractQueryBuilder.activeStringBuilderCounter.get();
+
+            for (final Class<?> badEntity : List.of(ControlOnlyTableEntity.class, NbspOnlyTableEntity.class)) {
+                final IllegalArgumentException ins = assertThrows(IllegalArgumentException.class, () -> PSC.insertInto(badEntity));
+                assertEquals("tableName must not consist only of control or space characters", ins.getMessage());
+                assertEquals(0, ins.getSuppressed().length);
+
+                final IllegalArgumentException insEx = assertThrows(IllegalArgumentException.class, () -> PSC.insertInto(badEntity, Set.of("label")));
+                assertEquals("tableName must not consist only of control or space characters", insEx.getMessage());
+                assertEquals(0, insEx.getSuppressed().length);
+
+                final IllegalArgumentException upd = assertThrows(IllegalArgumentException.class, () -> PSC.update(badEntity));
+                assertEquals("tableName must not consist only of control or space characters", upd.getMessage());
+                assertEquals(0, upd.getSuppressed().length);
+
+                final IllegalArgumentException updEx = assertThrows(IllegalArgumentException.class, () -> PSC.update(badEntity, Set.of("label")));
+                assertEquals("tableName must not consist only of control or space characters", updEx.getMessage());
+                assertEquals(0, updEx.getSuppressed().length);
+
+                final IllegalArgumentException del = assertThrows(IllegalArgumentException.class, () -> PSC.deleteFrom(badEntity));
+                assertEquals("tableName must not consist only of control or space characters", del.getMessage());
+                assertEquals(0, del.getSuppressed().length);
+
+                assertEquals(before, AbstractQueryBuilder.activeStringBuilderCounter.get());
+            }
+        }
+
+        @Test
+        void testForDialectReturnsCachedPredefinedConstantsAndSingleColumnFactoriesWork() {
+            for (final Factory factory : Factory.values()) {
+                assertSame(factory.dsl, Dsl.forDialect(factory.dsl.sqlDialect()), factory.name());
+            }
+
+            assertEquals("INSERT INTO account (first_name) VALUES (?)", PSC.insert("firstName").into("account").build().query());
+            assertEquals("SELECT COUNT(*) FROM account", PSC.select("COUNT(*)").from("account").build().query());
+        }
     }
 
     enum Factory {
@@ -9328,6 +9618,412 @@ public class DslTest extends TestBase {
 
         public void setWhen(final java.time.LocalDate when) {
             this.when = when;
+        }
+    }
+
+    @Table(name = "comment_alias_child", alias = "c -- drop")
+    static class CommentAliasSubChild {
+        private long id;
+        private String label;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public String getLabel() {
+            return label;
+        }
+
+        public void setLabel(final String label) {
+            this.label = label;
+        }
+    }
+
+    @Table(name = "comment_alias_parent", alias = "p")
+    static class CommentAliasSubParent {
+        private long id;
+        private CommentAliasSubChild child;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public CommentAliasSubChild getChild() {
+            return child;
+        }
+
+        public void setChild(final CommentAliasSubChild child) {
+            this.child = child;
+        }
+    }
+
+    @Table(name = "slash_alias_child", alias = "c // note")
+    static class H2SlashAliasSubChild {
+        private long id;
+        private String label;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public String getLabel() {
+            return label;
+        }
+
+        public void setLabel(final String label) {
+            this.label = label;
+        }
+    }
+
+    @Table(name = "slash_alias_parent", alias = "p")
+    static class H2SlashAliasSubParent {
+        private long id;
+        private H2SlashAliasSubChild child;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public H2SlashAliasSubChild getChild() {
+            return child;
+        }
+
+        public void setChild(final H2SlashAliasSubChild child) {
+            this.child = child;
+        }
+    }
+
+    @Table(name = "#tmp")
+    static class HashTempSubChild {
+        private long id;
+        private String label;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public String getLabel() {
+            return label;
+        }
+
+        public void setLabel(final String label) {
+            this.label = label;
+        }
+    }
+
+    @Table(name = "hash_sub_parent", alias = "p")
+    static class HashTempSubParent {
+        private long id;
+        private HashTempSubChild child;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public HashTempSubChild getChild() {
+            return child;
+        }
+
+        public void setChild(final HashTempSubChild child) {
+            this.child = child;
+        }
+    }
+
+    @Table(name = "plain_sub_child", alias = "c")
+    static class PlainSubChild {
+        private long id;
+        private String label;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public String getLabel() {
+            return label;
+        }
+
+        public void setLabel(final String label) {
+            this.label = label;
+        }
+    }
+
+    @Table(name = "safe_sub_parent", alias = "sp")
+    static class SafeSubParent {
+        private long id;
+        private PlainSubChild child;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public PlainSubChild getChild() {
+            return child;
+        }
+
+        public void setChild(final PlainSubChild child) {
+            this.child = child;
+        }
+    }
+
+    @Table(name = "qualified_col_parent")
+    static class QualifiedColParent {
+        private long id;
+        private QualifiedColChild bc;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public QualifiedColChild getBc() {
+            return bc;
+        }
+
+        public void setBc(final QualifiedColChild bc) {
+            this.bc = bc;
+        }
+    }
+
+    @Table(name = "qualified_col_child", alias = "b--x")
+    static class QualifiedColChild {
+        private long id;
+        @Column("y.q")
+        private String q;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public String getQ() {
+            return q;
+        }
+
+        public void setQ(final String q) {
+            this.q = q;
+        }
+    }
+
+    @Table(name = "only_qualified_parent")
+    static class OnlyQualifiedParent {
+        private long id;
+        private OnlyQualifiedChild oc;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public OnlyQualifiedChild getOc() {
+            return oc;
+        }
+
+        public void setOc(final OnlyQualifiedChild oc) {
+            this.oc = oc;
+        }
+    }
+
+    @Table(name = "only_qualified_child", alias = "o--c")
+    static class OnlyQualifiedChild {
+        @Column("y.q")
+        private String q;
+
+        public String getQ() {
+            return q;
+        }
+
+        public void setQ(final String q) {
+            this.q = q;
+        }
+    }
+
+    @Table(name = "#tmp", alias = "p")
+    static class HashTempRootParent {
+        private long id;
+        private PlainSubChild child;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public PlainSubChild getChild() {
+            return child;
+        }
+
+        public void setChild(final PlainSubChild child) {
+            this.child = child;
+        }
+    }
+
+    @Table(name = "\u0001")
+    static class ControlOnlyTableEntity {
+        private long id;
+        private String label;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public String getLabel() {
+            return label;
+        }
+
+        public void setLabel(final String label) {
+            this.label = label;
+        }
+    }
+
+    @Table(name = "\u00A0")
+    static class NbspOnlyTableEntity {
+        private long id;
+        private String label;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public String getLabel() {
+            return label;
+        }
+
+        public void setLabel(final String label) {
+            this.label = label;
+        }
+    }
+
+    @Table(name = "comment_alias_grand_parent", alias = "gp")
+    static class CommentAliasGrandParent {
+        private long id;
+        private CommentAliasSubParent mid;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public CommentAliasSubParent getMid() {
+            return mid;
+        }
+
+        public void setMid(final CommentAliasSubParent mid) {
+            this.mid = mid;
+        }
+    }
+
+    @Table(name = "nbsp_alias_entity", alias = "\u00A0")
+    static class NbspAliasEntity {
+        private long id;
+        private String label;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public String getLabel() {
+            return label;
+        }
+
+        public void setLabel(final String label) {
+            this.label = label;
+        }
+    }
+
+    @Table(name = "   ", alias = "u")
+    static class BlankTableWithAliasEntity {
+        private long id;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+    }
+
+    @Table(name = "parent /* hide")
+    static class OpenBlockCommentTableEntity {
+        private long id;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+    }
+
+    @Table(name = "orders \"a*/b\"")
+    static class ClosingQuoteCommentTableEntity {
+        private long id;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
         }
     }
 }

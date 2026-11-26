@@ -716,17 +716,17 @@ public class SubQuery extends AbstractCondition {
      * and {@link #renderExpression} copies it as written.
      *
      * @param item the select item as supplied to the constructor (non-blank)
-     * @param entityClass the entity class of an entity-class subquery, or {@code null}
+     * @param tableAlias the entity's table alias ({@link QueryUtil#tableAlias(Class)}), or {@code null}
      * @param columnInfoMap the entity column mapping keyed by property and mapped column names
      *        ({@link QueryUtil#propToColumnInfoMap(Class, NamingPolicy)}), or {@code null} for an entity-name subquery
      * @param namingPolicy the effective naming policy (never {@code null})
      * @return the rendered select item
      */
-    private static String renderSelectItem(final String item, final Class<?> entityClass, final Map<String, ColumnInfo> columnInfoMap,
+    private static String renderSelectItem(final String item, final String tableAlias, final Map<String, ColumnInfo> columnInfoMap,
             final NamingPolicy namingPolicy) {
         // Fast path for the common plain property name: one character scan before the lookup or conversion.
         if (isBareName(item)) {
-            return renderName(item, entityClass, columnInfoMap, namingPolicy);
+            return renderName(item, tableAlias, columnInfoMap, namingPolicy);
         }
 
         String expression;
@@ -760,13 +760,13 @@ public class SubQuery extends AbstractCondition {
         final String rendered;
 
         if (isBareName(expression)) {
-            rendered = renderName(expression, entityClass, columnInfoMap, namingPolicy);
+            rendered = renderName(expression, tableAlias, columnInfoMap, namingPolicy);
         } else if (containsCommentToken(expression)) {
             // The tokenizer path would strip the comment. Stripping the expression also dropped the line break that
             // ended a line comment before the alias ("firstName -- c\nAS x"), so restore one before " AS x".
             rendered = QueryUtil.terminateLineComment(QueryUtil.convertIdentifier(expression, namingPolicy));
         } else {
-            rendered = renderExpression(expression, entityClass, columnInfoMap, namingPolicy);
+            rendered = renderExpression(expression, tableAlias, columnInfoMap, namingPolicy);
         }
 
         return alias == null ? rendered : rendered + separator + alias;
@@ -780,10 +780,9 @@ public class SubQuery extends AbstractCondition {
      * {@link SqlExpression#toSql(NamingPolicy)} and the query builders keep it, and any other name goes through
      * {@link QueryUtil#convertIdentifier(String, NamingPolicy)}.
      */
-    private static String renderName(final String name, final Class<?> entityClass, final Map<String, ColumnInfo> columnInfoMap,
-            final NamingPolicy namingPolicy) {
+    private static String renderName(final String name, final String tableAlias, final Map<String, ColumnInfo> columnInfoMap, final NamingPolicy namingPolicy) {
         if (columnInfoMap != null) {
-            final String columnName = mappedColumn(name, entityClass, columnInfoMap);
+            final String columnName = mappedColumn(name, tableAlias, columnInfoMap);
 
             if (columnName != null) {
                 return columnName;
@@ -804,11 +803,11 @@ public class SubQuery extends AbstractCondition {
      * mapping first, as in a query builder ({@code max(emailAddress)} renders as {@code max(EMAIL)} for
      * {@code @Column("EMAIL")}).
      */
-    private static String renderExpression(final String expression, final Class<?> entityClass, final Map<String, ColumnInfo> columnInfoMap,
+    private static String renderExpression(final String expression, final String tableAlias, final Map<String, ColumnInfo> columnInfoMap,
             final NamingPolicy namingPolicy) {
         final UnaryOperator<String> nameConverter = word -> SqlExpression.isSqlKeyword(word) ? word : QueryUtil.convertIdentifier(word, namingPolicy);
         final UnaryOperator<String> columnConverter = columnInfoMap == null ? nameConverter : word -> {
-            final String columnName = mappedColumn(word, entityClass, columnInfoMap);
+            final String columnName = mappedColumn(word, tableAlias, columnInfoMap);
 
             return columnName == null ? nameConverter.apply(word) : columnName;
         };
@@ -832,18 +831,12 @@ public class SubQuery extends AbstractCondition {
      * resolves too and keeps the qualifier, unless the mapped column is not a single unqualified identifier
      * ({@link ColumnInfo#isUnqualified()}), as in the query builders.
      */
-    private static String mappedColumn(final String word, final Class<?> entityClass, final Map<String, ColumnInfo> columnInfoMap) {
+    private static String mappedColumn(final String word, final String tableAlias, final Map<String, ColumnInfo> columnInfoMap) {
         final ColumnInfo columnInfo = columnInfoMap.get(word);
 
         if (columnInfo != null) {
             return columnInfo.columnName();
         }
-
-        if (entityClass == null || word.indexOf('.') < 0) {
-            return null;
-        }
-
-        final String tableAlias = QueryUtil.tableAlias(entityClass);
 
         if (Strings.isEmpty(tableAlias) || word.length() <= tableAlias.length() + 1 || word.charAt(tableAlias.length()) != '.'
                 || !word.startsWith(tableAlias)) {
@@ -861,9 +854,12 @@ public class SubQuery extends AbstractCondition {
 
     /**
      * Finds the start of a top-level {@code AS} alias keyword in a select item: an {@code AS} (any case)
-     * surrounded by whitespace, outside parentheses, quoted strings/identifiers (dollar-quoted strings included) and
-     * {@code --} or block comments (a {@code #} comment is not skipped), and followed by a non-blank alias. The first
-     * such keyword is taken, as the query builders do.
+     * surrounded by whitespace, outside parentheses, quoted strings/identifiers (dollar-quoted strings included),
+     * SQL Server/SQLite bracket-quoted identifiers (a doubled {@code ]]} escapes {@code ]}) and PostgreSQL subscripts or
+     * array constructors ({@code ARRAY[']'] AS a}, {@code m[1][']  as  b']}, whose quoted contents cannot close the
+     * bracket early), and {@code --} or block comments (a {@code #} comment is not skipped), and followed by a non-blank
+     * alias. A {@code --} comment ends at a line feed or at a carriage return, so {@code a -- c\rAS x} has the alias
+     * {@code x}, as the query builders read it. The first such keyword is taken, as the query builders do.
      *
      * @param item the select item to scan
      * @return the index of the {@code AS} keyword, or {@code -1} if the item carries no explicit alias
@@ -871,36 +867,53 @@ public class SubQuery extends AbstractCondition {
     private static int indexOfTopLevelAliasKeyword(final String item) {
         final int len = item.length();
         int depth = 0;
+        boolean subscriptChainOpen = false;
 
         for (int i = 0; i < len; i++) {
             final char ch = item.charAt(i);
 
             if (ch == '\'' || ch == '"' || ch == '`') {
+                subscriptChainOpen = false;
                 i = closingQuoteIndex(item, i, ch);
             } else if (ch == '$') {
                 // The "as" of $$foo as bar$$ is text. A dollar quote that is never closed holds the rest of the item.
                 final int end = QueryUtil.dollarQuoteEnd(item, i);
+                subscriptChainOpen = false;
 
                 if (end != 0) {
                     i = end < 0 ? len : end - 1;
                 }
             } else if (ch == '[') {
-                final int close = item.indexOf(']', i + 1);
-                i = close < 0 ? len : close;
+                // Distinguish SQL Server/SQLite bracket-quoted identifiers (where doubled "]]" escapes a literal ']',
+                // e.g. [a]]  AS  b]) from identifier-glued, chained, or marker-led PostgreSQL subscripts / array
+                // constructors (e.g. ARRAY[']'] AS myAlias or matrix[1][']  as  b'], where ']' inside a quoted string
+                // or comment must not close '[' early).
+                final boolean chainRootOrLink = subscriptChainOpen || isGluedSubscript(item, i);
+                final boolean subscript = chainRootOrLink || isMarkerLedSubscript(item, i);
+                final int close = subscript ? closingGluedSubscriptIndex(item, i) : closingBracketIdentifierIndex(item, i);
+                subscriptChainOpen = chainRootOrLink && close < len;
+                i = close;
             } else if (ch == '-' && i + 1 < len && item.charAt(i + 1) == '-') {
-                final int eol = item.indexOf('\n', i + 2);
-                i = eol < 0 ? len : eol;
+                while (i + 1 < len && item.charAt(i + 1) != '\n' && item.charAt(i + 1) != '\r') {
+                    i++;
+                }
             } else if (ch == '/' && i + 1 < len && item.charAt(i + 1) == '*') {
                 final int close = item.indexOf("*/", i + 2);
                 i = close < 0 ? len : close + 1;
-            } else if (ch == '(') {
-                depth++;
-            } else if (ch == ')') {
-                depth = Math.max(0, depth - 1);
-            } else if (depth == 0 && (ch == 'A' || ch == 'a') && i > 0 && i + 3 < len && Character.isWhitespace(item.charAt(i - 1))
-                    && (item.charAt(i + 1) == 'S' || item.charAt(i + 1) == 's') && Character.isWhitespace(item.charAt(i + 2))
-                    && !item.substring(i + 2).isBlank()) {
-                return i;
+            } else if (Character.isWhitespace(ch)) {
+                // Whitespace between chained subscript groups ("x[1] ['a']") keeps subscriptChainOpen intact.
+            } else {
+                subscriptChainOpen = false;
+
+                if (ch == '(') {
+                    depth++;
+                } else if (ch == ')') {
+                    depth = Math.max(0, depth - 1);
+                } else if (depth == 0 && (ch == 'A' || ch == 'a') && i > 0 && i + 3 < len && Character.isWhitespace(item.charAt(i - 1))
+                        && (item.charAt(i + 1) == 'S' || item.charAt(i + 1) == 's') && Character.isWhitespace(item.charAt(i + 2))
+                        && !item.substring(i + 2).isBlank()) {
+                    return i;
+                }
             }
         }
 
@@ -953,6 +966,115 @@ public class SubQuery extends AbstractCondition {
     }
 
     /**
+     * Reports whether the {@code '['} at {@code openBracket} is directly glued to a preceding identifier
+     * character (e.g. PostgreSQL {@code ARRAY[']']} or {@code ids[1]}), as opposed to a standalone or
+     * dot-preceded SQL Server/SQLite bracket-quoted identifier (e.g. {@code [a]]b]} or {@code t.[a]]b]}).
+     */
+    private static boolean isGluedSubscript(final String text, final int openBracket) {
+        if (openBracket <= 0) {
+            return false;
+        }
+
+        final char prev = text.charAt(openBracket - 1);
+        return Character.isLetterOrDigit(prev) || prev == '_' || prev == '$';
+    }
+
+    /**
+     * Reports whether the {@code '['} at {@code openBracket} is a standalone marker-led PostgreSQL subscript
+     * ({@code [:id]} or {@code [?]}), matching {@code SqlParser.isMarkerLedSubscript}.
+     */
+    private static boolean isMarkerLedSubscript(final String text, final int openBracket) {
+        if (openBracket > 0 && text.charAt(openBracket - 1) == '.') {
+            return false;
+        }
+
+        final int len = text.length();
+        int first = openBracket + 1;
+
+        while (first < len && Character.isWhitespace(text.charAt(first))) {
+            first++;
+        }
+
+        if (first >= len) {
+            return false;
+        }
+
+        final char marker = text.charAt(first);
+
+        if (marker == ':') {
+            if (first + 1 >= len) {
+                return false;
+            }
+
+            final int next = text.codePointAt(first + 1);
+            return next == '_' || next == '$' || Character.isLetter(next);
+        }
+
+        return marker == '?' && (first + 1 == len || !Character.isUnicodeIdentifierPart(text.codePointAt(first + 1)));
+    }
+
+    /**
+     * Returns the index of the closing {@code ']'} of a SQL Server/SQLite bracket-quoted identifier opened at
+     * {@code open}, skipping doubled {@code "]]"} escapes, or {@code text.length()} when unterminated.
+     */
+    private static int closingBracketIdentifierIndex(final String text, final int open) {
+        final int len = text.length();
+
+        for (int i = open + 1; i < len; i++) {
+            if (text.charAt(i) == ']') {
+                if (i + 1 < len && text.charAt(i + 1) == ']') {
+                    i++;
+                } else {
+                    return i;
+                }
+            }
+        }
+
+        return len;
+    }
+
+    /**
+     * Returns the index of the {@code ']'} closing an identifier-glued subscript or {@code ARRAY[...]} expression
+     * opened at {@code open}, tracking nested {@code [...]} brackets while skipping quoted strings, nested block comments and line comments
+     * so a {@code ']'} inside them (such as {@code ARRAY[']']}) does not close the subscript early. Returns
+     * {@code text.length()} when unterminated.
+     */
+    private static int closingGluedSubscriptIndex(final String text, final int open) {
+        final int len = text.length();
+        int bracketDepth = 1;
+
+        for (int i = open + 1; i < len; i++) {
+            final char ch = text.charAt(i);
+
+            if (ch == '\'' || ch == '"' || ch == '`') {
+                i = closingQuoteIndex(text, i, ch);
+            } else if (ch == '$') {
+                final int end = QueryUtil.dollarQuoteEnd(text, i);
+
+                if (end != 0) {
+                    i = end < 0 ? len : end - 1;
+                }
+            } else if (ch == '-' && i + 1 < len && text.charAt(i + 1) == '-') {
+                while (i + 1 < len && text.charAt(i + 1) != '\n' && text.charAt(i + 1) != '\r') {
+                    i++;
+                }
+            } else if (ch == '/' && i + 1 < len && text.charAt(i + 1) == '*') {
+                // PostgreSQL subscripts allow nested comments. Only the outer close makes ']' or AS visible again.
+                final int close = QueryUtil.nestedBlockCommentEnd(text, i + 2);
+                i = close < 0 ? len : close + 1;
+            } else if (ch == '[') {
+                bracketDepth++;
+            } else if (ch == ']') {
+                if (--bracketDepth == 0) {
+                    return i;
+                }
+            }
+        }
+
+        return len;
+    }
+
+    /**
      * Returns whether {@code text} is a bare, optionally dot-qualified name: letters, digits, {@code _},
      * {@code $} and {@code .} only. Such a name is a property name candidate for the entity column mapping.
      */
@@ -1002,9 +1124,9 @@ public class SubQuery extends AbstractCondition {
                     return -1;
                 }
 
-                i = ch == '[' ? text.indexOf(']', i + 1) : closingQuoteIndex(text, i, ch);
+                i = ch == '[' ? closingBracketIdentifierIndex(text, i) : closingQuoteIndex(text, i, ch);
 
-                if (i < 0 || i >= len) {
+                if (i >= len) {
                     return -1; // unterminated
                 }
 
@@ -1022,8 +1144,10 @@ public class SubQuery extends AbstractCondition {
 
     /**
      * Returns whether {@code text} contains a line ({@code --}, {@code #}) or block (<code>/*</code>) comment token
-     * outside the quoted regions {@code '...'}, {@code "..."}, {@code `...`} (doubled-quote escapes) and
-     * {@code [...]}; it only decides which rendering path an item takes. As for the tokenizer, the {@code #} that
+     * outside the quoted regions {@code '...'}, {@code "..."}, {@code `...`} (doubled-quote escapes), bracket-quoted
+     * identifiers {@code [...]} (doubled {@code ]]} escapes), and closed glued/chained/marker-led subscripts
+     * (whose own interior comments are preserved verbatim by {@code QueryUtil.appendRawExpression}); it only decides
+     * which rendering path an item takes. As for the tokenizer, the {@code #} that
      * opens a {@code #{...}} marker or a {@code #>} / {@code #-} operator, or ends a {@code ?#} operator, is no
      * comment; any other {@code #} counts, so a SQL Server {@code #temp} name stays on the identifier path. An
      * unterminated quoted region is scanned like unquoted text. An {@code E'...'} string honors backslash escapes
@@ -1032,14 +1156,17 @@ public class SubQuery extends AbstractCondition {
      */
     private static boolean containsCommentToken(final String text) {
         final int len = text.length();
-        // Once a '[' has no closing ']', no later '[' has one either. Remembering that keeps the scan linear: searching
-        // to the end again for every unclosed '[' made it quadratic in their number.
+        // Once an unclosed '[' is encountered for a given bracket form, remembering that keeps the scan linear
+        // instead of re-scanning to the end for every subsequent unclosed '['.
         boolean bracketUnclosed = false;
+        boolean gluedSubscriptUnclosed = false;
+        boolean subscriptChainOpen = false;
 
         for (int i = 0; i < len; i++) {
             final char ch = text.charAt(i);
 
             if (ch == '\'' || ch == '"' || ch == '`') {
+                subscriptChainOpen = false;
                 final int close = closingQuoteIndex(text, i, ch);
 
                 if (close < len) {
@@ -1047,6 +1174,7 @@ public class SubQuery extends AbstractCondition {
                 }
             } else if (ch == '$') {
                 final int end = QueryUtil.dollarQuoteEnd(text, i);
+                subscriptChainOpen = false;
 
                 if (end < 0) {
                     return false;
@@ -1056,14 +1184,28 @@ public class SubQuery extends AbstractCondition {
                     i = end - 1;
                 }
             } else if (ch == '[') {
-                if (!bracketUnclosed) {
-                    final int close = text.indexOf(']', i + 1);
+                // Distinguish SQL Server/SQLite bracket-quoted identifiers (skipping "]]" escapes, e.g.
+                // [a]] /*x*/]) from identifier-glued, chained, or marker-led PostgreSQL subscripts (e.g.
+                // ARRAY[']--'] or payload['a']['b]/*x*/'], where quoted strings and comments inside [...]
+                // must not close the subscript early).
+                final boolean chainRootOrLink = subscriptChainOpen || isGluedSubscript(text, i);
+                final boolean subscript = chainRootOrLink || isMarkerLedSubscript(text, i);
 
-                    if (close >= 0) {
+                if (subscript ? !gluedSubscriptUnclosed : !bracketUnclosed) {
+                    final int close = subscript ? closingGluedSubscriptIndex(text, i) : closingBracketIdentifierIndex(text, i);
+
+                    if (close < len) {
+                        subscriptChainOpen = chainRootOrLink;
                         i = close;
+                    } else if (subscript) {
+                        subscriptChainOpen = false;
+                        gluedSubscriptUnclosed = true;
                     } else {
+                        subscriptChainOpen = false;
                         bracketUnclosed = true;
                     }
+                } else {
+                    subscriptChainOpen = false;
                 }
             } else if ((ch == '-' || ch == '/') && i + 1 < len && text.charAt(i + 1) == (ch == '-' ? '-' : '*')) {
                 return true;
@@ -1074,6 +1216,10 @@ public class SubQuery extends AbstractCondition {
                 if (next != '{' && next != '>' && next != '-' && (i == 0 || text.charAt(i - 1) != '?')) {
                     return true;
                 }
+
+                subscriptChainOpen = false;
+            } else if (!Character.isWhitespace(ch)) {
+                subscriptChainOpen = false;
             }
         }
 
@@ -1084,12 +1230,16 @@ public class SubQuery extends AbstractCondition {
      * Copies the supplied raw bindings.
      *
      * @param parameters the raw bindings to copy
-     * @return a mutable binding snapshot
+     * @return a binding snapshot (empty immutable list for known-empty inputs)
      * @throws IllegalArgumentException if {@code parameters} is null
      */
     private static List<Object> copyRawParameters(final Collection<?> parameters) {
         if (parameters == null) {
             throw new IllegalArgumentException("Raw subquery parameters must not be null");
+        }
+
+        if (parameters == Collections.emptyList() || parameters == ImmutableList.empty()) {
+            return Collections.emptyList();
         }
 
         final List<Object> copy = new ArrayList<>(parameters.size());
@@ -1230,6 +1380,10 @@ public class SubQuery extends AbstractCondition {
      * @throws IllegalArgumentException if an object-array binding contains a direct or indirect cycle
      */
     private static ImmutableList<Object> snapshotRawParameters(final List<Object> bindings) {
+        if (bindings.isEmpty()) {
+            return ImmutableList.empty();
+        }
+
         final List<Object> snapshot = new ArrayList<>(bindings.size());
 
         for (final Object binding : bindings) {
@@ -1440,6 +1594,28 @@ public class SubQuery extends AbstractCondition {
     }
 
     /**
+     * Appends this subquery's bound parameters to {@code out}, recursing into a structured subquery's
+     * condition via {@link #appendParametersOf(Condition, List)} to avoid intermediate parameter list copies.
+     *
+     * @param out the list to append to (must not be {@code null})
+     */
+    @Override
+    protected void appendParametersTo(final List<Object> out) {
+        if (sql == null) {
+            appendParametersOf(condition, out);
+            return;
+        }
+
+        if (rebuildParametersPerCall) {
+            for (final Object binding : rawParameters) {
+                out.add(snapshotMutableValue(binding));
+            }
+        } else if (!rawParameters.isEmpty()) {
+            out.addAll(rawParameters);
+        }
+    }
+
+    /**
      * Converts this subquery to its SQL representation.
      *
      * <p>For raw SQL subqueries and builder-backed snapshots, returns the stored SQL as-is (the
@@ -1513,6 +1689,7 @@ public class SubQuery extends AbstractCondition {
         if (sql == null) {
             final NamingPolicy effectiveNamingPolicy = namingPolicy == null ? NamingPolicy.NO_CHANGE : namingPolicy;
             final Map<String, ColumnInfo> columnInfoMap = entityClass == null ? null : QueryUtil.propToColumnInfoMap(entityClass, effectiveNamingPolicy);
+            final String tableAlias = entityClass == null ? null : QueryUtil.tableAlias(entityClass);
             final StringBuilder sb = Objectory.createStringBuilder();
 
             try {
@@ -1527,7 +1704,7 @@ public class SubQuery extends AbstractCondition {
                             sb.append(COMMA_SPACE);
                         }
 
-                        sb.append(QueryUtil.terminateLineComment(renderSelectItem(propName, entityClass, columnInfoMap, effectiveNamingPolicy)));
+                        sb.append(QueryUtil.terminateLineComment(renderSelectItem(propName, tableAlias, columnInfoMap, effectiveNamingPolicy)));
                     }
                 } else {
                     sb.append("*");
@@ -1552,11 +1729,13 @@ public class SubQuery extends AbstractCondition {
                     // the separator when the rendered condition does not start with one.
                     final String conditionSql = condition.toSql(effectiveNamingPolicy);
 
-                    if (!conditionSql.isEmpty() && conditionSql.charAt(0) != _SPACE) {
-                        sb.append(_SPACE);
-                    }
+                    if (Strings.isNotEmpty(conditionSql)) {
+                        if (conditionSql.charAt(0) != _SPACE) {
+                            sb.append(_SPACE);
+                        }
 
-                    sb.append(conditionSql);
+                        sb.append(conditionSql);
+                    }
                 }
 
                 return sb.toString();

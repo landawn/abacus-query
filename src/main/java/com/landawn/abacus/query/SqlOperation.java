@@ -16,7 +16,6 @@
 
 package com.landawn.abacus.query;
 
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -163,7 +162,7 @@ public enum SqlOperation {
 
     static {
         final SqlOperation[] values = SqlOperation.values();
-        final Map<String, SqlOperation> tempMap = new HashMap<>();
+        final Map<String, SqlOperation> tempMap = HashMap.newHashMap(values.length * 4);
 
         for (final SqlOperation value : values) {
             tempMap.put(value.sqlToken, value);
@@ -172,7 +171,7 @@ public enum SqlOperation {
             tempMap.put(value.name().toLowerCase(Locale.ROOT), value);
         }
 
-        operationMap = Collections.unmodifiableMap(tempMap);
+        operationMap = Map.copyOf(tempMap);
     }
 
     /**
@@ -209,10 +208,11 @@ public enum SqlOperation {
             return null;
         }
 
-        SqlOperation value = operationMap.get(name);
+        final SqlOperation value = operationMap.get(name);
 
         if (value == null) {
-            return operationMap.get(name.toLowerCase(Locale.ROOT));
+            final String lower = name.toLowerCase(Locale.ROOT);
+            return lower == name ? null : operationMap.get(lower);
         }
 
         return value;

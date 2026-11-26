@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -657,10 +658,7 @@ public class JunctionTest extends TestBase {
 
     @Test
     void testParameters_WithNullConditionInList() {
-        Junction junction = new Junction(Operator.AND);
-        junction.conditions.add(Filters.eq("a", 1));
-        junction.conditions.add(null);
-        junction.conditions.add(Filters.eq("b", 2));
+        Junction junction = new Junction(Operator.AND, Arrays.asList(Filters.eq("a", 1), null, Filters.eq("b", 2)), true);
 
         List<Object> params = junction.parameters();
         assertEquals(2, params.size());
@@ -692,6 +690,20 @@ public class JunctionTest extends TestBase {
 
         assertNotNull(params);
         assertEquals(0, params.size());
+        assertSame(ImmutableList.empty(), junction.conditions());
+        assertSame(ImmutableList.empty(), params);
+
+        Junction emptyCollection = new Junction(Operator.AND, List.of());
+        assertSame(ImmutableList.empty(), emptyCollection.conditions());
+        assertSame(ImmutableList.empty(), emptyCollection.parameters());
+
+        Junction nullVarargs = new Junction(Operator.AND, (Condition[]) null);
+        assertSame(ImmutableList.empty(), nullVarargs.conditions());
+        assertSame(ImmutableList.empty(), nullVarargs.parameters());
+
+        // Non-empty junction whose children bind no parameters still returns the shared empty ImmutableList.
+        Junction paramless = new Junction(Operator.AND, Filters.isNull("deletedAt"), Filters.isNotNull("email"));
+        assertSame(ImmutableList.empty(), paramless.parameters());
     }
 
     @Test
@@ -798,9 +810,7 @@ public class JunctionTest extends TestBase {
 
     @Test
     void testToString_AllNullConditions() {
-        Junction junction = new Junction(Operator.AND);
-        junction.conditions.add(null);
-        junction.conditions.add(null);
+        Junction junction = new Junction(Operator.AND, Arrays.asList((Condition) null, null), true);
 
         String result = junction.toSql(NamingPolicy.NO_CHANGE);
 
@@ -819,11 +829,7 @@ public class JunctionTest extends TestBase {
 
     @Test
     void testToString_WithNullConditionInList() {
-        Junction junction = new Junction(Operator.AND);
-        // Access package-private field directly since conditions() now returns an unmodifiable view
-        junction.conditions.add(Filters.eq("a", 1));
-        junction.conditions.add(null);
-        junction.conditions.add(Filters.eq("b", 2));
+        Junction junction = new Junction(Operator.AND, Arrays.asList(Filters.eq("a", 1), null, Filters.eq("b", 2)), true);
 
         String result = junction.toSql(NamingPolicy.NO_CHANGE);
         assertNotNull(result);
@@ -939,6 +945,30 @@ public class JunctionTest extends TestBase {
         assertEquals(withHead, Criteria.builder().where(Filters.eq("z", 0)).having(Filters.not(condition)).build().parameters());
         assertEquals(expected, Filters.exists(Filters.subQuery("t", List.of("id"), Criteria.builder().where(condition).build())).parameters());
         assertEquals(withTail, Filters.and(Filters.exists(Filters.subQuery("t", List.of("id"), condition)), Filters.eq("b", 2)).parameters());
+    }
+
+    @Test
+    void testDeeplyNestedJunctionParametersDoNotOverflowStackAndPreserveOrder() {
+        final int depth = 10_000;
+        Condition leftDeep = Filters.eq("c0", 0);
+        for (int i = 1; i < depth; i++) {
+            final Condition leaf = Filters.eq("c" + i, i);
+            leftDeep = (i & 1) == 0 ? new And(List.of(leftDeep, leaf), true) : new Or(List.of(leftDeep, leaf), true);
+        }
+
+        final ImmutableList<Object> leftParams = leftDeep.parameters();
+        assertEquals(depth, leftParams.size());
+        for (int i = 0; i < depth; i++) {
+            assertEquals(i, leftParams.get(i));
+        }
+
+        Condition rightDeep = Filters.eq("c" + (depth - 1), depth - 1);
+        for (int i = depth - 2; i >= 0; i--) {
+            final Condition leaf = Filters.eq("c" + i, i);
+            rightDeep = (i & 1) == 0 ? new And(List.of(leaf, rightDeep), true) : new Or(List.of(leaf, rightDeep), true);
+        }
+
+        assertEquals(leftParams, rightDeep.parameters());
     }
 
     /** An {@code And} whose {@code parameters()} override is inherited by {@link TaggingAndChild}. */

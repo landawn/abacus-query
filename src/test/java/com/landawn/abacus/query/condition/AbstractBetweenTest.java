@@ -358,6 +358,39 @@ public class AbstractBetweenTest extends TestBase {
 
             assertEquals(1, new Between(propName, minValue, -(prefix * 31)).hashCode());
         }
+
+        @Test
+        void testAppendParametersToCoversScalarsMutableArraysAndSubQueries() {
+            final Between scalar = new Between("age", 18, 65);
+            final List<Object> scalarOut = new java.util.ArrayList<>();
+            scalar.appendParametersTo(scalarOut);
+            assertEquals(List.of(18, 65), scalarOut);
+            assertEquals(List.of("x", 18, 65, "y"), Filters.and(Filters.eq("a", "x"), scalar, Filters.eq("b", "y")).parameters());
+
+            // Mutable array bounds produce fresh copies per appendParametersTo call.
+            final Between arrayBounds = new Between("bin", new byte[] { 1 }, new byte[] { 2 });
+            final List<Object> arrayOut1 = new java.util.ArrayList<>();
+            arrayBounds.appendParametersTo(arrayOut1);
+            ((byte[]) arrayOut1.get(0))[0] = 9;
+            final List<Object> arrayOut2 = new java.util.ArrayList<>();
+            arrayBounds.appendParametersTo(arrayOut2);
+            assertTrue(Arrays.equals(new byte[] { 1 }, (byte[]) arrayOut2.get(0)));
+            assertTrue(Arrays.equals(new byte[] { 2 }, (byte[]) arrayOut2.get(1)));
+
+            // SubQuery bounds recurse through appendParametersOf.
+            final SubQuery minSub = Filters.subQuery("t", List.of("lo"), Filters.eq("k", "min"));
+            final SubQuery maxSub = Filters.subQuery("t", List.of("hi"), Filters.eq("k", "max"));
+            final Between subBounds = new Between("score", minSub, maxSub);
+            final List<Object> subOut = new java.util.ArrayList<>();
+            subBounds.appendParametersTo(subOut);
+            assertEquals(List.of("min", "max"), subOut);
+            assertEquals(List.of(0, "min", "max", 1), Filters.and(Filters.eq("a", 0), subBounds, Filters.eq("b", 1)).parameters());
+
+            // Uninitialized default-constructed instance appends [null, null], matching parameters().
+            final List<Object> emptyOut = new java.util.ArrayList<>();
+            new EmptyAbstractBetween().appendParametersTo(emptyOut);
+            assertEquals(Arrays.asList(null, null), emptyOut);
+        }
     }
 
     private static final class TestAbstractBetween extends AbstractBetween {

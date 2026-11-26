@@ -522,6 +522,14 @@ public class OnTest extends TestBase {
         And filteredJoin = new And(new Equal("products.category_id", "categories.id"), new Equal("categories.active", true));
         On on = new On(filteredJoin);
         assertEquals(2, on.parameters().size());
+
+        final Map<String, String> pairs = new LinkedHashMap<>();
+        pairs.put("o.customer_id", "c.id");
+        pairs.put("o.tenant_id", "c.tenant_id");
+        final On fromMap = new On(pairs);
+        pairs.clear();
+        assertEquals(List.of(), fromMap.parameters());
+        assertEquals(new On(new And(Filters.eq("o.customer_id", Filters.expr("c.id")), Filters.eq("o.tenant_id", Filters.expr("c.tenant_id")))), fromMap);
     }
 
     private static final class TestComposableWrapper extends ComposableCell {

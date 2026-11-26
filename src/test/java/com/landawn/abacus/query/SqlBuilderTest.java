@@ -2097,6 +2097,11 @@ public class SqlBuilderTest extends TestBase {
 
             assertEquals("custom", AbstractQueryBuilder.tableAliasOrName("custom", Account.class, NamingPolicy.SNAKE_CASE));
             assertEquals("o", AbstractQueryBuilder.tableAliasOrName("", Order.class, NamingPolicy.SNAKE_CASE));
+            assertEquals("o", AbstractQueryBuilder.tableAliasOrName("   ", Order.class, NamingPolicy.SNAKE_CASE));
+            assertEquals("o", AbstractQueryBuilder.tableAliasOrName("\u00A0", Order.class, NamingPolicy.SNAKE_CASE));
+            assertEquals("test_account", AbstractQueryBuilder.tableAliasOrName("   ", Account.class, NamingPolicy.SNAKE_CASE));
+            assertEquals("test_account", AbstractQueryBuilder.tableAliasOrName("\u202F", Account.class, NamingPolicy.SNAKE_CASE));
+            assertThrows(IllegalArgumentException.class, () -> AbstractQueryBuilder.tableAliasOrName("   ", null, NamingPolicy.SNAKE_CASE));
         }
 
         @Test
@@ -5999,6 +6004,55 @@ public class SqlBuilderTest extends TestBase {
         }
 
         @Test
+        void testBinaryInAndLargePositionalInCapacity() {
+            final List<Integer> small = Arrays.asList(1, 2, 3);
+            assertSql("SELECT id FROM t WHERE id IN (?, ?, ?)", small, PSC.select("id").from("t").where(Filters.binary("id", Operator.IN, small)).build());
+            assertSql("SELECT id FROM t WHERE id NOT IN (:id1, :id2, :id3)", small,
+                    NSC.select("id").from("t").where(Filters.binary("id", Operator.NOT_IN, small)).build());
+
+            final List<Integer> large = new ArrayList<>();
+            for (int i = 1; i <= 40; i++) {
+                large.add(i);
+            }
+            final String expectedPlaceholders = String.join(", ", Collections.nCopies(40, "?"));
+            assertSql("SELECT id FROM t WHERE id IN (" + expectedPlaceholders + ")", large,
+                    PSC.select("id").from("t").where(Filters.binary("id", Operator.IN, large)).build());
+
+            // Mixed plain values and Condition elements above the 16-item bulk threshold.
+            final List<Object> mixed = new ArrayList<>();
+            for (int i = 1; i <= 10; i++) {
+                mixed.add(i);
+            }
+            mixed.add(SqlExpression.of("99"));
+            for (int i = 11; i <= 20; i++) {
+                mixed.add(i);
+            }
+            final SP mixedSp = PSC.select("id").from("t").where(Filters.in("id", mixed)).build();
+            final String expectedMixed = String.join(", ", Collections.nCopies(10, "?")) + ", 99, " + String.join(", ", Collections.nCopies(10, "?"));
+            assertEquals("SELECT id FROM t WHERE id IN (" + expectedMixed + ")", mixedSp.query());
+            assertEquals(20, mixedSp.parameters().size());
+        }
+
+        @Test
+        void testFailedStructuredSubQueryReleasesBuilderWithoutSpuriousSuppressedException() {
+            final int activeBefore = AbstractQueryBuilder.activeStringBuilderCounter.get();
+            final SqlBuilder outer = PSC.select("id").from("users");
+
+            // Failing while rendering the structured subquery releases the sub-builder (now via releaseResources(), which
+            // cannot itself throw on a half-built builder). This pins the observable contract -- one primary failure, no
+            // suppressed cleanup exception, and the pooled buffer returned exactly once -- rather than a HEAD regression:
+            // the former build()-based cleanup only failed for states (a pending join condition) a public SubQuery
+            // cannot reach, so this test passes on both implementations.
+            final IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+                    () -> outer.where(Filters.in("id", Filters.subQuery("orders", Collections.singletonList("userId"), Filters.eq("bad -- col", 1)))));
+            assertEquals(0, failure.getSuppressed().length);
+            assertEquals(activeBefore + 1, AbstractQueryBuilder.activeStringBuilderCounter.get());
+
+            assertEquals("SELECT id FROM users", outer.build().query());
+            assertEquals(activeBefore, AbstractQueryBuilder.activeStringBuilderCounter.get());
+        }
+
+        @Test
         void testPAC_UpdateAndDeleteWithEntityClass() {
             String updateSql = Dsl.PAC.update("USER_ACCOUNT", Account.class).set("firstName").where(Filters.eq("id", 1)).build().query();
             String deleteSql = Dsl.PAC.deleteFrom("USER_ACCOUNT", Account.class).where(Filters.eq("id", 1)).build().query();
@@ -6697,5 +6751,13 @@ public class SqlBuilderTest extends TestBase {
         assertNull(builder._propOrColumnNames);
         assertNull(builder._propOrColumnNameAliases);
         assertNull(builder._multiSelects);
+    }
+
+    @Test
+    void testNullSqlDialectFallsBackToDefaultSqlDialect() {
+        final SqlBuilder builder = new SqlBuilder((SqlDialect) null);
+        assertEquals(NamingPolicy.SNAKE_CASE, builder._namingPolicy);
+        assertEquals(SqlPolicy.RAW_SQL, builder._sqlPolicy);
+        builder.releaseResources();
     }
 }

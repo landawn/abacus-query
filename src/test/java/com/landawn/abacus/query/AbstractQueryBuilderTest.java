@@ -9828,4 +9828,381 @@ public class AbstractQueryBuilderTest extends TestBase {
             this.escaped = escaped;
         }
     }
+
+    @Table("pool_guard_entity")
+    public static final class PoolGuardEntity {
+        private long id;
+        private String firstName;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public String getFirstName() {
+            return firstName;
+        }
+
+        public void setFirstName(final String firstName) {
+            this.firstName = firstName;
+        }
+    }
+
+    @Table("suffix_expr_entity")
+    public static final class SuffixExprEntity {
+        @Column("z + a")
+        private int a;
+        private int b;
+
+        public int getA() {
+            return a;
+        }
+
+        public void setA(final int a) {
+            this.a = a;
+        }
+
+        public int getB() {
+            return b;
+        }
+
+        public void setB(final int b) {
+            this.b = b;
+        }
+    }
+
+    @Nested
+    class AuditRegressionFixes {
+
+        @Test
+        void testSqliteBracketIdentifiersCloseAtFirstRightBracket() throws Exception {
+            final Dsl sqlite = lexDialect(PSB, "SQLite");
+            final Dsl sqlServer = lexDialect(PSB, "Microsoft SQL Server");
+            final Dsl sqliteNamed = lexDialect(NSB, "SQLite");
+
+            // endsInsideLineComment / from(String): SQLite closes [a] at the first ']', so "-- note" is a real comment.
+            assertEquals("SELECT id FROM [a]] -- note\n WHERE id = ?", sqlite.select("id").from("[a]] -- note").where(Filters.eq("id", 1)).build().query());
+            assertEquals("SELECT id FROM [a]] -- note] WHERE id = ?", sqlServer.select("id").from("[a]] -- note]").where(Filters.eq("id", 1)).build().query());
+
+            // containsStatementTerminator: on SQLite, ';' after [a]] is outside the identifier, whereas SQL Server treats "]]" as escaped.
+            final SqlBuilder sqliteUnion = sqlite.select("id").from("t");
+            assertThrows(IllegalArgumentException.class, () -> sqliteUnion.union("SELECT [a]]; DROP TABLE x"));
+            final java.lang.reflect.Method terminatorMethod = AbstractQueryBuilder.class.getDeclaredMethod("containsStatementTerminator", String.class);
+            terminatorMethod.setAccessible(true);
+            assertEquals(Boolean.TRUE, terminatorMethod.invoke(sqliteUnion, "SELECT [a]];b] FROM t"));
+            sqliteUnion.releaseResources();
+            final SqlBuilder sqlServerUnion = sqlServer.select("id").from("t");
+            assertEquals(Boolean.FALSE, terminatorMethod.invoke(sqlServerUnion, "SELECT [a]];b] FROM t"));
+            sqlServerUnion.releaseResources();
+
+            // containsTopLevelJoinCondition: on SQLite, ON after [a]] is top-level and rejected on CROSS JOIN.
+            final SqlBuilder sqliteJoin = sqlite.select("id").from("t");
+            assertThrows(IllegalArgumentException.class, () -> sqliteJoin.crossJoin("[a]] ON 1 = 1"));
+            sqliteJoin.releaseResources();
+            assertEquals("SELECT id FROM t CROSS JOIN [a]] ON 1 = 1]", sqlServer.select("id").from("t").crossJoin("[a]] ON 1 = 1]").build().query());
+
+            // containsSetAssignment: on SQLite, '=' after [a]] is top-level (no generated '?'), whereas SQL Server keeps it quoted.
+            assertEquals("UPDATE t SET [a]] = 1", sqlite.update("t").set("[a]] = 1").build().query());
+            assertEquals("UPDATE t SET [a]] = 1] = ?", sqlServer.update("t").set("[a]] = 1]").build().query());
+
+            // withoutEnclosingParentheses (INSERT ... SELECT target column): SQLite does not treat "]]" as an escaped ']'.
+            assertEquals("INSERT INTO dst ([a]) SELECT ([a]) FROM src", sqlite.select("([a])").into("dst").from("src").build().query());
+            assertEquals("INSERT INTO dst (([a]]b])) SELECT ([a]]b]) FROM src", sqlite.select("([a]]b])").into("dst").from("src").build().query());
+            assertEquals("INSERT INTO dst ([a]]b]) SELECT ([a]]b]) FROM src", sqlServer.select("([a]]b])").into("dst").from("src").build().query());
+
+            // Named-parameter rewriting on SQLite does not let [a]] swallow a subsequent :id placeholder.
+            final SP sqliteCompound = sqliteNamed.select("id")
+                    .from("t")
+                    .where(Filters.eq("id", 1))
+                    .union(sqliteNamed.select("[a]]").from("u").where(Filters.eq("id", 2)))
+                    .build();
+            assertSql("SELECT id FROM t WHERE id = :id UNION SELECT [a]] FROM u WHERE id = :id_2", List.of(1, 2), sqliteCompound);
+        }
+
+        @Test
+        void testDerivedTableFromRejectsControlAndSpaceOnlyAliasesWithoutConsumingChild() {
+            final SqlBuilder child = PSC.select("id").from("users");
+
+            for (final String badAlias : List.of("\u0001", "\u00A0", "\u2007", "\u202F")) {
+                final SqlBuilder parent = PSC.select("id");
+                final IllegalArgumentException err = assertThrows(IllegalArgumentException.class, () -> parent.from(child, badAlias));
+                assertEquals("alias must not consist only of control or space characters", err.getMessage());
+                parent.releaseResources();
+            }
+
+            // Child was never consumed by the rejected from(...) calls.
+            assertEquals("SELECT id FROM (SELECT id FROM users) u", PSC.select("id").from(child, "u").build().query());
+        }
+
+        @Test
+        void testUnicodeNoBreakSpacesInAliasDetectionAndEntityTableAliases() {
+            // Explicit AS separated by U+00A0 / U+2007 / U+202F.
+            assertEquals("SELECT acc.first_name AS fn FROM account acc", PSC.select("firstName\u00A0AS\u00A0fn").from(Account.class).build().query());
+            assertEquals("SELECT acc.first_name AS fn FROM account acc", PSC.select("firstName\u2007AS\u202Ffn").from(Account.class).build().query());
+
+            // The raw FROM text is emitted verbatim, and MySQL/PostgreSQL/SQLite read U+00A0 (and U+2007, U+202F) as
+            // an identifier character: "account\u00A0a" is one table name there, so no alias "a" may qualify the columns
+            // (an earlier change emitted the undefined "a.first_name"). Trailing U+00A0 is not mistaken for an alias either.
+            for (final String nbsp : List.of("\u00A0", "\u2007", "\u202F")) {
+                assertEquals("SELECT first_name AS \"firstName\" FROM account" + nbsp + "a",
+                        PSC.select("firstName").from("account" + nbsp + "a", Account.class).build().query(), nbsp);
+                assertEquals("SELECT first_name AS \"firstName\" FROM account a" + nbsp,
+                        PSC.select("firstName").from("account a" + nbsp, Account.class).build().query(), nbsp);
+            }
+
+            // Only a no-break space AT the alias boundary blocks the inference: one inside a quoted table name or a comment, or
+            // between other tokens, leaves the alias intact (an earlier fix dropped it whenever the text held one, leaving
+            // an ambiguous unqualified "id" in "FROM \"acct archive\" AS a JOIN other AS o").
+            assertEquals("SELECT a.first_name AS \"firstName\" FROM \"acct\u00A0archive\" AS a JOIN other AS o ON a.id = o.id",
+                    PSC.select("firstName").from("\"acct\u00A0archive\" AS a JOIN other AS o ON a.id = o.id", Account.class).build().query());
+            assertEquals("SELECT a.first_name AS \"firstName\" FROM account /* x\u00A0y */ a",
+                    PSC.select("firstName").from("account /* x\u00A0y */ a", Account.class).build().query());
+            assertEquals("SELECT a.first_name AS \"firstName\" FROM [acct\u00A0x] a",
+                    Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of("Microsoft SQL Server")).build())
+                            .select("firstName")
+                            .from("[acct\u00A0x] a", Account.class)
+                            .build()
+                            .query());
+            // A no-break space that only ends the table name ("acct" + U+00A0 + " AS a") joins the table identifier and leaves
+            // the alias defined, so the columns stay qualified (dropping it left an ambiguous "id" when the JOIN shares it).
+            for (final String endOfName : List.of("account\u00A0 AS a JOIN other o ON a.id = o.id", "account\u00A0AS a", "account\u00A0 a")) {
+                assertEquals("SELECT a.first_name AS \"firstName\" FROM " + endOfName, PSC.select("firstName").from(endOfName, Account.class).build().query(),
+                        endOfName);
+            }
+
+            for (final String glued : List.of("account \u00A0a", "account AS\u00A0a", "account a\u00A0 ")) {
+                assertEquals("SELECT first_name AS \"firstName\" FROM " + glued.stripTrailing(), // the builder drops trailing ASCII spaces
+                        PSC.select("firstName").from(glued, Account.class).build().query(), glued);
+            }
+
+            // A derived-table alias is emitted without its Unicode-space padding, so it matches the qualifier.
+            final String derived = PSC.select("firstName").from(PSC.select("id").from("t"), "a\u00A0").build().query();
+            assertEquals("SELECT first_name AS \"firstName\" FROM (SELECT id FROM t) a", derived);
+            final String derivedEntity = PSC.select(Account.class).from(PSC.select("id").from("t"), "\u202Fa\u00A0").build().query();
+            assertTrue(derivedEntity.startsWith("SELECT a.") && derivedEntity.endsWith(" FROM (SELECT id FROM t) a"), derivedEntity);
+
+            // ASCII DEL (U+007F) is an ASCII control character like U+0000..U+001F: a DEL-only alias is no alias (it used to be
+            // emitted verbatim), and a DEL-only derived-table alias is rejected before the child builder is consumed.
+            assertEquals("SELECT id AS \"id\" FROM account", PSC.select("id").from(Account.class, "\u007F").build().query());
+            final int activeBefore = AbstractQueryBuilder.activeStringBuilderCounter.get();
+            final SqlBuilder delChild = PSC.select("id").from("t");
+            final SqlBuilder delParent = PSC.select("id");
+            assertThrows(IllegalArgumentException.class, () -> delParent.from(delChild, "\u007F"));
+            delParent.releaseResources(); // a failed from(...) leaves the parent open; the test must release it
+            assertEquals("SELECT id FROM (SELECT id FROM t) d", PSC.select("id").from(delChild, "d\u007F").build().query());
+            // The rejected alias left the child unconsumed (it was reused above), and no builder buffer is left behind.
+            assertEquals(activeBefore, AbstractQueryBuilder.activeStringBuilderCounter.get());
+            assertEquals("SELECT first_name AS \"firstName\" FROM account \u00A0",
+                    PSC.select("firstName").from("account \u00A0", Account.class).build().query());
+
+            // Space-only aliases on from(Class, String) and join(Class, String) mean no alias.
+            for (final String spaceOnly : List.of("\u00A0", "\u2007", "\u202F")) {
+                assertEquals("SELECT id AS \"id\" FROM account", PSC.select("id").from(Account.class, spaceOnly).build().query());
+                assertEquals("SELECT x FROM t INNER JOIN account ON t.id = account.id",
+                        PSC.select("x").from("t").innerJoin(Account.class, spaceOnly).on("t.id = account.id").build().query());
+            }
+        }
+
+        @Test
+        void testEndsWithWildcardRecognizesTrailingNoBreakSpaces() {
+            assertEquals("SELECT * FROM account", PSC.select("*\u00A0").from("account").build().query());
+            assertEquals("SELECT a.* FROM account a", PSC.select("a.*\u202F").from("account a").build().query());
+            assertEquals("INSERT INTO backup SELECT * FROM account", PSC.select("*\u00A0").into("backup").from("account").build().query());
+            assertEquals("INSERT INTO backup SELECT a.* FROM account a", PSC.select("a.*\u202F").into("backup").from("account a").build().query());
+
+            final SqlBuilder mixedWildcard = PSC.select("a, *\u00A0");
+            assertThrows(IllegalArgumentException.class, () -> mixedWildcard.into("backup"));
+            mixedWildcard.releaseResources();
+        }
+
+        @Test
+        void testFullEntitySelectStaticPoolGuardForSubclasses() {
+            final class CustomColumnSqlBuilder extends SqlBuilder {
+                int customCalls;
+
+                CustomColumnSqlBuilder() {
+                    super(PSC.sqlDialect());
+                }
+
+                @Override
+                protected void appendColumnName(final Class<?> entityClass, final com.landawn.abacus.parser.ParserUtil.BeanInfo entityInfo,
+                        final com.landawn.abacus.util.ImmutableMap<String, ColumnInfo> propColumnNameMap, final String tableAlias, final String propName,
+                        final String propAlias, final boolean withClassAlias, final String classAlias, final boolean isForSelect,
+                        final boolean quotePropAlias) {
+                    customCalls++;
+                    _sb.append("custom_").append(propName);
+                }
+            }
+
+            // Subclass runs first on an uncached entity: must use its override and must not poison the static pool.
+            final CustomColumnSqlBuilder sub1 = new CustomColumnSqlBuilder();
+            sub1._op = com.landawn.abacus.util.OperationType.QUERY;
+            sub1.setEntityClass(PoolGuardEntity.class);
+            sub1._propOrColumnNames = QueryUtil.selectPropNames(PoolGuardEntity.class, false, null);
+            assertEquals("SELECT custom_id, custom_firstName FROM pool_guard_entity", sub1.from("pool_guard_entity").build().query());
+            assertEquals(2, sub1.customCalls);
+
+            // Standard SqlBuilder sees normal rendered SQL and populates the static pool cleanly.
+            assertEquals("SELECT id AS \"id\", first_name AS \"firstName\" FROM pool_guard_entity",
+                    PSC.select(PoolGuardEntity.class).from("pool_guard_entity").build().query());
+
+            // Subclass still bypasses the now-warm static pool.
+            final CustomColumnSqlBuilder sub2 = new CustomColumnSqlBuilder();
+            sub2._op = com.landawn.abacus.util.OperationType.QUERY;
+            sub2.setEntityClass(PoolGuardEntity.class);
+            sub2._propOrColumnNames = QueryUtil.selectPropNames(PoolGuardEntity.class, false, null);
+            assertEquals("SELECT custom_id, custom_firstName FROM pool_guard_entity", sub2.from("pool_guard_entity").build().query());
+            assertEquals(2, sub2.customCalls);
+        }
+
+        @Test
+        void testImplicitAliasUsesExactRenderedSpanNotSuffixMatch() {
+            // "a" maps to "z + a", so "a + b" renders as "z + a + b", which ends with " a + b".
+            // Exact span comparison keeps the implicit alias instead of dropping it on a suffix match.
+            assertEquals("SELECT z + a + b AS \"a + b\" FROM suffix_expr_entity", PSC.select("a + b").from(SuffixExprEntity.class).build().query());
+        }
+
+        @Test
+        void testDistinctOnWithKeepCommentsBlockCommentOnlyFallsBackToPlainDistinct() {
+            assertEquals("SELECT DISTINCT id FROM t", PSC.select("id").distinctOn("-- Keep comments\n/* x */").from("t").build().query());
+        }
+
+        @Test
+        void testMutationCheckpointRestoresFirstSelectKeywordEndIdx() throws Exception {
+            final java.lang.reflect.Field field = AbstractQueryBuilder.class.getDeclaredField("_firstSelectKeywordEndIdx");
+            field.setAccessible(true);
+
+            final SqlBuilder builder = PSC.select("id").from("t");
+            assertEquals(-1, field.getInt(builder));
+
+            assertThrows(IllegalStateException.class, () -> builder.mutateAtomically(() -> {
+                builder.union("SELECT id FROM u");
+                try {
+                    assertTrue(field.getInt(builder) > 0);
+                } catch (final IllegalAccessException e) {
+                    throw new AssertionError(e);
+                }
+                throw new IllegalStateException("rollback");
+            }));
+
+            assertEquals(-1, field.getInt(builder));
+            assertEquals("SELECT id FROM t UNION SELECT id FROM v ORDER BY id", builder.union("SELECT id FROM v").orderBy("id").build().query());
+        }
+
+        @Test
+        void testAppendSetColumnsMarksPlaceholderGeneratedOnlyWhenPlaceholderEmittedAndPairSetFastPath() {
+            final SqlBuilder rawAssignment = PSC.update("t").set("status = 'ACTIVE'");
+            assertFalse(rawAssignment._hasGeneratedParameterPlaceholder);
+            assertEquals("UPDATE t SET status = 'ACTIVE'", rawAssignment.build().query());
+
+            final SqlBuilder generatedPlaceholder = PSC.update("t").set("status");
+            assertTrue(generatedPlaceholder._hasGeneratedParameterPlaceholder);
+            assertEquals("UPDATE t SET status = ?", generatedPlaceholder.build().query());
+
+            // 1/2/3-pair set(...) fast path: plain values, SqlExpression, chaining, duplicate check, and subclass dispatch.
+            assertSql("UPDATE users SET first_name = ?, status = ?, updated_at = CURRENT_TIMESTAMP", List.of("Ada", "ACTIVE"),
+                    PSC.update("users").set("firstName", "Ada", "status", "ACTIVE", "updatedAt", SqlExpression.of("CURRENT_TIMESTAMP")).build());
+            assertSql("UPDATE users SET first_name = ?, last_name = ?, status = ?", List.of("Ada", "Lovelace", "ACTIVE"),
+                    PSC.update("users").set("firstName", "Ada").set("lastName", "Lovelace", "status", "ACTIVE").build());
+            final SqlBuilder dupSet = PSC.update("users");
+            assertThrows(IllegalArgumentException.class, () -> dupSet.set("status", "A", "status", "B"));
+            dupSet.releaseResources();
+
+            final class InterceptingSetBuilder extends SqlBuilder {
+                int setMapCalls;
+
+                InterceptingSetBuilder() {
+                    super(PSC.sqlDialect());
+                }
+
+                @Override
+                public SqlBuilder set(final Map<String, Object> props) {
+                    setMapCalls++;
+                    return super.set(props);
+                }
+            }
+
+            final InterceptingSetBuilder custom = new InterceptingSetBuilder();
+            custom._op = com.landawn.abacus.util.OperationType.UPDATE;
+            custom._tableName = "users";
+            custom.set("firstName", "Ada").set("lastName", "Lovelace", "status", "ACTIVE").set("a", 1, "b", 2, "c", 3);
+            assertEquals(3, custom.setMapCalls);
+            assertEquals("UPDATE users SET first_name = ?, last_name = ?, status = ?, a = ?, b = ?, c = ?", custom.build().query());
+        }
+
+        @Test
+        void testReleaseResourcesClearsMutationJournalAndIsIdempotent() throws Exception {
+            final java.lang.reflect.Field journalField = AbstractQueryBuilder.class.getDeclaredField("_mutationJournal");
+            journalField.setAccessible(true);
+
+            final int before = AbstractQueryBuilder.activeStringBuilderCounter.get();
+            final List<Integer> values = IntStream.range(0, 80).boxed().toList();
+            final SqlBuilder builder = NSC.select("id").from("t").where(Filters.in("id", values)).having(Filters.eq("status", 1));
+            assertNotNull(journalField.get(builder));
+
+            builder.build();
+            assertNull(journalField.get(builder));
+            assertEquals(before, AbstractQueryBuilder.activeStringBuilderCounter.get());
+
+            // Calling releaseResources() again is a safe no-op and does not double-decrement the counter.
+            builder.releaseResources();
+            assertEquals(before, AbstractQueryBuilder.activeStringBuilderCounter.get());
+        }
+
+        @Test
+        void testSelectModifierAfterFromInsertsDirectlyAndTerminatesLineComment() {
+            assertEquals("SELECT DISTINCT id FROM t", PSC.select("id").from("t").selectModifier("DISTINCT").build().query());
+            assertEquals("SELECT DISTINCT -- hint\n id FROM t", PSC.select("id").from("t").selectModifier("DISTINCT -- hint").build().query());
+        }
+
+        @Test
+        @SuppressWarnings("deprecation")
+        void testSetPairFastPathsUnderNamedIbatisRawAndAtomicRollback() {
+            assertSql("UPDATE users SET first_name = :firstName", List.of("Ada"), NSC.update("users").set("firstName", "Ada").build());
+            assertSql("UPDATE users SET first_name = :firstName, status = :status", List.of("Ada", "ACTIVE"),
+                    NSC.update("users").set("firstName", "Ada", "status", "ACTIVE").build());
+            assertSql("UPDATE users SET first_name = :firstName, first_name = :firstName_2, updated_at = CURRENT_TIMESTAMP", List.of("Ada", "Grace"),
+                    NSC.update("users").set("firstName", "Ada").set("firstName", "Grace", "updatedAt", SqlExpression.of("CURRENT_TIMESTAMP")).build());
+
+            assertSql("UPDATE users SET first_name = #{firstName}, age = #{age}, status = #{status}", List.of("Ada", 36, "ACTIVE"),
+                    MSC.update("users").set("firstName", "Ada", "age", 36, "status", "ACTIVE").build());
+
+            assertSql("UPDATE users SET first_name = 'Ada', age = 36, note = null", List.of(),
+                    SCSB.update("users").set("firstName", "Ada", "age", 36, "note", null).build());
+
+            // Atomic rollback when the 2nd or 3rd pair fails validation: earlier pairs and named-parameter counters must not leak.
+            final SqlBuilder rollback = NSC.update("users").set("firstName", "Ada");
+            assertThrows(IllegalArgumentException.class, () -> rollback.set("firstName", "Grace", "bad -- col", 1));
+            assertThrows(IllegalArgumentException.class, () -> rollback.set("lastName", "Lovelace", "age", 36, "bad -- col", 1));
+            assertSql("UPDATE users SET first_name = :firstName, first_name = :firstName_2", List.of("Ada", " Hopper"),
+                    rollback.set("firstName", " Hopper").build());
+        }
+
+        @Test
+        void testDistinctOnWithKeepCommentsAndUnicodeSpacesAndSqliteBracketsAndFromNbsp() {
+            assertEquals("SELECT DISTINCT ON (-- Keep comments\n/* x */ dept) id FROM t",
+                    PSC.select("id").distinctOn("-- Keep comments\n/* x */ dept").from("t").build().query());
+            assertEquals("SELECT DISTINCT id FROM t", PSC.select("id").distinctOn("\u00A0").from("t").build().query());
+            assertEquals("SELECT DISTINCT id FROM t", PSC.select("id").distinctOn("/* c */ \u202F").from("t").build().query());
+
+            final Dsl sqlite = Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of("SQLite")).build());
+            assertEquals("INSERT INTO dst (([a]]b])) SELECT DISTINCT ([a]]b]) FROM src",
+                    sqlite.select("DISTINCT ([a]]b])").into("dst").from("src").build().query());
+
+            final Dsl sqliteNamed = Dsl.forDialect(NSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of("SQLite")).build());
+            final SubQuery child = sqliteNamed.select("[:id]", "col[:id]").from("u").where(Filters.eq("id", 2)).toSubQuery();
+            assertSql("SELECT id FROM t WHERE (id = :id) AND (EXISTS (SELECT [:id], col[:id] FROM u WHERE id = :id_2))", List.of(1, 2),
+                    sqliteNamed.select("id").from("t").where(Filters.and(Filters.eq("id", 1), Filters.exists(child))).build());
+
+            // A no-break space before JOIN is part of the identifier "a" + U+00A0 + "JOIN" on MySQL/PostgreSQL/SQLite, so no
+            // alias is inferred from that FROM text (qualifying with "a" would name no FROM item there).
+            assertEquals("SELECT first_name AS \"firstName\" FROM account a\u00A0JOIN orders o ON a.id = b",
+                    PSC.select("firstName").from("account a\u00A0JOIN orders o ON a.id = b", Account.class).build().query());
+            assertEquals("SELECT first_name AS \"firstName\" FROM account\u00A0JOIN\u00A0orders\u00A0ON\u00A0a.id = b",
+                    PSC.select("firstName").from("account\u00A0JOIN\u00A0orders\u00A0ON\u00A0a.id = b", Account.class).build().query());
+        }
+    }
 }

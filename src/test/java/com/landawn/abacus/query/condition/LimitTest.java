@@ -660,4 +660,37 @@ public class LimitTest extends TestBase {
         assertEquals(0, uninitialized.offset());
         assertFalse(uninitialized.isResolved());
     }
+
+    @Test
+    void testKeywordNormalizationLengthBoundariesAndFormFeedWhitespace() throws Exception {
+        final Limit resolved = new Limit("offset\f10\trows\nfetch\fnext 5 row only");
+        assertTrue(resolved.isResolved());
+        assertEquals(5, resolved.count());
+        assertEquals(10, resolved.offset());
+
+        // Tokens of length 2 ("by"), 3 ("row"), 6 ("offset"), and 7 ("percent") exercise the 3..6 keyword-length guard.
+        final var normalize = Limit.class.getDeclaredMethod("collapseAndUpperCaseKeywords", String.class);
+        normalize.setAccessible(true);
+        assertEquals("FETCH FIRST :n ROW ONLY by percent", normalize.invoke(null, "fetch\ffirst :n row\tonly by percent"));
+    }
+
+    @Test
+    void testKeywordsAreNotRecognizedThroughUnicodeCaseFolding() throws Exception {
+        // Regression: only the first token character was required to be ASCII, so U+0131 (dotless i, upper-cases to 'I')
+        // still turned "l\u0131m\u0131t" into LIMIT, while the U+FB01 ligature in "\uFB01rst" ("FI") was rejected.
+        // Whole tokens must now be ASCII before keyword up-casing, consistent across both shapes.
+        final var normalize = Limit.class.getDeclaredMethod("collapseAndUpperCaseKeywords", String.class);
+        normalize.setAccessible(true);
+        assertEquals("l\u0131m\u0131t 10", normalize.invoke(null, "l\u0131m\u0131t 10"));
+        assertEquals("FETCH \uFB01rst 10 ROWS ONLY", normalize.invoke(null, "fetch \uFB01rst 10 rows only"));
+        assertEquals("LIMIT 10 OFFSET 5", normalize.invoke(null, "limit 10 offset 5"));
+
+        assertThrows(IllegalArgumentException.class, () -> new Limit("l\u0131m\u0131t 10"));
+        assertThrows(IllegalArgumentException.class, () -> new Limit("fetch \uFB01rst 10 rows only"));
+        assertThrows(IllegalArgumentException.class, () -> new Limit("\u017Fkip 10"));
+
+        final Limit ascii = new Limit("limit 10");
+        assertTrue(ascii.isResolved());
+        assertEquals(10, ascii.count());
+    }
 }

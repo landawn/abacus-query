@@ -14,7 +14,6 @@
 
 package com.landawn.abacus.query.condition;
 
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -382,7 +381,7 @@ public enum Operator {
 
     static {
         final Operator[] values = Operator.values();
-        final Map<String, Operator> tempMap = new HashMap<>();
+        final Map<String, Operator> tempMap = HashMap.newHashMap(values.length * 4);
 
         for (final Operator value : values) {
             tempMap.put(value.sqlToken, value);
@@ -391,7 +390,7 @@ public enum Operator {
             tempMap.put(value.name().toLowerCase(Locale.ROOT), value);
         }
 
-        operatorMap = Collections.unmodifiableMap(tempMap);
+        operatorMap = Map.copyOf(tempMap);
     }
 
     /**
@@ -442,13 +441,15 @@ public enum Operator {
             return null;
         }
 
-        Operator value = operatorMap.get(name);
+        final Operator value = operatorMap.get(name);
 
-        if (value == null) {
-            return operatorMap.get(name.toLowerCase(Locale.ROOT));
+        if (value != null) {
+            return value;
         }
 
-        return value;
+        final String lower = name.toLowerCase(Locale.ROOT);
+
+        return lower == name ? null : operatorMap.get(lower);
     }
 
     /**

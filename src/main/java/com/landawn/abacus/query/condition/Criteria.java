@@ -16,15 +16,14 @@ package com.landawn.abacus.query.condition;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 import com.landawn.abacus.annotation.Beta;
 import com.landawn.abacus.query.Filters;
 import com.landawn.abacus.query.QueryUtil;
 import com.landawn.abacus.query.SortDirection;
-import com.landawn.abacus.query.SqlParser;
 import com.landawn.abacus.query.cs;
 import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.N;
@@ -68,16 +67,6 @@ import com.landawn.abacus.util.Strings;
  */
 public class Criteria extends AbstractCondition {
 
-    private static final Set<Operator> SET_OPERATORS = N.newHashSet();
-
-    static {
-        SET_OPERATORS.add(Operator.UNION_ALL);
-        SET_OPERATORS.add(Operator.UNION);
-        SET_OPERATORS.add(Operator.INTERSECT);
-        SET_OPERATORS.add(Operator.EXCEPT);
-        SET_OPERATORS.add(Operator.MINUS);
-    }
-
     private final String selectModifier;
 
     private final List<Condition> conditions;
@@ -110,27 +99,28 @@ public class Criteria extends AbstractCondition {
         super(Operator.EMPTY);
         N.checkArgNotNull(conditions, cs.conditions);
 
-        final List<Condition> conditionsCopy = new ArrayList<>(conditions);
-        Set<Operator> singletonOperators = null;
+        final List<Condition> conditionsCopy = conditions.isEmpty() ? Collections.emptyList() : new ArrayList<>(conditions);
+        // 5-bit mask tracking the singleton clauses (WHERE, GROUP BY, HAVING, ORDER BY, LIMIT) without allocating a Set.
+        int seenSingletons = 0;
 
         for (final Condition condition : conditionsCopy) {
             validateCriteriaCondition(condition);
 
-            if (isSingletonClause(condition.operator())) {
-                if (singletonOperators == null) {
-                    singletonOperators = N.newHashSet();
-                }
+            final int bit = singletonClauseBit(condition.operator());
 
-                if (!singletonOperators.add(condition.operator())) {
+            if (bit != 0) {
+                if ((seenSingletons & bit) != 0) {
                     throw new IllegalArgumentException("Duplicate " + condition.operator() + " clause in Criteria");
                 }
+
+                seenSingletons |= bit;
             }
         }
 
         // strip(), not trim(): the blank test is Strings.isBlank (Character.isWhitespace), so trim() would keep a
         // modifier padded with EM SPACE (U+2003, above U+0020) while an all-EM-SPACE one normalizes to null.
         this.selectModifier = Strings.isBlank(selectModifier) ? null : selectModifier.strip();
-        this.conditions = conditionsCopy;
+        this.conditions = conditionsCopy; // already Collections.emptyList() when no conditions were supplied
     }
 
     /**
@@ -272,7 +262,7 @@ public class Criteria extends AbstractCondition {
             List<Clause> result = null;
 
             for (final Condition cond : this.conditions) {
-                if (SET_OPERATORS.contains(cond.operator())) {
+                if (isSetOperator(cond.operator())) {
                     if (result == null) {
                         result = new ArrayList<>();
                     }
@@ -340,6 +330,10 @@ public class Criteria extends AbstractCondition {
      * @return an immutable list of all conditions
      */
     public ImmutableList<Condition> conditions() {
+        if (conditions.isEmpty()) {
+            return ImmutableList.empty();
+        }
+
         ImmutableList<Condition> view = cachedConditionsView;
 
         if (view == null) {
@@ -373,15 +367,23 @@ public class Criteria extends AbstractCondition {
      * @return an immutable list of matching conditions; empty if none found
      */
     public ImmutableList<Condition> findConditions(final Operator operator) {
-        final List<Condition> result = new ArrayList<>();
+        if (operator == null || this.conditions.isEmpty()) {
+            return ImmutableList.empty();
+        }
+
+        List<Condition> result = null;
 
         for (final Condition cond : this.conditions) {
             if (cond.operator() == operator) {
+                if (result == null) {
+                    result = new ArrayList<>();
+                }
+
                 result.add(cond);
             }
         }
 
-        return ImmutableList.wrap(result);
+        return result == null ? ImmutableList.empty() : ImmutableList.wrap(result);
     }
 
     /**
@@ -412,7 +414,7 @@ public class Criteria extends AbstractCondition {
 
         appendClauseParameters(parameters);
 
-        return ImmutableList.wrap(parameters);
+        return parameters.isEmpty() ? ImmutableList.empty() : ImmutableList.wrap(parameters);
     }
 
     /**
@@ -431,7 +433,14 @@ public class Criteria extends AbstractCondition {
     }
 
     private void appendClauseParameters(final List<Object> out) {
-        if (this.conditions.isEmpty()) {
+        final int size = this.conditions.size();
+
+        if (size == 0) {
+            return;
+        }
+
+        if (size == 1) {
+            appendParametersOf(this.conditions.get(0), out);
             return;
         }
 
@@ -474,7 +483,7 @@ public class Criteria extends AbstractCondition {
                 if (limit == null) {
                     limit = cond;
                 }
-            } else if (SET_OPERATORS.contains(op)) {
+            } else if (isSetOperator(op)) {
                 if (setOperations == null) {
                     setOperations = new ArrayList<>();
                 }
@@ -529,52 +538,105 @@ public class Criteria extends AbstractCondition {
      */
     @Override
     public String toSql(final NamingPolicy namingPolicy) {
+        final int size = this.conditions.size();
+
+        if (size == 0) {
+            return Strings.isEmpty(this.selectModifier) ? Strings.EMPTY : SK.SPACE + this.selectModifier;
+        }
+
         final NamingPolicy effectiveNamingPolicy = namingPolicy == null ? NamingPolicy.NO_CHANGE : namingPolicy;
-        // Single pass into per-clause buffers, then assembled in SQL order
-        // (selectModifier + join + where + groupBy + having + setOps + orderBy + limit).
-        // Each rendered clause terminates a trailing line comment before the next clause is added.
-        final StringBuilder join = new StringBuilder();
-        final StringBuilder where = new StringBuilder();
-        final StringBuilder groupBy = new StringBuilder();
-        final StringBuilder having = new StringBuilder();
-        final StringBuilder orderBy = new StringBuilder();
-        final StringBuilder limit = new StringBuilder();
-        final StringBuilder setOps = new StringBuilder();
 
-        for (final Condition cond : this.conditions) {
-            final StringBuilder target;
-            final Operator op = cond.operator();
+        if (size == 1) {
+            final String clauseSql = QueryUtil.terminateLineComment(String.valueOf(this.conditions.get(0).toSql(effectiveNamingPolicy)));
 
-            if (op == Operator.WHERE) {
-                target = where;
-            } else if (op == Operator.ORDER_BY) {
-                target = orderBy;
-            } else if (op == Operator.GROUP_BY) {
-                target = groupBy;
-            } else if (op == Operator.HAVING) {
-                target = having;
-            } else if (op == Operator.LIMIT) {
-                target = limit;
-            } else if (cond instanceof Join) {
-                target = join;
-            } else {
-                target = setOps;
+            if (Strings.isEmpty(this.selectModifier)) {
+                return SK.SPACE + clauseSql;
             }
 
-            target.append(SK._SPACE).append(QueryUtil.terminateLineComment(String.valueOf(cond.toSql(effectiveNamingPolicy))));
+            return SK.SPACE + QueryUtil.terminateLineComment(this.selectModifier) + SK.SPACE + clauseSql;
         }
 
-        final int modifierLen = Strings.isEmpty(this.selectModifier) ? 0 : 1 + this.selectModifier.length();
-        final StringBuilder sb = new StringBuilder(
-                modifierLen + join.length() + where.length() + groupBy.length() + having.length() + setOps.length() + orderBy.length() + limit.length());
+        // Single pass: bucket clauses by slot, then render directly in SQL order into one sized StringBuilder
+        // (selectModifier, JOINs, WHERE, GROUP BY, HAVING, set operations, ORDER BY, LIMIT).
+        List<Join> joins = null;
+        Condition where = null;
+        Condition groupBy = null;
+        Condition having = null;
+        List<Condition> setOperations = null;
+        Condition orderBy = null;
+        Condition limit = null;
 
-        if (modifierLen > 0) {
-            sb.append(SK.SPACE).append(conditions.isEmpty() ? this.selectModifier : QueryUtil.terminateLineComment(this.selectModifier));
+        for (final Condition cond : this.conditions) {
+            final Operator op = cond.operator();
+
+            if (cond instanceof Join) {
+                if (joins == null) {
+                    joins = new ArrayList<>();
+                }
+                joins.add((Join) cond);
+            } else if (op == Operator.WHERE) {
+                if (where == null) {
+                    where = cond;
+                }
+            } else if (op == Operator.GROUP_BY) {
+                if (groupBy == null) {
+                    groupBy = cond;
+                }
+            } else if (op == Operator.HAVING) {
+                if (having == null) {
+                    having = cond;
+                }
+            } else if (op == Operator.ORDER_BY) {
+                if (orderBy == null) {
+                    orderBy = cond;
+                }
+            } else if (op == Operator.LIMIT) {
+                if (limit == null) {
+                    limit = cond;
+                }
+            } else if (isSetOperator(op)) {
+                if (setOperations == null) {
+                    setOperations = new ArrayList<>();
+                }
+                setOperations.add(cond);
+            }
         }
 
-        sb.append(join).append(where).append(groupBy).append(having).append(setOps).append(orderBy).append(limit);
+        // Compute terminated modifier once so any appended '\n' is included in the initial StringBuilder capacity.
+        final String modifierSql = Strings.isEmpty(this.selectModifier) ? null : QueryUtil.terminateLineComment(this.selectModifier);
+        final int modifierCapacity = modifierSql == null ? 0 : 1 + modifierSql.length();
+        final StringBuilder sb = new StringBuilder(modifierCapacity + (size << 5));
+
+        if (modifierSql != null) {
+            sb.append(SK._SPACE).append(modifierSql);
+        }
+
+        if (joins != null) {
+            for (final Join join : joins) {
+                appendClauseSql(sb, join, effectiveNamingPolicy);
+            }
+        }
+
+        appendClauseSql(sb, where, effectiveNamingPolicy);
+        appendClauseSql(sb, groupBy, effectiveNamingPolicy);
+        appendClauseSql(sb, having, effectiveNamingPolicy);
+
+        if (setOperations != null) {
+            for (final Condition setOp : setOperations) {
+                appendClauseSql(sb, setOp, effectiveNamingPolicy);
+            }
+        }
+
+        appendClauseSql(sb, orderBy, effectiveNamingPolicy);
+        appendClauseSql(sb, limit, effectiveNamingPolicy);
 
         return sb.toString();
+    }
+
+    private static void appendClauseSql(final StringBuilder sb, final Condition cond, final NamingPolicy namingPolicy) {
+        if (cond != null) {
+            sb.append(SK._SPACE).append(QueryUtil.terminateLineComment(String.valueOf(cond.toSql(namingPolicy))));
+        }
     }
 
     /**
@@ -739,6 +801,41 @@ public class Criteria extends AbstractCondition {
     }
 
     /**
+     * Returns whether the given operator is a SQL set-operation operator
+     * ({@code UNION}, {@code UNION ALL}, {@code INTERSECT}, {@code EXCEPT}, or {@code MINUS}).
+     *
+     * @param operator the operator to test
+     * @return {@code true} if the operator is a set-operation operator, {@code false} otherwise
+     */
+    private static boolean isSetOperator(final Operator operator) {
+        return operator == Operator.UNION_ALL || operator == Operator.UNION || operator == Operator.INTERSECT || operator == Operator.EXCEPT
+                || operator == Operator.MINUS;
+    }
+
+    /**
+     * Returns the single-bit mask (1, 2, 4, 8, or 16) representing a singleton clause operator
+     * (WHERE, GROUP BY, HAVING, ORDER BY, LIMIT), or {@code 0} for non-singleton operators.
+     *
+     * @param operator the operator to map
+     * @return a single-bit mask for a singleton clause, or {@code 0} otherwise
+     */
+    private static int singletonClauseBit(final Operator operator) {
+        if (operator == Operator.WHERE) {
+            return 1;
+        } else if (operator == Operator.GROUP_BY) {
+            return 1 << 1;
+        } else if (operator == Operator.HAVING) {
+            return 1 << 2;
+        } else if (operator == Operator.ORDER_BY) {
+            return 1 << 3;
+        } else if (operator == Operator.LIMIT) {
+            return 1 << 4;
+        }
+
+        return 0;
+    }
+
+    /**
      * Returns whether the given operator identifies a singleton clause — one that may occur at
      * most once in a {@code Criteria}: WHERE, GROUP BY, HAVING, ORDER BY, or LIMIT. JOINs and
      * set operations are not singleton clauses and may accumulate.
@@ -747,8 +844,7 @@ public class Criteria extends AbstractCondition {
      * @return {@code true} if the operator identifies a singleton clause, {@code false} otherwise
      */
     private static boolean isSingletonClause(final Operator operator) {
-        return operator == Operator.WHERE || operator == Operator.GROUP_BY || operator == Operator.HAVING || operator == Operator.ORDER_BY
-                || operator == Operator.LIMIT;
+        return singletonClauseBit(operator) != 0;
     }
 
     /**
@@ -855,8 +951,8 @@ public class Criteria extends AbstractCondition {
         /**
          * Sets the PostgreSQL-style {@code DISTINCT ON} modifier with specific expressions.
          * The database dialect used to execute the generated SQL must support this syntax.
-         * If {@code columnNames} is {@code null}, empty, blank, or consists only of SQL comments, a plain
-         * {@code DISTINCT} modifier is used.
+         * If {@code columnNames} is {@code null}, empty, blank, consists only of Unicode space (such as {@code U+00A0})
+         * or ASCII control characters, or consists only of SQL comments, a plain {@code DISTINCT} modifier is used.
          * A trailing line comment in {@code columnNames} is terminated with a newline before the closing parenthesis.
          *
          * <p><b>Usage Examples:</b></p>
@@ -869,10 +965,11 @@ public class Criteria extends AbstractCondition {
          * // null, empty, or blank falls back to a plain DISTINCT (no parentheses).
          * Criteria.builder().distinctOn(null).build().selectModifier();     // returns "DISTINCT"
          * Criteria.builder().distinctOn("").build().selectModifier();       // returns "DISTINCT"
+         * Criteria.builder().distinctOn("\u00A0").build().selectModifier(); // returns "DISTINCT" (no-break space only)
          * }</pre>
          *
-         * @param columnNames the expressions for {@code DISTINCT ON}; if {@code null}, empty, blank, or comment-only,
-         *                    plain {@code DISTINCT} is used
+         * @param columnNames the expressions for {@code DISTINCT ON}; if {@code null}, empty, blank, Unicode-space-only,
+         *                    control-character-only, or comment-only, plain {@code DISTINCT} is used
          * @return this Builder instance for method chaining
          * @throws IllegalArgumentException if {@code columnNames} contains an unterminated block comment
          */
@@ -882,9 +979,9 @@ public class Criteria extends AbstractCondition {
                 throw new IllegalArgumentException("columnNames must not contain an unterminated block comment: " + columnNames);
             }
 
-            // Comment-only text ("-- x", "/* x */", "# x") is treated like blank text, as AbstractQueryBuilder.distinctOn does;
-            // otherwise it would render the invalid "DISTINCT ON ()".
-            selectModifier = Strings.isBlank(columnNames) || SqlParser.nextToken(columnNames, 0).isEmpty() ? SK.DISTINCT
+            // Comment-only or Unicode-space-only text ("-- x", "/* x */", "-- Keep comments\n/* x */", "\u00A0") is treated like
+            // blank text, as AbstractQueryBuilder.distinctOn does; otherwise it would render the invalid "DISTINCT ON ()".
+            selectModifier = !QueryUtil.hasSqlTokenOutsideComments(columnNames) ? SK.DISTINCT
                     : SK.DISTINCT + " ON (" + QueryUtil.terminateLineComment(columnNames) + ")";
 
             return this;
@@ -1041,7 +1138,7 @@ public class Criteria extends AbstractCondition {
          */
         @Deprecated
         public Builder join(final String joinEntity) {
-            addConditions(new Join(joinEntity));
+            addValidatedCondition(new Join(joinEntity));
 
             return this;
         }
@@ -1070,7 +1167,7 @@ public class Criteria extends AbstractCondition {
          *                                  a standalone {@link SubQuery}, or a blank or comment-only {@link SqlExpression}
          */
         public Builder join(final String joinEntity, final Condition joinCondition) {
-            addConditions(new Join(joinEntity, joinCondition));
+            addValidatedCondition(new Join(joinEntity, joinCondition));
 
             return this;
         }
@@ -1105,7 +1202,7 @@ public class Criteria extends AbstractCondition {
          *                                  or a blank or comment-only {@link SqlExpression}
          */
         public Builder join(final Collection<String> joinEntities, final Condition joinCondition) {
-            addConditions(new Join(joinEntities, joinCondition));
+            addValidatedCondition(new Join(joinEntities, joinCondition));
 
             return this;
         }
@@ -1136,7 +1233,7 @@ public class Criteria extends AbstractCondition {
          */
         @Deprecated
         public Builder innerJoin(final String joinEntity) {
-            addConditions(new InnerJoin(joinEntity));
+            addValidatedCondition(new InnerJoin(joinEntity));
 
             return this;
         }
@@ -1168,7 +1265,7 @@ public class Criteria extends AbstractCondition {
          *                                  a standalone {@link SubQuery}, or a blank or comment-only {@link SqlExpression}
          */
         public Builder innerJoin(final String joinEntity, final Condition joinCondition) {
-            addConditions(new InnerJoin(joinEntity, joinCondition));
+            addValidatedCondition(new InnerJoin(joinEntity, joinCondition));
 
             return this;
         }
@@ -1202,7 +1299,7 @@ public class Criteria extends AbstractCondition {
          *                                  or a blank or comment-only {@link SqlExpression}
          */
         public Builder innerJoin(final Collection<String> joinEntities, final Condition joinCondition) {
-            addConditions(new InnerJoin(joinEntities, joinCondition));
+            addValidatedCondition(new InnerJoin(joinEntities, joinCondition));
 
             return this;
         }
@@ -1233,7 +1330,7 @@ public class Criteria extends AbstractCondition {
          */
         @Deprecated
         public Builder leftJoin(final String joinEntity) {
-            addConditions(new LeftJoin(joinEntity));
+            addValidatedCondition(new LeftJoin(joinEntity));
 
             return this;
         }
@@ -1264,7 +1361,7 @@ public class Criteria extends AbstractCondition {
          *                                  a standalone {@link SubQuery}, or a blank or comment-only {@link SqlExpression}
          */
         public Builder leftJoin(final String joinEntity, final Condition joinCondition) {
-            addConditions(new LeftJoin(joinEntity, joinCondition));
+            addValidatedCondition(new LeftJoin(joinEntity, joinCondition));
 
             return this;
         }
@@ -1298,7 +1395,7 @@ public class Criteria extends AbstractCondition {
          *                                  or a blank or comment-only {@link SqlExpression}
          */
         public Builder leftJoin(final Collection<String> joinEntities, final Condition joinCondition) {
-            addConditions(new LeftJoin(joinEntities, joinCondition));
+            addValidatedCondition(new LeftJoin(joinEntities, joinCondition));
 
             return this;
         }
@@ -1329,7 +1426,7 @@ public class Criteria extends AbstractCondition {
          */
         @Deprecated
         public Builder rightJoin(final String joinEntity) {
-            addConditions(new RightJoin(joinEntity));
+            addValidatedCondition(new RightJoin(joinEntity));
 
             return this;
         }
@@ -1360,7 +1457,7 @@ public class Criteria extends AbstractCondition {
          *                                  a standalone {@link SubQuery}, or a blank or comment-only {@link SqlExpression}
          */
         public Builder rightJoin(final String joinEntity, final Condition joinCondition) {
-            addConditions(new RightJoin(joinEntity, joinCondition));
+            addValidatedCondition(new RightJoin(joinEntity, joinCondition));
 
             return this;
         }
@@ -1394,7 +1491,7 @@ public class Criteria extends AbstractCondition {
          *                                  or a blank or comment-only {@link SqlExpression}
          */
         public Builder rightJoin(final Collection<String> joinEntities, final Condition joinCondition) {
-            addConditions(new RightJoin(joinEntities, joinCondition));
+            addValidatedCondition(new RightJoin(joinEntities, joinCondition));
 
             return this;
         }
@@ -1425,7 +1522,7 @@ public class Criteria extends AbstractCondition {
          */
         @Deprecated
         public Builder fullJoin(final String joinEntity) {
-            addConditions(new FullJoin(joinEntity));
+            addValidatedCondition(new FullJoin(joinEntity));
 
             return this;
         }
@@ -1456,7 +1553,7 @@ public class Criteria extends AbstractCondition {
          *                                  a standalone {@link SubQuery}, or a blank or comment-only {@link SqlExpression}
          */
         public Builder fullJoin(final String joinEntity, final Condition joinCondition) {
-            addConditions(new FullJoin(joinEntity, joinCondition));
+            addValidatedCondition(new FullJoin(joinEntity, joinCondition));
 
             return this;
         }
@@ -1490,7 +1587,7 @@ public class Criteria extends AbstractCondition {
          *                                  or a blank or comment-only {@link SqlExpression}
          */
         public Builder fullJoin(final Collection<String> joinEntities, final Condition joinCondition) {
-            addConditions(new FullJoin(joinEntities, joinCondition));
+            addValidatedCondition(new FullJoin(joinEntities, joinCondition));
 
             return this;
         }
@@ -1512,7 +1609,7 @@ public class Criteria extends AbstractCondition {
          * @throws IllegalArgumentException if {@code joinEntity} is {@code null}, empty, or blank, or contains an unterminated block comment
          */
         public Builder crossJoin(final String joinEntity) {
-            addConditions(new CrossJoin(joinEntity));
+            addValidatedCondition(new CrossJoin(joinEntity));
 
             return this;
         }
@@ -1536,7 +1633,7 @@ public class Criteria extends AbstractCondition {
          * @throws IllegalArgumentException if {@code joinEntities} is {@code null} or empty, or contains {@code null}, empty, or blank elements or an element containing an unterminated block comment
          */
         public Builder crossJoin(final Collection<String> joinEntities) {
-            addConditions(new CrossJoin(joinEntities));
+            addValidatedCondition(new CrossJoin(joinEntities));
 
             return this;
         }
@@ -1558,7 +1655,7 @@ public class Criteria extends AbstractCondition {
          * @throws IllegalArgumentException if {@code joinEntity} is {@code null}, empty, or blank, or contains an unterminated block comment
          */
         public Builder naturalJoin(final String joinEntity) {
-            addConditions(new NaturalJoin(joinEntity));
+            addValidatedCondition(new NaturalJoin(joinEntity));
 
             return this;
         }
@@ -1582,7 +1679,7 @@ public class Criteria extends AbstractCondition {
          * @throws IllegalArgumentException if {@code joinEntities} is {@code null} or empty, or contains {@code null}, empty, or blank elements or an element containing an unterminated block comment
          */
         public Builder naturalJoin(final Collection<String> joinEntities) {
-            addConditions(new NaturalJoin(joinEntities));
+            addValidatedCondition(new NaturalJoin(joinEntities));
 
             return this;
         }
@@ -1621,9 +1718,9 @@ public class Criteria extends AbstractCondition {
             validateClauseCondition(condition, Operator.WHERE, "where");
 
             if (condition.operator() == Operator.WHERE) {
-                addConditions(condition);
+                addValidatedCondition(condition);
             } else {
-                addConditions(new Where(condition));
+                addValidatedCondition(new Where(condition));
             }
 
             return this;
@@ -1655,7 +1752,7 @@ public class Criteria extends AbstractCondition {
         public Builder where(final String expr) {
             N.checkArgNotBlank(expr, cs.expr);
 
-            addConditions(new Where(Filters.expr(expr)));
+            addValidatedCondition(new Where(Filters.expr(expr)));
 
             return this;
         }
@@ -1679,7 +1776,7 @@ public class Criteria extends AbstractCondition {
          *                                  (so {@code where_x} is accepted), which cannot be nested inside a clause
          */
         public Builder groupByAsc(final String propOrColumnName) {
-            addConditions(Filters.groupByAsc(propOrColumnName));
+            addValidatedCondition(Filters.groupByAsc(propOrColumnName));
 
             return this;
         }
@@ -1705,7 +1802,7 @@ public class Criteria extends AbstractCondition {
          *                                  inside a clause
          */
         public Builder groupByAsc(final String... propNames) {
-            addConditions(Filters.groupByAsc(propNames));
+            addValidatedCondition(Filters.groupByAsc(propNames));
 
             return this;
         }
@@ -1755,7 +1852,7 @@ public class Criteria extends AbstractCondition {
          *                                  (so {@code where_x} is accepted), which cannot be nested inside a clause
          */
         public Builder groupByDesc(final String propOrColumnName) {
-            addConditions(Filters.groupByDesc(propOrColumnName));
+            addValidatedCondition(Filters.groupByDesc(propOrColumnName));
 
             return this;
         }
@@ -1781,7 +1878,7 @@ public class Criteria extends AbstractCondition {
          *                                  inside a clause
          */
         public Builder groupByDesc(final String... propNames) {
-            addConditions(Filters.groupByDesc(propNames));
+            addValidatedCondition(Filters.groupByDesc(propNames));
 
             return this;
         }
@@ -1843,9 +1940,9 @@ public class Criteria extends AbstractCondition {
             validateClauseCondition(condition, Operator.GROUP_BY, "groupBy");
 
             if (condition.operator() == Operator.GROUP_BY) {
-                addConditions(condition);
+                addValidatedCondition(condition);
             } else {
-                addConditions(new GroupBy(condition));
+                addValidatedCondition(new GroupBy(condition));
             }
 
             return this;
@@ -1872,7 +1969,7 @@ public class Criteria extends AbstractCondition {
          *                                  inside a clause
          */
         public Builder groupBy(final String... propNames) {
-            addConditions(new GroupBy(propNames));
+            addValidatedCondition(new GroupBy(propNames));
 
             return this;
         }
@@ -1898,7 +1995,7 @@ public class Criteria extends AbstractCondition {
          *                                  inside a clause
          */
         public Builder groupBy(final String propName, final SortDirection direction) {
-            addConditions(new GroupBy(propName, direction));
+            addValidatedCondition(new GroupBy(propName, direction));
 
             return this;
         }
@@ -1998,7 +2095,7 @@ public class Criteria extends AbstractCondition {
         public Builder groupBy(final Collection<String> propNames) {
             N.checkArgNotEmpty(propNames, cs.propNames);
 
-            addConditions(new GroupBy(propNames));
+            addValidatedCondition(new GroupBy(propNames));
             return this;
         }
 
@@ -2027,7 +2124,7 @@ public class Criteria extends AbstractCondition {
          *                                  accepted), which cannot be nested inside a clause
          */
         public Builder groupBy(final Collection<String> propNames, final SortDirection direction) {
-            addConditions(new GroupBy(propNames, direction));
+            addValidatedCondition(new GroupBy(propNames, direction));
 
             return this;
         }
@@ -2058,7 +2155,7 @@ public class Criteria extends AbstractCondition {
          *                                  nested inside a clause
          */
         public Builder groupBy(final Map<String, SortDirection> groupings) {
-            addConditions(new GroupBy(groupings));
+            addValidatedCondition(new GroupBy(groupings));
 
             return this;
         }
@@ -2098,9 +2195,9 @@ public class Criteria extends AbstractCondition {
             validateClauseCondition(condition, Operator.HAVING, "having");
 
             if (condition.operator() == Operator.HAVING) {
-                addConditions(condition);
+                addValidatedCondition(condition);
             } else {
-                addConditions(new Having(condition));
+                addValidatedCondition(new Having(condition));
             }
 
             return this;
@@ -2134,7 +2231,7 @@ public class Criteria extends AbstractCondition {
         public Builder having(final String expr) {
             N.checkArgNotBlank(expr, cs.expr);
 
-            addConditions(new Having(Filters.expr(expr)));
+            addValidatedCondition(new Having(Filters.expr(expr)));
 
             return this;
         }
@@ -2158,7 +2255,7 @@ public class Criteria extends AbstractCondition {
          *                                  (so {@code where_x} is accepted), which cannot be nested inside a clause
          */
         public Builder orderByAsc(final String propOrColumnName) {
-            addConditions(Filters.orderByAsc(propOrColumnName));
+            addValidatedCondition(Filters.orderByAsc(propOrColumnName));
 
             return this;
         }
@@ -2184,7 +2281,7 @@ public class Criteria extends AbstractCondition {
          *                                  inside a clause
          */
         public Builder orderByAsc(final String... propNames) {
-            addConditions(Filters.orderByAsc(propNames));
+            addValidatedCondition(Filters.orderByAsc(propNames));
 
             return this;
         }
@@ -2212,7 +2309,7 @@ public class Criteria extends AbstractCondition {
          *                                  inside a clause
          */
         public Builder orderByAsc(final Collection<String> propNames) {
-            addConditions(Filters.orderByAsc(propNames));
+            addValidatedCondition(Filters.orderByAsc(propNames));
 
             return this;
         }
@@ -2236,7 +2333,7 @@ public class Criteria extends AbstractCondition {
          *                                  (so {@code where_x} is accepted), which cannot be nested inside a clause
          */
         public Builder orderByDesc(final String propOrColumnName) {
-            addConditions(Filters.orderByDesc(propOrColumnName));
+            addValidatedCondition(Filters.orderByDesc(propOrColumnName));
 
             return this;
         }
@@ -2262,7 +2359,7 @@ public class Criteria extends AbstractCondition {
          *                                  inside a clause
          */
         public Builder orderByDesc(final String... propNames) {
-            addConditions(Filters.orderByDesc(propNames));
+            addValidatedCondition(Filters.orderByDesc(propNames));
 
             return this;
         }
@@ -2290,7 +2387,7 @@ public class Criteria extends AbstractCondition {
          *                                  inside a clause
          */
         public Builder orderByDesc(final Collection<String> propNames) {
-            addConditions(Filters.orderByDesc(propNames));
+            addValidatedCondition(Filters.orderByDesc(propNames));
 
             return this;
         }
@@ -2326,9 +2423,9 @@ public class Criteria extends AbstractCondition {
             validateClauseCondition(condition, Operator.ORDER_BY, "orderBy");
 
             if (condition.operator() == Operator.ORDER_BY) {
-                addConditions(condition);
+                addValidatedCondition(condition);
             } else {
-                addConditions(new OrderBy(condition));
+                addValidatedCondition(new OrderBy(condition));
             }
 
             return this;
@@ -2356,7 +2453,7 @@ public class Criteria extends AbstractCondition {
          *                                  inside a clause
          */
         public Builder orderBy(final String... propNames) {
-            addConditions(new OrderBy(propNames));
+            addValidatedCondition(new OrderBy(propNames));
 
             return this;
         }
@@ -2382,7 +2479,7 @@ public class Criteria extends AbstractCondition {
          *                                  inside a clause
          */
         public Builder orderBy(final String propName, final SortDirection direction) {
-            addConditions(new OrderBy(propName, direction));
+            addValidatedCondition(new OrderBy(propName, direction));
 
             return this;
         }
@@ -2483,7 +2580,7 @@ public class Criteria extends AbstractCondition {
         public Builder orderBy(final Collection<String> propNames) {
             N.checkArgNotEmpty(propNames, cs.propNames);
 
-            addConditions(new OrderBy(propNames));
+            addValidatedCondition(new OrderBy(propNames));
             return this;
         }
 
@@ -2512,7 +2609,7 @@ public class Criteria extends AbstractCondition {
          *                                  accepted), which cannot be nested inside a clause
          */
         public Builder orderBy(final Collection<String> propNames, final SortDirection direction) {
-            addConditions(new OrderBy(propNames, direction));
+            addValidatedCondition(new OrderBy(propNames, direction));
 
             return this;
         }
@@ -2543,7 +2640,7 @@ public class Criteria extends AbstractCondition {
          *                                  nested inside a clause
          */
         public Builder orderBy(final Map<String, SortDirection> orders) {
-            addConditions(new OrderBy(orders));
+            addValidatedCondition(new OrderBy(orders));
 
             return this;
         }
@@ -2568,7 +2665,7 @@ public class Criteria extends AbstractCondition {
         public Builder limit(final Limit limit) {
             N.checkArgNotNull(limit, cs.limit);
 
-            addConditions(limit);
+            addValidatedCondition(limit);
 
             return this;
         }
@@ -2592,7 +2689,7 @@ public class Criteria extends AbstractCondition {
          * @throws IllegalArgumentException if {@code count} is negative
          */
         public Builder limit(final int count) {
-            addConditions(Filters.limit(count));
+            addValidatedCondition(Filters.limit(count));
 
             return this;
         }
@@ -2618,7 +2715,7 @@ public class Criteria extends AbstractCondition {
          * @throws IllegalArgumentException if {@code count} or {@code offset} is negative
          */
         public Builder limit(final int count, final int offset) {
-            addConditions(Filters.limit(count, offset));
+            addValidatedCondition(Filters.limit(count, offset));
 
             return this;
         }
@@ -2651,7 +2748,7 @@ public class Criteria extends AbstractCondition {
          *                                  or contains a placeholder
          */
         public Builder limit(final String expr) {
-            addConditions(Filters.limit(expr));
+            addValidatedCondition(Filters.limit(expr));
 
             return this;
         }
@@ -2678,7 +2775,7 @@ public class Criteria extends AbstractCondition {
          * @throws IllegalArgumentException if {@code subQuery} is {@code null}
          */
         public Builder union(final SubQuery subQuery) {
-            addConditions(new Union(subQuery));
+            addValidatedCondition(new Union(subQuery));
 
             return this;
         }
@@ -2703,7 +2800,7 @@ public class Criteria extends AbstractCondition {
          * @throws IllegalArgumentException if {@code subQuery} is {@code null}
          */
         public Builder unionAll(final SubQuery subQuery) {
-            addConditions(new UnionAll(subQuery));
+            addValidatedCondition(new UnionAll(subQuery));
 
             return this;
         }
@@ -2733,7 +2830,7 @@ public class Criteria extends AbstractCondition {
          * @throws IllegalArgumentException if {@code subQuery} is {@code null}
          */
         public Builder intersect(final SubQuery subQuery) {
-            addConditions(new Intersect(subQuery));
+            addValidatedCondition(new Intersect(subQuery));
 
             return this;
         }
@@ -2758,7 +2855,7 @@ public class Criteria extends AbstractCondition {
          * @throws IllegalArgumentException if {@code subQuery} is {@code null}
          */
         public Builder except(final SubQuery subQuery) {
-            addConditions(new Except(subQuery));
+            addValidatedCondition(new Except(subQuery));
 
             return this;
         }
@@ -2783,7 +2880,7 @@ public class Criteria extends AbstractCondition {
          * @throws IllegalArgumentException if {@code subQuery} is {@code null}
          */
         public Builder minus(final SubQuery subQuery) {
-            addConditions(new Minus(subQuery));
+            addValidatedCondition(new Minus(subQuery));
 
             return this;
         }
@@ -2879,7 +2976,7 @@ public class Criteria extends AbstractCondition {
 
                 default:
                     if (condition instanceof Join) {
-                        addConditions(condition);
+                        addValidatedCondition(condition);
                     } else {
                         where(condition);
                     }
@@ -3073,6 +3170,19 @@ public class Criteria extends AbstractCondition {
             }
 
             conditions.add(cond);
+        }
+
+        /**
+         * Validates and adds a single condition to this builder; singleton clauses replace any
+         * existing clause of the same kind, all others are appended in order.
+         *
+         * @param cond the condition to add (must not be {@code null})
+         * @throws IllegalArgumentException if {@code cond} is {@code null}, reports a {@code null} or non-clause
+         *         operator, or is not an instance of the condition type its operator requires
+         */
+        private void addValidatedCondition(final Condition cond) {
+            checkCondition(cond);
+            addCondition(cond);
         }
 
         /**

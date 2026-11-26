@@ -54,14 +54,14 @@ import com.landawn.abacus.util.Strings;
  *       comments are always discarded regardless of this marker.
  *       An identifier-glued array/subscript such as {@code ARRAY[1, 2]}, a group continuing that
  *       subscript chain, or a standalone group beginning with a named/positional marker is emitted as one token;
- *       block and dash-line comments inside it are preserved, and their quotes and brackets do not
+ *       nested block comments and dash-line comments inside it are preserved, and their quotes and brackets do not
  *       affect the subscript's closing boundary. A chain may continue across whitespace and comments
  *       ({@code x[1] [2]}). These standalone groups follow the PostgreSQL subscript reading even though
  *       SQL Server would read them as bracket-quoted identifiers; a SQL Server identifier that begins
  *       with {@code :} or {@code ?} and contains a comment opener, such as {@code [:a/*]}, is therefore
  *       tokenized up to its matching subscript bracket rather than its first {@code ]}.
- *       Nested block comments and PostgreSQL dollar-quoting ({@code $$...$$}) are NOT
- *       supported.</li>
+ *       Outside these subscript groups, block comments end at the first closing delimiter. PostgreSQL
+ *       dollar-quoting ({@code $$...$$}) is not supported by the tokenizer.</li>
  *   <li>With the built-in separator configuration, ASCII space, horizontal tab, line feed,
  *       carriage return, and form feed are whitespace separators. Runs of those characters between
  *       emitted tokens are collapsed into a single space token ({@code " "}); leading whitespace
@@ -79,11 +79,11 @@ import com.landawn.abacus.util.Strings;
  *       {@code USING} of a {@code MERGE} (not after any other {@code USING}), or in the target position after {@code INSERT}, {@code UPDATE}, {@code DELETE} or {@code MERGE} and
  *       an optional {@code TOP} clause,
  *       allowing intervening whitespace or comments, including as a later element of a
- *       comma-separated list governed by one of those keywords, e.g. {@code "FROM #t1, ##t2"})
- *       is treated as part of the identifier, not as a hash comment or separator. A line comment
- *       earlier in such a list (before the comma that precedes the hash) is not crossed, so that hash
- *       starts a hash comment, as does any other {@code #name}, such as a temp-table-qualified column
- *       {@code #t.a} in a select list.</li>
+ *       comma-separated list governed by one of those keywords, e.g. {@code "FROM #t1, ##t2"},
+ *       even when block or line comments appear within or between earlier list elements)
+ *       is treated as part of the identifier, not as a hash comment or separator. Any other
+ *       {@code #name}, such as a temp-table-qualified column {@code #t.a} in a select list,
+ *       starts a hash comment.</li>
  * </ul>
  *
  * <p><b>Usage Examples:</b></p>
@@ -1220,7 +1220,8 @@ public final class SqlParser {
                 if (tokenStart < 0) {
                     tokenStart = index;
                 }
-                if (ch == '[' && memo == null) {
+                // Only allocate the memo when '[' needs the forward prefix scan (not identifier-glued or locally reset).
+                if (ch == '[' && memo == null && !(index > 0 && isIdentifierChar(sql.charAt(index - 1))) && !isSubscriptChainResetLocally(sql, index)) {
                     memo = new HashScanMemo(sql, true);
                 }
                 index = quotedTokenEndIndex(sql, index + 1, ch == '[' ? ']' : ch, tokenizerConfig, memo);
@@ -1397,7 +1398,7 @@ public final class SqlParser {
                 // The whole subscript remains one token, including comments. Their brackets and
                 // quotes are inert: exposing a commented-out closing bracket would let parameter
                 // conversion read the rest of the comment as executable SQL.
-                final int close = sql.indexOf("*/", i + 2);
+                final int close = QueryUtil.nestedBlockCommentEnd(sql, i + 2);
                 i = close < 0 ? len : close + 1;
             } else if (c == '-' && i + 1 < len && sql.charAt(i + 1) == '-') {
                 i = lineCommentEnd(sql, i + 2);
@@ -1576,7 +1577,9 @@ public final class SqlParser {
             return N.INDEX_NOT_FOUND;
         }
 
-        final String trimmedToken = token.trim();
+        // Strip Character.isWhitespace only (not String.trim(), which also strips NUL and other non-whitespace
+        // ASCII control characters that tokenize as word characters, and leaves U+3000 intact).
+        final String trimmedToken = token.strip();
         String searchToken = token;
         String[] componentTokens = null;
 
@@ -1592,7 +1595,7 @@ public final class SqlParser {
             // Quoted tokens and configurations that remove space from the separator set also stay whole.
             searchToken = trimmedToken;
         } else {
-            componentTokens = compositeTokens.get(token);
+            componentTokens = compositeTokens.get(trimmedToken);
 
             if (componentTokens == null) {
                 componentTokens = scanTokenComponents(token, tokenizerConfig);
@@ -1673,9 +1676,9 @@ public final class SqlParser {
      * containing whitespace ({@code "BY [first name]"}, {@code "= 'a  b'"}) stays one component instead of being cut at
      * that whitespace. Returns {@code null}, so that the caller falls back to {@link #splitTokenComponents(String)},
      * unless every scanned component begins and ends at whitespace (or an end of {@code token}), only whitespace lies
-     * between them (no comment was dropped, as for a standalone {@code "#tmp t"}), and every whitespace character inside
-     * a component is a configured separator, which the scanner keeps there only because it is quoted or bracketed. The
-     * result therefore differs from whitespace splitting only by keeping such components whole.
+     * between them (no comment was dropped, as for a standalone {@code "#tmp t"}), and every whitespace character outside
+     * a component's quoted/bracketed span is a configured separator. The result therefore differs from whitespace
+     * splitting only by keeping such quoted or bracketed components whole.
      */
     private static String[] scanTokenComponents(final String token, final TokenizerConfig tokenizerConfig) {
         final List<String> components = new ArrayList<>();
@@ -1703,13 +1706,21 @@ public final class SqlParser {
                 return null;
             }
 
+            int quoteStart = -1;
             boolean hasWhitespace = false;
 
             for (int i = start; i < end; i++) {
                 final char ch = token.charAt(i);
 
+                if (quoteStart < 0 && (ch == '\'' || ch == '"' || ch == '`' || ch == '[')) {
+                    quoteStart = i;
+                }
+
                 if (Character.isWhitespace(ch)) {
-                    if (!tokenizerConfig.isSingleCharSeparator(ch)) {
+                    // Non-separator Java whitespace (e.g. U+3000) is kept inside a quoted/bracketed span because
+                    // nextTokenBounds runs from the first quote/'[' through end; outside that span it is rejected
+                    // so splitTokenComponents handles unquoted tokens.
+                    if (quoteStart < 0 && !tokenizerConfig.isSingleCharSeparator(ch)) {
                         return null;
                     }
 
@@ -1721,7 +1732,7 @@ public final class SqlParser {
             // region follows a prefix (N'a b', E'a b', ARRAY[1, 2], x.[a b]); any other (such as a configured
             // multi-character separator like "order by", which never holds a quote or '[') is split at it as before,
             // so its spelling may vary.
-            if (hasWhitespace && token.charAt(start) != '$' && !containsQuoteOrBracket(token, start, end)) {
+            if (hasWhitespace && quoteStart < 0 && token.charAt(start) != '$') {
                 return null;
             }
 
@@ -1730,18 +1741,6 @@ public final class SqlParser {
         }
 
         return components.toArray(EMPTY_STRING_ARRAY);
-    }
-
-    private static boolean containsQuoteOrBracket(final String str, final int start, final int end) {
-        for (int i = start; i < end; i++) {
-            final char ch = str.charAt(i);
-
-            if (ch == '\'' || ch == '"' || ch == '`' || ch == '[') {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     /** Compares source ranges without allocating the tokens preceding a match. */
@@ -1826,10 +1825,10 @@ public final class SqlParser {
         }
 
         for (int index = 0; index < sql.length();) {
-            long bounds = nextSearchTokenBounds(sql, index, tokenizerConfig, memo, true);
+            long bounds = nextSearchTokenBounds(sql, index, tokenizerConfig, memo, false);
             if (bounds < 0) {
                 memo = new HashScanMemo(sql);
-                bounds = resumeSearchTokenBounds(sql, bounds, tokenizerConfig, memo, true);
+                bounds = resumeSearchTokenBounds(sql, bounds, tokenizerConfig, memo, false);
             }
             final int start = (int) (bounds >>> 32);
             final int end = (int) bounds;
@@ -2083,6 +2082,10 @@ public final class SqlParser {
                 }
                 // Unlike tokenize, the scanners consume the line terminator with the comment.
                 index = lineCommentEnd(sql, index + 1);
+                // Consume both chars of a CRLF pair so "\r\n" matches single-char "\n" / "\r" behavior.
+                if (index + 1 < len && sql.charAt(index) == ENTER_2 && sql.charAt(index + 1) == ENTER) {
+                    index++;
+                }
             } else if (ch == '/' && index + 1 < len && sql.charAt(index + 1) == '*') {
                 if (start >= 0) {
                     return tokenBounds(start, index);
@@ -2090,7 +2093,8 @@ public final class SqlParser {
                 final int close = sql.indexOf("*/", index + 2);
                 index = close < 0 ? len : close + 1;
             } else if (ch == SK._SINGLE_QUOTE || ch == SK._DOUBLE_QUOTE || ch == SK._BACKTICK || ch == '[') {
-                if (ch == '[' && memo == null) {
+                // Only allocate/suspend for a memo when '[' needs the forward prefix scan (not identifier-glued or locally reset).
+                if (ch == '[' && memo == null && !(index > 0 && isIdentifierChar(sql.charAt(index - 1))) && !isSubscriptChainResetLocally(sql, index)) {
                     if (deferMemo) {
                         return deferredSearchTokenBounds(start, index);
                     }
@@ -2149,9 +2153,8 @@ public final class SqlParser {
      *       after {@code FROM}, {@code JOIN}, {@code INTO}, {@code UPDATE} or {@code TABLE}, as a {@code MERGE ... USING}
      *       source, or as an {@code INSERT}, {@code UPDATE}, {@code DELETE} or {@code MERGE} target after an optional {@code TOP} clause,
      *       with optional whitespace/comments in between, including as a later element of a
-     *       comma-separated list such as {@code "FROM #t1, #t2"}; a line comment earlier in the list, before
-     *       the comma that precedes the hash, is not crossed, so such a {@code '#'} falls back to a comment) is
-     *       not considered a separator</li>
+     *       comma-separated list such as {@code "FROM #t1, #t2"}, crossing block and line comments within
+     *       or between earlier list elements) is not considered a separator</li>
      *   <li>All configured single-character and multi-character separators are checked</li>
      * </ul>
      *
@@ -2749,7 +2752,8 @@ public final class SqlParser {
      * (optionally prefixed with {@code #} or {@code ##}), a quoted/bracket-quoted identifier, or a
      * balanced parenthesized derived-table expression. When a trailing alias has used one unit,
      * a function's argument list is consumed with its name as the remaining unit, including when
-     * whitespace or block comments separate the name and opening parenthesis.
+     * whitespace or comments (block or line) separate the name and opening parenthesis or tokens within
+     * the element.
      *
      * <p>Returns the index of the first character before the consumed element (possibly
      * {@code -1}), or {@code start} unchanged if no element was recognized there. A hash-identifier
@@ -2788,7 +2792,10 @@ public final class SqlParser {
                     // Without an alias the existing two-unit budget already covers name + arguments.
                     // Leave that path unchanged so VALUES/SELECT (x) keep their row-expression reading.
                     if (units > 0) {
-                        final int beforeArguments = skipBackwardWhitespaceAndBlockComments(str, left, memo);
+                        // Cross line comments as well as block comments inside list elements so a comment between
+                        // a name and its arguments/alias neither breaks a valid FROM list nor exposes comment text
+                        // (such as "-- '") as a token or quote delimiter.
+                        final int beforeArguments = skipBackwardWhitespaceAndComments(str, left, tokenizerConfig, memo, true);
 
                         if (beforeArguments >= 0) {
                             final char before = str.charAt(beforeArguments);
@@ -2824,7 +2831,7 @@ public final class SqlParser {
 
                     if (matchesToken(str, tokenStart + 1, left + 1, "AS", false) && left == unitStart) {
                         // "name AS alias": the AS keyword does not count against the unit budget.
-                        left = skipBackwardWhitespaceAndBlockComments(str, tokenStart, memo);
+                        left = skipBackwardWhitespaceAndComments(str, tokenStart, tokenizerConfig, memo, true);
                         continue outer;
                     }
 
@@ -2851,7 +2858,7 @@ public final class SqlParser {
 
             units++;
 
-            final int beforeGap = skipBackwardWhitespaceAndBlockComments(str, left, memo);
+            final int beforeGap = skipBackwardWhitespaceAndComments(str, left, tokenizerConfig, memo, true);
 
             if (beforeGap < 0 || str.charAt(beforeGap) == ',') {
                 break; // element complete (next list continuation or start of input reached)
@@ -4708,10 +4715,18 @@ public final class SqlParser {
 
                 final String maskedSql = maskQuotedRegionsForClassification(sql, tokenizerConfig, noEscapeQuotes, true, memo, true);
 
-                if (maskedSql != null
-                        && !isAcceptedMaskedQuery(maskedSql, tokenizerConfig, allowInsert, true, hashScanMemo(maskedSql), knownAllowedLeadingVerb, true)) {
+                if (maskedSql == null || maskedSql.equals(acceptedMysqlMask)
+                        || earlierAcceptedMysqlMasks != null && earlierAcceptedMysqlMasks.contains(maskedSql)) {
+                    continue;
+                }
+
+                if (!isAcceptedMaskedQuery(maskedSql, tokenizerConfig, allowInsert, true, maskedSql == sql ? memo : hashScanMemo(maskedSql),
+                        knownAllowedLeadingVerb, true)) {
                     return false;
                 }
+
+                earlierAcceptedMysqlMasks = withAddedMask(earlierAcceptedMysqlMasks, acceptedMysqlMask);
+                acceptedMysqlMask = maskedSql;
             }
         }
 
@@ -4746,8 +4761,7 @@ public final class SqlParser {
         // text in every quote and comment mode once more with nesting block comments, only as a veto.
         if (nestedBlockComment) {
             // SQL Server (and PostgreSQL, where '#' is an operator) never reads '#' as a comment either.
-            final int[] readings = hasHash ? new int[] { READING_NESTED_COMMENTS, READING_NESTED_COMMENTS | READING_TSQL_HASH }
-                    : new int[] { READING_NESTED_COMMENTS };
+            final int[] readings = hasHash ? NESTED_COMMENT_AND_TSQL_HASH_READINGS : NESTED_COMMENT_READINGS;
 
             for (int noEscapeQuotes = 0; noEscapeQuotes <= quoteAxes; noEscapeQuotes++) {
                 if (isSkippedLexicalMode(noEscapeQuotes, quoteAxes)) {
@@ -4755,12 +4769,33 @@ public final class SqlParser {
                 }
 
                 for (int commentMode = 0; commentMode < commentModes; commentMode++) {
-                    for (final int reading : readings) {
-                        final String maskedSql = maskQuotedRegionsForClassification(sql, tokenizerConfig, noEscapeQuotes, commentMode == 0, memo, reading);
+                    final boolean mysqlCommentRules = commentMode == 0;
 
-                        if (maskedSql != null && !isAcceptedMaskedQuery(maskedSql, tokenizerConfig, allowInsert, commentMode == 0, hashScanMemo(maskedSql),
-                                knownAllowedLeadingVerb, true)) {
+                    for (final int reading : readings) {
+                        final String maskedSql = maskQuotedRegionsForClassification(sql, tokenizerConfig, noEscapeQuotes, mysqlCommentRules, memo, reading);
+
+                        if (maskedSql == null) {
+                            continue;
+                        }
+
+                        final String latestAcceptedMask = mysqlCommentRules ? acceptedMysqlMask : acceptedStandardMask;
+                        final List<String> earlierAcceptedMasks = mysqlCommentRules ? earlierAcceptedMysqlMasks : earlierAcceptedStandardMasks;
+
+                        if (maskedSql.equals(latestAcceptedMask) || earlierAcceptedMasks != null && earlierAcceptedMasks.contains(maskedSql)) {
+                            continue;
+                        }
+
+                        if (!isAcceptedMaskedQuery(maskedSql, tokenizerConfig, allowInsert, mysqlCommentRules,
+                                maskedSql == sql ? memo : hashScanMemo(maskedSql), knownAllowedLeadingVerb, true)) {
                             return false;
+                        }
+
+                        if (mysqlCommentRules) {
+                            earlierAcceptedMysqlMasks = withAddedMask(earlierAcceptedMysqlMasks, acceptedMysqlMask);
+                            acceptedMysqlMask = maskedSql;
+                        } else {
+                            earlierAcceptedStandardMasks = withAddedMask(earlierAcceptedStandardMasks, acceptedStandardMask);
+                            acceptedStandardMask = maskedSql;
                         }
                     }
                 }
@@ -4774,8 +4809,8 @@ public final class SqlParser {
             final String maskedSql = maskQuotedRegionsForClassification(sql, tokenizerConfig, ALL_QUOTE_AXES | BRACKET_PUNCT_AXIS, false, memo,
                     READING_ORACLE | READING_TSQL_HASH);
 
-            if (maskedSql != null
-                    && !isAcceptedMaskedQuery(maskedSql, tokenizerConfig, allowInsert, false, hashScanMemo(maskedSql), knownAllowedLeadingVerb, true)) {
+            if (maskedSql != null && !isAcceptedMaskedQuery(maskedSql, tokenizerConfig, allowInsert, false, maskedSql == sql ? memo : hashScanMemo(maskedSql),
+                    knownAllowedLeadingVerb, true)) {
                 return false;
             }
         }
@@ -5380,8 +5415,8 @@ public final class SqlParser {
         for (int noEscapeQuotes = ALL_QUOTE_AXES; noEscapeQuotes <= lastQuoteMode; noEscapeQuotes += BRACKET_PUNCT_AXIS) {
             final String maskedSql = maskQuotedRegionsForClassification(sql, tokenizerConfig, noEscapeQuotes, false, memo, reading);
 
-            if (maskedSql != null
-                    && !isAcceptedMaskedQuery(maskedSql, tokenizerConfig, allowInsert, false, hashScanMemo(maskedSql), knownAllowedLeadingVerb, true)) {
+            if (maskedSql != null && !isAcceptedMaskedQuery(maskedSql, tokenizerConfig, allowInsert, false, maskedSql == sql ? memo : hashScanMemo(maskedSql),
+                    knownAllowedLeadingVerb, true)) {
                 return true;
             }
         }
@@ -5447,9 +5482,9 @@ public final class SqlParser {
         // false-positiving while still rejecting those verbs at the start of a statement or CTE
         // (and a data-change verb nested directly inside parentheses).
         if (allowInsert) {
-            return !containsAnyQueryKeyword(collectQueryStartKeywords(sql, tokenizerConfig, memo), NON_INSERT_MUTATION_VERBS)
-                    && !containsProcedureInvocation(sql, tokenizerConfig, memo) && !containsSelectIntoClause(sql, tokenizerConfig, memo)
-                    && !containsTokenSequence(sql, tokenizerConfig, memo, INSERT_OVERWRITE) && !containsInsertReplaceClause(sql, tokenizerConfig, memo);
+            return !containsStatementStartMutationVerb(sql, tokenizerConfig, memo, true) && !containsProcedureInvocation(sql, tokenizerConfig, memo)
+                    && !containsSelectIntoClause(sql, tokenizerConfig, memo) && !containsTokenSequence(sql, tokenizerConfig, memo, INSERT_OVERWRITE)
+                    && !containsInsertReplaceClause(sql, tokenizerConfig, memo);
         }
 
         return !containsMutationQueryKeyword(sql, tokenizerConfig, memo) && !containsSelectIntoClause(sql, tokenizerConfig, memo);
@@ -5964,6 +5999,8 @@ public final class SqlParser {
     private static final int READING_TSQL_HASH = 8;
     private static final int READING_ORACLE = 16;
     private static final int READING_NESTED_COMMENTS = 32; // PostgreSQL/SQL Server: block comments nest (implied by READING_H2)
+    private static final int[] NESTED_COMMENT_READINGS = { READING_NESTED_COMMENTS };
+    private static final int[] NESTED_COMMENT_AND_TSQL_HASH_READINGS = { READING_NESTED_COMMENTS, READING_NESTED_COMMENTS | READING_TSQL_HASH };
 
     private static final int ALL_QUOTE_AXES = 7; // backslash-escape axes of ', " and `
     private static final int BRACKET_PUNCT_AXIS = 8; // PostgreSQL ARRAY[...] / subscripts: '[' is not a quote
@@ -6226,6 +6263,10 @@ public final class SqlParser {
      * ({@code :a(}, {@code @a(}, {@code #a(} or {@code $a(}), whose extent differs from every other reading.
      */
     private static boolean containsSqliteParameterSuffix(final String sql) {
+        if (sql.indexOf('(') < 0) {
+            return false;
+        }
+
         final int len = sql.length();
         int parameterEnd = -1; // end of the last complete parameter name scanned
 
@@ -6467,7 +6508,7 @@ public final class SqlParser {
      * allowlist complement to the more detailed mutation/clause scanners: an unknown command must
      * not become "safe" merely because its verb is absent from their finite mutation keyword list.
      * Semicolons inside quoted regions, comments, or bracket identifiers do not split a statement.
-     * A {@code ';'} splits regardless of parenthesis depth (consistent with {@link #collectQueryStartKeywords}
+     * A {@code ';'} splits regardless of parenthesis depth (consistent with {@link #containsStatementStartMutationVerb}
      * and {@link #containsProcedureInvocation}): a {@code ';'} inside parentheses is never valid in
      * the modelled lexicon, so one seen there can only come from unmodelled quoting (e.g. PostgreSQL
      * dollar-quoting) or invalid SQL, and an unbalanced {@code '('} must not hide a later statement
@@ -6782,11 +6823,10 @@ public final class SqlParser {
     }
 
     private static boolean containsMutationQueryKeyword(final String sql, final TokenizerConfig tokenizerConfig, final HashScanMemo memo) {
-        // collectQueryStartKeywords matches only at statement-start positions (start of SQL, after ';', a CTE
+        // containsStatementStartMutationVerb matches only at statement-start positions (start of SQL, after ';', a CTE
         // body's "AS (", or a data-change verb directly inside any '('), so the REPLACE(...)/TRUNCATE(...)
         // string/numeric FUNCTIONS -- which always appear mid-statement -- cannot false-positive here.
-        return containsAnyQueryKeyword(collectQueryStartKeywords(sql, tokenizerConfig, memo), MUTATION_VERBS)
-                || containsProcedureInvocation(sql, tokenizerConfig, memo);
+        return containsStatementStartMutationVerb(sql, tokenizerConfig, memo, false) || containsProcedureInvocation(sql, tokenizerConfig, memo);
     }
 
     /**
@@ -7086,13 +7126,16 @@ public final class SqlParser {
      * through such a case-insensitive keyword match ({@link #matchesToken} or {@code equalsIgnoreCase}), so they return
      * early when the keyword they need is absent instead of making a full lexical pass over text that ordinary SQL never
      * triggers. The only non-ASCII characters case-insensitive matching folds onto an ASCII letter are U+0130, U+0131,
-     * U+017F and the Kelvin sign U+212A; text holding one of them is always scanned.
+     * U+017F and the Kelvin sign U+212A; text holding one of them is always scanned when {@code word} contains the ASCII
+     * letter it folds onto ({@code I} for U+0130/U+0131, {@code S} for U+017F, {@code K} for U+212A), and is otherwise
+     * prefiltered like ASCII text.
      *
      * <p>A scanner that gains a {@code true} path not ending in a match of its prefilter word must drop or widen its
      * prefilter.</p>
      */
     private static boolean mayContainWordIgnoreCase(final String sql, final String word) {
-        if (sql.indexOf('\u0130') >= 0 || sql.indexOf('\u0131') >= 0 || sql.indexOf('\u017F') >= 0 || sql.indexOf('\u212A') >= 0) {
+        if ((word.indexOf('I') >= 0 && (sql.indexOf('\u0130') >= 0 || sql.indexOf('\u0131') >= 0)) || (word.indexOf('S') >= 0 && sql.indexOf('\u017F') >= 0)
+                || (word.indexOf('K') >= 0 && sql.indexOf('\u212A') >= 0)) {
             return true;
         }
 
@@ -7300,7 +7343,9 @@ public final class SqlParser {
             return false;
         }
 
-        final List<Boolean> selectBeforeFromByDepth = new ArrayList<>(4);
+        // Track select-before-FROM state per parenthesis depth in a 64-bit mask; only nesting >= 64 allocates a list.
+        long selectBeforeFromMask = 0L;
+        List<Boolean> selectBeforeFromOverflow = null;
         int index = 0;
         int depth = 0;
         boolean afterDistinct = false;
@@ -7341,7 +7386,11 @@ public final class SqlParser {
                 index++;
                 continue;
             } else if (ch == ')') {
-                clearSelectBeforeFromAtDepth(selectBeforeFromByDepth, depth);
+                if (depth < 64) {
+                    selectBeforeFromMask &= ~(1L << depth);
+                } else if (selectBeforeFromOverflow != null) {
+                    clearSelectBeforeFromAtDepth(selectBeforeFromOverflow, depth - 64);
+                }
 
                 if (depth > 0) {
                     depth--;
@@ -7351,7 +7400,11 @@ public final class SqlParser {
                 continue;
             } else if (ch == ';') {
                 if (depth == 0) {
-                    selectBeforeFromByDepth.clear();
+                    selectBeforeFromMask = 0L;
+
+                    if (selectBeforeFromOverflow != null) {
+                        selectBeforeFromOverflow.clear();
+                    }
                 }
 
                 index++;
@@ -7362,7 +7415,14 @@ public final class SqlParser {
                 final int end = identifierEnd(sql, index);
 
                 if (matchesToken(sql, index, end, "SELECT", false)) {
-                    setSelectBeforeFromAtDepth(selectBeforeFromByDepth, depth, true);
+                    if (depth < 64) {
+                        selectBeforeFromMask |= 1L << depth;
+                    } else {
+                        if (selectBeforeFromOverflow == null) {
+                            selectBeforeFromOverflow = new ArrayList<>(4);
+                        }
+                        setSelectBeforeFromAtDepth(selectBeforeFromOverflow, depth - 64, true);
+                    }
                 } else if (matchesToken(sql, index, end, "DISTINCT", false)) {
                     afterDistinct = true;
                 } else if (matchesToken(sql, index, end, "FROM", false) && !touchesNonAscii(sql, index, end)
@@ -7370,10 +7430,16 @@ public final class SqlParser {
                     // A FROM glued to a non-ASCII character ("a€from") is part of an alias, so it must not end the
                     // select list and hide a following INTO.
                     // The FROM of "a IS [NOT] DISTINCT FROM b" is part of a select-list expression, not the clause.
-                    if (!previousWordIsDistinct && isSelectBeforeFromAtDepth(selectBeforeFromByDepth, depth)) {
-                        setSelectBeforeFromAtDepth(selectBeforeFromByDepth, depth, false);
+                    if (!previousWordIsDistinct) {
+                        if (depth < 64) {
+                            selectBeforeFromMask &= ~(1L << depth);
+                        } else if (selectBeforeFromOverflow != null) {
+                            clearSelectBeforeFromAtDepth(selectBeforeFromOverflow, depth - 64);
+                        }
                     }
-                } else if (matchesToken(sql, index, end, "INTO", false) && isSelectBeforeFromAtDepth(selectBeforeFromByDepth, depth)
+                } else if (matchesToken(sql, index, end, "INTO", false)
+                        && (depth < 64 ? (selectBeforeFromMask & (1L << depth)) != 0
+                                : selectBeforeFromOverflow != null && isSelectBeforeFromAtDepth(selectBeforeFromOverflow, depth - 64))
                         && !isDotQualifiedToken(sql, index, end, tokenizerConfig, memo)) {
                     return true;
                 }
@@ -7706,30 +7772,31 @@ public final class SqlParser {
     }
 
     /**
-     * Collects, in a single scan, every keyword found at a statement-start position: the start of
+     * Checks, in a single scan, whether any mutation verb appears at a statement-start position: the start of
      * the SQL, after a {@code ;} (outside quotes, identifiers and comments; parenthesis depth is
      * not tracked for this), or a CTE body opened by {@code AS (} or {@code MATERIALIZED (}. For a {@code WITH}
-     * clause the statement verb that follows the CTE definitions is collected as well. The verb of a data-change
-     * statement nested directly in any other {@code (} is collected too (see
-     * {@link #collectNestedDataChangeVerb}), because DB2/H2 delta tables and SQL Server composable DML execute a
+     * clause the statement verb that follows the CTE definitions is checked as well. The verb of a data-change
+     * statement nested directly in any other {@code (} is checked too (see
+     * {@link #matchNestedDataChangeVerb}), because DB2/H2 delta tables and SQL Server composable DML execute a
      * data-change statement nested in a query. Quoted string literals, quoted identifiers and comments are ignored.
-     * The callers test the returned keywords for membership instead of re-scanning the SQL once per keyword.
+     * Matches verbs in place without substring allocations and returns {@code true} immediately on the first
+     * disallowed verb found (excluding {@code INSERT} when {@code allowInsert} is {@code true}).
      *
      * <p>A {@code WITH} that opens a parenthesized group has its CTE list resolved by the same pass, one parenthesis
      * group at a time (see {@link ParenthesizedGroup}), so nested {@code (WITH} lists cost linear time; only a
      * {@code WITH} outside any group uses {@link #findKeywordIndexAfterWithClause}.</p>
      */
-    private static List<String> collectQueryStartKeywords(final String sql, final TokenizerConfig tokenizerConfig, final HashScanMemo memo) {
-        final List<String> statementStartKeywords = new ArrayList<>();
-
+    private static boolean containsStatementStartMutationVerb(final String sql, final TokenizerConfig tokenizerConfig, final HashScanMemo memo,
+            final boolean allowInsert) {
         if (Strings.isEmpty(sql)) {
-            return statementStartKeywords;
+            return false;
         }
 
-        // One entry per open '(' (null for a group that holds nothing pending) and running counts of the companion
-        // words a nested statement verb needs before its group closes (see collectNestedDataChangeVerb).
-        final List<ParenthesizedGroup> groups = new ArrayList<>();
-        final int[] companionWords = new int[COMPANION_WORD_KINDS + 1]; // last slot: number of groups with a pending verb
+        // One entry per open '(' (null for a group that holds nothing pending), allocated lazily on the first '(',
+        // and running counts of the companion words a nested statement verb needs before its group closes (allocated
+        // lazily when a pending nested verb is recorded; see matchNestedDataChangeVerb).
+        List<ParenthesizedGroup> groups = null;
+        int[] companionWords = null; // last slot: number of groups with a pending verb
         int index = 0;
         boolean canStartQueryKeyword = true;
         boolean afterOpeningParenthesis = false;
@@ -7743,7 +7810,7 @@ public final class SqlParser {
             }
 
             final char ch = sql.charAt(index);
-            final ParenthesizedGroup group = groups.isEmpty() ? null : groups.get(groups.size() - 1);
+            final ParenthesizedGroup group = groups == null || groups.isEmpty() ? null : groups.get(groups.size() - 1);
             // Only the words and punctuation at the group's own level take part in resolving its pending WITH list.
             final boolean cteListPending = group != null && group.cteListPending;
 
@@ -7751,6 +7818,8 @@ public final class SqlParser {
                 index = ch == '[' ? skipBracketQuotedIdentifier(sql, index) : skipQuotedLiteral(sql, index, ch);
                 canStartQueryKeyword = false;
                 afterOpeningParenthesis = false;
+                // Reset so a quoted alias or type after AS (e.g. AS "alias", (REPLACE(...))) cannot leak CTE-body state.
+                previousKeywordOpensCteBody = false;
 
                 if (cteListPending) {
                     group.onCteListQuotedName();
@@ -7760,7 +7829,6 @@ public final class SqlParser {
             }
 
             if (Character.isLetter(ch)) {
-                // Words are matched in place at [index, end); only the few collected at a statement start are copied.
                 final int end = identifierEnd(sql, index);
 
                 if (cteListPending && group.cteBodyClosed && isCteBodySuffixKeyword(sql, index, end)) {
@@ -7774,14 +7842,16 @@ public final class SqlParser {
                     }
                 }
 
-                if (companionWords[COMPANION_WORD_KINDS] > 0) {
+                if (companionWords != null && companionWords[COMPANION_WORD_KINDS] > 0) {
                     countCompanionWord(sql, index, end, companionWords);
                 }
 
                 final boolean with = matchesToken(sql, index, end, "WITH", false);
 
                 if (canStartQueryKeyword) {
-                    statementStartKeywords.add(sql.substring(index, end));
+                    if (isMutationVerb(sql, index, end, allowInsert)) {
+                        return true;
+                    }
 
                     if (with) {
                         if (afterOpeningParenthesis) {
@@ -7791,7 +7861,12 @@ public final class SqlParser {
                             final int queryKeywordIndex = findKeywordIndexAfterWithClause(sql, end, tokenizerConfig, memo);
 
                             if (queryKeywordIndex >= 0) {
-                                statementStartKeywords.add(readKeyword(sql, queryKeywordIndex, tokenizerConfig, memo));
+                                final int keywordStart = skipLeadingWhitespaceAndComments(sql, queryKeywordIndex, tokenizerConfig, memo);
+
+                                if (keywordStart < sql.length() && Character.isLetter(sql.charAt(keywordStart))
+                                        && isMutationVerb(sql, keywordStart, identifierEnd(sql, keywordStart), allowInsert)) {
+                                    return true;
+                                }
                             }
                         }
                     }
@@ -7802,16 +7877,36 @@ public final class SqlParser {
                     if (with) {
                         topGroup(groups).startCteList(false);
                     } else {
-                        collectNestedDataChangeVerb(sql, index, end, groups, companionWords, statementStartKeywords, tokenizerConfig, memo);
+                        final byte nestedVerb = matchNestedDataChangeVerb(sql, index, end, allowInsert, tokenizerConfig, memo);
+
+                        if (nestedVerb == NESTED_VERB_IMMEDIATE) {
+                            return true;
+                        } else if (nestedVerb != NESTED_VERB_NONE) {
+                            if (companionWords == null) {
+                                companionWords = new int[COMPANION_WORD_KINDS + 1];
+                            }
+                            recordPendingNestedVerb(groups, companionWords, nestedVerb);
+                        }
                     }
                 }
 
                 // A '(' always pushes a new group, so a word right after one never reaches the enclosing group's list.
                 if (cteListPending && group.onCteListWord(sql, index, end)) {
                     if (group.cteListStartsStatement) {
-                        statementStartKeywords.add(sql.substring(index, end));
+                        if (isMutationVerb(sql, index, end, allowInsert)) {
+                            return true;
+                        }
                     } else {
-                        collectNestedDataChangeVerb(sql, index, end, groups, companionWords, statementStartKeywords, tokenizerConfig, memo);
+                        final byte nestedVerb = matchNestedDataChangeVerb(sql, index, end, allowInsert, tokenizerConfig, memo);
+
+                        if (nestedVerb == NESTED_VERB_IMMEDIATE) {
+                            return true;
+                        } else if (nestedVerb != NESTED_VERB_NONE) {
+                            if (companionWords == null) {
+                                companionWords = new int[COMPANION_WORD_KINDS + 1];
+                            }
+                            recordPendingNestedVerb(groups, companionWords, nestedVerb);
+                        }
                     }
                 }
 
@@ -7825,6 +7920,7 @@ public final class SqlParser {
             if (ch == ';') {
                 canStartQueryKeyword = true;
                 afterOpeningParenthesis = false;
+                previousKeywordOpensCteBody = false;
 
                 if (cteListPending) {
                     group.onCteListPunctuation();
@@ -7835,14 +7931,25 @@ public final class SqlParser {
                 final boolean opensMainStatement = cteListPending && group.onCteListOpenGroup() && group.cteListStartsStatement;
 
                 canStartQueryKeyword = canStartQueryKeyword || opensMainStatement || previousKeywordOpensCteBody;
+                // Reset after consuming into canStartQueryKeyword so "WITH c AS ((DELETE FROM t))" still propagates
+                // via canStartQueryKeyword, while non-AS punctuation cannot retain stale CTE-body state.
+                previousKeywordOpensCteBody = false;
                 afterOpeningParenthesis = true;
+
+                if (groups == null) {
+                    groups = new ArrayList<>(4);
+                }
+
                 groups.add(null);
             } else if (ch == ')') {
                 canStartQueryKeyword = false;
                 afterOpeningParenthesis = false;
+                previousKeywordOpensCteBody = false;
 
-                if (!groups.isEmpty()) {
-                    finishNestedDataChangeVerb(groups.remove(groups.size() - 1), companionWords, statementStartKeywords);
+                if (groups != null && !groups.isEmpty()) {
+                    if (finishNestedDataChangeVerb(groups.remove(groups.size() - 1), companionWords)) {
+                        return true;
+                    }
 
                     final ParenthesizedGroup parent = groups.isEmpty() ? null : groups.get(groups.size() - 1);
 
@@ -7856,7 +7963,16 @@ public final class SqlParser {
                 canStartQueryKeyword = false;
                 afterOpeningParenthesis = false;
 
-                if (cteListPending) {
+                // Invisible zero-width format characters (U+200B, U+FEFF, U+180E, ...) between AS/MATERIALIZED and '('
+                // keep the CTE-body state: resetting it here let "WITH c AS <ZWSP>(TRUNCATE t) SELECT 1" pass the
+                // read-only gates once quotes and punctuation began clearing the flag (fail closed on such text).
+                final boolean invisibleFormatChar = Character.getType(ch) == Character.FORMAT;
+
+                if (!invisibleFormatChar) {
+                    previousKeywordOpensCteBody = false;
+                }
+
+                if (cteListPending && !invisibleFormatChar) {
                     if (ch == ',') {
                         group.onCteListComma();
                     } else {
@@ -7869,11 +7985,41 @@ public final class SqlParser {
         }
 
         // A group left open runs to the end of the text.
-        for (int i = groups.size() - 1; i >= 0; i--) {
-            finishNestedDataChangeVerb(groups.get(i), companionWords, statementStartKeywords);
+        if (groups != null) {
+            for (int i = groups.size() - 1; i >= 0; i--) {
+                if (finishNestedDataChangeVerb(groups.get(i), companionWords)) {
+                    return true;
+                }
+            }
         }
 
-        return statementStartKeywords;
+        return false;
+    }
+
+    /** Whether {@code sql[start, end)} is a statement-start mutation verb (excluding {@code INSERT} when {@code allowInsert}). */
+    private static boolean isMutationVerb(final String sql, final int start, final int end, final boolean allowInsert) {
+        return switch (end - start) {
+            case 4 -> matchesToken(sql, start, end, "DROP", false);
+            case 5 -> matchesToken(sql, start, end, "MERGE", false) || matchesToken(sql, start, end, "ALTER", false);
+            case 6 -> (!allowInsert && matchesToken(sql, start, end, "INSERT", false)) || matchesToken(sql, start, end, "UPDATE", false)
+                    || matchesToken(sql, start, end, "DELETE", false) || matchesToken(sql, start, end, "UPSERT", false)
+                    || matchesToken(sql, start, end, "CREATE", false);
+            case 7 -> matchesToken(sql, start, end, "REPLACE", false);
+            case 8 -> matchesToken(sql, start, end, "TRUNCATE", false);
+            default -> false;
+        };
+    }
+
+    private static void recordPendingNestedVerb(final List<ParenthesizedGroup> groups, final int[] companionWords, final byte nestedVerb) {
+        final ParenthesizedGroup group = topGroup(groups);
+
+        // Companion words are only read while some group has a pending verb; the last slot counts those groups.
+        if (group.nestedVerb == NESTED_VERB_NONE) {
+            companionWords[COMPANION_WORD_KINDS]++;
+        }
+
+        group.nestedVerb = nestedVerb;
+        group.companionWordsAtVerb = companionWords.clone();
     }
 
     private static ParenthesizedGroup topGroup(final List<ParenthesizedGroup> groups) {
@@ -7898,12 +8044,20 @@ public final class SqlParser {
         return ch <= ' ' || ch >= 0x7F && (Character.isWhitespace(ch) || Character.isSpaceChar(ch) || Character.isISOControl(ch));
     }
 
-    // Companion words a nested statement verb needs before its group closes; see collectNestedDataChangeVerb.
+    // Companion words a nested statement verb needs before its group closes; see matchNestedDataChangeVerb.
     private static final int COMPANION_SET = 0;
     private static final int COMPANION_INTO = 1;
     private static final int COMPANION_USING = 2;
     private static final int COMPANION_ROW_SOURCE = 3; // OUTPUT, VALUES, VALUE, SELECT, DEFAULT, EXEC, EXECUTE, TABLE
     private static final int COMPANION_WORD_KINDS = 4;
+
+    // Compact codes for a nested data-change verb recorded on ParenthesizedGroup (avoiding substring allocation).
+    private static final byte NESTED_VERB_NONE = 0;
+    private static final byte NESTED_VERB_IMMEDIATE = -1; // DELETE (needs no companion word)
+    private static final byte NESTED_VERB_UPDATE = 1;
+    private static final byte NESTED_VERB_MERGE = 2;
+    private static final byte NESTED_VERB_UPSERT = 3;
+    private static final byte NESTED_VERB_INSERT_OR_REPLACE = 4; // INSERT (when !allowInsert) or REPLACE
 
     /** Counts the word at {@code [start, end)} if it is a companion word; matched in place, no substring. */
     private static void countCompanionWord(final String sql, final int start, final int end, final int[] companionWords) {
@@ -7924,8 +8078,8 @@ public final class SqlParser {
     }
 
     /**
-     * Checks the first word (at {@code [index, end)}) of the statement nested in {@code group}'s parentheses (for a
-     * nested {@code WITH}, the verb after its CTE list). Fail closed, but do not read a column or alias that merely shares
+     * Classifies the first word (at {@code [index, end)}) of the statement nested in an enclosing parenthesized group (for
+     * a nested {@code WITH}, the verb after its CTE list). Fail closed, but do not read a column or alias that merely shares
      * a verb's name as a statement: PostgreSQL and MySQL do not reserve {@code MERGE}, {@code INSERT} or {@code UPSERT},
      * PostgreSQL not even {@code UPDATE} or {@code DELETE}, and H2 none of them, and junction rendering wraps every
      * condition in parentheses ({@code (merge IS NULL) AND (a = ?)}). So the word is not a statement verb when it is
@@ -7940,24 +8094,71 @@ public final class SqlParser {
      * {@code INSERT(str, pos, len, newstr)}, {@code REPLACE(str, from, to)} and ClickHouse's {@code merge(...)}
      * ({@code UPDATE (...)} still counts: DB2 and Oracle update a parenthesized fullselect).
      *
-     * <p>{@code DELETE} is then collected at once: H2 runs even {@code (DELETE t)}, and SQL Server's
-     * {@code (DELETE t OUTPUT ...)}. Every other verb is only collected (by {@link #finishNestedDataChangeVerb}) if a
-     * word it cannot run without occurs before its group closes: {@code SET} for {@code UPDATE}, {@code INTO} or
+     * <p>{@code DELETE} is then reported at once ({@link #NESTED_VERB_IMMEDIATE}): H2 runs even {@code (DELETE t)}, and SQL
+     * Server's {@code (DELETE t OUTPUT ...)}. Every other verb is only reported as pending (its {@code NESTED_VERB_*} kind,
+     * which the caller records on the group) and rejected by {@link #finishNestedDataChangeVerb} only if a word it cannot
+     * run without occurs before its group closes: {@code SET} for {@code UPDATE}, {@code INTO} or
      * {@code USING} for {@code MERGE} (H2's {@code MERGE INTO t KEY (...) VALUES} has no {@code USING}, SQL Server's
      * {@code MERGE t USING} no {@code INTO}), {@code INTO} for {@code UPSERT}, and {@code INTO}, {@code SET} or a row
      * source ({@code VALUES}, {@code SELECT}, {@code OUTPUT}, {@code DEFAULT VALUES}, {@code EXEC}, {@code TABLE}) for
      * {@code INSERT} and MySQL's {@code REPLACE} (which H2's MySQL mode runs in a delta table). That keeps SQL Server's
      * {@code OPTION (MERGE JOIN)} and text such as {@code (update required)} that another lexical reading exposes from a
      * comment or literal accepted.</p>
+     *
+     * @param sql the SQL text being scanned
+     * @param index the start of the word
+     * @param end the end (exclusive) of the word
+     * @param allowInsert whether {@code INSERT} is permitted (for {@code isReadOrInsertQuery}): if so, a nested
+     *            {@code INSERT} is never reported, while {@code REPLACE} still is
+     * @param tokenizerConfig the lexical rules used to skip comments and read the following keyword
+     * @param memo the hash-comment scan memo, or {@code null}
+     * @return {@link #NESTED_VERB_NONE} if the word is not a nested data-change verb, {@link #NESTED_VERB_IMMEDIATE} if it
+     *         must be rejected at once ({@code DELETE}), or the pending verb kind ({@link #NESTED_VERB_UPDATE},
+     *         {@link #NESTED_VERB_MERGE}, {@link #NESTED_VERB_UPSERT}, {@link #NESTED_VERB_INSERT_OR_REPLACE}) whose
+     *         companion words decide it when the group closes
      */
-    private static void collectNestedDataChangeVerb(final String sql, final int index, final int end, final List<ParenthesizedGroup> groups,
-            final int[] companionWords, final List<String> statementStartKeywords, final TokenizerConfig tokenizerConfig, final HashScanMemo memo) {
-        final boolean delete = matchesToken(sql, index, end, "DELETE", false);
-        final boolean function = matchesToken(sql, index, end, "INSERT", false) || matchesToken(sql, index, end, "MERGE", false)
-                || matchesToken(sql, index, end, "REPLACE", false);
+    private static byte matchNestedDataChangeVerb(final String sql, final int index, final int end, final boolean allowInsert,
+            final TokenizerConfig tokenizerConfig, final HashScanMemo memo) {
+        final byte verb;
+        final boolean function;
 
-        if (!(delete || function || matchesToken(sql, index, end, "UPDATE", false) || matchesToken(sql, index, end, "UPSERT", false))) {
-            return;
+        switch (end - index) {
+            case 5 -> {
+                if (matchesToken(sql, index, end, "MERGE", false)) {
+                    verb = NESTED_VERB_MERGE;
+                    function = true;
+                } else {
+                    return NESTED_VERB_NONE;
+                }
+            }
+            case 6 -> {
+                if (matchesToken(sql, index, end, "DELETE", false)) {
+                    verb = NESTED_VERB_IMMEDIATE;
+                    function = false;
+                } else if (!allowInsert && matchesToken(sql, index, end, "INSERT", false)) {
+                    verb = NESTED_VERB_INSERT_OR_REPLACE;
+                    function = true;
+                } else if (matchesToken(sql, index, end, "UPDATE", false)) {
+                    verb = NESTED_VERB_UPDATE;
+                    function = false;
+                } else if (matchesToken(sql, index, end, "UPSERT", false)) {
+                    verb = NESTED_VERB_UPSERT;
+                    function = false;
+                } else {
+                    return NESTED_VERB_NONE;
+                }
+            }
+            case 7 -> {
+                if (matchesToken(sql, index, end, "REPLACE", false)) {
+                    verb = NESTED_VERB_INSERT_OR_REPLACE;
+                    function = true;
+                } else {
+                    return NESTED_VERB_NONE;
+                }
+            }
+            default -> {
+                return NESTED_VERB_NONE;
+            }
         }
 
         final int next = skipLeadingWhitespaceAndComments(sql, end, tokenizerConfig, memo);
@@ -7968,7 +8169,7 @@ public final class SqlParser {
             // Comments were skipped above, so a '-' or '/' here is an operator. Any character not listed (a name, a
             // quote, '[', '@', '#', a non-Java space such as NBSP) may continue a statement: T-SQL "DELETE #t", "DELETE @t".
             if (ch == '(' ? function : ",).=<>!+-*/%^&|~?:".indexOf(ch) >= 0 || isOperatorPair(sql, next)) {
-                return;
+                return NESTED_VERB_NONE;
             }
 
             if (Character.isLetter(ch)) {
@@ -7977,24 +8178,12 @@ public final class SqlParser {
 
                 if (isWordBoundary(sql, next + word.length())
                         && (isOperandFollowingKeyword(word) || isOperatorWordWithLiteralOperand(sql, next, word, tokenizerConfig, memo))) {
-                    return;
+                    return NESTED_VERB_NONE;
                 }
             }
         }
 
-        if (delete) {
-            statementStartKeywords.add(sql.substring(index, end));
-        } else {
-            final ParenthesizedGroup group = topGroup(groups);
-
-            // Companion words are only read while some group has a pending verb; the last slot counts those groups.
-            if (group.nestedVerb == null) {
-                companionWords[COMPANION_WORD_KINDS]++;
-            }
-
-            group.nestedVerb = sql.substring(index, end);
-            group.companionWordsAtVerb = companionWords.clone();
-        }
+        return verb;
     }
 
     /** A {@code ::} cast or PostgreSQL's {@code @>} JSON containment operator at {@code index}. */
@@ -8185,27 +8374,25 @@ public final class SqlParser {
         };
     }
 
-    /** Collects the nested statement verb pending in a group that has just closed (or runs to the end of the text). */
-    private static void finishNestedDataChangeVerb(final ParenthesizedGroup group, final int[] companionWords, final List<String> statementStartKeywords) {
-        if (group == null || group.nestedVerb == null) {
-            return;
+    /** Returns {@code true} if the nested statement verb pending in a group that just closed (or runs to the end) saw its companion word. */
+    private static boolean finishNestedDataChangeVerb(final ParenthesizedGroup group, final int[] companionWords) {
+        if (group == null || group.nestedVerb == NESTED_VERB_NONE) {
+            return false;
         }
 
-        final String verb = group.nestedVerb;
+        final byte verb = group.nestedVerb;
         final int[] atVerb = group.companionWordsAtVerb;
         companionWords[COMPANION_WORD_KINDS]--;
         final boolean set = companionWords[COMPANION_SET] > atVerb[COMPANION_SET];
         final boolean into = companionWords[COMPANION_INTO] > atVerb[COMPANION_INTO];
 
-        if ("UPDATE".equalsIgnoreCase(verb) ? set
-                : "MERGE".equalsIgnoreCase(verb) ? into || companionWords[COMPANION_USING] > atVerb[COMPANION_USING]
-                        : "UPSERT".equalsIgnoreCase(verb) ? into : into || set || companionWords[COMPANION_ROW_SOURCE] > atVerb[COMPANION_ROW_SOURCE]) {
-            statementStartKeywords.add(verb);
-        }
+        return verb == NESTED_VERB_UPDATE ? set
+                : verb == NESTED_VERB_MERGE ? into || companionWords[COMPANION_USING] > atVerb[COMPANION_USING]
+                        : verb == NESTED_VERB_UPSERT ? into : into || set || companionWords[COMPANION_ROW_SOURCE] > atVerb[COMPANION_ROW_SOURCE];
     }
 
     /**
-     * What a parenthesis group scanned by {@link #collectQueryStartKeywords} still has pending: the verb of a nested
+     * What a parenthesis group scanned by {@link #containsStatementStartMutationVerb} still has pending: the verb of a nested
      * statement waiting for its companion word, and a {@code WITH} list opened as the group's first word whose statement
      * verb is not resolved yet. The list is resolved as {@link #findKeywordIndexAfterWithClause} resolves it, from
      * the words and punctuation at the group's own level (a nested group counts as one unit), but it ends with the group.
@@ -8213,11 +8400,11 @@ public final class SqlParser {
      * leaves the top-level list unresolved, whereas a group reads that clause word by word.
      */
     private static final class ParenthesizedGroup {
-        private String nestedVerb;
+        private byte nestedVerb;
         private int[] companionWordsAtVerb;
 
         private boolean cteListPending;
-        private boolean cteListStartsStatement; // "AS (WITH": the verb is collected unconditionally, like a CTE body's first word
+        private boolean cteListStartsStatement; // "AS (WITH": the verb is a statement start, rejected at once if it is a mutation verb, like a CTE body's first word
         private boolean expectCteName;
         private boolean atFirstToken;
         private boolean previousKeywordOpensCteBody; // the previous word at the group's level was AS or MATERIALIZED
@@ -8287,23 +8474,9 @@ public final class SqlParser {
     }
 
     // Keyword lists of the read gates, shared instead of a fresh varargs array on every call.
-    private static final String[] MUTATION_VERBS = { "INSERT", "UPDATE", "DELETE", "MERGE", "UPSERT", "REPLACE", "TRUNCATE", "DROP", "ALTER", "CREATE" };
-    private static final String[] NON_INSERT_MUTATION_VERBS = { "UPDATE", "DELETE", "MERGE", "UPSERT", "REPLACE", "TRUNCATE", "DROP", "ALTER", "CREATE" };
     private static final String[] INSERT_OVERWRITE = { "INSERT", "OVERWRITE" };
     private static final String[] INSERT_OR_REPLACE = { "INSERT", "OR", "REPLACE" };
     private static final String[] ON_DUPLICATE_KEY_UPDATE = { "ON", "DUPLICATE", "KEY", "UPDATE" };
-
-    private static boolean containsAnyQueryKeyword(final List<String> statementStartKeywords, final String... keywordsToFind) {
-        for (final String statementStartKeyword : statementStartKeywords) {
-            for (final String keywordToFind : keywordsToFind) {
-                if (keywordToFind.equalsIgnoreCase(statementStartKeyword)) {
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
 
     /**
      * Resolves the leading verb under every supported combination of quote and line-comment rules.
@@ -8565,7 +8738,7 @@ public final class SqlParser {
             if (depth == 0 && !isLenientWhitespace(ch)) {
                 // Any other top-level character is not valid between CTE definitions and the main
                 // statement; stay conservative and treat what follows as unresolved. H2 reads NBSP (U+2007, U+202F,
-                // NEL, ...) as whitespace, so such a character keeps the state, as in collectQueryStartKeywords: the
+                // NEL, ...) as whitespace, so such a character keeps the state, as in containsStatementStartMutationVerb: the
                 // verb glued to it ("WITH x AS (SELECT 1)" + NBSP + "INSERT ...") is still the statement verb.
                 previousKeywordOpensCteBody = false;
                 cteBodyClosed = false;

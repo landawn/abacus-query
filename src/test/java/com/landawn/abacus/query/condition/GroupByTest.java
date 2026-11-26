@@ -402,5 +402,23 @@ public class GroupByTest extends TestBase {
         assertTrue(result.contains("year"));
         assertTrue(result.contains("month"));
         assertTrue(result.contains("day"));
+
+        final Map<String, SortDirection> emptyOnIterate = new java.util.AbstractMap<>() {
+            @Override
+            public int size() {
+                return 1;
+            }
+
+            @Override
+            public boolean isEmpty() {
+                return false;
+            }
+
+            @Override
+            public java.util.Set<Entry<String, SortDirection>> entrySet() {
+                return java.util.Collections.emptySet();
+            }
+        };
+        assertEquals("groupings must not be empty", assertThrows(IllegalArgumentException.class, () -> new GroupBy(emptyOnIterate)).getMessage());
     }
 }

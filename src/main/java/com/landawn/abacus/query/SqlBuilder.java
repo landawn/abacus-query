@@ -217,7 +217,7 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
             // normalized List. Render it as a real IN clause -- "col IN (?, ?, ...)" -- to match In/NotIn and
             // Binary.toString(), instead of binding the whole collection as a single parameter.
             if ((binary.operator() == Operator.IN || binary.operator() == Operator.NOT_IN) && propValue instanceof final List<?> inValues) {
-                appendInClause(N.asList(propName), binary.operator(), inValues);
+                appendInClause(propName, binary.operator(), inValues);
                 return;
             }
 
@@ -246,10 +246,10 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
             // Row-value mode must be dispatched explicitly (not on the property-name count): a
             // single-prop row-value condition ("(id) IN ((1), (2))") still carries tuple rows,
             // which the scalar path would bind whole as single parameters.
-            if (anyIn.usesRowValueConstructor()) {
+            if (anyIn.usesRowValueConstructor() || anyIn.propNames().size() > 1) {
                 appendMultiColumnInClause(anyIn.propNames(), anyIn.operator(), anyIn.values());
             } else {
-                appendInClause(anyIn.propNames(), anyIn.operator(), anyIn.values());
+                appendInClause(anyIn.propNames().get(0), anyIn.operator(), anyIn.values());
             }
         } else if (cond instanceof final AbstractInSubQuery anyInSubQuery) {
             // Handles both InSubQuery and NotInSubQuery; the IN / NOT IN operator is carried by anyInSubQuery.operator().
@@ -405,11 +405,10 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
 
     /**
      * Renders a single-column {@code IN} / {@code NOT IN} value list, e.g. {@code col IN (?, ?, ...)}.
-     * Inputs with more than one property name are delegated to
-     * {@link #appendMultiColumnInClause(Collection, Operator, List)}. Under the named and iBATIS SQL
-     * policies each value is bound with an indexed parameter name ({@code col1}, {@code col2}, ...).
+     * Under the named and iBATIS SQL policies each value is bound with an indexed parameter name
+     * ({@code col1}, {@code col2}, ...).
      *
-     * @param propNames the property/column names (one or more)
+     * @param propName the property/column name
      * @param operator the operator ({@link Operator#IN} or {@link Operator#NOT_IN})
      * @param values the membership values; a {@code null} list renders as an empty value list
      * @throws IllegalStateException if this builder is closed, a nested structured subquery has incomplete or out-of-order clauses,
@@ -419,13 +418,7 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
      * @throws UnsupportedOperationException if nested entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if a configured named-parameter handler or a raw value's custom string conversion throws an unchecked exception
      */
-    private void appendInClause(final Collection<String> propNames, final Operator operator, final List<?> values) {
-        if (propNames.size() > 1) {
-            appendMultiColumnInClause(propNames, operator, values);
-            return;
-        }
-
-        final String propName = propNames.iterator().next();
+    private void appendInClause(final String propName, final Operator operator, final List<?> values) {
         appendColumnName(propName);
 
         _sb.append(_SPACE);
@@ -484,6 +477,11 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
             int end = start + 1;
             while (end < size && !(values.get(end) instanceof Condition)) {
                 end++;
+            }
+            final int runLength = end - start;
+            final long requiredSqlCapacity = _sb.length() + 1L + (runLength - 1L) * 3L + (end == size ? 1L : 0L);
+            if (requiredSqlCapacity <= Integer.MAX_VALUE) {
+                _sb.ensureCapacity((int) requiredSqlCapacity);
             }
             _sb.append('?');
             if (start == 0 && end == size) {
@@ -684,12 +682,8 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
      * cleanup failure is suppressed so the rendering failure remains the primary exception.
      */
     private static void releaseFailedSubQueryBuilder(final SqlBuilder subBuilder, final Throwable failure) {
-        if (subBuilder._sb == null) {
-            return; // build() already released the pooled buffer, even when finalization failed.
-        }
-
         try {
-            subBuilder.build();
+            subBuilder.releaseResources();
         } catch (final Throwable cleanupFailure) { // NOSONAR - the rendering failure stays the primary exception
             if (cleanupFailure != failure) {
                 failure.addSuppressed(cleanupFailure);

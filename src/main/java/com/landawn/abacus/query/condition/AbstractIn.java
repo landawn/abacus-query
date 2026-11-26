@@ -138,20 +138,38 @@ public abstract class AbstractIn extends ComposableCondition {
         N.checkArgNotNull(values, cs.values);
 
         final List<Object> valuesCopy = new ArrayList<>(values.size());
+        boolean hasMutable = false;
+        int index = 0;
 
         // Snapshot array/Date/Calendar elements like Binary.IN so the caller's later mutations cannot
         // desync this condition's SQL/parameters/hashCode from its equality.
         for (final Object value : values) {
-            valuesCopy.add(snapshotMutableValue(value));
+            if (value == null) {
+                throw new IllegalArgumentException(cs.values + " must not contain null elements; null found at index " + index);
+            }
+
+            if (value instanceof Condition) {
+                validateNonQuantifiedValueOperand(value, cs.values, index);
+                hasMutable = true;
+                valuesCopy.add(value);
+            } else {
+                final Object snapshot = snapshotMutableValue(value);
+
+                if (!hasMutable && isSnapshotMutableValue(snapshot)) {
+                    hasMutable = true;
+                }
+
+                valuesCopy.add(snapshot);
+            }
+
+            index++;
         }
 
         N.checkArgNotEmpty(valuesCopy, cs.values);
-        rejectNullElements(valuesCopy, cs.values);
-        validateNonQuantifiedValueOperands(valuesCopy, cs.values);
 
         this.propNames = ImmutableList.wrap(Collections.singletonList(propName));
         this.rowValueConstructor = false;
-        this.rebuildPerCall = containsSnapshotMutableValue(valuesCopy, false);
+        this.rebuildPerCall = hasMutable;
         // Freeze the list like Binary.IN and the row-value path so a future internal mutator
         // cannot desync memoized parameters() / values() from the stored membership list.
         this.values = Collections.unmodifiableList(valuesCopy);
@@ -209,15 +227,16 @@ public abstract class AbstractIn extends ComposableCondition {
         final ImmutableList<String> validatedPropNames = copyAndValidatePropNames(propNames);
         N.checkArgNotNull(valueRows, cs.valueRows);
 
-        final List<?> valueRowsCopy = new ArrayList<>(valueRows);
-        N.checkArgNotEmpty(valueRowsCopy, cs.valueRows);
-
         final int arity = validatedPropNames.size();
-        final List<List<Object>> copy = new ArrayList<>(valueRowsCopy.size());
-
+        // Snapshot the outer rows before reading any of them: reading a row runs caller code (a Collection row's iterator,
+        // a bean getter) that may modify valueRows, and an ArrayList whose last element is removed while its iterator sits
+        // on the element before ends the loop early without a ConcurrentModificationException, silently dropping rows.
+        final Object[] rows = valueRows.toArray();
+        final List<List<Object>> copy = new ArrayList<>(rows.length);
+        boolean hasMutable = false;
         int rowIndex = 0;
 
-        for (final Object row : valueRowsCopy) {
+        for (final Object row : rows) {
             if (row == null) {
                 throw new IllegalArgumentException("valueRows[" + rowIndex + "] must not be null");
             }
@@ -228,25 +247,38 @@ public abstract class AbstractIn extends ComposableCondition {
 
             // Snapshot array/Date/Calendar tuple elements like the single-column form and Binary.IN.
             for (int i = 0, n = tuple.size(); i < n; i++) {
-                tuple.set(i, snapshotMutableValue(tuple.get(i)));
+                final Object element = tuple.get(i);
+
+                if (element == null) {
+                    throw new IllegalArgumentException("valueRows[" + rowIndex + "] must not contain null elements; null found at index " + i);
+                }
+
+                if (element instanceof Condition) {
+                    validateNonQuantifiedValueOperand(element, cs.valueRows, rowIndex, i);
+                    hasMutable = true;
+                } else {
+                    final Object snapshot = snapshotMutableValue(element);
+
+                    if (snapshot != element) {
+                        tuple.set(i, snapshot);
+                    }
+
+                    if (!hasMutable && isSnapshotMutableValue(snapshot)) {
+                        hasMutable = true;
+                    }
+                }
             }
 
-            // The "valueRows[r]" path is built only for a rejected row, not once per row.
-            final int nullIndex = indexOfNull(tuple);
-
-            if (nullIndex >= 0) {
-                throw new IllegalArgumentException("valueRows[" + rowIndex + "] must not contain null elements; null found at index " + nullIndex);
-            }
-
-            validateNonQuantifiedValueOperands(tuple, cs.valueRows, rowIndex);
             copy.add(Collections.unmodifiableList(tuple));
             rowIndex++;
         }
 
+        N.checkArgNotEmpty(copy, cs.valueRows);
+
         this.propNames = validatedPropNames;
         this.rowValueConstructor = true;
-        this.rebuildPerCall = containsSnapshotMutableValue(copy, true);
-        this.values = copy;
+        this.rebuildPerCall = hasMutable;
+        this.values = Collections.unmodifiableList(copy);
     }
 
     /**
@@ -285,11 +317,13 @@ public abstract class AbstractIn extends ComposableCondition {
             final List<Object> tuple = new ArrayList<>(arity);
 
             for (final String propName : propNames) {
-                if (!map.containsKey(propName)) {
+                final Object val = map.get(propName);
+
+                if (val == null && !map.containsKey(propName)) {
                     throw new IllegalArgumentException("Map value row is missing required property key: " + propName);
                 }
 
-                tuple.add(map.get(propName));
+                tuple.add(val);
             }
 
             return tuple;
@@ -302,6 +336,11 @@ public abstract class AbstractIn extends ComposableCondition {
 
             return tuple;
         } else if (row instanceof Iterable) {
+            if (row instanceof Collection) {
+                // A Collection knows its exact size, so fail fast before allocating/iterating and report the exact size.
+                checkRowWidth(((Collection<?>) row).size(), arity, false);
+            }
+
             final List<Object> tuple = new ArrayList<>(arity);
             final Iterator<?> iter = ((Iterable<?>) row).iterator();
 
@@ -309,11 +348,6 @@ public abstract class AbstractIn extends ComposableCondition {
             // tuple and guarantees that an infinite Iterable fails promptly instead of hanging.
             while (tuple.size() <= arity && iter.hasNext()) {
                 tuple.add(iter.next());
-            }
-
-            if (row instanceof Collection) {
-                // A Collection knows its exact size, so report it instead of the truncated lower bound.
-                checkRowWidth(((Collection<?>) row).size(), arity, false);
             }
 
             // The tuple was filled from the iterator, which a live or misbehaving Collection need not keep in
@@ -351,41 +385,6 @@ public abstract class AbstractIn extends ComposableCondition {
             throw new IllegalArgumentException(
                     "Each value row must have exactly " + arity + " element(s) to match the number of property names, but found " + actualDescription);
         }
-    }
-
-    /**
-     * Rejects null membership values.
-     *
-     * @param values the non-null values to validate
-     * @param path the path included in the error message
-     * @throws IllegalArgumentException if {@code values} contains a null element
-     */
-    private static void rejectNullElements(final Collection<?> values, final String path) {
-        final int nullIndex = indexOfNull(values);
-
-        if (nullIndex >= 0) {
-            throw new IllegalArgumentException(path + " must not contain null elements; null found at index " + nullIndex);
-        }
-    }
-
-    /**
-     * Returns the position of the first {@code null} element, or {@code -1} if there is none.
-     *
-     * @param values the values to scan
-     * @return the index of the first {@code null} element, or {@code -1}
-     */
-    private static int indexOfNull(final Collection<?> values) {
-        int index = 0;
-
-        for (final Object value : values) {
-            if (value == null) {
-                return index;
-            }
-
-            index++;
-        }
-
-        return -1;
     }
 
     /**
@@ -474,7 +473,8 @@ public abstract class AbstractIn extends ComposableCondition {
         ImmutableList<?> view = cachedValuesView;
 
         if (view == null) {
-            view = ImmutableList.wrap(values);
+            final ImmutableList<Object> existingParameters = !usesRowValueConstructor() ? cachedParameters : null;
+            view = existingParameters != null ? existingParameters : ImmutableList.wrap(values);
             cachedValuesView = view;
         }
 
@@ -503,32 +503,6 @@ public abstract class AbstractIn extends ComposableCondition {
         }
 
         return copy;
-    }
-
-    /**
-     * Detects whether a memoized {@link #values()} / {@link #parameters()} list would expose a known mutable
-     * element: an array, {@code Date} or {@code Calendar}, or a nested {@link Condition} whose spliced-in
-     * parameters may themselves be per-call defensive copies. Evaluated once at construction into
-     * {@link #rebuildPerCall}, since the membership list is immutable afterwards.
-     */
-    private static boolean containsSnapshotMutableValue(final List<?> values, final boolean rowValueConstructor) {
-        if (rowValueConstructor) {
-            for (final Object tuple : values) {
-                for (final Object value : (Collection<?>) tuple) {
-                    if (isSnapshotMutableValue(value) || value instanceof Condition) {
-                        return true;
-                    }
-                }
-            }
-        } else {
-            for (final Object value : values) {
-                if (isSnapshotMutableValue(value) || value instanceof Condition) {
-                    return true;
-                }
-            }
-        }
-
-        return false;
     }
 
     /**
@@ -604,6 +578,26 @@ public abstract class AbstractIn extends ComposableCondition {
     }
 
     /**
+     * Appends this condition's flattened bound parameters to {@code out}, recursing into nested
+     * {@link Condition} elements via {@link #appendParametersOf(Condition, List)}.
+     *
+     * @param out the list to append to (must not be {@code null})
+     */
+    @Override
+    protected void appendParametersTo(final List<Object> out) {
+        if (values == null) {
+            return;
+        }
+
+        if (!usesRowValueConstructor() && !rebuildPerCall) {
+            out.addAll(values);
+            return;
+        }
+
+        appendValuesParameters(out);
+    }
+
+    /**
      * Builds the parameter list returned by {@link #parameters()}. The result is memoized unless a membership
      * value is an array, {@code Date}, {@code Calendar} or a nested {@link Condition}, in which case it is
      * rebuilt on every call so each caller receives fresh defensive copies.
@@ -614,14 +608,38 @@ public abstract class AbstractIn extends ComposableCondition {
         }
 
         if (!usesRowValueConstructor() && !rebuildPerCall) {
+            @SuppressWarnings("unchecked")
+            final ImmutableList<Object> existingView = (ImmutableList<Object>) cachedValuesView;
+
+            if (existingView != null) {
+                return existingView;
+            }
+
             // The rebuild flag is false only when every membership value is a non-snapshot value (no
             // array/Date/Calendar/Condition), so the parameters are exactly the (already unmodifiable) membership
-            // list; a copy would just retain the same elements twice. The row-value form still needs its flattened copy.
-            return ImmutableList.wrap(values);
+            // list; share the memoized ImmutableList wrapper with cachedValuesView.
+            final ImmutableList<Object> wrapped = ImmutableList.wrap(values);
+            cachedValuesView = wrapped;
+
+            return wrapped;
         }
 
-        final List<Object> parameters = new ArrayList<>(values.size());
+        final int initialCapacity;
 
+        if (usesRowValueConstructor()) {
+            final long total = (long) values.size() * propNames.size();
+            initialCapacity = total > Integer.MAX_VALUE - 8 ? values.size() : (int) total;
+        } else {
+            initialCapacity = values.size();
+        }
+
+        final List<Object> parameters = new ArrayList<>(initialCapacity);
+        appendValuesParameters(parameters);
+
+        return parameters.isEmpty() ? ImmutableList.empty() : ImmutableList.wrap(parameters);
+    }
+
+    private void appendValuesParameters(final List<Object> parameters) {
         if (usesRowValueConstructor()) {
             for (final Object tuple : values) {
                 for (final Object value : (Collection<?>) tuple) {
@@ -633,13 +651,11 @@ public abstract class AbstractIn extends ComposableCondition {
                 addParameter(parameters, value);
             }
         }
-
-        return ImmutableList.wrap(parameters);
     }
 
     private static void addParameter(final List<Object> parameters, final Object value) {
         if (value instanceof Condition) {
-            parameters.addAll(((Condition) value).parameters());
+            appendParametersOf((Condition) value, parameters);
         } else {
             parameters.add(snapshotMutableValue(value));
         }
@@ -687,7 +703,10 @@ public abstract class AbstractIn extends ComposableCondition {
         final String opStr = op == null ? Strings.NULL : op.toString();
 
         final int size = values == null ? 0 : values.size();
-        final StringBuilder sb = new StringBuilder(16 + (size << 3));
+        final long elementCount = usesRowValueConstructor() ? (long) size * propNames.size() : size;
+        final long estimatedCapacity = 16L + (elementCount << 3);
+        final int initialCapacity = estimatedCapacity > Integer.MAX_VALUE - 8 ? 16 : (int) estimatedCapacity;
+        final StringBuilder sb = new StringBuilder(initialCapacity);
 
         if (usesRowValueConstructor()) {
             sb.append(SK._PARENTHESIS_L);

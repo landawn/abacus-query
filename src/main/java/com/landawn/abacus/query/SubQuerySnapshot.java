@@ -45,7 +45,10 @@ import com.landawn.abacus.util.N;
  */
 final class SubQuerySnapshot extends SubQuery {
 
-    /** Owned bindings; supported mutable values must leave the snapshot only through {@link #parameters()}. */
+    /**
+     * Owned bindings; supported mutable values must leave the snapshot only through {@link #parameters()} or
+     * {@link #appendParametersTo(List)}, both of which copy them when {@code copyParametersOnRead} is set.
+     */
     private final ImmutableList<Object> parameters;
 
     /** Whether array/date/calendar bindings require fresh defensive copies on each read or composition. */
@@ -130,6 +133,17 @@ final class SubQuerySnapshot extends SubQuery {
         return copyParametersOnRead ? snapshotParameters(parameters) : parameters;
     }
 
+    @Override
+    protected void appendParametersTo(final List<Object> out) {
+        if (copyParametersOnRead) {
+            for (final Object parameter : parameters) {
+                out.add(snapshotMutableValue(parameter));
+            }
+        } else {
+            out.addAll(parameters);
+        }
+    }
+
     /** Copies supported mutable bindings using the same rules as other conditions, including nested arrays. */
     private static ImmutableList<Object> snapshotParameters(final List<Object> parameters) {
         final List<Object> copy = new ArrayList<>(parameters.size());
@@ -168,6 +182,10 @@ final class SubQuerySnapshot extends SubQuery {
      */
     @Override
     public boolean equals(final Object obj) {
+        if (this == obj) {
+            return true;
+        }
+
         if (!super.equals(obj)) {
             return false;
         }

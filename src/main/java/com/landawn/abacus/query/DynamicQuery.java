@@ -216,7 +216,7 @@ public final class DynamicQuery {
      * PostgreSQL {@code ARRAY['a]b'] -- c} or a MySQL {@code #tenant filter} fragment; a superfluous line feed is harmless.
      *
      * @param sb the buffer to append to
-     * @param fragment the non-blank SQL fragment
+     * @param fragment the non-null SQL fragment (may be empty or blank for placeholder prefixes and postfixes)
      * @return {@code sb}
      */
     private static StringBuilder appendFragment(final StringBuilder sb, final String fragment) {
@@ -1300,12 +1300,42 @@ public final class DynamicQuery {
          * @param placeholderCount the number of {@code ?} placeholders to append
          */
         final void appendPlaceholderSequence(final int placeholderCount) {
-            for (int i = 0; i < placeholderCount; i++) {
-                if (i > 0) {
-                    sb.append(", ?");
-                } else {
-                    sb.append('?');
+            appendPlaceholderSequence(placeholderCount, 0);
+        }
+
+        final void appendPlaceholderSequence(final int placeholderCount, final int trailingCapacity) {
+            if (placeholderCount <= 0) {
+                return;
+            }
+
+            if (placeholderCount <= 30 || placeholderCount == 100 || placeholderCount == 200 || placeholderCount == 300 || placeholderCount == 500
+                    || placeholderCount == 1000) {
+                final String cached = QueryUtil.placeholders(placeholderCount);
+
+                if (trailingCapacity > 0) {
+                    final long needed = (long) sb.length() + cached.length() + trailingCapacity;
+
+                    if (needed <= Integer.MAX_VALUE) {
+                        sb.ensureCapacity((int) needed);
+                    }
                 }
+
+                sb.append(cached);
+                return;
+            }
+
+            // Pre-grow the buffer once for large non-cached sequences ("?" plus (n - 1) copies of ", ?")
+            // plus any immediately following postfix so appending the postfix does not trigger a second resize.
+            final long needed = sb.length() + 1L + 3L * (placeholderCount - 1) + trailingCapacity;
+
+            if (needed <= Integer.MAX_VALUE) {
+                sb.ensureCapacity((int) needed);
+            }
+
+            sb.append('?');
+
+            for (int i = 1; i < placeholderCount; i++) {
+                sb.append(", ?");
             }
         }
 
@@ -2289,7 +2319,7 @@ public final class DynamicQuery {
 
             if (placeholderCount > 0) {
                 appendFragment(sb, prefix);
-                appendPlaceholderSequence(placeholderCount);
+                appendPlaceholderSequence(placeholderCount, postfix.length() + (postfix.indexOf('-') >= 0 || postfix.indexOf('#') >= 0 ? 1 : 0));
                 appendFragment(sb, postfix);
             }
 
@@ -2709,7 +2739,7 @@ public final class DynamicQuery {
 
             if (placeholderCount > 0) {
                 appendFragment(sb, prefix);
-                appendPlaceholderSequence(placeholderCount);
+                appendPlaceholderSequence(placeholderCount, postfix.length() + (postfix.indexOf('-') >= 0 || postfix.indexOf('#') >= 0 ? 1 : 0));
                 appendFragment(sb, postfix);
             }
 

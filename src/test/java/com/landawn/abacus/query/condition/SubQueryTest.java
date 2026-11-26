@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -1599,6 +1600,76 @@ public class SubQueryTest extends TestBase {
         void testTrailingHashIsACommentToken() {
             assertEquals("SELECT firstName#\n FROM t", new SubQuery("t", List.of("firstName#"), null).toSql(NamingPolicy.NO_CHANGE));
         }
+
+        @Test
+        void testBracketQuotedIdentifiersWithEscapedClosingBrackets() {
+            assertEquals("SELECT [a]]  AS  b] FROM t", new SubQuery("t", List.of("[a]]  AS  b]"), null).toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("SELECT [a]]b] myAlias FROM t", new SubQuery("t", List.of("[a]]b] myAlias"), null).toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("SELECT [a]] /*x*/] + first_name FROM t", new SubQuery("t", List.of("[a]] /*x*/] + firstName"), null).toSql(NamingPolicy.SNAKE_CASE));
+        }
+
+        @Test
+        void testGluedSubscriptsSkipQuotedBracketsAndComments() {
+            final String subscript = "[myIndex /* outside /* inner */ ] AS wrong */ ]";
+            assertEquals("SELECT my_tags" + subscript + " + camel_case AS ok FROM t",
+                    new SubQuery("t", List.of("myTags" + subscript + " + camelCase AS ok"), null).toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("SELECT my_tags[1]" + subscript + " + camel_case AS ok FROM t",
+                    new SubQuery("t", List.of("myTags[1]" + subscript + " + camelCase AS ok"), null).toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("SELECT ARRAY[']'] AS myAlias FROM t", new SubQuery("t", List.of("ARRAY[']'] AS myAlias"), null).toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("SELECT ARRAY[']/*x*/'] + first_name FROM t",
+                    new SubQuery("t", List.of("ARRAY[']/*x*/'] + firstName"), null).toSql(NamingPolicy.SNAKE_CASE));
+            // QueryUtil.terminateLineComment is dialect-agnostic/fail-closed on "--", so it appends '\n',
+            // while SubQuery itself still converts firstName -> first_name instead of treating it as commented out.
+            assertEquals("SELECT ARRAY[']--'] + first_name\n FROM t",
+                    new SubQuery("t", List.of("ARRAY[']--'] + firstName"), null).toSql(NamingPolicy.SNAKE_CASE));
+        }
+
+        @Test
+        void testStructuredSubQueryWithNullConditionSqlDoesNotThrowNpe() {
+            final Where nullSqlWhere = new Where(Filters.eq("active", true)) {
+                @Override
+                public String toSql(final NamingPolicy namingPolicy) {
+                    return null;
+                }
+            };
+            final SubQuery subQuery = new SubQuery("users", List.of("id"), nullSqlWhere);
+
+            assertEquals("SELECT id FROM users", subQuery.toSql(NamingPolicy.NO_CHANGE));
+        }
+
+        @Test
+        void testParameterlessRawSubQueryReturnsEmptyImmutableListSingleton() {
+            final SubQuery raw = new SubQuery("SELECT id FROM users");
+            assertSame(com.landawn.abacus.util.ImmutableList.empty(), raw.parameters());
+
+            final SubQuery rawExplicitEmpty = new SubQuery("SELECT id FROM users", com.landawn.abacus.util.ImmutableList.empty());
+            assertSame(com.landawn.abacus.util.ImmutableList.empty(), rawExplicitEmpty.parameters());
+        }
+
+        @Test
+        void testAppendParametersToCoversStructuredAndRawSubQueries() {
+            final SubQuery structured = new SubQuery("users", List.of("id"), Filters.and(Filters.eq("status", "active"), Filters.gt("age", 21)));
+            final List<Object> structuredOut = new ArrayList<>();
+            structured.appendParametersTo(structuredOut);
+            assertEquals(List.of("active", 21), structuredOut);
+
+            final SubQuery rawImmutable = new SubQuery("SELECT id FROM users WHERE a = ? AND b = ?", List.of("x", 42));
+            final List<Object> rawOut = new ArrayList<>();
+            rawImmutable.appendParametersTo(rawOut);
+            assertEquals(List.of("x", 42), rawOut);
+
+            final SubQuery rawMutable = new SubQuery("SELECT id FROM users WHERE bin = ?", List.of(new byte[] { 3, 4 }));
+            final List<Object> mutableOut1 = new ArrayList<>();
+            rawMutable.appendParametersTo(mutableOut1);
+            ((byte[]) mutableOut1.get(0))[0] = 9;
+            final List<Object> mutableOut2 = new ArrayList<>();
+            rawMutable.appendParametersTo(mutableOut2);
+            assertTrue(Arrays.equals(new byte[] { 3, 4 }, (byte[]) mutableOut2.get(0)));
+
+            // Nested inside Exists / And so AbstractCondition.appendParametersOf routes through SubQuery.appendParametersTo.
+            assertEquals(List.of("head", "active", 21, "tail"),
+                    Filters.and(Filters.eq("k", "head"), Filters.exists(structured), Filters.eq("m", "tail")).parameters());
+        }
     }
 
     @Table(name = "person", alias = "p")
@@ -1674,5 +1745,39 @@ public class SubQueryTest extends TestBase {
         public void setEventId(final Long eventId) {
             this.eventId = eventId;
         }
+    }
+
+    @Test
+    void testChainedAndMarkerLedSubscriptsPreserveQuotesAliasesAndInteriorComments() throws Exception {
+        assertEquals("SELECT matrix[1][']  as  b'] FROM t",
+                new SubQuery("t", List.of("matrix[1][']  as  b']"), (Condition) null).toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("SELECT payload['a']['b]'] AS myAlias FROM t",
+                new SubQuery("t", List.of("payload['a']['b]'] AS myAlias"), (Condition) null).toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("SELECT payload['a']['b]/*x*/'] + first_name FROM t",
+                new SubQuery("t", List.of("payload['a']['b]/*x*/'] + firstName"), (Condition) null).toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("SELECT x[1] [']'] AS myAlias FROM t",
+                new SubQuery("t", List.of("x[1] [']'] AS myAlias"), (Condition) null).toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("SELECT ids[1 -- c\n] AS x FROM t", new SubQuery("t", List.of("ids[1 -- c\n] AS x"), (Condition) null).toSql(NamingPolicy.SNAKE_CASE));
+
+        final var aliasIdx = SubQuery.class.getDeclaredMethod("indexOfTopLevelAliasKeyword", String.class);
+        aliasIdx.setAccessible(true);
+        assertEquals(18, aliasIdx.invoke(null, "[:id, ']  as  b'] AS myAlias"));
+        assertEquals(-1, aliasIdx.invoke(null, "[:id, ']  as  b']"));
+    }
+
+    @Test
+    void testLineCommentEndsAtLoneCarriageReturnBeforeAliasKeyword() throws Exception {
+        // A "--" comment ends at a lone '\r' as well as at '\n' (as the query builders split lines), so the AS after it is
+        // the item's top-level alias keyword; earlier the scan ran on to '\n' and missed it.
+        final var aliasIdx = SubQuery.class.getDeclaredMethod("indexOfTopLevelAliasKeyword", String.class);
+        aliasIdx.setAccessible(true);
+        assertEquals(15, aliasIdx.invoke(null, "firstName -- c\rAS x"));
+        assertEquals(15, aliasIdx.invoke(null, "firstName -- c\nAS x"));
+        assertEquals(16, aliasIdx.invoke(null, "firstName -- c\r\nAS x"));
+        // An AS inside the comment itself is still text.
+        assertEquals(-1, aliasIdx.invoke(null, "firstName -- c AS x"));
+
+        final String sql = new SubQuery("t", List.of("firstName -- c\rAS x"), (Condition) null).toSql(NamingPolicy.NO_CHANGE);
+        assertEquals("SELECT firstName -- c\n AS x FROM t", sql);
     }
 }

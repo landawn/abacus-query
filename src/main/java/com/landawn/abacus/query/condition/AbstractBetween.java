@@ -15,6 +15,7 @@
 package com.landawn.abacus.query.condition;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import com.landawn.abacus.query.QueryUtil;
@@ -256,22 +257,46 @@ public abstract class AbstractBetween extends ComposableCondition {
         return result;
     }
 
-    private ImmutableList<Object> computeParameters() {
-        final List<Object> parameters = new ArrayList<>(2);
+    /**
+     * Appends this range condition's bound parameters ({@code minValue}, then {@code maxValue}) to
+     * {@code out}, recursing into nested condition bounds via {@link #appendParametersOf(Condition, List)}.
+     *
+     * @param out the list to append to (must not be {@code null})
+     */
+    @Override
+    protected void appendParametersTo(final List<Object> out) {
+        if (!rebuildParametersPerCall) {
+            out.add(minValue);
+            out.add(maxValue);
+            return;
+        }
 
+        appendBoundsParameters(out);
+    }
+
+    private ImmutableList<Object> computeParameters() {
+        if (!rebuildParametersPerCall) {
+            return ImmutableList.wrap(Arrays.asList(minValue, maxValue));
+        }
+
+        final List<Object> parameters = new ArrayList<>(2);
+        appendBoundsParameters(parameters);
+
+        return parameters.isEmpty() ? ImmutableList.empty() : ImmutableList.wrap(parameters);
+    }
+
+    private void appendBoundsParameters(final List<Object> out) {
         if (minValue instanceof Condition) {
-            parameters.addAll(((Condition) minValue).parameters());
+            appendParametersOf((Condition) minValue, out);
         } else {
-            parameters.add(snapshotMutableValue(minValue));
+            out.add(snapshotMutableValue(minValue));
         }
 
         if (maxValue instanceof Condition) {
-            parameters.addAll(((Condition) maxValue).parameters());
+            appendParametersOf((Condition) maxValue, out);
         } else {
-            parameters.add(snapshotMutableValue(maxValue));
+            out.add(snapshotMutableValue(maxValue));
         }
-
-        return ImmutableList.wrap(parameters);
     }
 
     /**
@@ -313,18 +338,11 @@ public abstract class AbstractBetween extends ComposableCondition {
         final Operator op = operator();
         final String opStr = op == null ? Strings.NULL : op.toString();
 
-        final StringBuilder sb = new StringBuilder();
-        sb.append(QueryUtil.terminateLineComment(String.valueOf(QueryUtil.convertIdentifier(propName, effectiveNamingPolicy))))
-                .append(SK._SPACE)
-                .append(opStr)
-                .append(SK._SPACE)
-                .append(formatParameter(minValue, effectiveNamingPolicy))
-                .append(SK._SPACE)
-                .append(SK.AND)
-                .append(SK._SPACE)
-                .append(formatParameter(maxValue, effectiveNamingPolicy));
+        final String propSql = QueryUtil.terminateLineComment(String.valueOf(QueryUtil.convertIdentifier(propName, effectiveNamingPolicy)));
+        final String minSql = formatParameter(minValue, effectiveNamingPolicy);
+        final String maxSql = formatParameter(maxValue, effectiveNamingPolicy);
 
-        return sb.toString();
+        return propSql + SK._SPACE + opStr + SK._SPACE + minSql + SK._SPACE + SK.AND + SK._SPACE + maxSql;
     }
 
     /**

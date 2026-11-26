@@ -159,16 +159,16 @@ public class Or extends Junction {
     }
 
     /**
-     * Trusted private constructor used by fluent chaining ({@link #or(Condition)}) to avoid
-     * re-validating already-validated conditions. Behavior is identical to the public
-     * collection constructor; only the redundant per-element re-validation is skipped.
-     * The supplied list is taken over directly (not copied), so callers must pass a private,
-     * freshly created list that they will not retain or mutate afterwards.
+     * Trusted package-private constructor used by fluent chaining ({@link #or(Condition)}) and
+     * package-internal composition helpers to avoid re-validating already-validated conditions.
+     * Behavior is identical to the public collection constructor; only the redundant per-element
+     * re-validation is skipped. The supplied list is taken over directly (not copied), so callers
+     * must pass a private, freshly created (or unmodifiable) list that they will not mutate afterwards.
      *
-     * @param validatedConditions an already-validated, freshly created list of conditions
+     * @param validatedConditions an already-validated list of conditions owned by this junction
      * @param marker disambiguation marker (ignored)
      */
-    private Or(final List<? extends Condition> validatedConditions, final boolean marker) {
+    Or(final List<? extends Condition> validatedConditions, final boolean marker) {
         super(Operator.OR, validatedConditions, marker);
     }
 
