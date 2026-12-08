@@ -206,6 +206,10 @@ public final class ParsedSql {
     //    The rewritten statement can delete all rows instead of only the row with id = 1.
     // 4. Leading Unicode whitespace that String.trim() keeps (U+3000, U+2028, U+2000-U+200A) defeats statement recognition:
     //    "<U+3000>SELECT * FROM t WHERE a = :a" is not a data operation, so :a is left unconverted (fails at execution).
+    // 5. A named key glued to a SQL Server JSON entry separator is lost when the bracketed value column holds a quote, a
+    //    MyBatis "#{" or a colon that could start a named parameter: SELECT JSON_OBJECT(:key:[a :b]) (also [O'Brien] and
+    //    [a#{b}]) reports no parameters and sends ":key" verbatim (fails at execution). Such brackets are not read as opaque
+    //    identifiers, which keeps :val::t.[a:b"] verbatim; spaces around the separator (":key : [a :b]") avoid it.
     // See also the known read-classification issues listed under the SqlParser class declaration.
 
     /**
@@ -3169,10 +3173,14 @@ public final class ParsedSql {
                         // XOR is not reserved in PostgreSQL, so "xor" may name a column: isContextualPlaceholderKeyword decides it.
                         // A word right after DISTINCT ON (...) starts the select list, as if no word preceded it (or, for the
                         // VALUES column test in leadsMarkerAsKeyword, as if SELECT did: "DISTINCT ON (id) values ? 'k'").
+                        // Likewise a JSON entry's KEY or VALUE keyword introduces an operand rather than being one, so XOR right
+                        // after it names a column: "'k' VALUE xor ? 'key'".
+                        final boolean startsOperand = beforePreviousClosesDistinctOn
+                                || (jsonObjectScope && "XOR".equalsIgnoreCase(previousWord) && followsJsonEntryKeyword(wordBeforePrevious, i));
                         previousIsOperand = (previousWord.equals(")") || previousWord.equals("]")
                                 || subscriptSeparatorLength(previousWord, 0) != previousWord.length())
                                 && (canPrecedeJsonQuestionOperator(previousWord) || "XOR".equalsIgnoreCase(previousWord))
-                                && !isContextualPlaceholderKeyword(beforePreviousClosesDistinctOn ? Strings.EMPTY : wordBeforePrevious, previousWord,
+                                && !isContextualPlaceholderKeyword(startsOperand ? Strings.EMPTY : wordBeforePrevious, previousWord,
                                         operandWordAt(next), this::containsNamedMarker)
                                 && !leadsMarkerAsKeyword(beforePreviousClosesDistinctOn ? "SELECT" : wordBeforePrevious, previousWord, word, i, next,
                                         jsonObjectScope);
@@ -3356,6 +3364,33 @@ public final class ParsedSql {
             }
 
             return false;
+        }
+
+        /**
+         * Whether {@code keyword}, the word before the word that directly precedes the marker at {@code markerIndex}, is the
+         * {@code KEY} or {@code VALUE} keyword of a JSON object entry, so the word after it starts the entry's key or value
+         * expression: {@code KEY} at the entry start ({@code (KEY xor ? 'k' VALUE 1}), {@code VALUE} after a complete key
+         * ({@code 'k' VALUE xor ? 'key'}). A {@code VALUE} that is itself in column-operand position
+         * ({@code 'k' VALUE value XOR ?}) is a column, as in {@link #leadsMarkerAsKeyword}.
+         */
+        private boolean followsJsonEntryKeyword(final String keyword, final int markerIndex) {
+            final boolean key = "KEY".equalsIgnoreCase(keyword);
+
+            if (!key && !"VALUE".equalsIgnoreCase(keyword)) {
+                return false;
+            }
+
+            final int wordIndex = previousNonCommentWord(words, markerIndex - 1);
+            final int keywordIndex = wordIndex > 0 ? previousNonCommentWord(words, wordIndex - 1) : -1;
+            final int beforeIndex = keywordIndex > 0 ? previousNonCommentWord(words, keywordIndex - 1) : -1;
+            final String before = beforeIndex >= 0 ? words.get(beforeIndex) : Strings.EMPTY;
+
+            if (key) {
+                return before.equals("(") || before.equals(",");
+            }
+
+            // introducesColumnOperand looks back from the word after its candidate, here the one after VALUE.
+            return !before.isEmpty() && !before.equals("(") && !introducesColumnOperand(before, wordIndex, true);
         }
 
         /**

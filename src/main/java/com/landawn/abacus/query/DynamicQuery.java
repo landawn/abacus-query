@@ -422,23 +422,7 @@ public final class DynamicQuery {
         if (text.indexOf('[') >= 0) {
             // Bracket identifiers ([a b]) do not nest, and a doubled "]]" escapes a ']' in SQL Server: only a simple,
             // balanced bracket structure is known to be closed.
-            if (text.contains("]]")) {
-                return true;
-            }
-
-            int depth = 0;
-
-            for (int i = 0, len = text.length(); i < len; i++) {
-                final char ch = text.charAt(i);
-
-                if (ch == '[') {
-                    depth++;
-                } else if (ch == ']' && depth > 0) {
-                    depth--;
-                }
-            }
-
-            if (depth > 0) {
+            if (text.contains("]]") || mayEndInsideBracket(text)) {
                 return true;
             }
         }
@@ -449,6 +433,63 @@ public final class DynamicQuery {
 
         for (final char quote : QUOTE_CHARS) {
             if (text.indexOf(quote) >= 0 && AbstractQueryBuilder.endsInsideLineCommentUnderAnyReading(text + '\n' + quote + " --")) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether a {@code [} in {@code text} (which holds no {@code ]]}) may be left open. A {@code [} inside a
+     * {@code '...'} or {@code "..."} string or a {@code --} comment opens nothing, and skipping those keeps one
+     * {@code '[item'} from marking every later fragment of the clause as possibly open (each then pays a whole-buffer
+     * rescan). The skip is safe only where every reading agrees on where those regions end, so it is used only for text
+     * without a backslash (escaping readings), {@code $} (dollar quotes), lone {@code '\r'} (CockroachDB ends {@code --}
+     * at a line feed only), {@code /*} (nested block comments), a {@code #} that may open a MySQL comment, or a backtick
+     * (a MySQL quote, but no quote at all where {@code [} opens an identifier). Other text counts every bracket.
+     */
+    private static boolean mayEndInsideBracket(final String text) {
+        final boolean skipQuotedText = text.indexOf('\\') < 0 && text.indexOf('$') < 0 && text.indexOf('`') < 0 && !text.contains("/*")
+                && !hasLoneCarriageReturn(text) && !AbstractQueryBuilder.mayOpenHashComment(text);
+        int depth = 0;
+
+        for (int i = 0, len = text.length(); i < len; i++) {
+            final char ch = text.charAt(i);
+
+            if (ch == '[') {
+                depth++;
+            } else if (ch == ']' && depth > 0) {
+                depth--;
+            } else if (skipQuotedText && depth == 0) {
+                if (ch == '\'' || ch == '"') {
+                    // A doubled quote is an escape: the scan resumes at the next quote, which reopens the same string.
+                    final int closer = text.indexOf(ch, i + 1);
+
+                    if (closer < 0) {
+                        return false; // an unterminated string; the caller's quote probe reports it
+                    }
+
+                    i = closer;
+                } else if (ch == '-' && i + 1 < len && text.charAt(i + 1) == '-') {
+                    final int lineEnd = text.indexOf('\n', i + 2);
+
+                    if (lineEnd < 0) {
+                        return false; // the rest is a line comment, which the caller's checks report
+                    }
+
+                    i = lineEnd;
+                }
+            }
+        }
+
+        return depth > 0;
+    }
+
+    /** Whether {@code text} holds a {@code '\r'} that is not followed by {@code '\n'}. */
+    private static boolean hasLoneCarriageReturn(final String text) {
+        for (int i = text.indexOf('\r'); i >= 0; i = text.indexOf('\r', i + 1)) {
+            if (i + 1 >= text.length() || text.charAt(i + 1) != '\n') {
                 return true;
             }
         }

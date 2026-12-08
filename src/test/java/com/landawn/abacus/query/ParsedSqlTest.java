@@ -5617,6 +5617,40 @@ public class ParsedSqlTest extends TestBase {
             });
         }
 
+        // A quote inside a block comment that also holds a second "/*" stopped the backward walk at the nearer opener, so
+        // "/tmp" read as the word before "#t", which then read as a MySQL comment that swallowed the table and the binding.
+        @Test
+        void testApostropheInCommentWithInnerOpenerKeepsTemporaryTable() {
+            final String[][] cases = { { "SELECT 1 FROM /* don't expand\n/tmp/* */ #t WHERE id=:id", "SELECT 1 FROM #t WHERE id=?", "id" },
+                    { "SELECT 1 FROM /* don't expand /tmp/* */ #t WHERE id=:id", "SELECT 1 FROM #t WHERE id=?", "id" },
+                    { "DELETE FROM t WHERE id IN (SELECT id FROM /* it's /x/* */ #ids) AND x = :x",
+                            "DELETE FROM t WHERE id IN (SELECT id FROM #ids) AND x = ?", "x" },
+                    // A quoted "/*" before the comment still does not open it.
+                    { "SELECT '/*' FROM /* c */ #t WHERE id=:id", "SELECT '/*' FROM #t WHERE id=?", "id" } };
+
+            for (final String[] c : cases) {
+                final ParsedSql parsed = ParsedSql.parse(c[0]);
+                assertEquals(c[1], parsed.parameterizedSql(), c[0]);
+                assertEquals(List.of(c[2]), parsed.namedParameters(), c[0]);
+            }
+        }
+
+        // XOR leads a placeholder only after a left operand; a JSON entry's VALUE or KEY keyword is none, so "xor" there
+        // names a column tested with PostgreSQL's '?' operator.
+        @Test
+        void testXorAfterJsonEntryKeywordNamesColumn() {
+            for (final String sql : List.of("SELECT JSON_OBJECT('exists' VALUE xor ? 'key') FROM t WHERE id=:id",
+                    "SELECT JSON_OBJECT(KEY 'k' VALUE xor ? 'key') FROM t WHERE id=:id", "SELECT JSON_OBJECT(KEY xor ? 'k' VALUE 1) FROM t WHERE id=:id")) {
+                final ParsedSql parsed = ParsedSql.parse(sql);
+                assertEquals(List.of("id"), parsed.namedParameters(), sql);
+                assertEquals(1, parsed.parameterCount(), sql);
+            }
+
+            // After a value column, XOR is MySQL's operator and the '?' a placeholder.
+            assertEquals(1, ParsedSql.parse("SELECT JSON_OBJECT('k' VALUE value XOR ?) FROM t").parameterCount());
+            assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("SELECT JSON_OBJECT('k' VALUE value XOR ?) FROM t WHERE id=:id"));
+        }
+
         @Test
         void testSubscriptScanningDoesNotRequireAnUnusedTokenizer() {
             assertArrayEquals(new int[0], ParsedSql.subscriptOpeningOffsets("", null));

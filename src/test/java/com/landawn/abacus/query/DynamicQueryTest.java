@@ -3261,6 +3261,45 @@ public class DynamicQueryTest extends TestBase {
         assertFalse(DynamicQuery.mayContinuePrecedingToken(new StringBuilder("x = ab'\\''"), 6, "'\\''"));
     }
 
+    // A '[' inside a string opens nothing. Counting it kept a clause "possibly open" after one '[item' literal, and every
+    // later fragment with a "--" then copied and rescanned the whole clause (quadratic in the number of fragments).
+    @Test
+    void testBracketInsideStringDoesNotKeepClauseOpen() {
+        assertFalse(DynamicQuery.mayEndInsideOpenRegion("'[item'"));
+        assertFalse(DynamicQuery.mayEndInsideOpenRegion("'it''s [x'"));
+        assertFalse(DynamicQuery.mayEndInsideOpenRegion("\"[\" x"));
+        assertFalse(DynamicQuery.mayEndInsideOpenRegion("-- [\n"));
+        assertFalse(DynamicQuery.mayEndInsideOpenRegion("'[item', COALESCE(#{x}, '--')"));
+
+        // A bracket outside quotes, or text the readings disagree on, still counts as possibly open.
+        assertTrue(DynamicQuery.mayEndInsideOpenRegion("[a b"));
+        assertTrue(DynamicQuery.mayEndInsideOpenRegion("'x' [a"));
+        assertTrue(DynamicQuery.mayEndInsideOpenRegion("[O'Brien"));
+        assertTrue(DynamicQuery.mayEndInsideOpenRegion("'--' [a"));
+        assertTrue(DynamicQuery.mayEndInsideOpenRegion("[a -- c"));
+        assertTrue(DynamicQuery.mayEndInsideOpenRegion("`[a`")); // a backtick is no quote where '[' opens an identifier
+        assertTrue(DynamicQuery.mayEndInsideOpenRegion("-- c\r[a")); // CockroachDB ends "--" only at a line feed
+        final String backslash = String.valueOf((char) 92);
+        assertTrue(DynamicQuery.mayEndInsideOpenRegion("'a" + backslash + "' [b'")); // the standard reading leaves [b' open
+
+        // A wide clause builds in linear time: 6,000 such fields took about 20 s before, and take milliseconds now.
+        final long start = System.nanoTime();
+        final Builder wide = DynamicQuery.builder();
+        final DynamicQuery.SelectClause select = wide.select().append("'[item'");
+
+        for (int i = 0; i < 6000; i++) {
+            select.append("COALESCE(#{x" + i + "}, '--')", "c" + i);
+        }
+
+        wide.from().append("t");
+        final String sql = wide.build();
+        final long elapsedMillis = (System.nanoTime() - start) / 1_000_000;
+
+        assertTrue(sql.startsWith("SELECT '[item', COALESCE(#{x0}, '--') AS c0, "), sql.substring(0, 60));
+        assertFalse(sql.contains("\n"));
+        assertTrue(elapsedMillis < 3000, "6,000 fields took " + elapsedMillis + " ms");
+    }
+
     // V1-4: a raw trailing fragment that closes a quote an earlier clause left open gets its line feed before the next one.
     @Test
     void testRawPartClosingQuoteOfEarlierClauseGetsLineFeedBeforeNextPart() {

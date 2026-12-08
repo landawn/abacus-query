@@ -3313,6 +3313,7 @@ public final class SqlParser {
 
             if (left >= 1 && str.charAt(left) == '/' && str.charAt(left - 1) == '*'
                     && !(memo != null && memo.str == str && memo.lineCommentOpenerAt(str, left, tokenizerConfig) >= 0)) {
+                final int closerSlash = left;
                 left -= 2;
 
                 int openerEnd;
@@ -3329,7 +3330,7 @@ public final class SqlParser {
 
                 // Non-nesting SQL block comments open at the earliest unclosed "/*" after the preceding "*/":
                 // an inner "/*" inside "/* /tmp/* */" must not leave "/tmp" exposed before the real opener.
-                openerEnd = earliestCoveringBlockCommentOpenerEnd(str, openerEnd);
+                openerEnd = earliestCoveringBlockCommentOpenerEnd(str, openerEnd, closerSlash, memo, tokenizerConfig);
                 left = openerEnd >= 1 ? openerEnd - 2 : -1;
 
                 skipped = true;
@@ -3349,8 +3350,18 @@ public final class SqlParser {
      * Otherwise the nearer opener is kept. A multi-line comment such as {@code "/* note\n/tmp/* *}{@code /"} therefore
      * still starts at its first opener. The walk stops at the first such blocker and checks each crossed line's start at
      * most once, so it reads every character at most twice.
+     *
+     * <p>A blocker other than a closer leaves the opener ambiguous only when an earlier {@code /*} exists: a quote in
+     * {@code "/* don't\n/tmp/* *}{@code /"} is prose, and stopping there would leave {@code "/tmp"} as the text before the
+     * comment. A {@code memo} for {@code str} then answers from its forward pass, which knows the opener; that pass runs
+     * only for such text, so ordinary comments cost no more than the walk.</p>
+     *
+     * @param closerSlash the {@code /} of the comment's closer
+     * @param memo the per-scan memo, or {@code null}
+     * @param tokenizerConfig the tokenizer configuration for the memo's pass
      */
-    private static int earliestCoveringBlockCommentOpenerEnd(final String str, final int openerEnd) {
+    private static int earliestCoveringBlockCommentOpenerEnd(final String str, final int openerEnd, final int closerSlash, final HashScanMemo memo,
+            final TokenizerConfig tokenizerConfig) {
         int result = openerEnd;
         boolean crossedLineBreak = false;
 
@@ -3359,20 +3370,40 @@ public final class SqlParser {
 
             if (ch == '*' && str.charAt(i - 1) == '/') {
                 if (crossedLineBreak && lineHasLineCommentTokenBefore(str, i - 1)) {
-                    break;
+                    return forwardPassOpenerEnd(str, result, closerSlash, memo, tokenizerConfig); // the opener at i may be commented out
                 }
 
                 result = i;
                 crossedLineBreak = false;
                 i--; // skip the '/' of this opener
-            } else if ((ch == '*' && str.charAt(i + 1) == '/') || ch == '\'' || ch == '"' || ch == '`' || ch == ']' || ch == '$') {
-                break; // a closer, or the end of a region that may enclose an earlier opener
+            } else if (ch == '*' && str.charAt(i + 1) == '/') {
+                break; // a closer: any earlier opener belongs to an earlier comment
+            } else if (ch == '\'' || ch == '"' || ch == '`' || ch == ']' || ch == '$') {
+                // The end of a region that may enclose an earlier opener, or prose inside this comment.
+                return memo != null && memo.str == str && memo.lastBlockCommentOpenerEnd(i) >= 1
+                        ? forwardPassOpenerEnd(str, result, closerSlash, memo, tokenizerConfig)
+                        : result;
             } else if (ch == '\n' || ch == '\r') {
                 crossedLineBreak = true;
             }
         }
 
         return result;
+    }
+
+    /**
+     * Returns the opener of the block comment closing at {@code closerSlash} as the {@code memo}'s forward pass read it,
+     * if it has one at or before {@code nearestOpenerEnd} (the walk's answer, which is returned otherwise).
+     */
+    private static int forwardPassOpenerEnd(final String str, final int nearestOpenerEnd, final int closerSlash, final HashScanMemo memo,
+            final TokenizerConfig tokenizerConfig) {
+        if (memo == null || memo.str != str) {
+            return nearestOpenerEnd;
+        }
+
+        final int openerEnd = memo.blockCommentOpenerEndOfCloser(closerSlash, tokenizerConfig);
+
+        return openerEnd >= 1 && openerEnd <= nearestOpenerEnd ? openerEnd : nearestOpenerEnd;
     }
 
     /**
@@ -3477,6 +3508,10 @@ public final class SqlParser {
         private int passSubscriptDepth;
         private boolean passSubscriptChainOpen;
         private boolean passInBlockComment;
+        /** The {@code *} of the opener of the block comment the pass is in, if {@link #passInBlockComment}. */
+        private int passBlockCommentOpener = -1;
+        /** (closer {@code /}, opener {@code *}) index pairs of the block comments the pass closed, in order; {@code null} until one. */
+        private IntList passBlockComments;
         private int passLineCommentOpener = -1;
         private boolean extendingPass;
         /** Lazily: the first '#' or "--" in the unmasked text, its length if none, or -2 before the first lookup. */
@@ -3862,6 +3897,49 @@ public final class SqlParser {
         }
 
         /**
+         * Returns the {@code *} of the {@code /*} that opens the block comment which the line-comment pass closes with the
+         * {@code /} at {@code closerSlash}: the pass reads the text in order, so it knows the opener that a backward walk can
+         * only guess at ({@code "/* don't\n/tmp/* *}{@code /"} opens at its first {@code /*}). Returns -1 if the pass reads
+         * no block comment closing there, or {@link #UNKNOWN} if it cannot reach that position now (a re-entrant query
+         * beyond the frontier of a pass in progress).
+         */
+        int blockCommentOpenerEndOfCloser(final int closerSlash, final TokenizerConfig tokenizerConfig) {
+            if (closerSlash < 1 || closerSlash >= length) {
+                return -1;
+            }
+
+            if (closerSlash >= passEnd) {
+                if (extendingPass) {
+                    return UNKNOWN;
+                }
+
+                extendLineCommentPass(closerSlash, tokenizerConfig);
+            }
+
+            if (passBlockComments == null) {
+                return -1;
+            }
+
+            int low = 0;
+            int high = passBlockComments.size() / 2 - 1;
+
+            while (low <= high) {
+                final int mid = (low + high) >>> 1;
+                final int closer = passBlockComments.get(2 * mid);
+
+                if (closer < closerSlash) {
+                    low = mid + 1;
+                } else if (closer > closerSlash) {
+                    high = mid - 1;
+                } else {
+                    return passBlockComments.get(2 * mid + 1);
+                }
+            }
+
+            return -1;
+        }
+
+        /**
          * Runs the lexing pass from the current frontier through {@code toIndex}. Mirrors the
          * forward scanners' lexical rules: doubled quotes and (outside bracket identifiers)
          * backslash-escaped quotes stay inside a quoted region, {@code /*} consumes its {@code *} so
@@ -3891,6 +3969,13 @@ public final class SqlParser {
                         if (ch == '*' && i + 1 < length && str.charAt(i + 1) == '/') {
                             lineCommentOpeners[++i] = -1;
                             passInBlockComment = false;
+
+                            if (passBlockComments == null) {
+                                passBlockComments = new IntList(8);
+                            }
+
+                            passBlockComments.add(i);
+                            passBlockComments.add(passBlockCommentOpener);
                         }
                     } else if (passQuoteChar != 0) {
                         if (ch == passQuoteChar) {
@@ -3935,6 +4020,7 @@ public final class SqlParser {
                     } else if (ch == '/' && i + 1 < length && str.charAt(i + 1) == '*') {
                         lineCommentOpeners[++i] = -1;
                         passInBlockComment = true;
+                        passBlockCommentOpener = i;
                     } else if (ch == '-' && i + 1 < length && str.charAt(i + 1) == '-') {
                         passLineCommentOpener = i;
                         lineCommentOpeners[i] = i;

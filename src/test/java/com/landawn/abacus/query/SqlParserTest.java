@@ -8184,6 +8184,22 @@ public class SqlParserTest extends TestBase {
             }
         }
 
+        // A quote stops the backward walk from proving that an earlier "/*" opens the comment ("/* don't /x/* */"); the
+        // memo's forward pass then decides, so "#t" after the comment is a temporary table rather than a MySQL comment, and
+        // the read gates still see the statements after it under every reading.
+        @Test
+        void testHashAfterCommentWithQuoteAndInnerOpenerIsTemporaryTable() {
+            assertTrue(SqlParser.tokenize("SELECT a FROM /* don't /x/* */ #t WHERE id = 1").contains("#t"));
+            assertTrue(SqlParser.tokenize("SELECT a FROM /* don't\n/x/* */ #t WHERE id = 1").contains("#t"));
+
+            for (final String sql : List.of("SELECT a FROM /* don't expand\n/tmp/* */ #t\nDELETE FROM t", "SELECT a FROM /* don't /x/* */ #t; DELETE FROM t",
+                    "SELECT a FROM /* don't /x/* */ #t '\nDELETE FROM t --'", "SELECT a FROM /* it's /x/* */ #t # c\nUPDATE t SET a = 1")) {
+                assertFalse(SqlParser.isReadOnlyQuery(sql), sql);
+                assertFalse(SqlParser.isSyntacticallyReadQuery(sql), sql);
+                assertFalse(SqlParser.isReadOrInsertQuery(sql), sql);
+            }
+        }
+
         @Test
         void testSubscriptCommentsCteAndLexicalBoundaryRegressions() {
             // Subscripts with nested ']]' or quotes containing ']'/')' do not corrupt group or line-comment matching.

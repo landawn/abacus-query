@@ -1937,6 +1937,25 @@ public class SubQueryTest extends TestBase {
         assertEquals("SELECT firstName -- c\n AS x FROM t", sql);
     }
 
+    // A '?' that only one of the flat and nesting readings of block comments comments out cannot be validated: ParsedSql
+    // reads comments flat, while H2, PostgreSQL and SQL Server nest them.
+    @Test
+    void testPlaceholderHiddenByOnlyOneCommentNestingReadingIsRejected() {
+        // H2 reads one parameter here (the outer comment ends at the second closer); read flat, the '?' is in a "--" comment.
+        final IllegalArgumentException hidden = assertThrows(IllegalArgumentException.class,
+                () -> new SubQuery("SELECT /* outer /* inner */ -- */ CAST(? AS INTEGER)"));
+        assertTrue(hidden.getMessage().contains("block comments nest"), hidden.getMessage());
+        // The mirror case: read flat, the '?' is a placeholder; nested, it is commented out.
+        assertThrows(IllegalArgumentException.class, () -> new SubQuery("SELECT /* a /* b */ ? */ 1", List.of(1)));
+        // Text that ParsedSql does not recognize as a query (DuckDB FROM-first) gets the same check.
+        assertThrows(IllegalArgumentException.class, () -> new SubQuery("FROM t /* outer /* inner */ -- */ SELECT CAST(? AS INTEGER)"));
+
+        // Text the two readings agree on is still accepted.
+        assertEquals("SELECT /* a /* b */ c */ 1", new SubQuery("SELECT /* a /* b */ c */ 1").rawSql());
+        assertEquals(List.of(1), new SubQuery("SELECT 1 /* x */ + ? /* y */", List.of(1)).parameters());
+        assertTrue(new SubQuery("SELECT /* a /* b ? */ c */ 1").parameters().isEmpty());
+    }
+
     // R13-1: a select item with a comment was converted as one identifier, which turned the comment into part of a column
     // name ("first_name_c", "count(*)_/*_n_*/"); it is rendered like SqlExpression.toSql now (comment stripped), and kept
     // as written under NO_CHANGE.
