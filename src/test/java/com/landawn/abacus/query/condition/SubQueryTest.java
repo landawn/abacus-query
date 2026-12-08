@@ -1670,6 +1670,85 @@ public class SubQueryTest extends TestBase {
             assertEquals(List.of("head", "active", 21, "tail"),
                     Filters.and(Filters.eq("k", "head"), Filters.exists(structured), Filters.eq("m", "tail")).parameters());
         }
+
+        @Test
+        void testEntityAliasPreservedAndRawBindingsValidateQuotedMarkersAndSliceSpacing() {
+            // Declared @Table(alias = "ale") must not be rewritten under SNAKE_CASE when qualifying an unmapped column.
+            final SubQuery aliased = new SubQuery(AuditLogAliasEntity.class, List.of("auditLog.extraCol"), null);
+            assertEquals("SELECT auditLog.extra_col FROM audit_logs auditLog", aliased.toSql(NamingPolicy.SNAKE_CASE));
+
+            // Non-DML raw SQL with '?' inside qualified/prefixed quotes or comments has 0 bindable '?' placeholders.
+            assertTrue(new SubQuery("FROM t SELECT u.\"a?\", _latin1\"?\"", List.of()).parameters().isEmpty());
+            assertTrue(new SubQuery("-- Keep comments\n/* ? */ FROM t SELECT id", List.of()).parameters().isEmpty());
+            assertThrows(IllegalArgumentException.class, () -> new SubQuery("FROM t SELECT u.\"a?\" WHERE id = ?", List.of()));
+            assertThrows(IllegalArgumentException.class, () -> new SubQuery("FROM t SELECT u.\"a?\" WHERE id = ?", List.of(99)));
+
+            // Inlining a Condition binding directly after ':' (array slice) inserts a separating space.
+            final SubQuery slice = new SubQuery("SELECT arr[:?] FROM t", List.of(SqlExpression.of("upperBound")));
+            assertEquals("SELECT arr[: upperBound] FROM t", slice.toSql(NamingPolicy.NO_CHANGE));
+        }
+
+        @Test
+        void testSliceSpacingUsesParsedSqlIdentifierStartRule() {
+            // ParsedSql starts ":name" at any Unicode identifier start: a letter number (U+2160 ROMAN NUMERAL ONE) and a
+            // supplementary-plane letter (U+1D400 MATHEMATICAL BOLD CAPITAL A) need the separating space as well.
+            for (final String name : List.of(String.valueOf((char) 0x2160), new String(Character.toChars(0x1D400)) + "x")) {
+                final SubQuery slice = new SubQuery("SELECT arr[:?] FROM t", List.of(SqlExpression.of(name)));
+                assertEquals("SELECT arr[: " + name + "] FROM t", slice.toSql(NamingPolicy.NO_CHANGE));
+                assertTrue(slice.parameters().isEmpty());
+            }
+        }
+
+        @Test
+        void testDollarQuotedQuestionMarkInUnrecognizedRawTextIsNotAPlaceholder() {
+            // The tokenizer splits "$$?$$" into "$$", "?", "$$": the dollar-quoted body is skipped by source position.
+            assertEquals("FROM t SELECT $$?$$", new SubQuery("FROM t SELECT $$?$$").toSql(NamingPolicy.NO_CHANGE));
+            assertTrue(new SubQuery("FROM t SELECT $q$a ? b$q$", List.of()).parameters().isEmpty());
+
+            // A real '?' after a dollar-quoted string (even one holding a quote) is still caught, and so is one after an
+            // unterminated "$$".
+            assertThrows(IllegalArgumentException.class, () -> new SubQuery("FROM t SELECT $$x$$ WHERE a = ?", List.of(1)));
+            assertThrows(IllegalArgumentException.class, () -> new SubQuery("FROM t SELECT $$it's$$, ?", List.of()));
+            assertThrows(IllegalArgumentException.class, () -> new SubQuery("FROM t SELECT $$unterminated ?", List.of()));
+
+            // A dollar quote counts wherever it starts, also inside a DuckDB list that the tokenizer keeps as one token.
+            assertThrows(IllegalArgumentException.class, () -> new SubQuery("FROM t SELECT [$$'$$, ?]"));
+            assertEquals("FROM t SELECT [$$?$$]", new SubQuery("FROM t SELECT [$$?$$]").toSql(NamingPolicy.NO_CHANGE));
+
+            // Fail closed under either escape reading: under MySQL's, 'a\'b' is one literal and the '?' after it is live.
+            assertThrows(IllegalArgumentException.class, () -> new SubQuery("FROM t SELECT 'a\\'b', ?"));
+            assertTrue(new SubQuery("FROM t SELECT 1 -- what?\n, 2").parameters().isEmpty());
+
+            // A '#' hides the rest of the line only where the tokenizer reads a comment, never a SQL Server temporary table.
+            assertTrue(new SubQuery("FROM t SELECT a # what?\n").parameters().isEmpty());
+            assertThrows(IllegalArgumentException.class, () -> new SubQuery("FROM #t SELECT ?"));
+        }
+
+        @Test
+        void testDollarQuotedRawTextScanIsLinear() {
+            // Restarting the tokenizer on a copy of the remaining text after each closing tag allocated quadratically.
+            final StringBuilder sql = new StringBuilder("FROM t SELECT $$?$$");
+
+            for (int i = 1; i < 50_000; i++) {
+                sql.append(", $$?$$");
+            }
+
+            org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5),
+                    () -> assertTrue(new SubQuery(sql.toString()).parameters().isEmpty()));
+        }
+    }
+
+    @Table(name = "audit_logs", alias = "auditLog")
+    public static class AuditLogAliasEntity {
+        private Long id;
+
+        public Long getId() {
+            return id;
+        }
+
+        public void setId(final Long id) {
+            this.id = id;
+        }
     }
 
     @Table(name = "person", alias = "p")

@@ -150,6 +150,11 @@ public class On extends Cell {
         super(Operator.ON, validateOnCondition(condition));
     }
 
+    @SuppressWarnings("unused")
+    On(final Condition validatedCondition, final boolean trusted) {
+        super(Operator.ON, validatedCondition);
+    }
+
     /**
      * Validates an ON predicate.
      *
@@ -199,7 +204,7 @@ public class On extends Cell {
      *                                  consists only of SQL comments, or contains an unterminated block comment
      */
     public On(final String leftPropName, final String rightPropName) {
-        this(createOnCondition(leftPropName, rightPropName));
+        this(createOnCondition(leftPropName, rightPropName), true);
     }
 
     /**
@@ -243,7 +248,7 @@ public class On extends Cell {
      *                                  {@code null}, empty, or blank keys or values, or a key or value consisting only of SQL comments or containing an unterminated block comment
      */
     public On(final Map<String, String> propNamePairs) {
-        this(createOnCondition(propNamePairs));
+        this(createOnCondition(propNamePairs), true);
     }
 
     /**
@@ -327,7 +332,8 @@ public class On extends Cell {
             throw new IllegalArgumentException("propNamePairs must not be null or empty");
         }
 
-        final List<Condition> conds = new ArrayList<>(propNamePairs.size());
+        Condition first = null;
+        List<Condition> conds = null;
 
         // Do not branch on Map.size(): a live/concurrent map can change between the size read and
         // entry iteration. Reading one entry in the reported-singleton case would then silently
@@ -337,13 +343,27 @@ public class On extends Cell {
                 throw new IllegalArgumentException("propNamePairs must not contain a null entry");
             }
 
-            conds.add(createOnCondition(entry.getKey(), entry.getValue()));
+            final Condition next = createOnCondition(entry.getKey(), entry.getValue());
+
+            if (first == null && conds == null) {
+                first = next;
+            } else {
+                if (conds == null) {
+                    conds = new ArrayList<>(Math.max(propNamePairs.size(), 2));
+                    conds.add(first);
+                }
+                conds.add(next);
+            }
         }
 
-        if (conds.isEmpty()) {
+        if (conds != null) {
+            return new And(conds, true);
+        }
+
+        if (first == null) {
             throw new IllegalArgumentException("propNamePairs must not be null or empty");
         }
 
-        return conds.size() == 1 ? conds.get(0) : new And(conds, true);
+        return first;
     }
 }

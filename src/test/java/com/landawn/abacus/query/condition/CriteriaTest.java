@@ -2335,6 +2335,42 @@ public class CriteriaTest extends TestBase {
             assertEquals(List.of(10, 20), replaced.parameters());
         }
 
+        @Test
+        void testUnionSubclassPreservationAndBuilderRawJoinAndModifierValidation() {
+            // Kryo no-arg constructor leaves Criteria empty and null-safe.
+            final Criteria defaultCriteria = new Criteria();
+            assertNull(defaultCriteria.selectModifier());
+            assertTrue(defaultCriteria.conditions().isEmpty());
+
+            // Unterminated block comments in selectModifier are rejected.
+            assertThrows(IllegalArgumentException.class, () -> new Criteria("DISTINCT /* unclosed", List.of()));
+            assertThrows(IllegalArgumentException.class, () -> Criteria.builder().selectModifier("DISTINCT /* unclosed"));
+
+            // Builder.add preserves a custom Clause subclass (such as a Union subclass overriding parameters()).
+            final Union customUnion = new Union(Filters.subQuery("SELECT 1")) {
+                @Override
+                public ImmutableList<Object> parameters() {
+                    return ImmutableList.of("extra");
+                }
+            };
+            final Criteria withCustomUnion = Criteria.builder().add(customUnion).build();
+            assertSame(customUnion, withCustomUnion.conditions().get(0));
+            assertEquals(List.of("extra"), withCustomUnion.parameters());
+
+            // Raw Collection passed to Builder.join rejects non-Join elements.
+            @SuppressWarnings({ "unchecked", "rawtypes" })
+            final java.util.Collection<Join> rawJoins = (java.util.Collection) List.of(new Where(Filters.eq("a", 1)));
+            assertThrows(IllegalArgumentException.class, () -> Criteria.builder().join(rawJoins));
+
+            // Non-Join Condition reporting Operator.JOIN is rejected, and invalid predicate in add() names "add".
+            final IllegalArgumentException fakeJoin = assertThrows(IllegalArgumentException.class,
+                    () -> Criteria.builder().add(new FakeClauseCondition(Operator.JOIN)));
+            assertTrue(fakeJoin.getMessage().contains("Join"), fakeJoin.getMessage());
+
+            final IllegalArgumentException blankAdd = assertThrows(IllegalArgumentException.class, () -> Criteria.builder().add(Filters.expr("   ")));
+            assertTrue(blankAdd.getMessage().contains("add"), blankAdd.getMessage());
+        }
+
         private static Equal equalWithHash(final int target) {
             final String propName = "age";
             int prefix = 17;
@@ -2342,6 +2378,30 @@ public class CriteriaTest extends TestBase {
             prefix = (prefix * 31) + Operator.EQUAL.hashCode();
             return new Equal(propName, target - (prefix * 31));
         }
+    }
+
+    @Test
+    void testParametersBuildsANewListPerCallEvenForASingleClause() {
+        final Criteria single = Criteria.builder().where(Filters.eq("a", 1)).build();
+        assertEquals(List.of(1), single.parameters());
+        org.junit.jupiter.api.Assertions.assertNotSame(single.where().parameters(), single.parameters());
+        org.junit.jupiter.api.Assertions.assertNotSame(single.parameters(), single.parameters());
+
+        final Criteria multi = Criteria.builder().where(Filters.eq("a", 1)).having(Filters.gt("COUNT(*)", 2)).build();
+        assertEquals(List.of(1, 2), multi.parameters());
+        org.junit.jupiter.api.Assertions.assertNotSame(multi.parameters(), multi.parameters());
+
+        // A previously returned list does not follow a clause whose own parameters() is a live view.
+        final List<Object> backing = new java.util.ArrayList<>(List.of(1));
+        final Criteria live = Criteria.builder().where(new Where(Filters.eq("a", 1)) {
+            @Override
+            public com.landawn.abacus.util.ImmutableList<Object> parameters() {
+                return com.landawn.abacus.util.ImmutableList.wrap(backing);
+            }
+        }).build();
+        final List<Object> earlier = live.parameters();
+        backing.set(0, 2);
+        assertEquals(List.of(1), earlier);
     }
 
     private static void invokeCheckCondition(final Criteria.Builder builder, final Condition condition) {

@@ -2151,6 +2151,46 @@ public class SqlExpressionTest extends TestBase {
             final String sql2 = com.landawn.abacus.query.Dsl.PSC.select("id").from("t").where(Filters.expr(masked + " = 4")).build().query();
             assertTrue(sql2.endsWith("= 4"), sql2);
         }
+
+        @Test
+        void testStaticHelpersRejectControlSpacesAndUnterminatedComments() {
+            for (final String bad : List.of("\u00A0", "\u0000", "/* comment */", "-- comment", "col /* unclosed")) {
+                assertThrows(IllegalArgumentException.class, () -> SqlExpression.equal(bad, 1), bad);
+                assertThrows(IllegalArgumentException.class, () -> SqlExpression.and(bad, "b = 1"), bad);
+                assertThrows(IllegalArgumentException.class, () -> SqlExpression.or("a = 1", bad), bad);
+                assertThrows(IllegalArgumentException.class, () -> SqlExpression.plus(SqlExpression.of(bad), 1), bad);
+                assertThrows(IllegalArgumentException.class, () -> SqlExpression.count(bad), bad);
+                assertThrows(IllegalArgumentException.class, () -> SqlExpression.replace(bad, "x", "y"), bad);
+                assertThrows(IllegalArgumentException.class, () -> SqlExpression.substr(bad, 1), bad);
+                assertThrows(IllegalArgumentException.class, () -> SqlExpression.lpad(bad, 5, " "), bad);
+                assertThrows(IllegalArgumentException.class, () -> SqlExpression.rpad(bad, 5, " "), bad);
+            }
+
+            assertThrows(IllegalArgumentException.class, () -> SqlExpression.plus(SqlExpression.of("col /* unclosed"), 1));
+        }
+
+        @Test
+        void testToSqlPreservesSqlKeywordsWithUnderscoreAndEscapeForms() {
+            assertEquals("EXTRACT(TIMEZONE_HOUR FROM created_at)", Filters.expr("EXTRACT(TIMEZONE_HOUR FROM createdAt)").toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("EXTRACT(TIMEZONE_MINUTE FROM created_at)", Filters.expr("EXTRACT(TIMEZONE_MINUTE FROM createdAt)").toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("EXTRACT(TIMEZONE_REGION FROM created_at)", Filters.expr("EXTRACT(TIMEZONE_REGION FROM createdAt)").toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("EXTRACT(TIMEZONE_ABBR FROM created_at)", Filters.expr("EXTRACT(TIMEZONE_ABBR FROM createdAt)").toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("first_name LIKE '!%admin' UESCAPE '!'", Filters.expr("firstName LIKE '!%admin' UESCAPE '!'").toSql(NamingPolicy.SNAKE_CASE));
+        }
+
+        @Test
+        void testBuilderPreservesTheSameUnderscoreKeywordsAsToSql() {
+            // The builders render expression text on their own path; their keyword registry must match SqlExpression's,
+            // or CAMEL_CASE turns EXTRACT(TIMEZONE_HOUR ...) into the invalid EXTRACT(timezoneHour ...).
+            for (final String field : List.of("TIMEZONE_HOUR", "TIMEZONE_MINUTE", "TIMEZONE_REGION", "TIMEZONE_ABBR")) {
+                final String expr = "EXTRACT(" + field + " FROM createdAt) = 1";
+                assertEquals(SqlExpression.of(expr).toSql(NamingPolicy.CAMEL_CASE), "EXTRACT(" + field + " FROM createdAt) = 1");
+                assertEquals("SELECT id FROM t WHERE EXTRACT(" + field + " FROM createdAt) = 1",
+                        com.landawn.abacus.query.Dsl.PLC.select("id").from("t").where(SqlExpression.of(expr)).build().query());
+                assertEquals("SELECT id FROM t WHERE EXTRACT(" + field + " FROM created_at) = 1",
+                        com.landawn.abacus.query.Dsl.PSC.select("id").from("t").where(SqlExpression.of(expr)).build().query());
+            }
+        }
     }
 
     private static Number customNumber(final String literal) {

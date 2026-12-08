@@ -13,9 +13,7 @@
  */
 package com.landawn.abacus.query;
 
-import java.util.ArrayList;
 import java.util.Collection;
-import java.util.LinkedHashMap;
 import java.util.Map;
 
 import com.landawn.abacus.logging.Logger;
@@ -77,9 +75,9 @@ public final class DynamicQuery {
     //    comment from the line-feed check: where().append("x = 1 /* /* */ '-- */ -- c'").and("tenant = 1") gets no line feed.
     // 4. FromClause.append(table, alias) repairs a table that ends inside a line comment with a line feed before the alias:
     //    append("#tmp", "h") reads table "h" on MySQL, and append("main.-- x", "t") reads "main.t".
-    // 5. A placeholder prefix is appended right after the previous fragment, and only the prefix itself is checked for a trailing
-    //    comment: where().append("x = 1 -").appendPlaceholders(1, "- ", "").and("tenant = 1") -> "WHERE x = 1 -- ? AND tenant = 1"
-    //    (a trailing '/' plus a leading '*' opens a block comment the same way).
+    // 5. A placeholder prefix is appended right after the previous fragment, so a trailing '/' plus a leading '*' opens a block
+    //    comment: where().append("x = 1 /").appendPlaceholders(1, "* ", "") swallows the placeholder. (A '-' plus '-' line
+    //    comment is caught by the cross-fragment check: "WHERE x = 1 -- \n? AND tenant = 1".)
     // See also the known issues listed under the AbstractQueryBuilder class declaration.
 
     /** Internal logger; emits a debug message with the length of the built SQL when {@link Builder#build()} completes and debug logging is enabled. */
@@ -143,12 +141,12 @@ public final class DynamicQuery {
      * @throws IllegalArgumentException if {@code values} is {@code null} or empty, or any element
      *         is {@code null}, empty, or blank
      */
-    private static Collection<String> copyAndCheckSqlFragmentsNotBlank(final Collection<String> values, final String argName) {
+    private static String[] copyAndCheckSqlFragmentsNotBlank(final Collection<String> values, final String argName) {
         N.checkArgNotNull(values, argName);
 
         // Validate and render the same snapshot. Iterating a live/weakly-consistent input twice can
         // otherwise validate one set of values and append a different set.
-        final Collection<String> copy = new ArrayList<>(values);
+        final String[] copy = values.toArray(N.EMPTY_STRING_ARRAY);
         N.checkArgNotEmpty(copy, argName);
 
         for (final String value : copy) {
@@ -161,32 +159,43 @@ public final class DynamicQuery {
     }
 
     /**
-     * Snapshots {@code values} and validates that the snapshot is non-empty and every key and value
-     * is a non-blank SQL fragment. The snapshot is taken before validation so that validation and
-     * rendering observe the same entries even if the supplied map is live or mutable.
-     *
-     * @param values the key/value SQL fragments to copy and validate (must not be {@code null} or empty)
-     * @param argName the argument name used in exception messages
-     * @return a snapshot of {@code values} preserving iteration order
-     * @throws IllegalArgumentException if {@code values} is {@code null} or empty, or any key or value
-     *         is {@code null}, empty, or blank
+     * Snapshots {@code values} into an alternating {@code [key0, val0, key1, val1, ...]} array and validates
+     * that the snapshot is non-empty and every key and value is a non-blank SQL fragment.
      */
-    private static Map<String, String> copyAndCheckSqlFragmentMapNotBlank(final Map<String, String> values, final String argName) {
+    private static String[] copyAndCheckSqlFragmentMapNotBlank(final Map<String, String> values, final String argName) {
         N.checkArgNotNull(values, argName);
 
-        final Map<String, String> copy = new LinkedHashMap<>(values);
-        N.checkArgNotEmpty(copy, argName);
+        final int expectedSize = values.size();
+        String[] pairs = new String[Math.max(2, expectedSize * 2)];
+        int count = 0;
 
-        for (final Map.Entry<String, String> entry : copy.entrySet()) {
-            if (Strings.isBlank(entry.getKey())) {
-                checkSqlFragmentNotBlank(entry.getKey(), "Key in " + argName);
+        for (final Map.Entry<String, String> entry : values.entrySet()) {
+            N.checkArgument(entry != null, "Entry in %s must not be null", argName);
+            final String key = entry.getKey();
+            final String value = entry.getValue();
+
+            if (count + 2 > pairs.length) {
+                pairs = java.util.Arrays.copyOf(pairs, pairs.length * 2);
             }
-            if (Strings.isBlank(entry.getValue())) {
-                checkSqlFragmentNotBlank(entry.getValue(), "Value in " + argName);
+
+            pairs[count++] = key;
+            pairs[count++] = value;
+        }
+
+        if (count == 0) {
+            throw new IllegalArgumentException("'" + argName + "' cannot be null or empty");
+        }
+
+        for (int i = 0; i < count; i += 2) {
+            if (Strings.isBlank(pairs[i])) {
+                checkSqlFragmentNotBlank(pairs[i], "Key in " + argName);
+            }
+            if (Strings.isBlank(pairs[i + 1])) {
+                checkSqlFragmentNotBlank(pairs[i + 1], "Value in " + argName);
             }
         }
 
-        return copy;
+        return count == pairs.length ? pairs : java.util.Arrays.copyOf(pairs, count);
     }
 
     /**
@@ -215,54 +224,176 @@ public final class DynamicQuery {
      * reading counts (see {@link AbstractQueryBuilder#endsInsideLineCommentUnderAnyReading(String)}), e.g. a
      * PostgreSQL {@code ARRAY['a]b'] -- c} or a MySQL {@code #tenant filter} fragment; a superfluous line feed is harmless.
      *
+     * <p>An earlier fragment can leave a quote or block comment open that a later one closes, exposing a comment token
+     * the later fragment seemed to quote ({@code "x = 'a"} then {@code "' -- trailing"}). {@code state} records whether
+     * that is possible, so the whole buffer is rescanned only while it is: otherwise each fragment is checked with just
+     * the character before it (which can complete a {@code --}), and a wide clause builds in linear time.</p>
+     *
      * @param sb the buffer to append to
+     * @param state the lexical state of {@code sb}, updated here
      * @param fragment the non-null SQL fragment (may be empty or blank for placeholder prefixes and postfixes)
      * @return {@code sb}
      */
-    private static StringBuilder appendFragment(final StringBuilder sb, final String fragment) {
+    private static StringBuilder appendFragment(final StringBuilder sb, final FragmentState state, final String fragment) {
+        final int fragmentStart = sb.length();
         sb.append(fragment);
 
-        // Every reading endsInsideLineCommentUnderAnyReading tries is dialect-neutral and never takes "//" for a comment
-        // (only an H2 builder does), so it can answer true only for a region opened by "--" or "#": skip the multi-reading
-        // scan for the common fragment that contains neither token, which cannot end inside a line comment there. Test for
-        // "--", not a single '-': subtraction and negative literals ("a - b", "<> -1") are common and would otherwise pay
-        // for the full scan on every such fragment. Likewise a MyBatis "#{x}" binding marker opens no comment, while an
-        // unclosed "#{" or a blank "#{}" does under MySQL's reading (see AbstractQueryBuilder.mayOpenHashComment).
-        return (fragment.contains("--") || AbstractQueryBuilder.mayOpenHashComment(fragment))
-                && AbstractQueryBuilder.endsInsideLineCommentUnderAnyReading(fragment) ? sb.append('\n') : sb;
+        // The text this fragment continues from a state outside every quoted region and comment: the fragment, plus the
+        // character before it when the two may join into "--" (or "/*", which can open a block comment the same way).
+        final char before = fragmentStart > 0 ? sb.charAt(fragmentStart - 1) : 0;
+        final String local = !fragment.isEmpty() && ((before == '-' && fragment.charAt(0) == '-') || (before == '/' && fragment.charAt(0) == '*'))
+                ? before + fragment
+                : fragment;
+
+        boolean endsInLineComment = mayEndInsideLineComment(local);
+
+        if (state.mayEndInsideOpenRegion) {
+            if (!endsInLineComment && mayExposeLineComment(fragment)) {
+                endsInLineComment = mayEndInsideLineComment(sb.toString());
+            }
+
+            // The buffer can leave its open region only through a fragment that holds a region terminator.
+            if (holdsRegionTerminator(fragment)) {
+                state.mayEndInsideOpenRegion = mayEndInsideOpenRegion(sb.toString());
+            }
+        } else {
+            state.mayEndInsideOpenRegion = mayEndInsideOpenRegion(local);
+        }
+
+        return endsInLineComment ? sb.append('\n') : sb;
     }
 
     /**
-     * Appends the {@code fragments} separated by {@code ", "}, each through {@link #appendFragment(StringBuilder, String)}.
+     * Whether {@code text} may end inside a line comment under any plausible reading. Every reading
+     * {@link AbstractQueryBuilder#endsInsideLineCommentUnderAnyReading(String)} tries is dialect-neutral and never takes
+     * "//" for a comment (only an H2 builder does), so it can answer true only for a region opened by "--" or "#": skip
+     * the multi-reading scan for text that contains neither. Test for "--", not a single '-': subtraction and negative
+     * literals ("a - b", "<> -1") are common. Likewise a MyBatis "#{x}" binding marker opens no comment, while an unclosed
+     * "#{" or a blank "#{}" does under MySQL's reading (see {@link AbstractQueryBuilder#mayOpenHashComment(String)}).
      */
-    private static void appendFragments(final StringBuilder sb, final Collection<String> fragments) {
-        boolean first = true;
+    private static boolean mayEndInsideLineComment(final String text) {
+        return (text.contains("--") || AbstractQueryBuilder.mayOpenHashComment(text)) && AbstractQueryBuilder.endsInsideLineCommentUnderAnyReading(text);
+    }
 
-        for (final String fragment : fragments) {
-            if (!first) {
+    /**
+     * Whether {@code fragment} could end a region an earlier fragment left open and so expose a line comment: it needs
+     * a comment token ({@code --} or a {@code #} other than a MyBatis marker) and a region terminator.
+     */
+    private static boolean mayExposeLineComment(final String fragment) {
+        return (fragment.contains("--") || AbstractQueryBuilder.mayOpenHashComment(fragment)) && holdsRegionTerminator(fragment);
+    }
+
+    /** Whether {@code text} holds a character that can end a quoted region ({@code ' " `}, {@code ]}, {@code $}) or a {@code *}{@code /}. */
+    private static boolean holdsRegionTerminator(final String text) {
+        for (int i = 0, len = text.length(); i < len; i++) {
+            final char ch = text.charAt(i);
+
+            if (ch == '\'' || ch == '"' || ch == '`' || ch == ']' || ch == '$' || (ch == '*' && i + 1 < len && text.charAt(i + 1) == '/')) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Conservatively reports whether {@code text}, read from outside every quoted region and comment, may end inside a
+     * quoted string or identifier, a bracket-quoted identifier, a dollar-quoted string or a block comment under some
+     * plausible reading; {@code false} means it ends outside all of them under every reading. For each quote character
+     * it holds, {@code text + "\n" + quote + " --"} ends inside a line comment under a reading exactly when {@code text}
+     * left that quote open there: the probe's quote then closes the region instead of opening one that hides the
+     * {@code --}. A line comment {@code text} ends in is closed by the probe's line feed, as by the line feed
+     * {@link #appendFragment(StringBuilder, FragmentState, String)} appends.
+     */
+    static boolean mayEndInsideOpenRegion(final String text) {
+        if (text.indexOf('$') >= 0 && SqlParser.containsDollarQuoteOpener(text, false)) {
+            for (int i = text.indexOf('$'); i >= 0; i = text.indexOf('$', i + 1)) {
+                final int end = QueryUtil.dollarQuoteEnd(text, i);
+
+                if (end < 0) {
+                    return true;
+                }
+
+                if (end > 0) {
+                    i = end - 1;
+                }
+            }
+        }
+
+        if (text.indexOf('[') >= 0) {
+            // Bracket identifiers ([a b]) do not nest, and a doubled "]]" escapes a ']' in SQL Server: only a simple,
+            // balanced bracket structure is known to be closed.
+            if (text.contains("]]")) {
+                return true;
+            }
+
+            int depth = 0;
+
+            for (int i = 0, len = text.length(); i < len; i++) {
+                final char ch = text.charAt(i);
+
+                if (ch == '[') {
+                    depth++;
+                } else if (ch == ']' && depth > 0) {
+                    depth--;
+                }
+            }
+
+            if (depth > 0) {
+                return true;
+            }
+        }
+
+        if (text.contains("/*") && QueryUtil.hasUnterminatedBlockComment(text)) {
+            return true;
+        }
+
+        for (final char quote : QUOTE_CHARS) {
+            if (text.indexOf(quote) >= 0 && AbstractQueryBuilder.endsInsideLineCommentUnderAnyReading(text + '\n' + quote + " --")) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static final char[] QUOTE_CHARS = { '\'', '"', '`' };
+
+    /**
+     * Lexical state of one fragment buffer: whether an earlier fragment may have left a quoted region or block comment
+     * open, which a later fragment could close (see {@link #appendFragment(StringBuilder, FragmentState, String)}).
+     * Starts closed: an empty buffer is outside every region.
+     */
+    static final class FragmentState {
+        boolean mayEndInsideOpenRegion;
+    }
+
+    /**
+     * Appends the {@code fragments} separated by {@code ", "}, each through
+     * {@link #appendFragment(StringBuilder, FragmentState, String)}.
+     */
+    private static void appendFragments(final StringBuilder sb, final FragmentState state, final String[] fragments) {
+        for (int i = 0; i < fragments.length; i++) {
+            if (i > 0) {
                 sb.append(", ");
             }
 
-            appendFragment(sb, fragment);
-            first = false;
+            appendFragment(sb, state, fragments[i]);
         }
     }
 
     /**
-     * Appends each entry as {@code key + separator + value}, entries separated by {@code ", "}, each fragment
-     * through {@link #appendFragment(StringBuilder, String)}.
+     * Appends each alternating {@code [key, value]} pair as {@code key + separator + value}, entries separated
+     * by {@code ", "}, each fragment through {@link #appendFragment(StringBuilder, FragmentState, String)}.
      */
-    private static void appendFragmentPairs(final StringBuilder sb, final Map<String, String> fragmentPairs, final String separator) {
-        boolean first = true;
-
-        for (final Map.Entry<String, String> entry : fragmentPairs.entrySet()) {
-            if (!first) {
+    private static void appendFragmentPairs(final StringBuilder sb, final FragmentState state, final String[] fragmentPairs, final String separator) {
+        for (int i = 0; i < fragmentPairs.length; i += 2) {
+            if (i > 0) {
                 sb.append(", ");
             }
 
-            appendFragment(sb, entry.getKey()).append(separator);
-            appendFragment(sb, entry.getValue());
-            first = false;
+            appendFragment(sb, state, fragmentPairs[i]).append(separator);
+            appendFragment(sb, state, fragmentPairs[i + 1]);
         }
     }
 
@@ -306,8 +437,14 @@ public final class DynamicQuery {
         /** Set operations rendered before the final ORDER BY and pagination clauses. */
         private StringBuilder setOperations = null;
 
+        /** Lexical state of {@link #setOperations}. */
+        private final FragmentState setOperationsState = new FragmentState();
+
         /** The {@link StringBuilder} for additional SQL parts. */
         private StringBuilder moreParts = null;
+
+        /** Lexical state of {@link #moreParts}. */
+        private final FragmentState morePartsState = new FragmentState();
 
         /** Mutually exclusive SQL pagination families supported by the typed methods. */
         private enum PaginationSyntax {
@@ -317,17 +454,17 @@ public final class DynamicQuery {
         /** Which typed pagination family has been selected; {@code NONE} until a typed pagination method is called. */
         private PaginationSyntax paginationSyntax = PaginationSyntax.NONE;
 
-        /** {@code LIMIT} row count; {@code null} until {@link #limit(int)} / {@link #limit(int, int)} is called. */
-        private Integer limitCount;
+        /** {@code LIMIT} row count; {@code -1} until {@link #limit(int)} / {@link #limit(int, int)} is called. */
+        private int limitCount = -1;
 
-        /** Plain {@code OFFSET} value; {@code null} until set. Zero is recorded but not rendered. */
-        private Integer plainOffset;
+        /** Plain {@code OFFSET} value; {@code -1} until set. Zero is recorded but not rendered. */
+        private int plainOffset = -1;
 
-        /** SQL:2008 {@code OFFSET n ROWS} value; {@code null} until {@link #offsetRows(int)} is called. Zero is rendered. */
-        private Integer rowsOffset;
+        /** SQL:2008 {@code OFFSET n ROWS} value; {@code -1} until {@link #offsetRows(int)} is called. Zero is rendered. */
+        private int rowsOffset = -1;
 
-        /** SQL:2008 {@code FETCH} row count; {@code null} until a fetch method is called. */
-        private Integer fetchCount;
+        /** SQL:2008 {@code FETCH} row count; {@code -1} until a fetch method is called. */
+        private int fetchCount = -1;
 
         /** {@code true} renders {@code FETCH FIRST}, {@code false} renders {@code FETCH NEXT}; meaningful only when {@code fetchCount != null}. */
         private boolean fetchFirst;
@@ -702,7 +839,7 @@ public final class DynamicQuery {
             checkNotBuilt();
             checkSqlFragmentNotBlank(query, "query");
 
-            appendFragment(getStringBuilderForSetOperations().append(" UNION "), query);
+            appendFragment(getStringBuilderForSetOperations().append(" UNION "), setOperationsState, query);
 
             return this;
         }
@@ -733,7 +870,7 @@ public final class DynamicQuery {
             checkNotBuilt();
             checkSqlFragmentNotBlank(query, "query");
 
-            appendFragment(getStringBuilderForSetOperations().append(" UNION ALL "), query);
+            appendFragment(getStringBuilderForSetOperations().append(" UNION ALL "), setOperationsState, query);
 
             return this;
         }
@@ -764,7 +901,7 @@ public final class DynamicQuery {
             checkNotBuilt();
             checkSqlFragmentNotBlank(query, "query");
 
-            appendFragment(getStringBuilderForSetOperations().append(" INTERSECT "), query);
+            appendFragment(getStringBuilderForSetOperations().append(" INTERSECT "), setOperationsState, query);
 
             return this;
         }
@@ -795,7 +932,7 @@ public final class DynamicQuery {
             checkNotBuilt();
             checkSqlFragmentNotBlank(query, "query");
 
-            appendFragment(getStringBuilderForSetOperations().append(" EXCEPT "), query);
+            appendFragment(getStringBuilderForSetOperations().append(" EXCEPT "), setOperationsState, query);
 
             return this;
         }
@@ -826,7 +963,7 @@ public final class DynamicQuery {
             checkNotBuilt();
             checkSqlFragmentNotBlank(query, "query");
 
-            appendFragment(getStringBuilderForSetOperations().append(" MINUS "), query);
+            appendFragment(getStringBuilderForSetOperations().append(" MINUS "), setOperationsState, query);
 
             return this;
         }
@@ -966,8 +1103,8 @@ public final class DynamicQuery {
          * @throws IllegalStateException if {@code currentValue} is non-{@code null}, that is, the pagination
          *         component named by {@code partName} was already specified
          */
-        private static void checkPaginationPartUnset(final Integer currentValue, final String partName) {
-            if (currentValue != null) {
+        private static void checkPaginationPartUnset(final int currentValue, final String partName) {
+            if (currentValue >= 0) {
                 throw new IllegalStateException(partName + " has already been specified");
             }
         }
@@ -978,24 +1115,24 @@ public final class DynamicQuery {
          */
         private void appendPagination(final StringBuilder sb) {
             if (paginationSyntax == PaginationSyntax.LIMIT) {
-                if (limitCount != null) {
+                if (limitCount >= 0) {
                     appendSpaceIfNeeded(sb);
-                    sb.append("LIMIT ").append(limitCount.intValue());
+                    sb.append("LIMIT ").append(limitCount);
                 }
 
-                if (plainOffset != null && plainOffset > 0) {
+                if (plainOffset > 0) {
                     appendSpaceIfNeeded(sb);
-                    sb.append("OFFSET ").append(plainOffset.intValue());
+                    sb.append("OFFSET ").append(plainOffset);
                 }
             } else if (paginationSyntax == PaginationSyntax.FETCH) {
-                if (rowsOffset != null) {
+                if (rowsOffset >= 0) {
                     appendSpaceIfNeeded(sb);
-                    sb.append("OFFSET ").append(rowsOffset.intValue()).append(" ROWS");
+                    sb.append("OFFSET ").append(rowsOffset).append(" ROWS");
                 }
 
-                if (fetchCount != null) {
+                if (fetchCount >= 0) {
                     appendSpaceIfNeeded(sb);
-                    sb.append(fetchFirst ? "FETCH FIRST " : "FETCH NEXT ").append(fetchCount.intValue()).append(" ROWS ONLY");
+                    sb.append(fetchFirst ? "FETCH FIRST " : "FETCH NEXT ").append(fetchCount).append(" ROWS ONLY");
                 }
             }
         }
@@ -1024,7 +1161,7 @@ public final class DynamicQuery {
                 sb.append(' ');
             }
 
-            appendFragment(sb, rawClause);
+            appendFragment(sb, morePartsState, rawClause);
         }
 
         /**
@@ -1092,16 +1229,16 @@ public final class DynamicQuery {
             length += setOperations == null ? 0 : setOperations.length();
             length += moreParts == null ? 0 : moreParts.length();
 
-            if (limitCount != null) {
+            if (limitCount >= 0) {
                 length += 7 + decimalLength(limitCount); // " LIMIT " + digits
             }
-            if (plainOffset != null && plainOffset > 0) {
+            if (plainOffset > 0) {
                 length += 8 + decimalLength(plainOffset); // " OFFSET " + digits
             }
-            if (rowsOffset != null) {
+            if (rowsOffset >= 0) {
                 length += 13 + decimalLength(rowsOffset); // " OFFSET " + digits + " ROWS"
             }
-            if (fetchCount != null) {
+            if (fetchCount >= 0) {
                 length += (fetchFirst ? 23 : 22) + decimalLength(fetchCount);
             }
 
@@ -1157,7 +1294,7 @@ public final class DynamicQuery {
 
                 if (fromClause != null && !fromClause.sb.isEmpty()) {
                     if (!selectClause.sb.isEmpty()) {
-                        selectClause.sb.append(" ");
+                        selectClause.sb.append(' ');
                     }
 
                     selectClause.sb.append(fromClause.sb);
@@ -1165,7 +1302,7 @@ public final class DynamicQuery {
 
                 if (whereClause != null && !whereClause.sb.isEmpty()) {
                     if (!selectClause.sb.isEmpty()) {
-                        selectClause.sb.append(" ");
+                        selectClause.sb.append(' ');
                     }
 
                     selectClause.sb.append(whereClause.sb);
@@ -1173,7 +1310,7 @@ public final class DynamicQuery {
 
                 if (groupByClause != null && !groupByClause.sb.isEmpty()) {
                     if (!selectClause.sb.isEmpty()) {
-                        selectClause.sb.append(" ");
+                        selectClause.sb.append(' ');
                     }
 
                     selectClause.sb.append(groupByClause.sb);
@@ -1181,7 +1318,7 @@ public final class DynamicQuery {
 
                 if (havingClause != null && !havingClause.sb.isEmpty()) {
                     if (!selectClause.sb.isEmpty()) {
-                        selectClause.sb.append(" ");
+                        selectClause.sb.append(' ');
                     }
 
                     selectClause.sb.append(havingClause.sb);
@@ -1197,7 +1334,7 @@ public final class DynamicQuery {
 
                 if (orderByClause != null && !orderByClause.sb.isEmpty()) {
                     if (!selectClause.sb.isEmpty()) {
-                        selectClause.sb.append(" ");
+                        selectClause.sb.append(' ');
                     }
 
                     selectClause.sb.append(orderByClause.sb);
@@ -1268,6 +1405,9 @@ public final class DynamicQuery {
         /** The buffer holding this clause's SQL fragments; released (cleared to {@code null}) by {@link #close()}. */
         StringBuilder sb;
 
+        /** Lexical state of {@link #sb} across appended fragments. */
+        final FragmentState fragmentState = new FragmentState();
+
         /** Closed-state marker; set by {@link #close()} when the owning {@link Builder#build()} releases this clause's buffer. */
         private boolean isClosed;
 
@@ -1332,10 +1472,48 @@ public final class DynamicQuery {
                 sb.ensureCapacity((int) needed);
             }
 
+            int remaining = placeholderCount;
+
+            if (remaining >= 1000) {
+                final String chunk1000 = QueryUtil.placeholders(1000);
+                sb.append(chunk1000);
+                remaining -= 1000;
+
+                while (remaining >= 1000) {
+                    sb.append(", ").append(chunk1000);
+                    remaining -= 1000;
+                }
+
+                if (remaining == 0) {
+                    return;
+                }
+
+                sb.append(", ");
+            }
+
+            if (remaining <= 30) {
+                sb.append(QueryUtil.placeholders(remaining));
+                return;
+            }
+
             sb.append('?');
 
-            for (int i = 1; i < placeholderCount; i++) {
+            for (int i = 1; i < remaining; i++) {
                 sb.append(", ?");
+            }
+        }
+
+        final void appendFramedPlaceholders(final String clauseName, final int placeholderCount, final String prefix, final String postfix) {
+            assertNotClosed();
+            requireInitializedForPlaceholders(clauseName);
+            N.checkArgNotNegative(placeholderCount, cs.placeholderCount);
+            N.checkArgNotNull(prefix, cs.prefix);
+            N.checkArgNotNull(postfix, cs.postfix);
+
+            if (placeholderCount > 0) {
+                appendFragment(sb, fragmentState, prefix);
+                appendPlaceholderSequence(placeholderCount, postfix.length() + (postfix.indexOf('-') >= 0 || postfix.indexOf('#') >= 0 ? 1 : 0));
+                appendFragment(sb, fragmentState, postfix);
             }
         }
 
@@ -1423,7 +1601,7 @@ public final class DynamicQuery {
 
             startClauseFragment(sb, "SELECT ", ", ");
 
-            appendFragment(sb, column);
+            appendFragment(sb, fragmentState, column);
 
             return this;
         }
@@ -1451,8 +1629,8 @@ public final class DynamicQuery {
 
             startClauseFragment(sb, "SELECT ", ", ");
 
-            appendFragment(sb, column).append(" AS ");
-            appendFragment(sb, alias);
+            appendFragment(sb, fragmentState, column).append(" AS ");
+            appendFragment(sb, fragmentState, alias);
 
             return this;
         }
@@ -1483,11 +1661,11 @@ public final class DynamicQuery {
                 return this;
             }
 
-            final Collection<String> columnsSnapshot = copyAndCheckSqlFragmentsNotBlank(columns, "columns");
+            final String[] columnsSnapshot = copyAndCheckSqlFragmentsNotBlank(columns, "columns");
 
             startClauseFragment(sb, "SELECT ", ", ");
 
-            appendFragments(sb, columnsSnapshot);
+            appendFragments(sb, fragmentState, columnsSnapshot);
 
             return this;
         }
@@ -1522,11 +1700,11 @@ public final class DynamicQuery {
                 return this;
             }
 
-            final Map<String, String> columnAliasesSnapshot = copyAndCheckSqlFragmentMapNotBlank(columnAliases, "columnAliases");
+            final String[] columnAliasesSnapshot = copyAndCheckSqlFragmentMapNotBlank(columnAliases, "columnAliases");
 
             startClauseFragment(sb, "SELECT ", ", ");
 
-            appendFragmentPairs(sb, columnAliasesSnapshot, " AS ");
+            appendFragmentPairs(sb, fragmentState, columnAliasesSnapshot, " AS ");
 
             return this;
         }
@@ -1555,7 +1733,7 @@ public final class DynamicQuery {
 
                 startClauseFragment(sb, "SELECT ", ", ");
 
-                appendFragment(sb, textToAppend);
+                appendFragment(sb, fragmentState, textToAppend);
             }
 
             return this;
@@ -1587,9 +1765,9 @@ public final class DynamicQuery {
             startClauseFragment(sb, "SELECT ", ", ");
 
             if (b) {
-                appendFragment(sb, textToAppendWhenTrue);
+                appendFragment(sb, fragmentState, textToAppendWhenTrue);
             } else {
-                appendFragment(sb, textToAppendWhenFalse);
+                appendFragment(sb, fragmentState, textToAppendWhenFalse);
             }
 
             return this;
@@ -1647,9 +1825,10 @@ public final class DynamicQuery {
             checkSqlFragmentNotBlank(table, "table");
             checkNoUnterminatedBlockComment(table, "table");
 
+            final int mark = sb.length();
             startClauseFragment(sb, "FROM ", ", ");
-
-            appendFragment(sb, table);
+            appendFragment(sb, fragmentState, table);
+            checkComposedNoUnterminatedBlockComment(mark);
 
             return this;
         }
@@ -1678,10 +1857,11 @@ public final class DynamicQuery {
             checkNoUnterminatedBlockComment(table, "table");
             checkNoUnterminatedBlockComment(alias, "alias");
 
+            final int mark = sb.length();
             startClauseFragment(sb, "FROM ", ", ");
-
-            appendFragment(sb, table).append(' ');
-            appendFragment(sb, alias);
+            appendFragment(sb, fragmentState, table).append(' ');
+            appendFragment(sb, fragmentState, alias);
+            checkComposedNoUnterminatedBlockComment(mark);
 
             return this;
         }
@@ -1712,15 +1892,16 @@ public final class DynamicQuery {
                 return this;
             }
 
-            final Collection<String> tablesSnapshot = copyAndCheckSqlFragmentsNotBlank(tables, "tables");
+            final String[] tablesSnapshot = copyAndCheckSqlFragmentsNotBlank(tables, "tables");
 
             for (final String table : tablesSnapshot) {
                 checkNoUnterminatedBlockComment(table, "Element in tables");
             }
 
+            final int mark = sb.length();
             startClauseFragment(sb, "FROM ", ", ");
-
-            appendFragments(sb, tablesSnapshot);
+            appendFragments(sb, fragmentState, tablesSnapshot);
+            checkComposedNoUnterminatedBlockComment(mark);
 
             return this;
         }
@@ -1744,17 +1925,7 @@ public final class DynamicQuery {
          *         unterminated block comment
          */
         public FromClause join(final String joinExpr, final String expr) {
-            assertNotClosed();
-            requireFromInitialized();
-            checkSqlFragmentNotBlank(joinExpr, "joinExpr");
-            checkSqlFragmentNotBlank(expr, "expr");
-            checkNoUnterminatedBlockComment(joinExpr, "joinExpr");
-            checkNoUnterminatedBlockComment(expr, "expr");
-            sb.append(" JOIN ");
-            appendFragment(sb, joinExpr).append(" ON ");
-            appendFragment(sb, expr);
-
-            return this;
+            return appendJoinWithOn(" JOIN ", joinExpr, expr);
         }
 
         /**
@@ -1777,17 +1948,7 @@ public final class DynamicQuery {
          *         unterminated block comment
          */
         public FromClause innerJoin(final String joinExpr, final String expr) {
-            assertNotClosed();
-            requireFromInitialized();
-            checkSqlFragmentNotBlank(joinExpr, "joinExpr");
-            checkSqlFragmentNotBlank(expr, "expr");
-            checkNoUnterminatedBlockComment(joinExpr, "joinExpr");
-            checkNoUnterminatedBlockComment(expr, "expr");
-            sb.append(" INNER JOIN ");
-            appendFragment(sb, joinExpr).append(" ON ");
-            appendFragment(sb, expr);
-
-            return this;
+            return appendJoinWithOn(" INNER JOIN ", joinExpr, expr);
         }
 
         /**
@@ -1810,17 +1971,7 @@ public final class DynamicQuery {
          *         unterminated block comment
          */
         public FromClause leftJoin(final String joinExpr, final String expr) {
-            assertNotClosed();
-            requireFromInitialized();
-            checkSqlFragmentNotBlank(joinExpr, "joinExpr");
-            checkSqlFragmentNotBlank(expr, "expr");
-            checkNoUnterminatedBlockComment(joinExpr, "joinExpr");
-            checkNoUnterminatedBlockComment(expr, "expr");
-            sb.append(" LEFT JOIN ");
-            appendFragment(sb, joinExpr).append(" ON ");
-            appendFragment(sb, expr);
-
-            return this;
+            return appendJoinWithOn(" LEFT JOIN ", joinExpr, expr);
         }
 
         /**
@@ -1843,17 +1994,7 @@ public final class DynamicQuery {
          *         unterminated block comment
          */
         public FromClause rightJoin(final String joinExpr, final String expr) {
-            assertNotClosed();
-            requireFromInitialized();
-            checkSqlFragmentNotBlank(joinExpr, "joinExpr");
-            checkSqlFragmentNotBlank(expr, "expr");
-            checkNoUnterminatedBlockComment(joinExpr, "joinExpr");
-            checkNoUnterminatedBlockComment(expr, "expr");
-            sb.append(" RIGHT JOIN ");
-            appendFragment(sb, joinExpr).append(" ON ");
-            appendFragment(sb, expr);
-
-            return this;
+            return appendJoinWithOn(" RIGHT JOIN ", joinExpr, expr);
         }
 
         /**
@@ -1877,17 +2018,7 @@ public final class DynamicQuery {
          *         unterminated block comment
          */
         public FromClause fullJoin(final String joinExpr, final String expr) {
-            assertNotClosed();
-            requireFromInitialized();
-            checkSqlFragmentNotBlank(joinExpr, "joinExpr");
-            checkSqlFragmentNotBlank(expr, "expr");
-            checkNoUnterminatedBlockComment(joinExpr, "joinExpr");
-            checkNoUnterminatedBlockComment(expr, "expr");
-            sb.append(" FULL JOIN ");
-            appendFragment(sb, joinExpr).append(" ON ");
-            appendFragment(sb, expr);
-
-            return this;
+            return appendJoinWithOn(" FULL JOIN ", joinExpr, expr);
         }
 
         /**
@@ -1909,14 +2040,7 @@ public final class DynamicQuery {
          * @throws IllegalArgumentException if {@code joinExpr} is {@code null}, empty, or blank, or contains an unterminated block comment
          */
         public FromClause join(final String joinExpr) {
-            assertNotClosed();
-            requireFromInitialized();
-            checkSqlFragmentNotBlank(joinExpr, "joinExpr");
-            checkNoUnterminatedBlockComment(joinExpr, "joinExpr");
-            sb.append(" JOIN ");
-            appendFragment(sb, joinExpr);
-
-            return this;
+            return appendSingleArgJoin(" JOIN ", joinExpr);
         }
 
         /**
@@ -1938,14 +2062,7 @@ public final class DynamicQuery {
          * @throws IllegalArgumentException if {@code joinExpr} is {@code null}, empty, or blank, or contains an unterminated block comment
          */
         public FromClause innerJoin(final String joinExpr) {
-            assertNotClosed();
-            requireFromInitialized();
-            checkSqlFragmentNotBlank(joinExpr, "joinExpr");
-            checkNoUnterminatedBlockComment(joinExpr, "joinExpr");
-            sb.append(" INNER JOIN ");
-            appendFragment(sb, joinExpr);
-
-            return this;
+            return appendSingleArgJoin(" INNER JOIN ", joinExpr);
         }
 
         /**
@@ -1967,14 +2084,7 @@ public final class DynamicQuery {
          * @throws IllegalArgumentException if {@code joinExpr} is {@code null}, empty, or blank, or contains an unterminated block comment
          */
         public FromClause leftJoin(final String joinExpr) {
-            assertNotClosed();
-            requireFromInitialized();
-            checkSqlFragmentNotBlank(joinExpr, "joinExpr");
-            checkNoUnterminatedBlockComment(joinExpr, "joinExpr");
-            sb.append(" LEFT JOIN ");
-            appendFragment(sb, joinExpr);
-
-            return this;
+            return appendSingleArgJoin(" LEFT JOIN ", joinExpr);
         }
 
         /**
@@ -1996,14 +2106,7 @@ public final class DynamicQuery {
          * @throws IllegalArgumentException if {@code joinExpr} is {@code null}, empty, or blank, or contains an unterminated block comment
          */
         public FromClause rightJoin(final String joinExpr) {
-            assertNotClosed();
-            requireFromInitialized();
-            checkSqlFragmentNotBlank(joinExpr, "joinExpr");
-            checkNoUnterminatedBlockComment(joinExpr, "joinExpr");
-            sb.append(" RIGHT JOIN ");
-            appendFragment(sb, joinExpr);
-
-            return this;
+            return appendSingleArgJoin(" RIGHT JOIN ", joinExpr);
         }
 
         /**
@@ -2025,14 +2128,7 @@ public final class DynamicQuery {
          * @throws IllegalArgumentException if {@code joinExpr} is {@code null}, empty, or blank, or contains an unterminated block comment
          */
         public FromClause fullJoin(final String joinExpr) {
-            assertNotClosed();
-            requireFromInitialized();
-            checkSqlFragmentNotBlank(joinExpr, "joinExpr");
-            checkNoUnterminatedBlockComment(joinExpr, "joinExpr");
-            sb.append(" FULL JOIN ");
-            appendFragment(sb, joinExpr);
-
-            return this;
+            return appendSingleArgJoin(" FULL JOIN ", joinExpr);
         }
 
         /**
@@ -2053,14 +2149,7 @@ public final class DynamicQuery {
          * @throws IllegalArgumentException if {@code joinExpr} is {@code null}, empty, or blank, or contains an unterminated block comment
          */
         public FromClause crossJoin(final String joinExpr) {
-            assertNotClosed();
-            requireFromInitialized();
-            checkSqlFragmentNotBlank(joinExpr, "joinExpr");
-            checkNoUnterminatedBlockComment(joinExpr, "joinExpr");
-            sb.append(" CROSS JOIN ");
-            appendFragment(sb, joinExpr);
-
-            return this;
+            return appendSingleArgJoin(" CROSS JOIN ", joinExpr);
         }
 
         /**
@@ -2081,14 +2170,51 @@ public final class DynamicQuery {
          * @throws IllegalArgumentException if {@code joinExpr} is {@code null}, empty, or blank, or contains an unterminated block comment
          */
         public FromClause naturalJoin(final String joinExpr) {
+            return appendSingleArgJoin(" NATURAL JOIN ", joinExpr);
+        }
+
+        private FromClause appendJoinWithOn(final String joinKeyword, final String joinExpr, final String expr) {
+            assertNotClosed();
+            requireFromInitialized();
+            checkSqlFragmentNotBlank(joinExpr, "joinExpr");
+            checkSqlFragmentNotBlank(expr, "expr");
+            checkNoUnterminatedBlockComment(joinExpr, "joinExpr");
+            checkNoUnterminatedBlockComment(expr, "expr");
+
+            final int mark = sb.length();
+            sb.append(joinKeyword);
+            appendFragment(sb, fragmentState, joinExpr).append(" ON ");
+            appendFragment(sb, fragmentState, expr);
+            checkComposedNoUnterminatedBlockComment(mark);
+
+            return this;
+        }
+
+        private FromClause appendSingleArgJoin(final String joinKeyword, final String joinExpr) {
             assertNotClosed();
             requireFromInitialized();
             checkSqlFragmentNotBlank(joinExpr, "joinExpr");
             checkNoUnterminatedBlockComment(joinExpr, "joinExpr");
-            sb.append(" NATURAL JOIN ");
-            appendFragment(sb, joinExpr);
+
+            final int mark = sb.length();
+            sb.append(joinKeyword);
+            appendFragment(sb, fragmentState, joinExpr);
+            checkComposedNoUnterminatedBlockComment(mark);
 
             return this;
+        }
+
+        /**
+         * Rolls back the buffer to {@code mark} and rejects a composed {@code FROM} clause when quote pairing
+         * across adjacent fragments exposes a {@code /*} opener that neither fragment left unclosed on its own.
+         */
+        private void checkComposedNoUnterminatedBlockComment(final int mark) {
+            if (sb.indexOf("/*") >= 0 && QueryUtil.hasUnterminatedBlockComment(sb.toString())) {
+                sb.setLength(mark);
+                // The rolled-back fragments may have changed the recorded state: derive it again from what remains.
+                fragmentState.mayEndInsideOpenRegion = mayEndInsideOpenRegion(sb.toString());
+                throw new IllegalArgumentException("FROM clause must not contain an unterminated block comment");
+            }
         }
 
         /**
@@ -2143,9 +2269,10 @@ public final class DynamicQuery {
                 checkSqlFragmentNotBlank(textToAppend, "textToAppend");
                 checkNoUnterminatedBlockComment(textToAppend, "textToAppend");
 
+                final int mark = sb.length();
                 startClauseFragment(sb, "FROM ", ", ");
-
-                appendFragment(sb, textToAppend);
+                appendFragment(sb, fragmentState, textToAppend);
+                checkComposedNoUnterminatedBlockComment(mark);
             }
 
             return this;
@@ -2175,13 +2302,10 @@ public final class DynamicQuery {
             checkNoUnterminatedBlockComment(textToAppendWhenTrue, "textToAppendWhenTrue");
             checkNoUnterminatedBlockComment(textToAppendWhenFalse, "textToAppendWhenFalse");
 
+            final int mark = sb.length();
             startClauseFragment(sb, "FROM ", ", ");
-
-            if (b) {
-                appendFragment(sb, textToAppendWhenTrue);
-            } else {
-                appendFragment(sb, textToAppendWhenFalse);
-            }
+            appendFragment(sb, fragmentState, b ? textToAppendWhenTrue : textToAppendWhenFalse);
+            checkComposedNoUnterminatedBlockComment(mark);
 
             return this;
         }
@@ -2247,7 +2371,7 @@ public final class DynamicQuery {
 
             startClauseFragment(sb, "WHERE ", " ");
 
-            appendFragment(sb, expr);
+            appendFragment(sb, fragmentState, expr);
 
             return this;
         }
@@ -2311,17 +2435,7 @@ public final class DynamicQuery {
          * @throws IllegalArgumentException if {@code placeholderCount} is negative, or if {@code prefix} or {@code postfix} is {@code null}
          */
         public WhereClause appendPlaceholders(final int placeholderCount, final String prefix, final String postfix) {
-            assertNotClosed();
-            requireInitializedForPlaceholders("WHERE");
-            N.checkArgNotNegative(placeholderCount, cs.placeholderCount);
-            N.checkArgNotNull(prefix, cs.prefix);
-            N.checkArgNotNull(postfix, cs.postfix);
-
-            if (placeholderCount > 0) {
-                appendFragment(sb, prefix);
-                appendPlaceholderSequence(placeholderCount, postfix.length() + (postfix.indexOf('-') >= 0 || postfix.indexOf('#') >= 0 ? 1 : 0));
-                appendFragment(sb, postfix);
-            }
+            appendFramedPlaceholders("WHERE", placeholderCount, prefix, postfix);
 
             return this;
         }
@@ -2352,7 +2466,7 @@ public final class DynamicQuery {
                 sb.append(" AND ");
             }
 
-            appendFragment(sb, expr);
+            appendFragment(sb, fragmentState, expr);
 
             return this;
         }
@@ -2383,7 +2497,7 @@ public final class DynamicQuery {
                 sb.append(" OR ");
             }
 
-            appendFragment(sb, expr);
+            appendFragment(sb, fragmentState, expr);
 
             return this;
         }
@@ -2412,7 +2526,7 @@ public final class DynamicQuery {
 
                 startClauseFragment(sb, "WHERE ", " ");
 
-                appendFragment(sb, textToAppend);
+                appendFragment(sb, fragmentState, textToAppend);
             }
 
             return this;
@@ -2444,9 +2558,9 @@ public final class DynamicQuery {
             startClauseFragment(sb, "WHERE ", " ");
 
             if (b) {
-                appendFragment(sb, textToAppendWhenTrue);
+                appendFragment(sb, fragmentState, textToAppendWhenTrue);
             } else {
-                appendFragment(sb, textToAppendWhenFalse);
+                appendFragment(sb, fragmentState, textToAppendWhenFalse);
             }
 
             return this;
@@ -2505,7 +2619,7 @@ public final class DynamicQuery {
 
             startClauseFragment(sb, "GROUP BY ", ", ");
 
-            appendFragment(sb, propOrColumnName);
+            appendFragment(sb, fragmentState, propOrColumnName);
 
             return this;
         }
@@ -2535,11 +2649,11 @@ public final class DynamicQuery {
                 return this;
             }
 
-            final Collection<String> columnsSnapshot = copyAndCheckSqlFragmentsNotBlank(columns, "columns");
+            final String[] columnsSnapshot = copyAndCheckSqlFragmentsNotBlank(columns, "columns");
 
             startClauseFragment(sb, "GROUP BY ", ", ");
 
-            appendFragments(sb, columnsSnapshot);
+            appendFragments(sb, fragmentState, columnsSnapshot);
 
             return this;
         }
@@ -2568,7 +2682,7 @@ public final class DynamicQuery {
 
                 startClauseFragment(sb, "GROUP BY ", ", ");
 
-                appendFragment(sb, textToAppend);
+                appendFragment(sb, fragmentState, textToAppend);
             }
 
             return this;
@@ -2600,9 +2714,9 @@ public final class DynamicQuery {
             startClauseFragment(sb, "GROUP BY ", ", ");
 
             if (b) {
-                appendFragment(sb, textToAppendWhenTrue);
+                appendFragment(sb, fragmentState, textToAppendWhenTrue);
             } else {
-                appendFragment(sb, textToAppendWhenFalse);
+                appendFragment(sb, fragmentState, textToAppendWhenFalse);
             }
 
             return this;
@@ -2667,7 +2781,7 @@ public final class DynamicQuery {
 
             startClauseFragment(sb, "HAVING ", " ");
 
-            appendFragment(sb, expr);
+            appendFragment(sb, fragmentState, expr);
 
             return this;
         }
@@ -2731,17 +2845,7 @@ public final class DynamicQuery {
          * @throws IllegalArgumentException if {@code placeholderCount} is negative, or if {@code prefix} or {@code postfix} is {@code null}
          */
         public HavingClause appendPlaceholders(final int placeholderCount, final String prefix, final String postfix) {
-            assertNotClosed();
-            requireInitializedForPlaceholders("HAVING");
-            N.checkArgNotNegative(placeholderCount, cs.placeholderCount);
-            N.checkArgNotNull(prefix, cs.prefix);
-            N.checkArgNotNull(postfix, cs.postfix);
-
-            if (placeholderCount > 0) {
-                appendFragment(sb, prefix);
-                appendPlaceholderSequence(placeholderCount, postfix.length() + (postfix.indexOf('-') >= 0 || postfix.indexOf('#') >= 0 ? 1 : 0));
-                appendFragment(sb, postfix);
-            }
+            appendFramedPlaceholders("HAVING", placeholderCount, prefix, postfix);
 
             return this;
         }
@@ -2772,7 +2876,7 @@ public final class DynamicQuery {
                 sb.append(" AND ");
             }
 
-            appendFragment(sb, expr);
+            appendFragment(sb, fragmentState, expr);
 
             return this;
         }
@@ -2803,7 +2907,7 @@ public final class DynamicQuery {
                 sb.append(" OR ");
             }
 
-            appendFragment(sb, expr);
+            appendFragment(sb, fragmentState, expr);
 
             return this;
         }
@@ -2832,7 +2936,7 @@ public final class DynamicQuery {
 
                 startClauseFragment(sb, "HAVING ", " ");
 
-                appendFragment(sb, textToAppend);
+                appendFragment(sb, fragmentState, textToAppend);
             }
 
             return this;
@@ -2864,9 +2968,9 @@ public final class DynamicQuery {
             startClauseFragment(sb, "HAVING ", " ");
 
             if (b) {
-                appendFragment(sb, textToAppendWhenTrue);
+                appendFragment(sb, fragmentState, textToAppendWhenTrue);
             } else {
-                appendFragment(sb, textToAppendWhenFalse);
+                appendFragment(sb, fragmentState, textToAppendWhenFalse);
             }
 
             return this;
@@ -2925,7 +3029,7 @@ public final class DynamicQuery {
 
             startClauseFragment(sb, "ORDER BY ", ", ");
 
-            appendFragment(sb, propOrColumnName);
+            appendFragment(sb, fragmentState, propOrColumnName);
 
             return this;
         }
@@ -2956,11 +3060,11 @@ public final class DynamicQuery {
                 return this;
             }
 
-            final Collection<String> columnsSnapshot = copyAndCheckSqlFragmentsNotBlank(columns, "columns");
+            final String[] columnsSnapshot = copyAndCheckSqlFragmentsNotBlank(columns, "columns");
 
             startClauseFragment(sb, "ORDER BY ", ", ");
 
-            appendFragments(sb, columnsSnapshot);
+            appendFragments(sb, fragmentState, columnsSnapshot);
 
             return this;
         }
@@ -2989,7 +3093,7 @@ public final class DynamicQuery {
 
                 startClauseFragment(sb, "ORDER BY ", ", ");
 
-                appendFragment(sb, textToAppend);
+                appendFragment(sb, fragmentState, textToAppend);
             }
 
             return this;
@@ -3021,9 +3125,9 @@ public final class DynamicQuery {
             startClauseFragment(sb, "ORDER BY ", ", ");
 
             if (b) {
-                appendFragment(sb, textToAppendWhenTrue);
+                appendFragment(sb, fragmentState, textToAppendWhenTrue);
             } else {
-                appendFragment(sb, textToAppendWhenFalse);
+                appendFragment(sb, fragmentState, textToAppendWhenFalse);
             }
 
             return this;

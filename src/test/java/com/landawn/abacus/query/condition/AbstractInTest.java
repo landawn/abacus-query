@@ -744,6 +744,66 @@ public class AbstractInTest extends TestBase {
             assertEquals(List.of(1, "two"), condition.parameters());
             assertThrows(UnsupportedOperationException.class, () -> ((List<Object>) condition.values()).add(List.of(3, "four")));
         }
+
+        @Test
+        void testRowValueNestedBeanRejectsNullIntermediateBeanInsteadOfZeroDefault() {
+            final ParentBean missingChild = new ParentBean(10L, null);
+            final IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                    () -> new In(List.of("id", "child.code"), List.of(missingChild)));
+            assertTrue(error.getMessage().contains("null found at index 1"), error.getMessage());
+
+            final ParentBean presentChild = new ParentBean(10L, new ChildBean(42));
+            final In valid = new In(List.of("id", "child.code"), List.of(presentChild));
+            assertEquals(List.of(10L, 42), valid.parameters());
+        }
+    }
+
+    public static final class ChildBean {
+        private int code;
+
+        public ChildBean() {
+        }
+
+        public ChildBean(final int code) {
+            this.code = code;
+        }
+
+        public int getCode() {
+            return code;
+        }
+
+        public void setCode(final int code) {
+            this.code = code;
+        }
+    }
+
+    public static final class ParentBean {
+        private long id;
+        private ChildBean child;
+
+        public ParentBean() {
+        }
+
+        public ParentBean(final long id, final ChildBean child) {
+            this.id = id;
+            this.child = child;
+        }
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public ChildBean getChild() {
+            return child;
+        }
+
+        public void setChild(final ChildBean child) {
+            this.child = child;
+        }
     }
 
     private static final class TestAbstractIn extends AbstractIn {

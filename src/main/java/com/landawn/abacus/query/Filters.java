@@ -529,7 +529,7 @@ public final class Filters {
      * @see NamedProperty#equalsAny(Object...)
      */
     public static Or anyEqual(final Map<String, ?> props) {
-        return or(equalConditions(props));
+        return or(equalConditions(props, "'props' cannot be null or empty"));
     }
 
     /**
@@ -678,7 +678,7 @@ public final class Filters {
      *                                  or if a value is a cyclic object array
      */
     public static And allEqual(final Map<String, ?> props) {
-        return and(equalConditions(props));
+        return and(equalConditions(props, "'props' cannot be null or empty"));
     }
 
     /**
@@ -688,24 +688,31 @@ public final class Filters {
      *
      * @param props map of property names to values (must not be {@code null} or empty, and every key must
      *              be a non-{@code null} {@link String})
+     * @param emptyErrorMessage exception message used if {@code props} or its materialized entry snapshot is empty
      * @return a non-empty list of {@link Equal} conditions, one per map entry
-     * @throws IllegalArgumentException if {@code props} is {@code null} or empty, if any key is not a
-     *                                  non-blank {@link String}, or if any value is rejected by
+     * @throws IllegalArgumentException if {@code props} is {@code null} or empty, if any entry is {@code null},
+     *                                  if any key is not a non-blank {@link String}, or if any value is rejected by
      *                                  {@link #equal(String, Object)}
      */
-    private static List<Condition> equalConditions(final Map<?, ?> props) {
-        N.checkArgNotEmpty(props, cs.props);
+    private static List<Condition> equalConditions(final Map<?, ?> props, final String emptyErrorMessage) {
+        if (N.isEmpty(props)) {
+            throw new IllegalArgumentException(emptyErrorMessage);
+        }
 
         final List<Condition> conditions = new ArrayList<>(props.size());
 
         // Read each entry once so live maps cannot desynchronize branch selection, allocation and iteration.
         for (final Map.Entry<?, ?> prop : props.entrySet()) {
+            N.checkArgument(prop != null, "Map entries must not be null");
             final Object propName = prop.getKey();
             N.checkArgument(propName instanceof String, "Map keys must be non-null String values: %s", propName);
             conditions.add(equal((String) propName, prop.getValue()));
         }
 
-        N.checkArgNotEmpty(conditions, cs.props);
+        if (conditions.isEmpty()) {
+            throw new IllegalArgumentException(emptyErrorMessage);
+        }
+
         return conditions;
     }
 
@@ -863,7 +870,7 @@ public final class Filters {
 
             if (propInfo == null) {
                 N.checkArgument(!entityInfo.getPropInfoChain(propName).isEmpty(), "No getter method found with property name: %s in class: %s", propName,
-                        entityClass.getCanonicalName());
+                        entityInfo.canonicalClassName);
             }
 
             propInfos[i] = propInfo;
@@ -993,8 +1000,7 @@ public final class Filters {
             for (final Object entityOrMap : elements) {
                 if (entityOrMap != null) {
                     N.checkArgument(entityOrMap instanceof Map, "All non-null elements must be Map when the first non-null element is Map");
-                    N.checkArgument(N.notEmpty((Map<?, ?>) entityOrMap), "Map elements of entitiesOrPropMaps must not be empty");
-                    condList.add(and(equalConditions((Map<?, ?>) entityOrMap)));
+                    condList.add(and(equalConditions((Map<?, ?>) entityOrMap, "Map elements of entitiesOrPropMaps must not be empty")));
                 }
             }
 
@@ -1359,7 +1365,7 @@ public final class Filters {
     public static And idToCond(final EntityId entityId) {
         N.checkArgNotNull(entityId, cs.entityId);
 
-        final List<Condition> conditions = new ArrayList<>();
+        final List<Condition> conditions = new ArrayList<>(entityId.size());
 
         for (final Map.Entry<String, Object> entry : entityId.entrySet()) {
             conditions.add(equal(entry.getKey(), entry.getValue()));
@@ -2095,10 +2101,10 @@ public final class Filters {
      * @param propName the property/column name
      * @param propValue the value to search for (must not be {@code null})
      * @return a {@link Like} condition
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code propValue} is {@code null}
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code propValue} is {@code null}
      */
     public static Like contains(final String propName, final String propValue) {
-        N.checkArgument(!Strings.isBlank(propName), "Property name must not be null, empty, or blank");
+        checkPropName(propName);
         N.checkArgNotNull(propValue, cs.propValue);
         return new Like(propName, SK._PERCENT + propValue + SK._PERCENT);
     }
@@ -2118,10 +2124,10 @@ public final class Filters {
      * @param propName the property/column name
      * @param propValue the value to exclude (must not be {@code null})
      * @return a {@link NotLike} condition
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code propValue} is {@code null}
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code propValue} is {@code null}
      */
     public static NotLike notContains(final String propName, final String propValue) {
-        N.checkArgument(!Strings.isBlank(propName), "Property name must not be null, empty, or blank");
+        checkPropName(propName);
         N.checkArgNotNull(propValue, cs.propValue);
         return new NotLike(propName, SK._PERCENT + propValue + SK._PERCENT);
     }
@@ -2141,10 +2147,10 @@ public final class Filters {
      * @param propName the property/column name
      * @param propValue the prefix to search for (must not be {@code null})
      * @return a {@link Like} condition
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code propValue} is {@code null}
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code propValue} is {@code null}
      */
     public static Like startsWith(final String propName, final String propValue) {
-        N.checkArgument(!Strings.isBlank(propName), "Property name must not be null, empty, or blank");
+        checkPropName(propName);
         N.checkArgNotNull(propValue, cs.propValue);
         return new Like(propName, propValue + SK._PERCENT);
     }
@@ -2164,10 +2170,10 @@ public final class Filters {
      * @param propName the property/column name
      * @param propValue the prefix to exclude (must not be {@code null})
      * @return a {@link NotLike} condition
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code propValue} is {@code null}
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code propValue} is {@code null}
      */
     public static NotLike notStartsWith(final String propName, final String propValue) {
-        N.checkArgument(!Strings.isBlank(propName), "Property name must not be null, empty, or blank");
+        checkPropName(propName);
         N.checkArgNotNull(propValue, cs.propValue);
         return new NotLike(propName, propValue + SK._PERCENT);
     }
@@ -2187,10 +2193,10 @@ public final class Filters {
      * @param propName the property/column name
      * @param propValue the suffix to search for (must not be {@code null})
      * @return a {@link Like} condition
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code propValue} is {@code null}
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code propValue} is {@code null}
      */
     public static Like endsWith(final String propName, final String propValue) {
-        N.checkArgument(!Strings.isBlank(propName), "Property name must not be null, empty, or blank");
+        checkPropName(propName);
         N.checkArgNotNull(propValue, cs.propValue);
         return new Like(propName, SK._PERCENT + propValue);
     }
@@ -2210,10 +2216,10 @@ public final class Filters {
      * @param propName the property/column name
      * @param propValue the suffix to exclude (must not be {@code null})
      * @return a {@link NotLike} condition
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code propValue} is {@code null}
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code propValue} is {@code null}
      */
     public static NotLike notEndsWith(final String propName, final String propValue) {
-        N.checkArgument(!Strings.isBlank(propName), "Property name must not be null, empty, or blank");
+        checkPropName(propName);
         N.checkArgNotNull(propValue, cs.propValue);
         return new NotLike(propName, SK._PERCENT + propValue);
     }
@@ -3375,11 +3381,11 @@ public final class Filters {
      *
      * @param propName the property name
      * @param direction the sort direction
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank,
-     *         or {@code direction} is {@code null}
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an
+     *         unterminated block comment (see {@link #checkPropName(String)}), or {@code direction} is {@code null}
      */
     private static void checkSortEntry(final String propName, final SortDirection direction) {
-        N.checkArgument(!Strings.isBlank(propName), "Property name must not be null, empty, or blank");
+        checkPropName(propName);
 
         if (direction == null) {
             throw new IllegalArgumentException("SortDirection for '" + propName + "' must not be null");
@@ -3387,25 +3393,39 @@ public final class Filters {
     }
 
     /**
-     * Rejects a repeated property name in the fixed-arity {@code groupBy}/{@code orderBy} overloads, which would
-     * otherwise collapse silently into a single map entry keeping only the last direction. The caller validates
-     * each property/direction pair before checking for duplicates.
+     * Validates a property name before a helper checks its other arguments, with the rules the condition constructors
+     * apply: not {@code null}, empty, blank or control/space-only; not comment-only, where a leading SQL Server
+     * {@code #name}/{@code ##name} temporary-table reference ({@code "#t.name"}) is a name rather than a MySQL
+     * {@code #} comment; and no unterminated block comment.
      *
-     * @param propNames the property names supplied to the overload
-     * @throws IllegalArgumentException if any non-null name occurs more than once
+     * @param propName the property name to validate
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an
+     *         unterminated block comment
      */
-    private static void checkDistinctPropNames(final String... propNames) {
-        for (int i = 0; i < propNames.length; i++) {
-            if (propNames[i] == null) {
-                continue;
-            }
-
-            for (int j = i + 1; j < propNames.length; j++) {
-                if (propNames[i].equals(propNames[j])) {
-                    throw new IllegalArgumentException("Duplicate property name: " + propNames[i]);
-                }
-            }
+    private static void checkPropName(final String propName) {
+        if (QueryUtil.isBlankOrControlOrSpaceOnly(propName)) {
+            throw new IllegalArgumentException("Property name must not be null, empty, or blank");
         }
+
+        if (!QueryUtil.hasSqlTokenOutsideComments(propName) && !QueryUtil.startsWithTemporaryTableName(propName)) {
+            throw new IllegalArgumentException("Property name must not consist only of SQL comments: " + propName);
+        }
+
+        if (QueryUtil.hasUnterminatedBlockComment(propName)) {
+            throw new IllegalArgumentException("Property name must not contain an unterminated block comment: " + propName);
+        }
+    }
+
+    private static void checkDistinctPropNames(final String propName1, final String propName2) {
+        if (propName1 != null && propName1.equals(propName2)) {
+            throw new IllegalArgumentException("Duplicate property name: " + propName1);
+        }
+    }
+
+    private static void checkDistinctPropNames(final String propName1, final String propName2, final String propName3) {
+        checkDistinctPropNames(propName1, propName2);
+        checkDistinctPropNames(propName1, propName3);
+        checkDistinctPropNames(propName2, propName3);
     }
 
     /**
@@ -4254,15 +4274,32 @@ public final class Filters {
                 return Arrays.asList(arr);
             }
 
-            if (single != null && single.getClass().isArray() && !(single instanceof byte[])) {
-                final int len = java.lang.reflect.Array.getLength(single);
-                final List<Object> list = new ArrayList<>(len);
+            if (single instanceof final boolean[] arr) {
+                return primitiveArrayAsList(arr);
+            }
 
-                for (int i = 0; i < len; i++) {
-                    list.add(java.lang.reflect.Array.get(single, i));
-                }
+            if (single instanceof final char[] arr) {
+                return primitiveArrayAsList(arr);
+            }
 
-                return list;
+            if (single instanceof final short[] arr) {
+                return primitiveArrayAsList(arr);
+            }
+
+            if (single instanceof final int[] arr) {
+                return primitiveArrayAsList(arr);
+            }
+
+            if (single instanceof final long[] arr) {
+                return primitiveArrayAsList(arr);
+            }
+
+            if (single instanceof final float[] arr) {
+                return primitiveArrayAsList(arr);
+            }
+
+            if (single instanceof final double[] arr) {
+                return primitiveArrayAsList(arr);
             }
         }
 

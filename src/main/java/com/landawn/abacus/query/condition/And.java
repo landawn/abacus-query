@@ -198,15 +198,22 @@ public class And extends Junction {
      *             composable (i.e. must not be or contain a {@link Criteria}, a {@link Clause}, an {@code ON}/{@code USING} connector,
      *             a bare {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand, a standalone {@link SubQuery}, or a blank or comment-only expression).
      * @return a new {@link And} condition containing all existing conditions plus the new one
-     * @throws IllegalArgumentException if {@code condition} is {@code null}, or if {@code condition} is or contains a
+     * @throws IllegalArgumentException if {@code this} is non-composable, if {@code condition} is {@code null}, or if {@code condition} is or contains a
      *             non-composable component — a condition with a {@code null} operator, a {@link Criteria}, a {@link Clause}
-     *             condition (such as {@link Where} or {@link OrderBy}), an {@code ON}/{@code USING} connector, an
+     *             condition (such as {@link Where} or {@link OrderBy}), an {@code ON}/{@code USING} connector, a
+     *             {@link SqlExpression} whose text begins with a SQL clause keyword or with {@code ON}/{@code USING}, an
      *             {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as
      *             {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery}, or a blank or comment-only
      *             {@link SqlExpression}
      */
     @Override
     public And and(final Condition condition) {
+        // Delegate to ComposableCondition.and when this is a subclass (preserving its overridden behavior)
+        // or an uninitialized serialization instance.
+        if (getClass() != And.class || operator != Operator.AND) {
+            return super.and(condition);
+        }
+
         N.checkArgNotNull(condition, cs.condition);
         validateComposableOperand(condition, "and");
 

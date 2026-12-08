@@ -734,5 +734,92 @@ public class InTest extends TestBase {
                 // A writable bean property makes this a supported row type.
             }
         }
+
+        @Test
+        void testBeanRowPrefersMappedColumnNameOverNestedPathLikeBeansGetPropValue() {
+            final ColumnMappedRow row = new ColumnMappedRow();
+            row.setId(1);
+            row.setChildCode(11);
+            final NestedChild child = new NestedChild();
+            child.setCode(22);
+            row.setChild(child);
+
+            // Beans.getPropValue resolves the whole name first: the field mapped by @Column("child.code").
+            assertEquals(11, (Integer) com.landawn.abacus.util.Beans.getPropValue(row, "child.code"));
+            assertEquals(List.of(1, 11), new In(List.of("id", "child.code"), List.of(row)).parameters());
+
+            // A dotted name with no whole-name match still walks the nested path.
+            final NestedOnlyRow nestedOnly = new NestedOnlyRow();
+            nestedOnly.setId(2);
+            nestedOnly.setChild(child);
+            assertEquals(List.of(2, 22), new In(List.of("id", "child.code"), List.of(nestedOnly)).parameters());
+
+            // ...and an unknown property is still rejected.
+            assertThrows(IllegalArgumentException.class, () -> new In(List.of("id", "missing"), List.of(nestedOnly)));
+        }
+
+        public static class NestedChild {
+            private Integer code;
+
+            public Integer getCode() {
+                return code;
+            }
+
+            public void setCode(final Integer code) {
+                this.code = code;
+            }
+        }
+
+        public static class ColumnMappedRow {
+            private Integer id;
+            @com.landawn.abacus.annotation.Column("child.code")
+            private Integer childCode;
+            private NestedChild child;
+
+            public Integer getId() {
+                return id;
+            }
+
+            public void setId(final Integer id) {
+                this.id = id;
+            }
+
+            public Integer getChildCode() {
+                return childCode;
+            }
+
+            public void setChildCode(final Integer childCode) {
+                this.childCode = childCode;
+            }
+
+            public NestedChild getChild() {
+                return child;
+            }
+
+            public void setChild(final NestedChild child) {
+                this.child = child;
+            }
+        }
+
+        public static class NestedOnlyRow {
+            private Integer id;
+            private NestedChild child;
+
+            public Integer getId() {
+                return id;
+            }
+
+            public void setId(final Integer id) {
+                this.id = id;
+            }
+
+            public NestedChild getChild() {
+                return child;
+            }
+
+            public void setChild(final NestedChild child) {
+                this.child = child;
+            }
+        }
     }
 }

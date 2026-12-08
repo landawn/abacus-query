@@ -20,7 +20,6 @@ import java.util.Map;
 import com.landawn.abacus.query.Filters;
 import com.landawn.abacus.query.SortDirection;
 import com.landawn.abacus.query.cs;
-import com.landawn.abacus.util.N;
 
 /**
  * Represents a GROUP BY clause in SQL queries.
@@ -110,10 +109,10 @@ public class GroupBy extends Clause {
      * }</pre>
      *
      * @param condition the grouping condition or expression. Must not be {@code null}.
-     * @throws IllegalArgumentException if {@code condition} is {@code null}, has a null operator, is or contains a
-     *             {@link Criteria}, is a standalone {@link SubQuery} or another clause, contains an
+     * @throws IllegalArgumentException if {@code condition} is {@code null}, has (or recursively contains) a null operator,
+     *             is or contains a {@link Criteria}, a standalone {@link SubQuery}, or another clause, contains an
      *             {@code ON}/{@code USING} condition or an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery
-     *             operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), or is a blank or
+     *             operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), or is or contains a blank or
      *             comment-only {@link SqlExpression} — none of which can be nested inside a clause.
      *             An empty {@link Junction} is accepted and renders its Boolean identity (for example {@code GROUP BY 1 = 1})
      * @see Filters#expr(String)
@@ -185,7 +184,7 @@ public class GroupBy extends Clause {
      *                                  inside a clause
      */
     public GroupBy(final Collection<String> propNames) {
-        this(N.checkArgNotEmpty(propNames, cs.propNames).toArray(new String[0]));
+        this(Filters.expr(AbstractCondition.createSortSpec(propNames)));
     }
 
     /**

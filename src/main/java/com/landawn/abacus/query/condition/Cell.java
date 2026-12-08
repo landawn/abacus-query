@@ -139,7 +139,8 @@ public abstract class Cell extends AbstractCondition {
      */
     @Override
     public ImmutableList<Object> parameters() {
-        return (condition == null) ? ImmutableList.empty() : condition.parameters();
+        final Condition cond = condition();
+        return (cond == null) ? ImmutableList.empty() : cond.parameters();
     }
 
     /**
@@ -150,7 +151,7 @@ public abstract class Cell extends AbstractCondition {
      */
     @Override
     protected void appendParametersTo(final List<Object> out) {
-        appendParametersOf(condition, out);
+        appendParametersOf(condition(), out);
     }
 
     /**
@@ -189,10 +190,12 @@ public abstract class Cell extends AbstractCondition {
     public String toSql(final NamingPolicy namingPolicy) {
         final NamingPolicy effectiveNamingPolicy = namingPolicy == null ? NamingPolicy.NO_CHANGE : namingPolicy;
         final Operator op = operator();
+        final String opStr = op == null ? Strings.NULL : op.toString();
+        final Condition cond = condition();
 
         // Note: unlike ComposableCell, the wrapped condition is NOT parenthesized; a null naming
         // policy is normalized to NamingPolicy.NO_CHANGE before being applied to the wrapped condition.
-        return (op == null ? Strings.NULL : op.toString()) + ((condition == null) ? Strings.EMPTY : SK._SPACE + condition.toSql(effectiveNamingPolicy));
+        return cond == null ? opStr : opStr + SK._SPACE + cond.toSql(effectiveNamingPolicy);
     }
 
     /**
@@ -213,9 +216,11 @@ public abstract class Cell extends AbstractCondition {
      */
     @Override
     public int hashCode() {
+        final Operator op = operator();
+        final Condition cond = condition();
         int h = 17;
-        h = (h * 31) + ((operator == null) ? 0 : operator.hashCode());
-        h = (h * 31) + ((condition == null) ? 0 : condition.hashCode());
+        h = (h * 31) + ((op == null) ? 0 : op.hashCode());
+        h = (h * 31) + ((cond == null) ? 0 : cond.hashCode());
 
         return h == 0 ? 1 : h;
     }
@@ -258,6 +263,6 @@ public abstract class Cell extends AbstractCondition {
         }
 
         final Cell other = (Cell) obj;
-        return N.equals(operator, other.operator) && N.equals(condition, other.condition);
+        return N.equals(operator(), other.operator()) && N.equals(condition(), other.condition());
     }
 }

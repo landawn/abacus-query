@@ -20,6 +20,15 @@ import com.landawn.abacus.TestBase;
 
 public class OperatorTest extends TestBase {
 
+    @Test
+    void testOfRejectsNonAsciiCaseFoldEquivalentsAndOverlongInputs() {
+        // U+212A KELVIN SIGN case-folds to 'K' under Character.toUpperCase, which must not match ASCII "LIKE".
+        assertNull(Operator.of("LI\u212AE"));
+        assertNull(Operator.of("li\u212Ae"));
+        assertNull(Operator.of("IS\u0130NOT"));
+        assertNull(Operator.of("GREATER_THAN_OR_EQUAL_EXTRA"));
+    }
+
     @ParameterizedTest(name = "[{index}] unknown or untrimmed token: {0}")
     @NullSource
     @ValueSource(strings = { "INVALID", "UNKNOWN", "UNKNOWN_OPERATOR", "???", "UNKNOWN_OP_XYZ", " ", " AND", "AND ", "\tAND", "NOT  IN" })

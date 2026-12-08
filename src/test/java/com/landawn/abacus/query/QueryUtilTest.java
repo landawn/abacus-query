@@ -2373,9 +2373,11 @@ public class QueryUtilTest extends TestBase {
                 callbackThread.start();
                 require(constructorEntered.await(10, TimeUnit.SECONDS), name + ": bean constructor did not reach its callback barrier");
                 queryThread.start();
-                awaitDependencyMonitor(queryThread, callbackThread, beanInfoMonitor);
-                // The query is now waiting for ParserUtil's monitor, while the constructor owns it.
-                // Only now allow the constructor to re-enter the same top-level QueryUtil mapping.
+                // abacus-common up to 8.3.4 runs bean constructors while holding ParserUtil's monitor: the query then
+                // waits for that monitor while the constructor owns it, the interleaving this probe exists to force.
+                // Later versions build bean metadata outside the monitor, so the query may finish without ever blocking.
+                // Either way, only now allow the constructor to re-enter the same top-level QueryUtil mapping.
+                awaitDependencyMonitorOrCompletion(queryThread, callbackThread, beanInfoMonitor);
                 callbackAllowed.countDown();
                 require(completed.await(10, TimeUnit.SECONDS), name + ": metadata callbacks did not finish; possible policy/dependency lock inversion");
                 if (failure.get() != null) {
@@ -2391,18 +2393,26 @@ public class QueryUtilTest extends TestBase {
             }
         }
 
-        private static void awaitDependencyMonitor(final Thread waiting, final Thread owner, final Object monitor) throws InterruptedException {
+        /**
+         * Waits until {@code waiting} is blocked on {@code monitor} owned by {@code owner}, or until {@code waiting}
+         * finishes because the dependency no longer holds that monitor while it runs bean constructors.
+         *
+         * @return {@code true} if the blocked interleaving was reached; {@code false} if the query completed without blocking
+         */
+        private static boolean awaitDependencyMonitorOrCompletion(final Thread waiting, final Thread owner, final Object monitor) throws InterruptedException {
             final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
             while (System.nanoTime() < deadline) {
                 final ThreadInfo info = ManagementFactory.getThreadMXBean().getThreadInfo(waiting.threadId());
                 if (info != null && info.getThreadState() == Thread.State.BLOCKED && info.getLockOwnerId() == owner.threadId() && info.getLockInfo() != null
                         && info.getLockInfo().getIdentityHashCode() == System.identityHashCode(monitor)) {
-                    return;
+                    return true;
                 }
-                require(waiting.isAlive(), "Nested query exited before reaching the dependency monitor");
+                if (!waiting.isAlive()) {
+                    return false;
+                }
                 Thread.sleep(1);
             }
-            throw new AssertionError("Nested query did not reach the dependency-monitor barrier");
+            throw new AssertionError("Nested query neither reached the dependency-monitor barrier nor completed");
         }
 
         private static void require(final boolean condition, final String message) {
@@ -3368,5 +3378,25 @@ public class QueryUtilTest extends TestBase {
         assertEquals("nbsp_tbl", QueryUtil.tableNameAndAlias(NbspAliasBean.class));
         assertEquals("SELECT id FROM nbsp_tbl WHERE id = 1",
                 Filters.subQuery(NbspAliasBean.class, List.of("id"), Filters.expr("id = 1")).toSql(NamingPolicy.SNAKE_CASE));
+    }
+
+    @Test
+    void testUnicodeQuotedIdentifiersAndRawExpressionEdgeCases() {
+        // Space after qualifying dot before a quoted segment preserves the quoted identifier verbatim.
+        assertEquals("t. \"First.Name\"", QueryUtil.convertIdentifier("t. \"First.Name\"", NamingPolicy.SNAKE_CASE));
+        assertEquals("t. U&\"First.Name\"", QueryUtil.convertIdentifier("t. U&\"First.Name\"", NamingPolicy.SNAKE_CASE));
+
+        // UESCAPE prefix in an identifier token (e.g. "uescape_alias") is not misread as a malformed UESCAPE clause.
+        assertEquals("U&\"a.b\".first_name", QueryUtil.convertIdentifier("U&\"a.b\".firstName", NamingPolicy.SNAKE_CASE));
+        assertEquals("SELECT u&\"a.b\" uescape_alias FROM t",
+                Filters.subQuery("t", List.of("U&\"a.b\" uescape_alias"), (com.landawn.abacus.query.condition.Condition) null).toSql(NamingPolicy.SNAKE_CASE));
+
+        // Raw expression token loop converts the qualifier while keeping quoted segments intact.
+        final SqlParser.Tokenizer tokenizer = SqlParser.tokenizer();
+        final StringBuilder sb = new StringBuilder();
+        final String expr = "my_table.U&\"FirstName\" UESCAPE '!' = U&'val'";
+        QueryUtil.appendRawExpression(sb, expr, tokenizer.tokenize(expr), tokenizer, false, w -> QueryUtil.convertIdentifier(w, NamingPolicy.CAMEL_CASE),
+                w -> QueryUtil.convertIdentifier(w, NamingPolicy.CAMEL_CASE));
+        assertEquals("myTable.u&\"FirstName\" uescape '!' = u&'val'", sb.toString());
     }
 }

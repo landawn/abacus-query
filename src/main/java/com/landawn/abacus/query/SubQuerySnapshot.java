@@ -139,7 +139,7 @@ final class SubQuerySnapshot extends SubQuery {
             for (final Object parameter : parameters) {
                 out.add(snapshotMutableValue(parameter));
             }
-        } else {
+        } else if (!parameters.isEmpty()) {
             out.addAll(parameters);
         }
     }

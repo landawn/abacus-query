@@ -138,9 +138,14 @@ public class SqlExpression extends ComposableCondition {
     private static final String NULL_KEYWORD = "NULL";
 
     /** Recognized SQL keywords (canonical upper-case forms) that {@link #toSql(NamingPolicy)} must not rewrite as identifiers. */
-    private static final Set<String> SQL_KEY_WORDS = N.newHashSet(1024);
+    private static final Set<String> SQL_KEY_WORDS;
+
+    /** Precomputed identifier converters indexed by {@link NamingPolicy#ordinal()}, avoiding per-call lambda allocation in {@link #toSql(NamingPolicy)}. */
+    @SuppressWarnings("unchecked")
+    private static final UnaryOperator<String>[] CONVERTERS_BY_POLICY;
 
     static {
+        final Set<String> keywords = N.newHashSet(512);
         final Field[] fields = SK.class.getDeclaredFields();
 
         for (final Field field : fields) {
@@ -151,7 +156,7 @@ public class SqlExpression extends ComposableCondition {
                     final String value = (String) field.get(null);
 
                     for (final String e : Strings.split(value, ' ', true)) {
-                        registerSqlKeyword(e);
+                        registerSqlKeyword(keywords, e);
                     }
                 } catch (final Exception e) {
                     // ignore, should never happen.
@@ -162,56 +167,73 @@ public class SqlExpression extends ComposableCondition {
         // Niladic (no-parentheses) keyword functions. Those containing an underscore are
         // indistinguishable from a snake_case column name, so they must be registered explicitly
         // or a naming policy would rewrite them into an identifier (e.g. CURRENT_ROLE -> currentRole).
-        registerSqlKeyword("CURRENT_CATALOG");
-        registerSqlKeyword("CURRENT_DATE");
-        registerSqlKeyword("CURRENT_PATH");
-        registerSqlKeyword("CURRENT_ROLE");
-        registerSqlKeyword("CURRENT_SCHEMA");
-        registerSqlKeyword("CURRENT_TIME");
-        registerSqlKeyword("CURRENT_TIMESTAMP");
-        registerSqlKeyword("CURRENT_USER");
-        registerSqlKeyword("LOCALTIME");
-        registerSqlKeyword("LOCALTIMESTAMP");
-        registerSqlKeyword("SESSION_USER");
-        registerSqlKeyword("SYSTEM_USER");
-        registerSqlKeyword("UTC_DATE");
-        registerSqlKeyword("UTC_TIME");
-        registerSqlKeyword("UTC_TIMESTAMP");
+        registerSqlKeyword(keywords, "CURRENT_CATALOG");
+        registerSqlKeyword(keywords, "CURRENT_DATE");
+        registerSqlKeyword(keywords, "CURRENT_PATH");
+        registerSqlKeyword(keywords, "CURRENT_ROLE");
+        registerSqlKeyword(keywords, "CURRENT_SCHEMA");
+        registerSqlKeyword(keywords, "CURRENT_TIME");
+        registerSqlKeyword(keywords, "CURRENT_TIMESTAMP");
+        registerSqlKeyword(keywords, "CURRENT_USER");
+        registerSqlKeyword(keywords, "LOCALTIME");
+        registerSqlKeyword(keywords, "LOCALTIMESTAMP");
+        registerSqlKeyword(keywords, "SESSION_USER");
+        registerSqlKeyword(keywords, "SYSTEM_USER");
+        registerSqlKeyword(keywords, "UTC_DATE");
+        registerSqlKeyword(keywords, "UTC_TIME");
+        registerSqlKeyword(keywords, "UTC_TIMESTAMP");
 
-        // Compound temporal-interval units (MySQL INTERVAL / EXTRACT, e.g. INTERVAL '1-2' YEAR_MONTH) and Oracle
-        // floating-point type names (CAST(x AS BINARY_DOUBLE)): underscore keywords, so registered for the same reason.
-        registerSqlKeyword("YEAR_MONTH");
-        registerSqlKeyword("DAY_HOUR");
-        registerSqlKeyword("DAY_MINUTE");
-        registerSqlKeyword("DAY_SECOND");
-        registerSqlKeyword("DAY_MICROSECOND");
-        registerSqlKeyword("HOUR_MINUTE");
-        registerSqlKeyword("HOUR_SECOND");
-        registerSqlKeyword("HOUR_MICROSECOND");
-        registerSqlKeyword("MINUTE_SECOND");
-        registerSqlKeyword("MINUTE_MICROSECOND");
-        registerSqlKeyword("SECOND_MICROSECOND");
-        registerSqlKeyword("BINARY_DOUBLE");
-        registerSqlKeyword("BINARY_FLOAT");
+        // Compound temporal-interval units (MySQL INTERVAL / EXTRACT, e.g. INTERVAL '1-2' YEAR_MONTH, and SQL standard /
+        // Oracle EXTRACT(TIMEZONE_HOUR FROM ts)) and Oracle floating-point type names (CAST(x AS BINARY_DOUBLE)):
+        // underscore keywords, so registered for the same reason.
+        registerSqlKeyword(keywords, "YEAR_MONTH");
+        registerSqlKeyword(keywords, "DAY_HOUR");
+        registerSqlKeyword(keywords, "DAY_MINUTE");
+        registerSqlKeyword(keywords, "DAY_SECOND");
+        registerSqlKeyword(keywords, "DAY_MICROSECOND");
+        registerSqlKeyword(keywords, "HOUR_MINUTE");
+        registerSqlKeyword(keywords, "HOUR_SECOND");
+        registerSqlKeyword(keywords, "HOUR_MICROSECOND");
+        registerSqlKeyword(keywords, "MINUTE_SECOND");
+        registerSqlKeyword(keywords, "MINUTE_MICROSECOND");
+        registerSqlKeyword(keywords, "SECOND_MICROSECOND");
+        registerSqlKeyword(keywords, "TIMEZONE_HOUR");
+        registerSqlKeyword(keywords, "TIMEZONE_MINUTE");
+        registerSqlKeyword(keywords, "TIMEZONE_REGION");
+        registerSqlKeyword(keywords, "TIMEZONE_ABBR");
+        registerSqlKeyword(keywords, "UESCAPE");
+        registerSqlKeyword(keywords, "BINARY_DOUBLE");
+        registerSqlKeyword(keywords, "BINARY_FLOAT");
 
         // Oracle hierarchical-query operator/pseudocolumns and floating-point constants: underscore keywords that
         // CAMEL_CASE would otherwise rewrite ("CONNECT_BY_ROOT" -> "connectByRoot", "BINARY_DOUBLE_NAN" -> "binaryDoubleNan").
-        registerSqlKeyword("CONNECT_BY_ROOT");
-        registerSqlKeyword("CONNECT_BY_ISLEAF");
-        registerSqlKeyword("CONNECT_BY_ISCYCLE");
-        registerSqlKeyword("BINARY_FLOAT_NAN");
-        registerSqlKeyword("BINARY_FLOAT_INFINITY");
-        registerSqlKeyword("BINARY_DOUBLE_NAN");
-        registerSqlKeyword("BINARY_DOUBLE_INFINITY");
+        registerSqlKeyword(keywords, "CONNECT_BY_ROOT");
+        registerSqlKeyword(keywords, "CONNECT_BY_ISLEAF");
+        registerSqlKeyword(keywords, "CONNECT_BY_ISCYCLE");
+        registerSqlKeyword(keywords, "BINARY_FLOAT_NAN");
+        registerSqlKeyword(keywords, "BINARY_FLOAT_INFINITY");
+        registerSqlKeyword(keywords, "BINARY_DOUBLE_NAN");
+        registerSqlKeyword(keywords, "BINARY_DOUBLE_INFINITY");
 
         // Predicate operands used by the Is/IsNot condition family and its documented escape hatch.
         // Unlike NULL (which SK contributes), these are not in SK, so without registration the
         // builder path would emit "IS nan" / "IS NOT infinite" / "IS unknown" / "IS true".
-        registerSqlKeyword("NAN");
-        registerSqlKeyword("INFINITE");
-        registerSqlKeyword("UNKNOWN");
-        registerSqlKeyword("TRUE");
-        registerSqlKeyword("FALSE");
+        registerSqlKeyword(keywords, "NAN");
+        registerSqlKeyword(keywords, "INFINITE");
+        registerSqlKeyword(keywords, "UNKNOWN");
+        registerSqlKeyword(keywords, "TRUE");
+        registerSqlKeyword(keywords, "FALSE");
+
+        SQL_KEY_WORDS = Set.copyOf(keywords);
+
+        final NamingPolicy[] policies = NamingPolicy.values();
+        final UnaryOperator<String>[] converters = new UnaryOperator[policies.length];
+
+        for (final NamingPolicy policy : policies) {
+            converters[policy.ordinal()] = word -> isSqlKeyword(word) ? word : QueryUtil.convertIdentifier(word, policy);
+        }
+
+        CONVERTERS_BY_POLICY = converters;
     }
 
     /**
@@ -1173,30 +1195,45 @@ public class SqlExpression extends ComposableCondition {
      * {@code null}, or nothing at all, is never emitted in place of a column reference.
      *
      * @param expr the SQL fragment to validate
-     * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, or consists only of SQL comments
+     * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, consists only of SQL comments,
+     *                                  or contains an unterminated block comment
      */
     private static void checkExpr(final String expr) {
-        if (Strings.isBlank(expr)) {
+        if (Strings.isBlank(expr) || isBlankOrControlOrSpace(expr)) {
             throw new IllegalArgumentException("expr must not be null or blank");
         }
 
         if (isEmptyLiteral(expr)) {
             throw new IllegalArgumentException("expr must not consist only of SQL comments: " + expr);
         }
+
+        if (QueryUtil.hasUnterminatedBlockComment(expr)) {
+            throw new IllegalArgumentException("expr must not contain an unterminated block comment: " + expr);
+        }
     }
 
     /**
-     * Rejects a blank or comment-only {@link SqlExpression} operand of the static helpers, exactly as the condition
-     * constructors reject it as a value (see {@link AbstractCondition#validateValueOperand(Object, String)}): it would render
-     * a truncated expression such as {@code a = }.
+     * Rejects a blank, comment-only, or unclosed-comment {@link SqlExpression} operand of the static helpers,
+     * matching the condition constructors (see {@link AbstractCondition#validateValueOperand(Object, String)}):
+     * a blank/comment-only operand would render a truncated expression such as {@code a = }, while an unclosed
+     * block comment would swallow subsequent operators or operands.
      *
      * @param operand the operand to validate; any other value (including {@code null}) is accepted
      * @param argumentName the argument name used in the exception message
-     * @throws IllegalArgumentException if {@code operand} is a blank or comment-only {@link SqlExpression}
+     * @throws IllegalArgumentException if {@code operand} is a blank or comment-only {@link SqlExpression}, or a
+     *                                  {@link SqlExpression} containing an unterminated block comment
      */
     private static void checkOperand(final Object operand, final String argumentName) {
-        if (operand instanceof SqlExpression && isEmptyLiteral(((SqlExpression) operand).literal())) {
-            throw new IllegalArgumentException(argumentName + " must not be a blank or comment-only SqlExpression");
+        if (operand instanceof final SqlExpression expr) {
+            final String exprLiteral = expr.literal();
+
+            if (isEmptyLiteral(exprLiteral)) {
+                throw new IllegalArgumentException(argumentName + " must not be a blank or comment-only SqlExpression");
+            }
+
+            if (exprLiteral != null && QueryUtil.hasUnterminatedBlockComment(exprLiteral)) {
+                throw new IllegalArgumentException(argumentName + " must not contain an unterminated block comment: " + exprLiteral);
+            }
         }
     }
 
@@ -1271,14 +1308,14 @@ public class SqlExpression extends ComposableCondition {
 
     /**
      * Renders an expression of the form {@code "literal <op> postfix"} with the postfix
-     * appended verbatim (no quoting or escaping). Used to build {@code IS NULL} and
-     * {@code IS NOT NULL} expressions where the right-hand side is a SQL keyword rather than a value.
+     * appended verbatim (no quoting or escaping) where the right-hand side is a SQL keyword rather than a value.
      *
      * @param operator the non-null operator whose {@link Operator#sqlToken() sqlToken} appears between the literal and the postfix
      * @param literal the left-hand side literal
      * @param operatorPostfix the literal keyword/token appended after the operator (emitted verbatim)
      * @return the rendered SQL fragment
-     * @throws IllegalArgumentException if {@code operator} is {@code null}, or if {@code literal} is {@code null}, empty, blank, or comment-only
+     * @throws IllegalArgumentException if {@code operator} is {@code null}, or if {@code literal} is {@code null}, empty, blank,
+     *                                  comment-only, or contains an unterminated block comment
      */
     static String link2(final Operator operator, final String literal, final String operatorPostfix) {
         N.checkArgNotNull(operator, cs.operator);
@@ -1298,7 +1335,8 @@ public class SqlExpression extends ComposableCondition {
      * @param literals the literals to join
      * @return the joined string
      * @throws IllegalArgumentException if {@code operator} is {@code null} and at least two literals are supplied,
-     *                                  or if any element of {@code literals} is {@code null}, empty, blank, or comment-only
+     *                                  or if any element of {@code literals} is {@code null}, empty, blank, comment-only,
+     *                                  or contains an unterminated block comment
      */
     static String link2(final Operator operator, final String... literals) {
         if (N.isEmpty(literals)) {
@@ -1309,15 +1347,21 @@ public class SqlExpression extends ComposableCondition {
         int capacity = literals.length * 3 + (opToken == null ? 0 : (literals.length - 1) * (opToken.length() + 2));
 
         for (int i = 0; i < literals.length; i++) {
-            if (Strings.isBlank(literals[i])) {
+            final String elem = literals[i];
+
+            if (Strings.isBlank(elem) || isBlankOrControlOrSpace(elem)) {
                 throw new IllegalArgumentException("exprs[" + i + "] must not be null or blank");
             }
 
-            if (isEmptyLiteral(literals[i])) {
-                throw new IllegalArgumentException("exprs[" + i + "] must not consist only of SQL comments: " + literals[i]);
+            if (isEmptyLiteral(elem)) {
+                throw new IllegalArgumentException("exprs[" + i + "] must not consist only of SQL comments: " + elem);
             }
 
-            capacity += literals[i].length();
+            if (QueryUtil.hasUnterminatedBlockComment(elem)) {
+                throw new IllegalArgumentException("exprs[" + i + "] must not contain an unterminated block comment: " + elem);
+            }
+
+            capacity += elem.length();
         }
 
         final StringBuilder sb = new StringBuilder(capacity);
@@ -2034,9 +2078,10 @@ public class SqlExpression extends ComposableCondition {
      *
      * @param expr the SQL expression to pad
      * @param length the total length after padding
-     * @param padExpr the SQL expression to pad with
+     * @param padExpr the SQL expression to pad with, emitted verbatim (pre-quote a literal string, e.g. {@code "'0'"})
      * @return an LPAD function string
-     * @throws IllegalArgumentException if {@code expr} or {@code padExpr} is {@code null}, empty, blank, or comment-only
+     * @throws IllegalArgumentException if {@code expr} or {@code padExpr} is {@code null}, empty, blank, comment-only,
+     *                                  or contains an unterminated block comment
      */
     public static String lpad(final String expr, final int length, final String padExpr) {
         return function(LPAD, expr, length, padExpr);
@@ -2054,9 +2099,10 @@ public class SqlExpression extends ComposableCondition {
      *
      * @param expr the SQL expression to pad
      * @param length the total length after padding
-     * @param padExpr the SQL expression to pad with
+     * @param padExpr the SQL expression to pad with, emitted verbatim (pre-quote a literal string, e.g. {@code "' '"})
      * @return an RPAD function string
-     * @throws IllegalArgumentException if {@code expr} or {@code padExpr} is {@code null}, empty, blank, or comment-only
+     * @throws IllegalArgumentException if {@code expr} or {@code padExpr} is {@code null}, empty, blank, comment-only,
+     *                                  or contains an unterminated block comment
      */
     public static String rpad(final String expr, final int length, final String padExpr) {
         return function(RPAD, expr, length, padExpr);
@@ -2134,74 +2180,66 @@ public class SqlExpression extends ComposableCondition {
         return functionName + SK._PARENTHESIS_L + QueryUtil.terminateLineComment(arg1) + COMMA_SPACE + QueryUtil.terminateLineComment(arg2) + SK._PARENTHESIS_R;
     }
 
+    private static String function(final String functionName, final String arg1, final String arg2, final String arg3) {
+        checkFunctionArg(functionName, 1, arg1);
+        checkFunctionArg(functionName, 2, arg2);
+        checkFunctionArg(functionName, 3, arg3);
+
+        return functionName + SK._PARENTHESIS_L + QueryUtil.terminateLineComment(arg1) + COMMA_SPACE + QueryUtil.terminateLineComment(arg2) + COMMA_SPACE
+                + QueryUtil.terminateLineComment(arg3) + SK._PARENTHESIS_R;
+    }
+
+    private static String function(final String functionName, final String arg1, final int arg2) {
+        checkFunctionArg(functionName, 1, arg1);
+
+        return functionName + SK._PARENTHESIS_L + QueryUtil.terminateLineComment(arg1) + COMMA_SPACE + arg2 + SK._PARENTHESIS_R;
+    }
+
+    private static String function(final String functionName, final String arg1, final int arg2, final int arg3) {
+        checkFunctionArg(functionName, 1, arg1);
+
+        return functionName + SK._PARENTHESIS_L + QueryUtil.terminateLineComment(arg1) + COMMA_SPACE + arg2 + COMMA_SPACE + arg3 + SK._PARENTHESIS_R;
+    }
+
+    private static String function(final String functionName, final String arg1, final int arg2, final String arg3) {
+        checkFunctionArg(functionName, 1, arg1);
+        checkFunctionArg(functionName, 3, arg3);
+
+        return functionName + SK._PARENTHESIS_L + QueryUtil.terminateLineComment(arg1) + COMMA_SPACE + arg2 + COMMA_SPACE + QueryUtil.terminateLineComment(arg3)
+                + SK._PARENTHESIS_R;
+    }
+
     private static void checkFunctionArg(final String functionName, final int argNumber, final String arg) {
-        if (Strings.isBlank(arg)) {
+        if (Strings.isBlank(arg) || isBlankOrControlOrSpace(arg)) {
             throw new IllegalArgumentException("Argument " + argNumber + " of " + functionName + "() must not be null or blank");
         }
 
         if (isEmptyLiteral(arg)) {
             throw new IllegalArgumentException("Argument " + argNumber + " of " + functionName + "() must not be blank or consist only of SQL comments");
         }
+
+        if (QueryUtil.hasUnterminatedBlockComment(arg)) {
+            throw new IllegalArgumentException("Argument " + argNumber + " of " + functionName + "() must not contain an unterminated block comment: " + arg);
+        }
     }
 
     /**
-     * Renders a SQL function call of the form {@code "FUNC(arg1, arg2, ...)"}.
-     * Each argument is converted via {@link N#stringOf(Object)} and emitted verbatim
-     * (i.e. without quoting or escaping; a trailing line comment is ended with a newline). String arguments that represent literal
-     * values must therefore be pre-quoted by the caller (e.g. {@code "'foo'"}).
+     * Registers a SQL keyword and its upper-case (canonical) form in {@code keywords},
+     * so {@link #toSql(NamingPolicy)} leaves it unconverted. {@code null}, empty, or non-identifier-leading tokens
+     * (such as punctuation constants in {@link SK}) are ignored because only identifier-leading tokens are ever looked up.
      *
-     * @param functionName the function name, emitted verbatim as supplied
-     * @param args the function arguments; emitted verbatim, comma-separated
-     * @return the rendered function call string
-     * @throws IllegalArgumentException if any element of {@code args} is {@code null}, a blank or comment-only {@link String}, or a blank or comment-only {@link SqlExpression}
-     */
-    private static String function(final String functionName, final Object... args) {
-        for (int i = 0; i < args.length; i++) {
-            final Object arg = args[i];
-
-            if (arg == null) {
-                throw new IllegalArgumentException("Argument " + (i + 1) + " of " + functionName + "() must not be null or blank");
-            }
-
-            if (arg instanceof final String str) {
-                checkFunctionArg(functionName, i + 1, str);
-            } else if (arg instanceof final SqlExpression expr && isEmptyLiteral(expr.literal())) {
-                throw new IllegalArgumentException("Argument " + (i + 1) + " of " + functionName + "() must not be blank or consist only of SQL comments");
-            }
-        }
-
-        final StringBuilder sb = new StringBuilder(functionName.length() + 2 + args.length * 16);
-        sb.append(functionName);
-        sb.append(SK._PARENTHESIS_L);
-
-        for (int i = 0; i < args.length; i++) {
-            if (i > 0) {
-                sb.append(COMMA_SPACE);
-            }
-
-            sb.append(QueryUtil.terminateLineComment(N.stringOf(args[i])));
-        }
-
-        sb.append(SK._PARENTHESIS_R);
-
-        return sb.toString();
-    }
-
-    /**
-     * Registers a SQL keyword and its upper-case (canonical) form in {@link #SQL_KEY_WORDS},
-     * so {@link #toSql(NamingPolicy)} leaves it unconverted. {@code null} or empty keywords are ignored.
-     *
+     * @param keywords the mutable keyword set populated during class initialization
      * @param keyword the keyword to register
      */
-    private static void registerSqlKeyword(final String keyword) {
-        if (Strings.isNotEmpty(keyword)) {
+    private static void registerSqlKeyword(final Set<String> keywords, final String keyword) {
+        if (Strings.isNotEmpty(keyword) && isIdentifierStart(keyword.charAt(0))) {
             // Register the keyword as-is and its upper-case (canonical) form only. The lower-case form is
             // intentionally NOT registered: SQL keywords are conventionally upper-case, whereas a lower-case
             // token is treated as an identifier and converted by the naming policy. Registering lower-case
             // forms would wrongly suppress conversion of legitimate columns named like keywords
             // (e.g. "order", "count", "min", "rownum").
-            SQL_KEY_WORDS.add(keyword);
-            SQL_KEY_WORDS.add(keyword.toUpperCase(Locale.ROOT));
+            keywords.add(keyword);
+            keywords.add(keyword.toUpperCase(Locale.ROOT));
         }
     }
 
@@ -2366,7 +2404,7 @@ public class SqlExpression extends ComposableCondition {
         // The token loop is shared with the query builders (QueryUtil.appendRawExpression), so both rendering
         // paths treat markers, literals, glued subscripts/casts and escape-dependent quotes identically. This
         // dialect-neutral rendering cannot know whether a backslash escapes a quote, so it checks both readings.
-        final UnaryOperator<String> converter = word -> isSqlKeyword(word) ? word : QueryUtil.convertIdentifier(word, effectiveNamingPolicy);
+        final UnaryOperator<String> converter = CONVERTERS_BY_POLICY[effectiveNamingPolicy.ordinal()];
 
         QueryUtil.appendRawExpression(sb, literal, words, SqlParser.tokenizer(), false, converter, converter);
 

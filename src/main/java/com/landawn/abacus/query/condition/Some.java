@@ -14,9 +14,6 @@
 
 package com.landawn.abacus.query.condition;
 
-import com.landawn.abacus.query.cs;
-import com.landawn.abacus.util.N;
-
 /**
  * Represents the SQL SOME operator for use with subqueries.
  * The SOME operator returns {@code true} if the comparison is true for at least one
@@ -39,12 +36,14 @@ import com.landawn.abacus.util.N;
  * // Find employees earning more than SOME managers
  * SubQuery managerSalaries = Filters.subQuery("SELECT salary FROM employees WHERE role = 'manager'");
  * Some someCondition = new Some(managerSalaries);
- * // Used with: salary > SOME (SELECT salary FROM employees WHERE role = 'manager')
+ * Condition earnsMore = Filters.greaterThan("salary", someCondition);
+ * // SQL: salary > SOME (SELECT salary FROM employees WHERE role = 'manager')
  *
  * // Find products cheaper than SOME competitor products
  * SubQuery competitorPrices = Filters.subQuery("SELECT price FROM competitor_products");
  * Some somePrice = new Some(competitorPrices);
- * // Used with: price < SOME (SELECT price FROM competitor_products)
+ * Condition cheaper = Filters.lessThan("price", somePrice);
+ * // SQL: price < SOME (SELECT price FROM competitor_products)
  * }</pre>
  *
  * <p><b>&#9888;&#65039;</b> When the subquery returns no rows, {@code x op SOME (...)} is {@code false}
@@ -112,11 +111,11 @@ public class Some extends ComposableCell {
      * @param subQuery the subquery that returns values to compare against (must not be {@code null});
      *                 a structured subquery with an explicit, non-wildcard projection must select
      *                 exactly one property
-     * @throws IllegalArgumentException if {@code subQuery} is {@code null}, or if it is a structured
+     * @throws IllegalArgumentException if {@code subQuery} is {@code null}, reports a {@code null} operator, or is a structured
      *                                  subquery with a known, non-wildcard projection arity other than one
      */
     public Some(final SubQuery subQuery) {
-        super(Operator.SOME, N.checkArgNotNull(subQuery, cs.subQuery));
+        super(Operator.SOME, checkSubQuery(subQuery));
     }
 
     /**
@@ -139,6 +138,6 @@ public class Some extends ComposableCell {
      *         serialization-framework instance
      */
     public SubQuery subQuery() {
-        return (SubQuery) condition;
+        return (SubQuery) condition();
     }
 }

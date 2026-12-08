@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -358,5 +359,16 @@ public class AndTest extends TestBase {
         String result = and.toSql(NamingPolicy.SNAKE_CASE);
         assertTrue(result.contains("first_name = 'Jane'"));
         assertTrue(result.contains("year_of_birth <= 2000"));
+    }
+
+    @Test
+    void testUninitializedAndSubclassIdentityInAndChaining() {
+        assertThrows(IllegalArgumentException.class, () -> new And().and(Filters.eq("a", 1)));
+
+        final And customSubclass = new And(Filters.eq("a", 1)) {
+        };
+        final And chained = customSubclass.and(Filters.eq("b", 2));
+        assertEquals(2, chained.conditions().size());
+        assertSame(customSubclass, chained.conditions().get(0));
     }
 }

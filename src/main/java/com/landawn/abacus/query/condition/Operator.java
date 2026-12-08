@@ -378,19 +378,23 @@ public enum Operator {
      * Built once during class initialization and used by {@link #of(String)}.
      */
     private static final Map<String, Operator> operatorMap;
+    private static final int MAX_LOOKUP_LENGTH;
 
     static {
         final Operator[] values = Operator.values();
         final Map<String, Operator> tempMap = HashMap.newHashMap(values.length * 4);
+        int maxLen = 0;
 
         for (final Operator value : values) {
             tempMap.put(value.sqlToken, value);
             tempMap.put(value.sqlToken.toLowerCase(Locale.ROOT), value);
             tempMap.put(value.name(), value);
             tempMap.put(value.name().toLowerCase(Locale.ROOT), value);
+            maxLen = Math.max(maxLen, Math.max(value.sqlToken.length(), value.name().length()));
         }
 
         operatorMap = Map.copyOf(tempMap);
+        MAX_LOOKUP_LENGTH = maxLen;
     }
 
     /**
@@ -403,9 +407,9 @@ public enum Operator {
     }
 
     /**
-     * Returns an Operator by its SQL representation.
+     * Returns an Operator by its SQL representation or enum constant name (ASCII case-insensitive).
      *
-     * <p>This method performs a case-insensitive lookup against a precomputed map built once
+     * <p>This method performs an ASCII case-insensitive lookup against a precomputed map built once
      * during class initialization, so resolution is a constant-time operation. It accepts both
      * the SQL token (such as {@code "="} or {@code ">"}) and the enum constant name (such as
      * {@code "EQUAL"} or {@code "GREATER_THAN"}), including word operators like {@code "AND"}
@@ -437,19 +441,35 @@ public enum Operator {
      * @return the corresponding Operator enum value, or {@code null} if {@code name} is {@code null} or not a known token/name
      */
     public static Operator of(final String name) {
-        if (name == null) {
+        if (name == null || name.length() > MAX_LOOKUP_LENGTH) {
             return null;
         }
 
         final Operator value = operatorMap.get(name);
 
-        if (value != null) {
+        if (value != null || name.isEmpty()) {
             return value;
         }
 
-        final String lower = name.toLowerCase(Locale.ROOT);
+        // All registered SQL tokens and enum names are pure ASCII, with both all-upper and all-lower spellings
+        // already in operatorMap: only mixed-case ASCII inputs need lowercasing, and rejecting non-ASCII chars
+        // prevents Unicode case-folding false positives (such as U+212A Kelvin 'K' folding to 'k').
+        boolean hasUpper = false;
+        boolean hasLower = false;
 
-        return lower == name ? null : operatorMap.get(lower);
+        for (int i = 0, len = name.length(); i < len; i++) {
+            final char ch = name.charAt(i);
+
+            if (ch > 0x7F) {
+                return null;
+            } else if (ch >= 'A' && ch <= 'Z') {
+                hasUpper = true;
+            } else if (ch >= 'a' && ch <= 'z') {
+                hasLower = true;
+            }
+        }
+
+        return hasUpper && hasLower ? operatorMap.get(name.toLowerCase(Locale.ROOT)) : null;
     }
 
     /**

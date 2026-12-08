@@ -108,8 +108,8 @@ public class Binary extends ComposableCondition {
      * literals {@code Filters.isTrue(String)}/{@code Filters.isFalse(String)} use), so the truth value is
      * always rendered inline and never bound as a parameter.
      */
-    private static final SqlExpression SQL_TRUE = SqlExpression.of("TRUE");
-    private static final SqlExpression SQL_FALSE = SqlExpression.of("FALSE");
+    static final SqlExpression SQL_TRUE = SqlExpression.of("TRUE");
+    static final SqlExpression SQL_FALSE = SqlExpression.of("FALSE");
 
     /**
      * The property (column) name on the left-hand side of this binary condition;
@@ -194,7 +194,7 @@ public class Binary extends ComposableCondition {
      *                  {@code FALSE} (the same literals {@code Filters.isTrue}/{@code Filters.isFalse} use), so it
      *                  is always rendered inline ({@code x IS TRUE}) and never bound as a parameter; consequently
      *                  {@code new Is("x", true)} equals {@code Filters.isTrue("x")}.
-     * @throws IllegalArgumentException if {@code operator} is {@code null}; if {@code propName} is {@code null}, empty, or blank; if {@code operator}
+     * @throws IllegalArgumentException if {@code operator} is {@code null}; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment; if {@code operator}
      *                                  is not one of the operators listed above; or if, for an {@code IN}/{@code NOT_IN}
      *                                  operator, {@code propValue} is not a non-empty {@link Collection}, a non-empty
      *                                  array, a {@link SqlExpression}, or a {@link SubQuery}; if {@code propValue} is
@@ -222,7 +222,7 @@ public class Binary extends ComposableCondition {
 
         this.propName = propName;
         this.propValue = validatedPropValue;
-        this.rebuildParametersPerCall = requiresPerCallParameters(this.propValue);
+        this.rebuildParametersPerCall = requiresPerCallParameters(this.propValue, isCollectionOperator(operator));
     }
 
     /**
@@ -256,6 +256,12 @@ public class Binary extends ComposableCondition {
      * <p>A Boolean right-hand value of {@code IS}/{@code IS NOT} is normalized at construction to the
      * {@link SqlExpression} {@code TRUE}/{@code FALSE}, so this method returns that expression (not the
      * original {@code Boolean}) for such conditions.</p>
+     *
+     * <p><b>Usage Examples:</b></p>
+     * <pre>{@code
+     * Equal cond = new Equal("status", "active");
+     * Object val = cond.propValue();   // "active"
+     * }</pre>
      *
      * @return the property value, which may be {@code null}
      */
@@ -337,7 +343,11 @@ public class Binary extends ComposableCondition {
      */
     @Override
     public ImmutableList<Object> parameters() {
-        if (rebuildParametersPerCall) {
+        // A subclass may override operator() to report IN/NOT IN for a scalar collection built under another operator. The
+        // per-call flag was computed for the constructor's operator, so apply the membership rule here, as an enclosing
+        // composite does: rebuild on every call when an element is a mutable value (a Date, an array) or a nested
+        // condition whose parameters may change, and memoize otherwise.
+        if (rebuildParametersPerCall || (isCollectionOperator(operator()) && !isCollectionOperator(operator) && requiresPerCallParameters(propValue, true))) {
             return computeParameters();
         }
 
@@ -553,7 +563,7 @@ public class Binary extends ComposableCondition {
             }
 
             N.checkArgNotEmpty(valuesCopy, cs.propValue);
-            return Collections.unmodifiableList(valuesCopy);
+            return ImmutableList.wrap(valuesCopy);
         }
 
         if (propValue != null && propValue.getClass().isArray()) {
@@ -575,7 +585,7 @@ public class Binary extends ComposableCondition {
                 values.add(snapshotMutableValue(validateNonQuantifiedValueOperand(value, cs.propValue, i)));
             }
 
-            return Collections.unmodifiableList(values);
+            return ImmutableList.wrap(values);
         }
 
         throw new IllegalArgumentException("IN/NOT IN operator requires a non-empty collection, array, SqlExpression, or SubQuery value");
@@ -664,13 +674,19 @@ public class Binary extends ComposableCondition {
      * themselves be per-call defensive copies. Evaluated once at construction into
      * {@link #rebuildParametersPerCall}.
      */
-    private static boolean requiresPerCallParameters(final Object value) {
-        if (isSnapshotMutableValue(value) || value instanceof Condition) {
+    private static boolean requiresPerCallParameters(final Object value, final boolean collectionOperator) {
+        if (isSnapshotMutableValue(value)) {
             return true;
         }
 
-        if (value instanceof Collection<?>) {
-            for (final Object element : (Collection<?>) value) {
+        // Exact-class check: plain SqlExpression.parameters() always returns ImmutableList.empty(), whereas a
+        // SqlExpression subclass may override parameters() dynamically.
+        if (value instanceof Condition) {
+            return value.getClass() != SqlExpression.class;
+        }
+
+        if (collectionOperator && value instanceof final Collection<?> elements) {
+            for (final Object element : elements) {
                 if (isSnapshotMutableValue(element) || element instanceof Condition) {
                     return true;
                 }
@@ -731,12 +747,13 @@ public class Binary extends ComposableCondition {
      */
     @Override
     public int hashCode() {
+        final Operator op = operator();
         int h = 17;
         h = (h * 31) + ((propName == null) ? 0 : propName.hashCode());
-        h = (h * 31) + ((operator == null) ? 0 : operator.hashCode());
+        h = (h * 31) + ((op == null) ? 0 : op.hashCode());
         // Only membership operands are ordered value lists. A scalar Collection remains one bound
         // value and must retain its own equality/hash contract (notably order-independent Set equality).
-        h = (h * 31) + (isCollectionOperator(operator) ? deepPropValueHashCode(propValue) : N.deepHashCode(propValue));
+        h = (h * 31) + (isCollectionOperator(op) ? deepPropValueHashCode(propValue) : N.deepHashCode(propValue));
 
         return h == 0 ? 1 : h;
     }
@@ -782,8 +799,9 @@ public class Binary extends ComposableCondition {
         }
 
         final Binary other = (Binary) obj;
-        return N.equals(propName, other.propName) && N.equals(operator, other.operator)
-                && (isCollectionOperator(operator) ? deepPropValueEquals(propValue, other.propValue) : N.deepEquals(propValue, other.propValue));
+        final Operator op = operator();
+        return N.equals(propName, other.propName) && N.equals(op, other.operator())
+                && (isCollectionOperator(op) ? deepPropValueEquals(propValue, other.propValue) : N.deepEquals(propValue, other.propValue));
     }
 
     /**

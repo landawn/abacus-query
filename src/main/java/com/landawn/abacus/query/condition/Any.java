@@ -14,9 +14,6 @@
 
 package com.landawn.abacus.query.condition;
 
-import com.landawn.abacus.query.cs;
-import com.landawn.abacus.util.N;
-
 /**
  * Represents the SQL ANY operator for use with subqueries.
  * The ANY operator returns {@code true} if the comparison is true for ANY of the values returned by the subquery.
@@ -39,14 +36,16 @@ import com.landawn.abacus.util.N;
  *     "SELECT price FROM products WHERE category = 'Electronics'"
  * );
  * Any anyPrice = new Any(electronicsQuery);
- * // Use with: WHERE price > ANY (SELECT price FROM products WHERE category = 'Electronics')
+ * Condition aboveAny = Filters.greaterThan("price", anyPrice);
+ * // SQL: price > ANY (SELECT price FROM products WHERE category = 'Electronics')
  *
  * // Find employees whose salary equals ANY manager salary
  * SubQuery managerSalaries = Filters.subQuery(
  *     "SELECT salary FROM employees WHERE is_manager = true"
  * );
  * Any anyManagerSalary = new Any(managerSalaries);
- * // Use with: WHERE salary = ANY (SELECT salary FROM employees WHERE is_manager = true)
+ * Condition matchesManager = Filters.equal("salary", anyManagerSalary);
+ * // SQL: salary = ANY (SELECT salary FROM employees WHERE is_manager = true)
  * }</pre>
  *
  * <p>Behavior with different operators:</p>
@@ -122,11 +121,11 @@ public class Any extends ComposableCell {
      * @param subQuery the subquery that returns values to compare against (must not be {@code null});
      *                 a structured subquery with an explicit, non-wildcard projection must select
      *                 exactly one property
-     * @throws IllegalArgumentException if {@code subQuery} is {@code null}, or if it is a structured
+     * @throws IllegalArgumentException if {@code subQuery} is {@code null}, reports a {@code null} operator, or is a structured
      *                                  subquery with a known, non-wildcard projection arity other than one
      */
     public Any(final SubQuery subQuery) {
-        super(Operator.ANY, N.checkArgNotNull(subQuery, cs.subQuery));
+        super(Operator.ANY, checkSubQuery(subQuery));
     }
 
     /**
@@ -149,6 +148,6 @@ public class Any extends ComposableCell {
      *         serialization-framework instance
      */
     public SubQuery subQuery() {
-        return (SubQuery) condition;
+        return (SubQuery) condition();
     }
 }

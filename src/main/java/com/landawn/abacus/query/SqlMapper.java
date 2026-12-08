@@ -34,6 +34,9 @@ import javax.xml.parsers.DocumentBuilder;
 import org.w3c.dom.DOMException;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
+import org.w3c.dom.NamedNodeMap;
+import org.w3c.dom.Node;
+import org.w3c.dom.NodeList;
 import org.w3c.dom.Text;
 import org.xml.sax.ErrorHandler;
 import org.xml.sax.SAXException;
@@ -466,17 +469,56 @@ public final class SqlMapper {
                 throw new ParsingException("Root element must be '" + SqlMapper.SQL_MAPPER + "' in: " + sourceLabel);
             }
 
-            final List<Element> sqlElementList = XmlUtil.getElementsByTagName(sqlMapperElement, SQL);
-
             // Names read out of an XML 1.0 document are already valid XML 1.0 Names, so only the cheap checks apply. XML 1.1
             // Names are wider than what saveTo(...), an XML 1.0 serializer, accepts, so any other version is still validated.
             final boolean validateNames = !"1.0".equals(doc.getXmlVersion());
+            final NodeList children = sqlMapperElement.getChildNodes();
+            int loadedCount = 0;
 
-            for (final Element sqlElement : sqlElementList) {
-                final Map<String, String> attrMap = XmlUtil.readAttributes(sqlElement);
+            for (int idx = 0, childCount = children.getLength(); idx < childCount; idx++) {
+                final Node child = children.item(idx);
+
+                if (child.getNodeType() != Node.ELEMENT_NODE) {
+                    continue;
+                }
+
+                final Element sqlElement = (Element) child;
+
+                if (!SQL.equals(sqlElement.getTagName())) {
+                    throw new ParsingException("Unexpected child element '<" + sqlElement.getTagName() + ">' under '<" + SQL_MAPPER + ">' in: " + sourceLabel);
+                }
+
+                for (Node inner = sqlElement.getFirstChild(); inner != null; inner = inner.getNextSibling()) {
+                    if (inner.getNodeType() == Node.ELEMENT_NODE) {
+                        throw new ParsingException(
+                                "Nested XML element '<" + inner.getNodeName() + ">' is not allowed inside '<" + SQL + ">' in: " + sourceLabel);
+                    }
+                }
+
+                final NamedNodeMap attributes = sqlElement.getAttributes();
+                final int attrCount = attributes == null ? 0 : attributes.getLength();
+                String id = null;
+                Map<String, String> attrMap = null;
+
+                for (int a = 0; a < attrCount; a++) {
+                    final Node attr = attributes.item(a);
+                    final String attrName = attr.getNodeName();
+                    final String attrValue = attr.getNodeValue();
+
+                    if (ID.equals(attrName)) {
+                        id = attrValue;
+                    } else {
+                        if (attrMap == null) {
+                            attrMap = new LinkedHashMap<>(attrCount);
+                        }
+
+                        attrMap.put(attrName, attrValue);
+                    }
+                }
 
                 try {
-                    sqlMapper.add(attrMap.remove(ID), XmlUtil.getTextContent(sqlElement), attrMap, validateNames);
+                    sqlMapper.add(id, XmlUtil.getTextContent(sqlElement), attrMap, validateNames);
+                    loadedCount++;
                 } catch (final IllegalArgumentException e) {
                     // Name the offending source so a failure while loading multiple files/streams
                     // is diagnosable (the id/body validation in add(...) knows nothing about it).
@@ -485,7 +527,7 @@ public final class SqlMapper {
             }
 
             if (logger.isDebugEnabled()) {
-                logger.debug("Loaded {} SQL statements from: {}", sqlElementList.size(), sourceLabel);
+                logger.debug("Loaded {} SQL statements from: {}", loadedCount, sourceLabel);
             }
         } catch (final IOException e) {
             throw new UncheckedIOException("Failed to read SQL mapper XML from: " + sourceLabel, e);
@@ -1014,8 +1056,8 @@ public final class SqlMapper {
      * mapper.saveTo("sql/queries.xml");
      * }</pre>
      *
-     * @param filePath the target file path; must not be {@code null} or empty
-     * @throws IllegalArgumentException if {@code filePath} is {@code null} or empty
+     * @param filePath the target file path; must not be {@code null}, empty, or blank
+     * @throws IllegalArgumentException if {@code filePath} is {@code null}, empty, or blank
      * @throws IllegalStateException if a stored identifier, SQL body, or emitted attribute value contains an
      *         unpaired surrogate or an XML 1.0-invalid character; checked before creating directories or opening the file
      * @throws SecurityException if creating parent directories or opening {@code filePath} for writing is denied
@@ -1023,7 +1065,7 @@ public final class SqlMapper {
      * @throws UncheckedException if the XML parser or transformer cannot be configured or XML serialization fails
      */
     public void saveTo(final String filePath) {
-        N.checkArgNotEmpty(filePath, cs.filePath);
+        N.checkArgNotBlank(filePath, cs.filePath);
         saveTo(new File(filePath));
     }
 

@@ -14,9 +14,6 @@
 
 package com.landawn.abacus.query.condition;
 
-import com.landawn.abacus.query.cs;
-import com.landawn.abacus.util.N;
-
 /**
  * Represents a UNION ALL clause in SQL queries.
  * 
@@ -138,14 +135,14 @@ public class UnionAll extends Clause {
      *            must have the same number of columns with compatible types as the main query. It is not checked here to be a
      *            {@code SELECT} query (raw subquery text is kept verbatim); the query builders reject a non-{@code SELECT}
      *            operand when this clause, or a {@link Criteria} carrying it, is appended.
-     * @throws IllegalArgumentException if {@code subQuery} is {@code null}
+     * @throws IllegalArgumentException if {@code subQuery} is {@code null} or reports a {@code null} operator
      * @see Union
      * @see Intersect
      * @see Except
      * @see Minus
      */
     public UnionAll(final SubQuery subQuery) {
-        super(Operator.UNION_ALL, N.checkArgNotNull(subQuery, cs.subQuery));
+        super(Operator.UNION_ALL, checkSubQuery(subQuery), true);
     }
 
     /**

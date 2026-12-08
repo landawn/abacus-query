@@ -119,13 +119,21 @@ public abstract class Clause extends Cell {
     }
 
     /**
+     * Trusted package-private constructor for subclasses that already validated {@code operator} and {@code condition}.
+     */
+    @SuppressWarnings("unused")
+    Clause(final Operator operator, final Condition validatedCondition, final boolean trusted) {
+        super(operator, validatedCondition);
+    }
+
+    /**
      * Validates the operator and operand of a clause.
      *
      * @param operator the clause operator
      * @param cond the condition to wrap
      * @return the validated condition
      * @throws IllegalArgumentException if {@code operator} is null, is not a clause operator, or is a JOIN
-     *         operator; if {@code cond} is null; if a set operation does not wrap a SubQuery; or if another
+     *         operator; if {@code cond} is null; if a set operation does not wrap an initialized SubQuery; or if another
      *         clause wraps a condition containing a non-predicate component
      */
     private static Condition validateClauseOperand(final Operator operator, final Condition cond) {
@@ -142,8 +150,8 @@ public abstract class Clause extends Cell {
         N.checkArgNotNull(cond, cs.condition);
 
         if (isSetOperation(operator)) {
-            if (!(cond instanceof SubQuery)) {
-                throw new IllegalArgumentException("Set-operation clause " + operator + " requires a SubQuery operand");
+            if (!(cond instanceof SubQuery) || cond.operator() == null) {
+                throw new IllegalArgumentException("Set-operation clause " + operator + " requires an initialized SubQuery operand");
             }
 
             return cond;

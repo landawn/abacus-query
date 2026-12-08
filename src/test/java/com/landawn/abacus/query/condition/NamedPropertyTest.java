@@ -619,6 +619,18 @@ public class NamedPropertyTest extends TestBase {
 
             assertEquals("username", np.toString());
         }
+
+        @Test
+        void testUninitializedDefaultConstructorHashCodeAndInvalidPropertyNames() {
+            final NamedProperty uninitialized = new NamedProperty();
+            assertEquals(0, uninitialized.hashCode());
+            assertEquals(uninitialized, new NamedProperty());
+
+            for (final String bad : List.of("\u00A0", "\u0000", "/* comment */", "-- comment", "id /* unclosed")) {
+                assertThrows(IllegalArgumentException.class, () -> new NamedProperty(bad), bad);
+                assertThrows(IllegalArgumentException.class, () -> NamedProperty.of(bad), bad);
+            }
+        }
     }
 
     @Nested
@@ -1224,6 +1236,15 @@ public class NamedPropertyTest extends TestBase {
 
             assertEquals("'values' cannot be null or empty",
                     assertThrows(IllegalArgumentException.class, () -> NamedProperty.of("id").equalsAny(new int[0])).getMessage());
+        }
+
+        @Test
+        void testEqualsAnyObjectOverloadUnwrapsPrimitiveAndReferenceArrays() {
+            final Or fromLongs = NamedProperty.of("id").equalsAny(new Object[] { new long[] { 1L, 2L } });
+            assertEquals(List.of(1L, 2L), fromLongs.parameters());
+
+            final Or fromStrings = NamedProperty.of("tag").equalsAny(new Object[] { new String[] { "a", "b" } });
+            assertEquals(List.of("a", "b"), fromStrings.parameters());
         }
     }
 }

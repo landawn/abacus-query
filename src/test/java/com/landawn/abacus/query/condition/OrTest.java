@@ -335,4 +335,15 @@ public class OrTest extends TestBase {
         assertTrue(result.contains("status"));
         assertFalse(result.contains("OR"));
     }
+
+    @Test
+    void testUninitializedAndSubclassIdentityInOrChaining() {
+        assertThrows(IllegalArgumentException.class, () -> new Or().or(Filters.eq("a", 1)));
+
+        final Or customSubclass = new Or(Filters.eq("a", 1)) {
+        };
+        final Or chained = customSubclass.or(Filters.eq("b", 2));
+        assertEquals(2, chained.conditions().size());
+        assertTrue(chained.conditions().get(0) == customSubclass);
+    }
 }

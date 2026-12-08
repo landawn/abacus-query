@@ -1741,5 +1741,20 @@ public class SqlMapperTest extends TestBase {
             assertEquals("SELECT 1", loaded.get("q1").originalSql());
             assertEquals("SELECT 2", loaded.get("q2").originalSql());
         }
+
+        @Test
+        void testUnexpectedXmlElementsAndBlankSavePathAreRejected() {
+            final String unknownChild = "<sqlMapper><select id=\"q\">SELECT 1</select></sqlMapper>";
+            assertThrows(com.landawn.abacus.exception.ParsingException.class,
+                    () -> SqlMapper.loadFrom(new ByteArrayInputStream(unknownChild.getBytes(StandardCharsets.UTF_8))));
+
+            final String nestedElement = "<sqlMapper><sql id=\"q\">SELECT * FROM t <include refid=\"w\"/></sql></sqlMapper>";
+            assertThrows(com.landawn.abacus.exception.ParsingException.class,
+                    () -> SqlMapper.loadFrom(new ByteArrayInputStream(nestedElement.getBytes(StandardCharsets.UTF_8))));
+
+            final SqlMapper mapper = new SqlMapper();
+            mapper.add("q", "SELECT 1");
+            assertThrows(IllegalArgumentException.class, () -> mapper.saveTo("   "));
+        }
     }
 }

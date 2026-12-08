@@ -224,7 +224,7 @@ public class SqlDialect {
          * @throws IllegalArgumentException if {@code name} is {@code null}, empty, or blank
          */
         public ProductInfo {
-            N.checkArgument(!Strings.isBlank(name), "Database product name must not be null, empty, or blank");
+            N.checkArgument(!QueryUtil.isBlankOrControlOrSpaceOnly(name), "Database product name must not be null, empty, or blank");
 
             version = version == null ? "" : version;
         }
@@ -369,14 +369,8 @@ public class SqlDialect {
          * @see #isVersionAtMost(String)
          */
         public boolean isVersionAtLeast(final String minVersion) {
-            final long[] mine = parseVersionComponents(version());
-
-            if (mine == null) {
-                return false;
-            }
-
-            final long[] other = parseVersionComponents(minVersion);
-            return other != null && compareVersionComponents(mine, other) >= 0;
+            final int cmp = compareVersions(version(), minVersion);
+            return cmp != Integer.MIN_VALUE && cmp >= 0;
         }
 
         /**
@@ -395,88 +389,126 @@ public class SqlDialect {
          * @see #isVersionAtLeast(String)
          */
         public boolean isVersionAtMost(final String maxVersion) {
-            final long[] mine = parseVersionComponents(version());
-
-            if (mine == null) {
-                return false;
-            }
-
-            final long[] other = parseVersionComponents(maxVersion);
-            return other != null && compareVersionComponents(mine, other) <= 0;
+            final int cmp = compareVersions(version(), maxVersion);
+            return cmp != Integer.MIN_VALUE && cmp <= 0;
         }
 
         /**
-         * Parses the leading dot-separated run of integer components of a version string (for example
-         * {@code "8.0.32"} to {@code [8, 0, 32]} and {@code "19c"} to {@code [19]}), or {@code null} when the
-         * string is {@code null}, blank, does not begin with a digit, or has an empty/unparseable component.
+         * Compares two version strings by their leading dot-separated run of ASCII decimal components without
+         * allocating intermediate substrings or arrays. Returns {@link Integer#MIN_VALUE} when either input is
+         * {@code null}, blank (including Unicode spaces and control characters), does not start with an ASCII digit,
+         * or contains an empty or overflowing component (such as {@code "8."} or {@code "8..0"}).
          */
-        private static long[] parseVersionComponents(final String version) {
-            if (Strings.isBlank(version)) {
-                return null;
+        private static int compareVersions(final String left, final String right) {
+            final int leftStart = skipLeadingControlOrSpace(left);
+            final int leftEnd = validateVersionPrefixEnd(left, leftStart);
+
+            if (leftEnd < 0) {
+                return Integer.MIN_VALUE;
             }
 
-            final String trimmed = version.trim();
+            final int rightStart = skipLeadingControlOrSpace(right);
+            final int rightEnd = validateVersionPrefixEnd(right, rightStart);
 
-            // trim() also removes control characters such as NUL that Strings.isBlank() does not treat as whitespace.
-            if (trimmed.isEmpty() || !Character.isDigit(trimmed.charAt(0))) {
-                return null;
+            if (rightEnd < 0) {
+                return Integer.MIN_VALUE;
             }
 
-            int end = 0;
-            int componentCount = 1;
+            int i = leftStart;
+            int j = rightStart;
 
-            while (end < trimmed.length()) {
-                final char ch = trimmed.charAt(end);
+            while (i < leftEnd || j < rightEnd) {
+                long lv = 0L;
 
-                if (ch == '.') {
-                    componentCount++;
-                } else if (!Character.isDigit(ch)) {
-                    break;
+                while (i < leftEnd && left.charAt(i) != '.') {
+                    lv = lv * 10L + (left.charAt(i++) - '0');
                 }
 
-                end++;
-            }
-
-            // Reject empty components (e.g. "8.", "8..0") rather than silently comparing them as version 8.
-            final long[] components = new long[componentCount];
-            int start = 0;
-
-            try {
-                for (int i = 0; i < componentCount; i++) {
-                    final int dotPos = i + 1 == componentCount ? end : trimmed.indexOf('.', start);
-
-                    if (dotPos == start) {
-                        return null;
-                    }
-
-                    components[i] = Long.parseLong(trimmed, start, dotPos, 10);
-                    start = dotPos + 1;
+                if (i < leftEnd) {
+                    i++;
                 }
-            } catch (final NumberFormatException e) {
-                return null;
-            }
 
-            return components;
-        }
+                long rv = 0L;
 
-        /**
-         * Compares two version-component arrays element by element, treating missing trailing components as
-         * {@code 0}. Returns a negative, zero, or positive value when {@code a} is respectively less than,
-         * equal to, or greater than {@code b}.
-         */
-        private static int compareVersionComponents(final long[] a, final long[] b) {
-            final int len = Math.max(a.length, b.length);
+                while (j < rightEnd && right.charAt(j) != '.') {
+                    rv = rv * 10L + (right.charAt(j++) - '0');
+                }
 
-            for (int i = 0; i < len; i++) {
-                final long av = i < a.length ? a[i] : 0L;
-                final long bv = i < b.length ? b[i] : 0L;
+                if (j < rightEnd) {
+                    j++;
+                }
 
-                if (av != bv) {
-                    return av < bv ? -1 : 1;
+                if (lv != rv) {
+                    return lv < rv ? -1 : 1;
                 }
             }
 
             return 0;
+        }
+
+        private static int skipLeadingControlOrSpace(final String str) {
+            if (str == null) {
+                return -1;
+            }
+
+            int i = 0;
+            final int len = str.length();
+
+            while (i < len && QueryUtil.isControlOrSpaceChar(str.charAt(i))) {
+                i++;
+            }
+
+            return i < len ? i : -1;
+        }
+
+        private static int validateVersionPrefixEnd(final String version, final int start) {
+            if (start < 0) {
+                return -1;
+            }
+
+            final int len = version.length();
+            int i = start;
+
+            if (!isAsciiDigit(version.charAt(i))) {
+                return -1;
+            }
+
+            while (i < len) {
+                long value = 0L;
+                final int compStart = i;
+
+                while (i < len && isAsciiDigit(version.charAt(i))) {
+                    final int digit = version.charAt(i) - '0';
+
+                    if (value > (Long.MAX_VALUE - digit) / 10L) {
+                        return -1;
+                    }
+
+                    value = value * 10L + digit;
+                    i++;
+                }
+
+                if (i == compStart) {
+                    return -1;
+                }
+
+                if (i < len && version.charAt(i) == '.') {
+                    i++;
+
+                    if (i == len || !isAsciiDigit(version.charAt(i))) {
+                        // A trailing dot ("8.") or non-digit right after a dot ("8..0", "19.c") is malformed.
+                        return -1;
+                    }
+                } else {
+                    break;
+                }
+            }
+
+            return i;
+        }
+
+        private static boolean isAsciiDigit(final char ch) {
+            return ch >= '0' && ch <= '9';
         }
     }
 }

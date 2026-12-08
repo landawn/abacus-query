@@ -412,4 +412,11 @@ public class SqlOperationTest extends TestBase {
         assertNull(SqlOperation.of("select "));
         assertNull(SqlOperation.of(""));
     }
+
+    @Test
+    void testOfRejectsNonAsciiCaseFoldEquivalentsAndOutOfBoundsLengths() {
+        assertNull(SqlOperation.of("UN\u212ANOWN"));
+        assertNull(SqlOperation.of("DR"));
+        assertNull(SqlOperation.of("BEGIN_TRANSACTION_EXTRA"));
+    }
 }

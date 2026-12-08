@@ -484,4 +484,33 @@ public class UsingTest extends TestBase {
         assertEquals("USING (a b)", new Using("a\tb").toString());
         assertEquals("USING (##tmp)", new Using("##tmp").toString());
     }
+
+    @Test
+    void testUsingSnapshotPathRejectsCommentTokensInLiveCollection() {
+        for (final String bad : List.of("#c", "a /* c */", "a -- c")) {
+            assertThrows(IllegalArgumentException.class, () -> new Using(List.of("id", bad)), bad);
+            assertThrows(IllegalArgumentException.class, () -> Using.createUsingCondition(List.of("id", bad)), bad);
+        }
+    }
+
+    @Test
+    void testBuilderUsingQualifierCheckFollowsTheDialectBracketConvention() {
+        // PostgreSQL reads '[' as an array subscript, so the dot in "arr[t.id]" is a qualifier outside any quoted name.
+        final com.landawn.abacus.query.Dsl pg = dsl("PostgreSQL");
+        assertThrows(IllegalArgumentException.class, () -> pg.select("a").from("t1").join("t2").using("(arr[t.id])").build());
+        assertEquals("SELECT a FROM t1 JOIN t2 USING (id)", pg.select("a").from("t1").join("t2").using("(id)").build().query());
+
+        // SQL Server and SQLite read [...] as a quoted identifier, whose dot is part of the name.
+        for (final String product : List.of("Microsoft SQL Server", "SQLite")) {
+            assertEquals("SELECT a FROM t1 JOIN t2 USING ([a.b])", dsl(product).select("a").from("t1").join("t2").using("([a.b])").build().query(), product);
+        }
+    }
+
+    private static com.landawn.abacus.query.Dsl dsl(final String product) {
+        return com.landawn.abacus.query.Dsl.forDialect(com.landawn.abacus.query.SqlDialect.builder()
+                .namingPolicy(NamingPolicy.NO_CHANGE)
+                .sqlPolicy(com.landawn.abacus.query.SqlDialect.SqlPolicy.PARAMETERIZED_SQL)
+                .productInfo(com.landawn.abacus.query.SqlDialect.ProductInfo.of(product))
+                .build());
+    }
 }

@@ -813,6 +813,7 @@ public final class Dsl {
         final SqlBuilder builder = createSqlBuilderInstance();
 
         try {
+            builder.checkEntityTableNameDoesNotEndInLineComment(tableName);
             builder._op = OperationType.ADD;
             builder._propOrColumnNames = propOrColumnNames;
 
@@ -1033,6 +1034,7 @@ public final class Dsl {
         final SqlBuilder instance = createSqlBuilderInstance();
 
         try {
+            instance.checkEntityTableNameDoesNotEndInLineComment(tableName);
             instance._op = OperationType.UPDATE;
             instance.setEntityClass(entityClass);
             instance._tableName = tableName;
@@ -1150,6 +1152,7 @@ public final class Dsl {
         final SqlBuilder instance = createSqlBuilderInstance();
 
         try {
+            instance.checkEntityTableNameDoesNotEndInLineComment(tableName);
             instance._op = OperationType.DELETE;
             instance.setEntityClass(entityClass);
             instance._tableName = tableName;
@@ -1900,7 +1903,7 @@ public final class Dsl {
     public SqlBuilder select(final Selection selection) {
         N.checkArgNotNull(selection, cs.selection);
 
-        return select(N.asList(selection));
+        return select(Collections.singletonList(selection));
     }
 
     /**
@@ -2088,7 +2091,7 @@ public final class Dsl {
     public SqlBuilder selectFrom(final Selection selection) {
         N.checkArgNotNull(selection, cs.selection);
 
-        return selectFrom(N.asList(selection));
+        return selectFrom(Collections.singletonList(selection));
     }
 
     /**

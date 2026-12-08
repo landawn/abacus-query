@@ -112,8 +112,8 @@ public abstract class ComposableCell extends ComposableCondition {
         N.checkArgNotNull(condition, cs.condition);
 
         if (isQuantifiedSubQueryOperator(operator)) {
-            if (!(condition instanceof SubQuery)) {
-                throw new IllegalArgumentException(operator + " must wrap a SubQuery");
+            if (!(condition instanceof SubQuery) || condition.operator() == null) {
+                throw new IllegalArgumentException(operator + " must wrap an initialized SubQuery");
             }
 
             validateSubQuerySelectArity(1, (SubQuery) condition);
@@ -175,7 +175,8 @@ public abstract class ComposableCell extends ComposableCondition {
      */
     @Override
     public ImmutableList<Object> parameters() {
-        return (condition == null) ? ImmutableList.empty() : condition.parameters();
+        final Condition cond = condition();
+        return (cond == null) ? ImmutableList.empty() : cond.parameters();
     }
 
     /**
@@ -186,7 +187,7 @@ public abstract class ComposableCell extends ComposableCondition {
      */
     @Override
     protected void appendParametersTo(final List<Object> out) {
-        appendParametersOf(condition, out);
+        appendParametersOf(condition(), out);
     }
 
     /**
@@ -249,9 +250,11 @@ public abstract class ComposableCell extends ComposableCondition {
      */
     @Override
     public int hashCode() {
+        final Operator op = operator();
+        final Condition cond = condition();
         int h = 17;
-        h = (h * 31) + ((operator == null) ? 0 : operator.hashCode());
-        h = (h * 31) + ((condition == null) ? 0 : condition.hashCode());
+        h = (h * 31) + ((op == null) ? 0 : op.hashCode());
+        h = (h * 31) + ((cond == null) ? 0 : cond.hashCode());
 
         return h == 0 ? 1 : h;
     }
@@ -295,6 +298,6 @@ public abstract class ComposableCell extends ComposableCondition {
         }
 
         final ComposableCell other = (ComposableCell) obj;
-        return N.equals(operator, other.operator) && N.equals(condition, other.condition);
+        return N.equals(operator(), other.operator()) && N.equals(condition(), other.condition());
     }
 }

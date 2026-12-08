@@ -111,7 +111,7 @@ public class NotBetween extends AbstractBetween {
      *                 {@link SqlExpression}, or scalar {@link SubQuery}
      * @param maxValue the non-{@code null} upper bound to exclude; a literal value, explicit
      *                 {@link SqlExpression}, or scalar {@link SubQuery}
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank; either bound
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment; either bound
      *                                  is {@code null}; or a bound is another predicate, query clause, JOIN,
      *                                  ON/USING connector, blank or comment-only {@link SqlExpression}, or quantified {@link All}/{@link Any}/{@link Some} operand;
      *                                  or if a structured subquery bound has a known, non-wildcard projection with a column count other than one;

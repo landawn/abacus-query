@@ -1332,6 +1332,165 @@ public class BinaryTest extends TestBase {
         }
 
         @Test
+        void testOverriddenOperatorParticipatesInConditionEqualityAndHashCode() {
+            // Both instances of each pair share one runtime class and identical operands, so only the operator() they report
+            // can make them unequal (comparing a base instance with a subclass would be decided by the exact-class check).
+            final SubQuery sq = new SubQuery("SELECT 1");
+            final Binary sharedOperand = new Binary("age", Operator.EQUAL, 10);
+
+            final class ReportedBinary extends Binary {
+                private final Operator reported;
+
+                ReportedBinary(final Operator reported) {
+                    super("age", Operator.EQUAL, 10);
+                    this.reported = reported;
+                }
+
+                @Override
+                public Operator operator() {
+                    return reported;
+                }
+            }
+
+            final class ReportedBetween extends Between {
+                private final Operator reported;
+
+                ReportedBetween(final Operator reported) {
+                    super("age", 1, 10);
+                    this.reported = reported;
+                }
+
+                @Override
+                public Operator operator() {
+                    return reported;
+                }
+            }
+
+            final class ReportedIn extends In {
+                private final Operator reported;
+
+                ReportedIn(final Operator reported) {
+                    super("age", List.of(1, 2));
+                    this.reported = reported;
+                }
+
+                @Override
+                public Operator operator() {
+                    return reported;
+                }
+            }
+
+            final class ReportedInSubQuery extends InSubQuery {
+                private final Operator reported;
+
+                ReportedInSubQuery(final Operator reported) {
+                    super("age", sq);
+                    this.reported = reported;
+                }
+
+                @Override
+                public Operator operator() {
+                    return reported;
+                }
+            }
+
+            final class ReportedCell extends Where {
+                private final Operator reported;
+
+                ReportedCell(final Operator reported) {
+                    super(sharedOperand);
+                    this.reported = reported;
+                }
+
+                @Override
+                public Operator operator() {
+                    return reported;
+                }
+            }
+
+            final class ReportedNot extends Not {
+                private final Operator reported;
+
+                ReportedNot(final Operator reported) {
+                    super(sharedOperand);
+                    this.reported = reported;
+                }
+
+                @Override
+                public Operator operator() {
+                    return reported;
+                }
+            }
+
+            final class ReportedJunction extends And {
+                private final Operator reported;
+
+                ReportedJunction(final Operator reported) {
+                    super(sharedOperand);
+                    this.reported = reported;
+                }
+
+                @Override
+                public Operator operator() {
+                    return reported;
+                }
+            }
+
+            assertOperatorDecidesEquality(new ReportedBinary(Operator.EQUAL), new ReportedBinary(Operator.EQUAL), new ReportedBinary(Operator.NOT_EQUAL));
+            assertOperatorDecidesEquality(new ReportedBetween(Operator.BETWEEN), new ReportedBetween(Operator.BETWEEN),
+                    new ReportedBetween(Operator.NOT_BETWEEN));
+            assertOperatorDecidesEquality(new ReportedIn(Operator.IN), new ReportedIn(Operator.IN), new ReportedIn(Operator.NOT_IN));
+            assertOperatorDecidesEquality(new ReportedInSubQuery(Operator.IN), new ReportedInSubQuery(Operator.IN), new ReportedInSubQuery(Operator.NOT_IN));
+            assertOperatorDecidesEquality(new ReportedCell(Operator.WHERE), new ReportedCell(Operator.WHERE), new ReportedCell(Operator.HAVING));
+            assertOperatorDecidesEquality(new ReportedNot(Operator.NOT), new ReportedNot(Operator.NOT), new ReportedNot(Operator.NOT_OP));
+            assertOperatorDecidesEquality(new ReportedJunction(Operator.AND), new ReportedJunction(Operator.AND), new ReportedJunction(Operator.OR));
+        }
+
+        private void assertOperatorDecidesEquality(final Condition first, final Condition same, final Condition otherOperator) {
+            assertEquals(first.getClass(), otherOperator.getClass());
+            assertEquals(first, same);
+            assertEquals(first.hashCode(), same.hashCode());
+            assertNotEquals(first, otherOperator);
+            assertNotEquals(otherOperator, first);
+        }
+
+        @Test
+        void testSubclassReportingMembershipOperatorCopiesMutableElementsPerCall() {
+            // Built under EQUAL, so the scalar collection still belongs to the caller; operator() reports IN, so parameters()
+            // expands it and must hand out a fresh Date copy on every call, exactly as an enclosing And does.
+            final class ReportsIn extends Binary {
+                ReportsIn(final Object value) {
+                    super("x", Operator.EQUAL, value);
+                }
+
+                @Override
+                public Operator operator() {
+                    return Operator.IN;
+                }
+            }
+
+            final ReportsIn cond = new ReportsIn(List.of(new java.util.Date(0)));
+            final java.util.Date first = (java.util.Date) cond.parameters().get(0);
+            first.setTime(999);
+
+            assertEquals(0L, ((java.util.Date) cond.parameters().get(0)).getTime());
+            assertEquals(0L, ((java.util.Date) new And(cond, new Equal("y", 1)).parameters().get(0)).getTime());
+
+            // A nested condition's parameters are read on every call, directly and through a composite alike.
+            final AtomicInteger calls = new AtomicInteger();
+            final SqlExpression perCall = new SqlExpression("?") {
+                @Override
+                public com.landawn.abacus.util.ImmutableList<Object> parameters() {
+                    return com.landawn.abacus.util.ImmutableList.of(calls.incrementAndGet());
+                }
+            };
+            final ReportsIn nested = new ReportsIn(List.of(perCall));
+            assertEquals(List.of(1), nested.parameters());
+            assertEquals(List.of(2), nested.parameters());
+            assertEquals(List.of(3, 1), new And(nested, new Equal("y", 1)).parameters());
+        }
+
+        @Test
         void testSharedSqlExpressionInOperandsMatchByIdentity() {
             final SqlExpression shared = new SqlExpression("(SELECT 1)");
             final Binary left = new Binary("id", Operator.IN, shared);

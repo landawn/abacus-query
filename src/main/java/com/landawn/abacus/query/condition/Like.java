@@ -111,7 +111,7 @@ public class Like extends Binary {
      *                  {@code _} wildcards; may also be an explicit {@link SqlExpression} or scalar
      *                  {@link SubQuery}). Use {@code %} to match any sequence of characters and {@code _}
      *                  to match a single character.
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or
      *                                  {@code propValue} is {@code null}, an ordinary predicate or query
      *                                  clause, a blank or comment-only {@link SqlExpression}, or a quantified {@link All}/{@link Any}/{@link Some} operand;
      *                                  or if a structured subquery has a known, non-wildcard projection with a column count other than one;

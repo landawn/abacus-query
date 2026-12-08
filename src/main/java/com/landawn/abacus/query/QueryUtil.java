@@ -232,7 +232,7 @@ public final class QueryUtil {
             return null;
         }
 
-        final int slot = namesCache.get(2) == propNames ? 2 : namesCache.get(3) == propNames ? 3 : -1;
+        final int slot = namesCache.get(2) == propNames ? 0 : namesCache.get(3) == propNames ? 1 : -1;
 
         if (slot < 0) {
             return null; // an exclusion list or a list of another class
@@ -257,7 +257,7 @@ public final class QueryUtil {
             }
 
             if (cache == null) {
-                cache = noExclusionInsertPropInfosPool.computeIfAbsent(entityClass, cls -> new AtomicReferenceArray<>(5));
+                cache = noExclusionInsertPropInfosPool.computeIfAbsent(entityClass, cls -> new AtomicReferenceArray<>(2));
             }
 
             result = cache.compareAndSet(slot, null, resolved) ? resolved : cache.get(slot);
@@ -286,12 +286,12 @@ public final class QueryUtil {
      *     QueryUtil.propToColumnInfoMap(User.class, NamingPolicy.SNAKE_CASE);
      *
      * QueryUtil.ColumnInfo result = columnInfoMap.get("firstName");
-     * String columnName = result.columnName(); // "first_name"
+     * String columnName = result.columnName();      // "first_name"
      * boolean unqualified = result.isUnqualified(); // true
      *
      * // Nested property example
      * QueryUtil.ColumnInfo nested = columnInfoMap.get("address.street");
-     * String nestedColumn = nested.columnName(); // e.g. "addr.street"
+     * String nestedColumn = nested.columnName();          // e.g. "addr.street"
      * boolean nestedUnqualified = nested.isUnqualified(); // false
      * }</pre>
      *
@@ -487,6 +487,11 @@ public final class QueryUtil {
         }
 
         final int escapeKeywordEnd = index + 7;
+
+        if (escapeKeywordEnd < text.length() && isUnquotedIdentifierCodePoint(text.codePointAt(escapeKeywordEnd))) {
+            return identifierEnd;
+        }
+
         index = skipIdentifierWhitespace(text, escapeKeywordEnd);
 
         final boolean escapeString = index < text.length() && (text.charAt(index) == 'E' || text.charAt(index) == 'e');
@@ -1025,7 +1030,7 @@ public final class QueryUtil {
             // Register every exact spelling first. If two quoted identifiers differ only by case,
             // a folded alias from one must never overwrite the other's exact mapping.
             for (final PropInfo propInfo : entityInfo.propInfoList) {
-                if (!isNonColumn(columnFields, nonColumnFields, propInfo) && propInfo.columnName.isPresent()) {
+                if (propInfo.columnName.isPresent() && !isNonColumn(columnFields, nonColumnFields, propInfo)) {
                     final String columnName = propInfo.columnName.get();
                     map.put(columnName, propInfo.name);
                 }
@@ -1035,14 +1040,14 @@ public final class QueryUtil {
             // spelling) is already registered. Ambiguous folded lookups are inherently lossy, but
             // exact lookups remain deterministic and correct.
             for (final PropInfo propInfo : entityInfo.propInfoList) {
-                if (!isNonColumn(columnFields, nonColumnFields, propInfo) && propInfo.columnName.isPresent()) {
+                if (propInfo.columnName.isPresent() && !isNonColumn(columnFields, nonColumnFields, propInfo)) {
                     final String columnName = propInfo.columnName.get();
                     map.putIfAbsent(columnName.toLowerCase(Locale.ROOT), propInfo.name);
                     map.putIfAbsent(columnName.toUpperCase(Locale.ROOT), propInfo.name);
                 }
             }
 
-            final ImmutableMap<String, String> built = ImmutableMap.copyOf(map);
+            final ImmutableMap<String, String> built = map.isEmpty() ? ImmutableMap.empty() : ImmutableMap.wrap(map);
             final ImmutableMap<String, String> cached = column2PropNameMapPool.putIfAbsent(entityClass, built);
             result = cached == null ? built : cached;
         }
@@ -1902,19 +1907,32 @@ public final class QueryUtil {
         // from a condition (an outer alias inside a structured SubQuery, say) no longer names the declared alias.
         // Names that need conversion retain the segment-by-segment rules. The conservative identity check
         // above avoids this allocation for lowercase ASCII names without changing underscores or Unicode.
-        final StringBuilder sb = new StringBuilder(identifier.length() + 8);
+        StringBuilder sb = null;
+        int copiedTo = 0;
         int start = 0;
         int dot = firstDot;
 
-        while (dot >= 0) {
-            sb.append(convertIdentifierSegment(identifier.substring(start, dot), namingPolicy)).append('.');
-            start = dot + 1;
+        while (true) {
+            final int end = dot < 0 ? identifier.length() : dot;
+            final String segment = identifier.substring(start, end);
+            final String converted = convertIdentifierSegment(segment, namingPolicy);
+
+            if (!segment.equals(converted)) {
+                if (sb == null) {
+                    sb = new StringBuilder(identifier.length() + 8);
+                }
+
+                sb.append(identifier, copiedTo, start).append(converted);
+                copiedTo = end;
+            }
+
+            if (dot < 0) {
+                return sb == null ? identifier : sb.append(identifier, copiedTo, identifier.length()).toString();
+            }
+
+            start = end + 1;
             dot = identifier.indexOf('.', start);
         }
-
-        sb.append(convertIdentifierSegment(identifier.substring(start), namingPolicy));
-
-        return sb.toString();
     }
 
     private static boolean containsIdentifierQuote(final String identifier) {
@@ -1943,9 +1961,10 @@ public final class QueryUtil {
             // Scan the original text: copying the remaining suffix for every segment grows quadratically for long qualified names.
             final int dot = indexOfQualifyingDot(identifier, start);
             final int end = dot < 0 ? identifier.length() : dot;
-            final char first = start == end ? 0 : identifier.charAt(start);
+            final int trimmedStart = skipIdentifierWhitespace(identifier, start);
+            final char first = trimmedStart >= end ? 0 : identifier.charAt(trimmedStart);
 
-            if (first != SK._DOUBLE_QUOTE && first != SK._BACKTICK && first != '[' && !isUnicodeQuotedIdentifierStart(identifier, start)
+            if (first != SK._DOUBLE_QUOTE && first != SK._BACKTICK && first != '[' && !isUnicodeQuotedIdentifierStart(identifier, trimmedStart)
                     && !(namingPolicy == NamingPolicy.SNAKE_CASE && isLowercaseAsciiDottedName(identifier, start, end))) {
                 final String segment = identifier.substring(start, end);
                 final String converted = convertIdentifierSegment(segment, namingPolicy);
@@ -2024,7 +2043,9 @@ public final class QueryUtil {
             return namingPolicy.convert(segment); // no edge runs: nothing to preserve
         }
 
-        return segment.substring(0, start) + namingPolicy.convert(segment.substring(start, end)) + segment.substring(end);
+        final String mid = segment.substring(start, end);
+        final String converted = namingPolicy.convert(mid);
+        return mid.equals(converted) ? segment : segment.substring(0, start) + converted + segment.substring(end);
     }
 
     /**
@@ -3371,6 +3392,44 @@ public final class QueryUtil {
         }
 
         return false;
+    }
+
+    /**
+     * Returns whether {@code text}, after leading whitespace, Unicode spaces and control characters, starts with a
+     * SQL Server {@code #name}/{@code ##name} temporary-table reference: a {@code '#'} (or {@code "##"}) directly
+     * followed by a name character. Without a dialect such a name is ambiguous with a MySQL {@code #} line comment,
+     * so the condition constructors keep it as a property name rather than rejecting it as comment-only.
+     *
+     * @param text the text to inspect; may be {@code null}
+     * @return {@code true} if {@code text} starts with a temporary-table name
+     */
+    @Internal
+    public static boolean startsWithTemporaryTableName(final String text) {
+        if (text == null) {
+            return false;
+        }
+
+        final int len = text.length();
+        int start = 0;
+
+        while (start < len && isControlOrSpaceChar(text.charAt(start))) {
+            start++;
+        }
+
+        if (start >= len || text.charAt(start) != '#') {
+            return false;
+        }
+
+        final int nameStart = start + 1 < len && text.charAt(start + 1) == '#' ? start + 2 : start + 1;
+
+        if (nameStart >= len) {
+            return false;
+        }
+
+        // Same name-character rule as the SQL Server builders' temporary-identifier detection.
+        final char ch = text.charAt(nameStart);
+
+        return (ch >= 0x80 && !isControlOrSpaceChar(ch)) || ch == '_' || ch == '$' || ch == '#' || ch == '@' || Character.isLetterOrDigit(ch);
     }
 
     /**

@@ -14,9 +14,6 @@
 
 package com.landawn.abacus.query.condition;
 
-import com.landawn.abacus.query.cs;
-import com.landawn.abacus.util.N;
-
 /**
  * Represents an EXCEPT set operation in SQL queries.
  * The EXCEPT operator returns all distinct rows from the first query that are not
@@ -161,14 +158,14 @@ public class Except extends Clause {
      *            have the same number of columns with compatible types as the main query. It is not checked here to be a
      *            {@code SELECT} query (raw subquery text is kept verbatim); the query builders reject a non-{@code SELECT}
      *            operand when this clause, or a {@link Criteria} carrying it, is appended.
-     * @throws IllegalArgumentException if {@code subQuery} is {@code null}
+     * @throws IllegalArgumentException if {@code subQuery} is {@code null} or reports a {@code null} operator
      * @see Minus
      * @see Union
      * @see UnionAll
      * @see Intersect
      */
     public Except(final SubQuery subQuery) {
-        super(Operator.EXCEPT, N.checkArgNotNull(subQuery, cs.subQuery));
+        super(Operator.EXCEPT, checkSubQuery(subQuery), true);
     }
 
     /**

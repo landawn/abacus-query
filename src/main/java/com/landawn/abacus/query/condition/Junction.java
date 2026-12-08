@@ -383,7 +383,9 @@ public class Junction extends ComposableCondition {
             return ImmutableList.empty();
         }
 
-        final List<Object> parameters = new ArrayList<>(conditions.size());
+        // Default lazy capacity avoids backing-array allocation when no child binds parameters and avoids
+        // small-array resize steps when walking nested 2-child trees.
+        final List<Object> parameters = conditions.size() > 10 ? new ArrayList<>(conditions.size()) : new ArrayList<>();
 
         appendChildParameters(parameters);
 
@@ -576,8 +578,9 @@ public class Junction extends ComposableCondition {
      */
     @Override
     public int hashCode() {
+        final Operator op = operator();
         int h = 17;
-        h = (h * 31) + ((operator == null) ? 0 : operator.hashCode());
+        h = (h * 31) + ((op == null) ? 0 : op.hashCode());
         h = (h * 31) + conditions.hashCode();
 
         return h == 0 ? 1 : h;
@@ -620,6 +623,6 @@ public class Junction extends ComposableCondition {
         }
 
         final Junction other = (Junction) obj;
-        return N.equals(operator, other.operator) && N.equals(conditions, other.conditions);
+        return N.equals(operator(), other.operator()) && N.equals(conditions, other.conditions);
     }
 }

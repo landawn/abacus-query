@@ -36,6 +36,18 @@ public class SqlDialectTest extends TestBase {
         }
 
         @Test
+        void testProductInfoRejectsControlAndUnicodeSpaceNamesAndHandlesUnicodeSpaceVersions() {
+            for (final String badName : new String[] { "\0", "\u007F", "\u00A0", "\u2007", "\u202F" }) {
+                assertThrows(IllegalArgumentException.class, () -> ProductInfo.of(badName), badName);
+                assertThrows(IllegalArgumentException.class, () -> new ProductInfo(badName, "1.0"), badName);
+            }
+
+            final ProductInfo nbspPadded = ProductInfo.of("PostgreSQL", "\u00A016.2\u00A0");
+            assertTrue(nbspPadded.isVersionAtLeast("\u00A016.0"));
+            assertTrue(nbspPadded.isVersionAtMost("16.2\u00A0"));
+        }
+
+        @Test
         void testProductInfoVersionComparisonAndEdgeCases() {
             final ProductInfo mysql8032 = ProductInfo.of("MySQL", "8.0.32");
             assertTrue(mysql8032.isVersionAtLeast("8"));

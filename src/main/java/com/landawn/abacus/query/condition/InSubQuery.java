@@ -87,7 +87,7 @@ public class InSubQuery extends AbstractInSubQuery {
      * @param subQuery the subquery that returns the values to check against (must not be {@code null});
      *            if it has an explicit structured projection without a wildcard (such as {@code *} or {@code qualifier.*}), it must select
      *            exactly one column; raw SQL and wildcard projections cannot be arity-checked here
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, if {@code subQuery} is {@code null},
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code subQuery} is {@code null} or reports a {@code null} operator,
      *             or if the subquery has a known, non-wildcard structured projection whose column count is not 1
      */
     public InSubQuery(final String propName, final SubQuery subQuery) {
@@ -118,8 +118,8 @@ public class InSubQuery extends AbstractInSubQuery {
      * @param subQuery the subquery that returns the values to check against (must not be {@code null}).
      *            If it has an explicit structured projection without a wildcard (such as {@code *} or {@code qualifier.*}), it must select
      *            exactly {@code propNames.size()} columns. Raw SQL and wildcard projections cannot be arity-checked here.
-     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, if any element is {@code null}, empty, or blank,
-     *             if {@code subQuery} is {@code null}, or if the subquery has a known, non-wildcard structured projection
+     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, if any element is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
+     *             if {@code subQuery} is {@code null} or reports a {@code null} operator, or if the subquery has a known, non-wildcard structured projection
      *             whose number of selected columns does not match {@code propNames.size()}
      */
     public InSubQuery(final Collection<String> propNames, final SubQuery subQuery) {

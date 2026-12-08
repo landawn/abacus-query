@@ -14,9 +14,6 @@
 
 package com.landawn.abacus.query.condition;
 
-import com.landawn.abacus.query.cs;
-import com.landawn.abacus.util.N;
-
 /**
  * Represents the SQL ALL operator for use with subqueries.
  * The ALL operator returns {@code true} if the comparison is true for ALL values returned by the subquery.
@@ -39,14 +36,16 @@ import com.landawn.abacus.util.N;
  *     "SELECT price FROM products WHERE category = 'Electronics'"
  * );
  * All allElectronics = new All(electronicsQuery);
- * // Use with: WHERE price > ALL (SELECT price FROM products WHERE category = 'Electronics')
+ * Condition moreExpensive = Filters.greaterThan("price", allElectronics);
+ * // SQL: price > ALL (SELECT price FROM products WHERE category = 'Electronics')
  *
  * // Find employees earning more than ALL managers
  * SubQuery managerSalaries = Filters.subQuery(
  *     "SELECT salary FROM employees WHERE is_manager = true"
  * );
  * All allManagers = new All(managerSalaries);
- * // Use with: WHERE salary > ALL (SELECT salary FROM employees WHERE is_manager = true)
+ * Condition higherSalary = Filters.greaterThan("salary", allManagers);
+ * // SQL: salary > ALL (SELECT salary FROM employees WHERE is_manager = true)
  * }</pre>
  *
  * <p>Behavior with different operators:</p>
@@ -120,11 +119,11 @@ public class All extends ComposableCell {
      * @param subQuery the subquery that returns values to compare against (must not be {@code null});
      *                 a structured subquery with an explicit, non-wildcard projection must select
      *                 exactly one property
-     * @throws IllegalArgumentException if {@code subQuery} is {@code null}, or if it is a structured
+     * @throws IllegalArgumentException if {@code subQuery} is {@code null}, reports a {@code null} operator, or is a structured
      *                                  subquery with a known, non-wildcard projection arity other than one
      */
     public All(final SubQuery subQuery) {
-        super(Operator.ALL, N.checkArgNotNull(subQuery, cs.subQuery));
+        super(Operator.ALL, checkSubQuery(subQuery));
     }
 
     /**
@@ -147,6 +146,6 @@ public class All extends ComposableCell {
      *         serialization-framework instance
      */
     public SubQuery subQuery() {
-        return (SubQuery) condition;
+        return (SubQuery) condition();
     }
 }

@@ -14,9 +14,6 @@
 
 package com.landawn.abacus.query.condition;
 
-import com.landawn.abacus.query.cs;
-import com.landawn.abacus.util.N;
-
 /**
  * Represents the SQL NOT EXISTS operator for use with subqueries.
  * The NOT EXISTS operator returns {@code true} if the subquery returns no rows, {@code false} otherwise.
@@ -89,10 +86,10 @@ public class NotExists extends ComposableCell {
      * }</pre>
      *
      * @param subQuery the subquery to check for the absence of rows (must not be {@code null})
-     * @throws IllegalArgumentException if {@code subQuery} is {@code null}
+     * @throws IllegalArgumentException if {@code subQuery} is {@code null} or reports a {@code null} operator
      */
     public NotExists(final SubQuery subQuery) {
-        super(Operator.NOT_EXISTS, N.checkArgNotNull(subQuery, cs.subQuery));
+        super(Operator.NOT_EXISTS, checkSubQuery(subQuery));
     }
 
     /**
@@ -115,6 +112,6 @@ public class NotExists extends ComposableCell {
      *         serialization-framework instance
      */
     public SubQuery subQuery() {
-        return (SubQuery) condition;
+        return (SubQuery) condition();
     }
 }

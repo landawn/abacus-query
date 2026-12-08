@@ -50,7 +50,7 @@ import java.util.Collection;
  * // SQL: INNER JOIN orders o ON customers.id = o.customer_id
  *
  * // Join customers with their orders (only customers who have orders)
- * // Note: combine plain predicates with Filters.expr(...); an And/Or that wraps an
+ * // Note: combine plain predicates with Filters.expr; an And/Or that wraps an
  * // On/Using instance is rejected at construction.
  * InnerJoin customerOrders = new InnerJoin("orders o",
  *     new And(

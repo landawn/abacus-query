@@ -181,7 +181,7 @@ public class Join extends AbstractCondition {
      *
      * // Join with complex condition using And
      * // Note: an And/Or that wraps an On/Using instance is rejected; combine plain
-     * // predicates with Filters.expr(...) instead.
+     * // predicates with Filters.expr instead.
      * Join complexJoin = new Join("products p",
      *     new And(
      *         Filters.expr("categories.id = p.category_id"),
@@ -378,7 +378,8 @@ public class Join extends AbstractCondition {
     private static List<String> copyAndValidateJoinEntities(final Collection<String> joinEntities) {
         N.checkArgNotEmpty(joinEntities, cs.joinEntities);
 
-        final List<String> copy = new ArrayList<>(joinEntities.size());
+        String single = null;
+        List<String> copy = null;
 
         for (final String joinEntity : joinEntities) {
             if (Strings.isBlank(joinEntity)) {
@@ -391,16 +392,28 @@ public class Join extends AbstractCondition {
                 throw new IllegalArgumentException("joinEntity in joinEntities must not contain an unterminated block comment: " + joinEntity);
             }
 
-            copy.add(joinEntity);
+            if (single == null && copy == null) {
+                single = joinEntity;
+            } else {
+                if (copy == null) {
+                    copy = new ArrayList<>(Math.max(joinEntities.size(), 2));
+                    copy.add(single);
+                }
+                copy.add(joinEntity);
+            }
+        }
+
+        if (copy != null) {
+            return copy;
         }
 
         // Validate the owned snapshot as well as the source. A live or otherwise inconsistent
         // collection can report a non-zero size and still yield no elements while being copied.
-        if (copy.isEmpty()) {
+        if (single == null) {
             throw new IllegalArgumentException("joinEntities must not yield an empty join-entity list");
         }
 
-        return copy;
+        return Collections.singletonList(single);
     }
 
     /**
@@ -416,7 +429,8 @@ public class Join extends AbstractCondition {
      */
     private static Condition validateJoinCondition(final Condition joinCondition) {
         if (joinCondition != null) {
-            final Condition predicate = (joinCondition instanceof On || joinCondition instanceof Using) ? ((Cell) joinCondition).condition() : joinCondition;
+            final Condition predicate = ((joinCondition instanceof On && joinCondition.operator() == Operator.ON)
+                    || (joinCondition instanceof Using && joinCondition.operator() == Operator.USING)) ? ((Cell) joinCondition).condition() : joinCondition;
 
             if (containsNonPredicateComponent(predicate)) {
                 throw new IllegalArgumentException("Join condition type " + joinCondition.getClass().getName()
@@ -604,43 +618,50 @@ public class Join extends AbstractCondition {
     public String toSql(final NamingPolicy namingPolicy) {
         final NamingPolicy effectiveNamingPolicy = namingPolicy == null ? NamingPolicy.NO_CHANGE : namingPolicy;
         final Operator op = operator();
-        final String entities = renderJoinEntities();
+        final boolean noEntities = joinEntities == null || joinEntities.isEmpty();
 
-        if (op == null && entities.isEmpty()) {
+        if (op == null && noEntities) {
             // Default (Kryo) state: avoid emitting "null " with a trailing space.
             return condition == null ? Strings.NULL : Strings.NULL + _SPACE + condition.toSql(effectiveNamingPolicy);
         }
 
         final String opStr = (op == null) ? Strings.NULL : op.toString();
-        final String entityPart = entities.isEmpty() ? Strings.EMPTY : _SPACE + entities;
-        String condPart = Strings.EMPTY;
+        final String conditionString = condition == null ? null : condition.toSql(effectiveNamingPolicy);
+        final int entityCount = noEntities ? 0 : joinEntities.size();
+        final StringBuilder sb = new StringBuilder(opStr.length() + entityCount * 24 + (conditionString == null ? 0 : conditionString.length() + 4));
+        sb.append(opStr);
 
-        if (condition != null) {
-            final String conditionString = condition.toSql(effectiveNamingPolicy);
-            condPart = _SPACE + (condition.operator() == Operator.ON || condition.operator() == Operator.USING ? conditionString
-                    : Operator.ON.toString() + _SPACE + conditionString);
+        if (!noEntities) {
+            sb.append(_SPACE);
+            appendJoinEntitiesTo(sb);
         }
 
-        return opStr + entityPart + condPart;
+        if (condition != null) {
+            sb.append(_SPACE);
+            if (condition.operator() != Operator.ON && condition.operator() != Operator.USING) {
+                sb.append(Operator.ON).append(_SPACE);
+            }
+            sb.append(conditionString);
+        }
+
+        return sb.toString();
     }
 
     /**
-     * Renders a multi-entity operand as a standard joined table. A parenthesized comma list in this
+     * Appends a multi-entity operand as a standard joined table. A parenthesized comma list in this
      * position is a MySQL extension and is rejected by several otherwise-supported SQL dialects.
      */
-    private String renderJoinEntities() {
-        if (joinEntities == null || joinEntities.isEmpty()) {
-            return Strings.EMPTY;
+    private void appendJoinEntitiesTo(final StringBuilder sb) {
+        final int size = joinEntities.size();
+
+        if (size == 1) {
+            sb.append(QueryUtil.terminateLineComment(joinEntities.get(0)));
+            return;
         }
 
-        if (joinEntities.size() == 1) {
-            return QueryUtil.terminateLineComment(joinEntities.get(0));
-        }
-
-        final StringBuilder sb = new StringBuilder(joinEntities.size() * 24);
         sb.append('(');
 
-        for (int i = 0, size = joinEntities.size(); i < size; i++) {
+        for (int i = 0; i < size; i++) {
             if (i > 0) {
                 sb.append(" CROSS JOIN ");
             }
@@ -648,7 +669,7 @@ public class Join extends AbstractCondition {
             sb.append(QueryUtil.terminateLineComment(joinEntities.get(i)));
         }
 
-        return sb.append(')').toString();
+        sb.append(')');
     }
 
     /**
@@ -669,8 +690,9 @@ public class Join extends AbstractCondition {
      */
     @Override
     public int hashCode() {
+        final Operator op = operator();
         int h = 17;
-        h = (h * 31) + ((operator == null) ? 0 : operator.hashCode());
+        h = (h * 31) + ((op == null) ? 0 : op.hashCode());
         h = (h * 31) + ((joinEntities == null) ? 0 : joinEntities.hashCode());
         h = (h * 31) + ((condition == null) ? 0 : condition.hashCode());
 
@@ -715,6 +737,6 @@ public class Join extends AbstractCondition {
         }
 
         final Join other = (Join) obj;
-        return N.equals(operator, other.operator) && N.equals(joinEntities, other.joinEntities) && N.equals(condition, other.condition);
+        return N.equals(operator(), other.operator()) && N.equals(joinEntities, other.joinEntities) && N.equals(condition, other.condition);
     }
 }

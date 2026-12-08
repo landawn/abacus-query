@@ -8039,6 +8039,56 @@ public class SqlParserTest extends TestBase {
                 });
             }
         }
+
+        @Test
+        void testSubscriptCommentsCteAndLexicalBoundaryRegressions() {
+            // Subscripts with nested ']]' or quotes containing ']'/')' do not corrupt group or line-comment matching.
+            assertEquals(Arrays.asList("DELETE", " ", "TOP", " ", "(", "data['a]b)']", ")", " ", "#t"), SqlParser.tokenize("DELETE TOP (data['a]b)']) #t"));
+            assertTrue(SqlParser.tokenize("SELECT 1 FROM (SELECT ARRAY[[1]]) a, #t").contains("#t"));
+
+            // Non-nesting block comment with an inner "/*" still skips back to its earliest opener so "#t" after FROM is kept.
+            assertTrue(SqlParser.tokenize("SELECT 1 FROM /* /tmp/* */ #t").contains("#t"));
+            // ...but never to a "/*" inside an earlier string literal, quoted name or line comment: the walk cannot know
+            // whether that one is quoted, so it stops at any character that could end such a region.
+            assertTrue(SqlParser.tokenize("SELECT '/*' FROM /* c */ #t WHERE id = 1").contains("#t"));
+            assertTrue(SqlParser.tokenize("SELECT '/*' FROM /* /tmp/* */ #t WHERE id = 1").contains("#t"));
+            assertTrue(SqlParser.tokenize("SELECT `/*` FROM /* c */ #t WHERE id = 1").contains("#t"));
+            assertTrue(SqlParser.tokenize("SELECT 1 -- /*\nFROM /* c */ #t WHERE id = 1").contains("#t"));
+            assertTrue(SqlParser.tokenize("SELECT 1 # /*\nFROM /* c */ #t WHERE id = 1").contains("#t"));
+            // A line break alone does not stop the walk: a multi-line comment still starts at its first opener.
+            assertTrue(SqlParser.tokenize("SELECT 1 FROM /* wildcards\n/tmp/* */ #t WHERE id = 1").contains("#t"));
+            assertTrue(SqlParser.tokenize("SELECT 1 FROM /* a\r\nb /* c\n/tmp/* */ #t WHERE id = 1").contains("#t"));
+            assertFalse(SqlParser.isReadOnlyQuery("SELECT '/*' FROM /* c */ #t; DELETE FROM x"));
+
+            // Zero-trivia '#' glued to a keyword-shaped identifier ("merge#todo") is a comment, whereas leading-dot SQL Server
+            // MERGE targets ("MERGE .dbo.t USING #s") preserve the "#s" temp-table source.
+            assertFalse(SqlParser.tokenize("SELECT merge#todo :x\nFROM pulls").contains("#todo"));
+            assertTrue(SqlParser.tokenize("MERGE .dbo.t USING #s ON 1 = 1 WHEN MATCHED THEN DELETE").contains("#s"));
+
+            // isFunctionName ignores kept block comments before '(' and rejects comment/punctuation tokens as names.
+            assertTrue(SqlParser.isFunctionName(List.of("COUNT", " ", "/* c */", " ", "("), 0));
+            assertFalse(SqlParser.isFunctionName(List.of("/* c */", "("), 0));
+            assertFalse(SqlParser.isFunctionName(List.of("(", "("), 0));
+
+            // Supplementary identifier code points and '@' suffixes keep words glued; OUTPUT subqueries do not settle INSERT source.
+            final String supplementaryTail = new String(Character.toChars(0x1D465));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT (delete is" + supplementaryTail + ") FROM t") == false);
+            assertFalse(SqlParser.isReadOrInsertQuery("INSERT INTO t (a) OUTPUT (SELECT 1), inserted.a EXEC mutate"));
+            assertFalse(SqlParser.isReadOrInsertQuery("INSERT INTO values@t EXEC mutate"));
+            assertFalse(SqlParser.isReadOrInsertQuery("INSERT INTO t (a) VALUES (1e2ON CONFLICT (a) DO UPDATE SET a = 2)"));
+            assertFalse(SqlParser.isSyntacticallyReadQuery("SELECT from@x INTO new_t FROM old_t"));
+
+            // Nested block comments that hide SELECT on PostgreSQL/SQL Server/H2 make leading-verb classification ambiguous.
+            assertFalse(SqlParser.isSelectQuery("/* outer /* inner */ SELECT 1 */ DELETE FROM users"));
+
+            // PostgreSQL parenthesized CYCLE values, glued UESCAPE dollar quotes, and Oracle CYCLE followed by REPLACE.
+            final String cte = "WITH RECURSIVE c(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM c WHERE id < 2) ";
+            assertTrue(SqlParser.isSyntacticallyReadQuery(cte + "CYCLE id SET seen TO (true) DEFAULT (false) USING path SELECT * FROM c"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery(cte + "CYCLE id SET seen USING U&\"pa!0074h\" UESCAPE $$!$$SELECT * FROM c"));
+            assertFalse(SqlParser.isReadOrInsertQuery(cte + "CYCLE id SET seen TO 'Y' DEFAULT 'N' REPLACE INTO t VALUES (1)"));
+            assertFalse(SqlParser.isSelectQuery("WITH (SELECT 1) SELECT 1"));
+            assertFalse(SqlParser.isSelectQuery("WITH c AS (SELECT 1); SELECT 1"));
+        }
     }
 
     private static boolean containsProcedureInvocation(final String sql) throws Exception {

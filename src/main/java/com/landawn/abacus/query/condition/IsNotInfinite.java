@@ -109,7 +109,7 @@ public class IsNotInfinite extends IsNot {
      * }</pre>
      *
      * @param propName the name of the property/column to check (must not be {@code null}, empty, or blank)
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      */
     public IsNotInfinite(final String propName) {
         super(propName, INFINITE);

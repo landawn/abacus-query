@@ -94,7 +94,7 @@ public class NotEqual extends Binary {
      * @param propValue the value to compare against; may be {@code null} (renders as {@code IS NOT NULL}),
      *                  a literal value, an explicit {@link SqlExpression}, a scalar {@link SubQuery}, or a
      *                  direct {@link All}/{@link Any}/{@link Some} operand
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if
      *                                  {@code propValue} is an ordinary predicate or query clause (any
      *                                  {@link Condition} other than an {@link SqlExpression}, a scalar
      *                                  {@link SubQuery}, or a direct {@link All}/{@link Any}/{@link Some} operand),

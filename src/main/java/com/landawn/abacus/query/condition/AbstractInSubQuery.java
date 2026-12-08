@@ -74,8 +74,8 @@ public abstract class AbstractInSubQuery extends ComposableCondition {
      * @param operator the operator ({@link Operator#IN} or {@link Operator#NOT_IN})
      * @param subQuery the subquery (must not be {@code null})
      * @throws IllegalArgumentException if {@code operator} is {@code null} or is neither {@link Operator#IN} nor {@link Operator#NOT_IN},
-     *             if {@code propName} is {@code null}, empty, or blank, if {@code subQuery} is
-     *             {@code null}, or if the subquery has an explicit structured projection with a number of columns other than 1
+     *             if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code subQuery} is
+     *             {@code null} or reports a {@code null} operator, or if the subquery has an explicit structured projection with a number of columns other than 1
      */
     protected AbstractInSubQuery(final String propName, final Operator operator, final SubQuery subQuery) {
         super(validateOperator(operator));
@@ -101,7 +101,7 @@ public abstract class AbstractInSubQuery extends ComposableCondition {
      * @param subQuery the subquery (must not be {@code null})
      * @throws IllegalArgumentException if {@code operator} is {@code null} or is neither {@link Operator#IN} nor {@link Operator#NOT_IN},
      *             if {@code propNames} is {@code null}/empty, if any element is
-     *             {@code null}, empty, or blank, if {@code subQuery} is {@code null}, or if the subquery has an explicit
+     *             {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code subQuery} is {@code null} or reports a {@code null} operator, or if the subquery has an explicit
      *             structured projection whose number of selected columns does not match {@code propNames.size()}
      */
     protected AbstractInSubQuery(final Collection<String> propNames, final Operator operator, final SubQuery subQuery) {
@@ -258,9 +258,10 @@ public abstract class AbstractInSubQuery extends ComposableCondition {
      */
     @Override
     public int hashCode() {
+        final Operator op = operator();
         int h = 17;
         h = (h * 31) + N.hashCode(propNames);
-        h = (h * 31) + ((operator == null) ? 0 : operator.hashCode());
+        h = (h * 31) + ((op == null) ? 0 : op.hashCode());
         h = (h * 31) + ((subQuery == null) ? 0 : subQuery.hashCode());
 
         return h == 0 ? 1 : h;
@@ -302,7 +303,7 @@ public abstract class AbstractInSubQuery extends ComposableCondition {
         }
 
         final AbstractInSubQuery other = (AbstractInSubQuery) obj;
-        return N.equals(propNames, other.propNames) && N.equals(operator, other.operator) && N.equals(subQuery, other.subQuery);
+        return N.equals(propNames, other.propNames) && N.equals(operator(), other.operator()) && N.equals(subQuery, other.subQuery);
     }
 
     /**

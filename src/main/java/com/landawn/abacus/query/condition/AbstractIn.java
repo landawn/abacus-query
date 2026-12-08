@@ -21,6 +21,9 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 
+import com.landawn.abacus.parser.ParserUtil;
+import com.landawn.abacus.parser.ParserUtil.BeanInfo;
+import com.landawn.abacus.parser.ParserUtil.PropInfo;
 import com.landawn.abacus.query.QueryUtil;
 import com.landawn.abacus.query.cs;
 import com.landawn.abacus.util.Beans;
@@ -123,7 +126,7 @@ public abstract class AbstractIn extends ComposableCondition {
      * @param values the collection of values to check membership against (must not be {@code null}, empty,
      *               or contain {@code null})
      * @throws IllegalArgumentException if {@code operator} is {@code null} or is neither {@link Operator#IN} nor {@link Operator#NOT_IN},
-     *                                  if {@code propName} is {@code null}, empty, or blank, if {@code values} is
+     *                                  if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code values} is
      *                                  {@code null}/empty or contains {@code null},
      *                                  or if any element is a {@link Condition} other than a {@link SqlExpression} containing a SQL token
      *                                  or a scalar {@link SubQuery} (predicates, clauses, {@link Criteria}, JOIN/ON/USING
@@ -170,9 +173,7 @@ public abstract class AbstractIn extends ComposableCondition {
         this.propNames = ImmutableList.wrap(Collections.singletonList(propName));
         this.rowValueConstructor = false;
         this.rebuildPerCall = hasMutable;
-        // Freeze the list like Binary.IN and the row-value path so a future internal mutator
-        // cannot desync memoized parameters() / values() from the stored membership list.
-        this.values = Collections.unmodifiableList(valuesCopy);
+        this.values = ImmutableList.wrap(valuesCopy);
     }
 
     /**
@@ -209,7 +210,7 @@ public abstract class AbstractIn extends ComposableCondition {
      *               A row may be a {@link Collection}, {@link Iterable}, object array,
      *               {@link Map} or bean
      * @throws IllegalArgumentException if {@code operator} is {@code null} or is neither {@link Operator#IN} nor {@link Operator#NOT_IN},
-     *                                  if {@code propNames} is {@code null}/empty or contains any {@code null}, empty, or blank name,
+     *                                  if {@code propNames} is {@code null}/empty or contains any {@code null}, empty, blank, comment-only, or unclosed-comment name,
      *                                  if {@code valueRows} is {@code null}/empty, if any row is {@code null} or of an
      *                                  unsupported type, if a positional row's width does not match {@code propNames.size()},
      *                                  if a map row is missing a requested key, if a tuple element is {@code null},
@@ -233,6 +234,7 @@ public abstract class AbstractIn extends ComposableCondition {
         // on the element before ends the loop early without a ConcurrentModificationException, silently dropping rows.
         final Object[] rows = valueRows.toArray();
         final List<List<Object>> copy = new ArrayList<>(rows.length);
+        BeanRowReader cachedBeanReader = null;
         boolean hasMutable = false;
         int rowIndex = 0;
 
@@ -241,9 +243,19 @@ public abstract class AbstractIn extends ComposableCondition {
                 throw new IllegalArgumentException("valueRows[" + rowIndex + "] must not be null");
             }
 
-            // Each tuple is wrapped unmodifiable so values() is immutable in depth, not just at the
-            // outer ImmutableList level (a mutated tuple would silently desync the memoized parameters).
-            final List<Object> tuple = toRowTuple(row, validatedPropNames, arity);
+            final List<Object> tuple;
+
+            if (!(row instanceof Map) && !(row instanceof Object[]) && !(row instanceof Iterable) && Beans.isBeanClass(row.getClass())) {
+                final Class<?> rowClass = row.getClass();
+
+                if (cachedBeanReader == null || cachedBeanReader.beanClass != rowClass) {
+                    cachedBeanReader = BeanRowReader.of(rowClass, validatedPropNames);
+                }
+
+                tuple = cachedBeanReader.readTuple(row);
+            } else {
+                tuple = toRowTuple(row, validatedPropNames, arity);
+            }
 
             // Snapshot array/Date/Calendar tuple elements like the single-column form and Binary.IN.
             for (int i = 0, n = tuple.size(); i < n; i++) {
@@ -269,7 +281,8 @@ public abstract class AbstractIn extends ComposableCondition {
                 }
             }
 
-            copy.add(Collections.unmodifiableList(tuple));
+            // List.copyOf wraps non-null elements in a compact unmodifiable List without an extra wrapper object.
+            copy.add(List.copyOf(tuple));
             rowIndex++;
         }
 
@@ -278,7 +291,7 @@ public abstract class AbstractIn extends ComposableCondition {
         this.propNames = validatedPropNames;
         this.rowValueConstructor = true;
         this.rebuildPerCall = hasMutable;
-        this.values = Collections.unmodifiableList(copy);
+        this.values = ImmutableList.wrap(copy);
     }
 
     /**
@@ -356,17 +369,114 @@ public abstract class AbstractIn extends ComposableCondition {
             checkRowWidth(tuple.size(), arity, tuple.size() > arity);
 
             return tuple;
-        } else if (Beans.isBeanClass(row.getClass())) {
-            final List<Object> tuple = new ArrayList<>(arity);
-
-            for (final String propName : propNames) {
-                tuple.add(Beans.getPropValue(row, propName));
-            }
-
-            return tuple;
         } else {
             throw new IllegalArgumentException(
                     "Each row-value row must be a Collection, Iterable, object array, Map or bean, but found: " + row.getClass().getName());
+        }
+    }
+
+    /**
+     * Pre-resolved bean property accessors for row-value IN construction, resolved in the order
+     * {@link Beans#getPropValue(Object, String)} uses: a property (or mapped column name) matching the whole name first,
+     * so a field mapped by {@code @Column("child.code")} wins over a nested {@code child.code} path; then a walkable
+     * dotted path, read hop-by-hop so a {@code null} intermediate bean yields {@code null} (and is rejected as a null
+     * tuple element) instead of a primitive leaf's default value (such as {@code 0L}); and otherwise
+     * {@link Beans#getPropValue(Object, String)} itself, which also reports an unknown property.
+     */
+    private static final class BeanRowReader {
+        final Class<?> beanClass;
+        private final List<String> propNames;
+        private final PropInfo[] directProps;
+        private final List<PropInfo>[] propChains;
+
+        private BeanRowReader(final Class<?> beanClass, final List<String> propNames, final PropInfo[] directProps, final List<PropInfo>[] propChains) {
+            this.beanClass = beanClass;
+            this.propNames = propNames;
+            this.directProps = directProps;
+            this.propChains = propChains;
+        }
+
+        @SuppressWarnings("unchecked")
+        static BeanRowReader of(final Class<?> beanClass, final List<String> propNames) {
+            final BeanInfo beanInfo = ParserUtil.getBeanInfo(beanClass);
+            final int arity = propNames.size();
+            final PropInfo[] directProps = new PropInfo[arity];
+            List<PropInfo>[] propChains = null;
+
+            for (int i = 0; i < arity; i++) {
+                final String propName = propNames.get(i);
+                final PropInfo direct = beanInfo.getPropInfo(propName);
+
+                if (direct != null) {
+                    directProps[i] = direct;
+                    continue;
+                }
+
+                final List<PropInfo> chain = walkablePropInfoChain(beanInfo, propName);
+
+                if (chain != null) {
+                    if (propChains == null) {
+                        propChains = new List[arity];
+                    }
+
+                    propChains[i] = chain;
+                }
+            }
+
+            return new BeanRowReader(beanClass, propNames, directProps, propChains);
+        }
+
+        /**
+         * The chain of a dotted name that can be walked on a bean instance (at least two segments, no
+         * {@code Collection}-typed segment before the last), or {@code null}, mirroring {@code Beans}.
+         */
+        private static List<PropInfo> walkablePropInfoChain(final BeanInfo beanInfo, final String propName) {
+            if (propName.indexOf('.') < 0) {
+                return null;
+            }
+
+            final List<PropInfo> chain = beanInfo.getPropInfoChain(propName);
+
+            if (chain.size() < 2) {
+                return null;
+            }
+
+            for (int i = 0, last = chain.size() - 1; i < last; i++) {
+                if (chain.get(i).type.isCollection()) {
+                    return null;
+                }
+            }
+
+            return chain;
+        }
+
+        List<Object> readTuple(final Object bean) {
+            final int arity = directProps.length;
+            final List<Object> tuple = new ArrayList<>(arity);
+
+            for (int i = 0; i < arity; i++) {
+                final PropInfo direct = directProps[i];
+
+                if (direct != null) {
+                    tuple.add(direct.getPropValue(bean));
+                } else if (propChains != null && propChains[i] != null) {
+                    Object current = bean;
+
+                    for (final PropInfo hop : propChains[i]) {
+                        if (current == null) {
+                            break;
+                        }
+
+                        current = hop.getPropValue(current);
+                    }
+
+                    tuple.add(current);
+                } else {
+                    tuple.add(Beans.getPropValue(bean, propNames.get(i)));
+                }
+            }
+
+            return tuple;
         }
     }
 
@@ -777,9 +887,10 @@ public abstract class AbstractIn extends ComposableCondition {
      */
     @Override
     public int hashCode() {
+        final Operator op = operator();
         int h = 17;
         h = (h * 31) + N.hashCode(propNames);
-        h = (h * 31) + ((operator == null) ? 0 : operator.hashCode());
+        h = (h * 31) + ((op == null) ? 0 : op.hashCode());
         h = (h * 31) + (rowValueConstructor ? 1231 : 1237);
         // Traverse only the membership list and optional row tuples. Collections stored in scalar
         // positions retain their own contract, including order-independent Set equality and hashing.
@@ -828,7 +939,7 @@ public abstract class AbstractIn extends ComposableCondition {
         }
 
         final AbstractIn other = (AbstractIn) obj;
-        return rowValueConstructor == other.rowValueConstructor && N.equals(propNames, other.propNames) && N.equals(operator, other.operator)
+        return rowValueConstructor == other.rowValueConstructor && N.equals(propNames, other.propNames) && N.equals(operator(), other.operator())
                 && deepMembershipEquals(values, other.values, rowValueConstructor ? 2 : 1);
     }
 

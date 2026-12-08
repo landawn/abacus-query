@@ -111,7 +111,7 @@ import com.landawn.abacus.util.Strings;
  * unquoted identifier, such as PostgreSQL's {@code SELECT insert overwrite FROM t} (a column {@code insert} aliased
  * {@code overwrite}), which {@link #isSyntacticallyReadQuery(String)} accepts. Read-or-insert statements are not
  * necessarily syntactically read statements either, for example a plain {@code INSERT}.</p>
- * <table border="1">
+ * <table>
  * <caption>{@code SqlParser} query-classification predicates by statement kind</caption>
  * <tr>
  *   <th>Operation (leading keyword / clause)</th>
@@ -2446,7 +2446,14 @@ public final class SqlParser {
      */
     private static boolean isHashPrefixInIdentifierContext(final String str, final int prefixStart, final TokenizerConfig tokenizerConfig,
             final boolean lineCommentAware, final HashScanMemo memo) {
-        int left = skipBackwardHashContextTrivia(str, prefixStart - 1, lineCommentAware, tokenizerConfig, memo);
+        final int leftBeforeTrivia = prefixStart - 1;
+        // A '#' glued with zero trivia onto an identifier word ("SELECT merge#todo", "SELECT from#todo") cannot follow
+        // a keyword: in SQL a keyword and its following #temp table are always separated by whitespace or a comment.
+        if (leftBeforeTrivia >= 0 && isIdentifierChar(str.charAt(leftBeforeTrivia))) {
+            return false;
+        }
+
+        int left = skipBackwardHashContextTrivia(str, leftBeforeTrivia, lineCommentAware, tokenizerConfig, memo);
 
         if (isHashIdentifierDmlTargetContext(str, left, lineCommentAware, tokenizerConfig, memo)
                 || isHashIdentifierMergeSourceContext(str, left, lineCommentAware, tokenizerConfig, memo)) {
@@ -2713,6 +2720,16 @@ public final class SqlParser {
             do {
                 left = skipBackwardHashContextTrivia(str, left - 1, skipLineComments, tokenizerConfig, memo);
             } while (left >= 0 && str.charAt(left) == '.');
+
+            // SQL Server accepts leading-dot module/table names ("MERGE .dbo.t USING #s", "MERGE INTO ..t USING #s"):
+            // once the leading dot(s) reach INTO or a DML target verb, stop before consuming the verb as a qualifier.
+            if (left >= 0) {
+                final int wordStart = identifierWordStart(str, left);
+                if (wordStart >= 0 && (matchesToken(str, wordStart, left + 1, SK.INTO, false)
+                        || dmlTargetVerbStart(str, left, skipLineComments, tokenizerConfig, memo) >= 0)) {
+                    return left;
+                }
+            }
         }
 
         return NO_TABLE_NAME;
@@ -2921,6 +2938,8 @@ public final class SqlParser {
         }
 
         int openingBracket = -1;
+        int subscriptDepth = 0;
+        boolean subscriptChainOpen = false;
         char quoteChar = 0;
         boolean backslashEscaped = false;
 
@@ -2962,8 +2981,20 @@ public final class SqlParser {
             if (ch == SK._SINGLE_QUOTE || ch == SK._DOUBLE_QUOTE || ch == SK._BACKTICK) {
                 quoteChar = ch;
                 backslashEscaped = false;
+                subscriptChainOpen = false;
             } else if (ch == '[') {
-                openingBracket = index;
+                if (subscriptDepth > 0 || subscriptChainOpen || (index > 0 && isIdentifierChar(str.charAt(index - 1))) || isMarkerLedSubscript(str, index)) {
+                    if (subscriptDepth == 0) {
+                        subscriptChainOpen = subscriptChainOpen || (index > 0 && isIdentifierChar(str.charAt(index - 1)));
+                    }
+                    subscriptDepth++;
+                } else {
+                    openingBracket = index;
+                }
+            } else if (ch == ']') {
+                if (subscriptDepth > 0 && --subscriptDepth == 0 && index == closingBracket) {
+                    return -1;
+                }
             } else if (ch == '-' && index < closingBracket && str.charAt(index + 1) == '-') {
                 index += 2;
 
@@ -2986,6 +3017,8 @@ public final class SqlParser {
                 if (index < closingBracket) {
                     index++;
                 }
+            } else if (subscriptDepth == 0 && !isTokenWhitespace(ch)) {
+                subscriptChainOpen = false;
             }
         }
 
@@ -3013,6 +3046,8 @@ public final class SqlParser {
         char quoteChar = 0;
         boolean backslashEscaped = false;
         boolean inBracketQuotedIdentifier = false;
+        int subscriptDepth = 0;
+        boolean subscriptChainOpen = false;
 
         for (int i = 0; i <= closingParenthesis; i++) {
             final char ch = str.charAt(i);
@@ -3050,8 +3085,22 @@ public final class SqlParser {
             if (ch == SK._SINGLE_QUOTE || ch == SK._DOUBLE_QUOTE || ch == SK._BACKTICK) {
                 quoteChar = ch;
                 backslashEscaped = false;
+                subscriptChainOpen = false;
             } else if (ch == '[') {
-                inBracketQuotedIdentifier = true;
+                if (subscriptDepth > 0 || subscriptChainOpen || (i > 0 && isIdentifierChar(str.charAt(i - 1))) || isMarkerLedSubscript(str, i)) {
+                    if (subscriptDepth == 0) {
+                        subscriptChainOpen = subscriptChainOpen || (i > 0 && isIdentifierChar(str.charAt(i - 1)));
+                    }
+                    subscriptDepth++;
+                } else {
+                    inBracketQuotedIdentifier = true;
+                }
+            } else if (ch == ']') {
+                if (subscriptDepth > 0) {
+                    subscriptDepth--;
+                } else {
+                    subscriptChainOpen = false;
+                }
             } else if (ch == '-' && i < closingParenthesis && str.charAt(i + 1) == '-') {
                 i += 2;
 
@@ -3075,8 +3124,10 @@ public final class SqlParser {
                     i++;
                 }
             } else if (ch == '(') {
+                subscriptChainOpen = false;
                 openings.add(i);
             } else if (ch == ')') {
+                subscriptChainOpen = false;
                 if (openings.isEmpty()) {
                     return -1;
                 }
@@ -3086,6 +3137,8 @@ public final class SqlParser {
                 if (i == closingParenthesis) {
                     return opening;
                 }
+            } else if (subscriptDepth == 0 && !isTokenWhitespace(ch)) {
+                subscriptChainOpen = false;
             }
         }
 
@@ -3264,22 +3317,82 @@ public final class SqlParser {
                     && !(lineCommentConfig != null && memo != null && memo.str == str && memo.lineCommentOpenerAt(str, left, lineCommentConfig) >= 0)) {
                 left -= 2;
 
+                int openerEnd;
+
                 if (memo != null && memo.str == str) {
-                    final int openerEnd = left >= 1 ? memo.lastBlockCommentOpenerEnd(left) : -1;
-                    left = openerEnd >= 1 ? openerEnd - 2 : -1;
+                    openerEnd = left >= 1 ? memo.lastBlockCommentOpenerEnd(left) : -1;
                 } else {
                     while (left >= 1 && !(str.charAt(left) == '*' && str.charAt(left - 1) == '/')) {
                         left--;
                     }
 
-                    left = left >= 1 ? left - 2 : -1;
+                    openerEnd = left >= 1 ? left : -1;
                 }
+
+                // Non-nesting SQL block comments open at the earliest unclosed "/*" after the preceding "*/":
+                // an inner "/*" inside "/* /tmp/* */" must not leave "/tmp" exposed before the real opener.
+                openerEnd = earliestCoveringBlockCommentOpenerEnd(str, openerEnd);
+                left = openerEnd >= 1 ? openerEnd - 2 : -1;
 
                 skipped = true;
             }
         } while (skipped);
 
         return left;
+    }
+
+    /**
+     * From the block-comment opener whose {@code *} is at {@code openerEnd} (or {@code -1}), returns the {@code *} of the
+     * earliest {@code /*} that provably opens the same comment. A backward walk cannot tell whether an earlier
+     * {@code /*} is itself quoted ({@code "SELECT '/*' FROM /* c *}{@code / #t"}) or inside a line comment
+     * ({@code "-- /*\nFROM /* c *}{@code / #t"}), so it extends to an earlier opener only when nothing between the two
+     * could end a region enclosing the earlier one: no {@code *}{@code /} closer, quote, {@code ]} or {@code $}; and,
+     * when a line break lies between them, no {@code --} or {@code #} before the earlier opener on its own line.
+     * Otherwise the nearer opener is kept. A multi-line comment such as {@code "/* note\n/tmp/* *}{@code /"} therefore
+     * still starts at its first opener. The walk stops at the first such blocker and checks each crossed line's start at
+     * most once, so it reads every character at most twice.
+     */
+    private static int earliestCoveringBlockCommentOpenerEnd(final String str, final int openerEnd) {
+        int result = openerEnd;
+        boolean crossedLineBreak = false;
+
+        for (int i = openerEnd - 2; result >= 3 && i >= 1; i--) {
+            final char ch = str.charAt(i);
+
+            if (ch == '*' && str.charAt(i - 1) == '/') {
+                if (crossedLineBreak && lineHasLineCommentTokenBefore(str, i - 1)) {
+                    break;
+                }
+
+                result = i;
+                crossedLineBreak = false;
+                i--; // skip the '/' of this opener
+            } else if ((ch == '*' && str.charAt(i + 1) == '/') || ch == '\'' || ch == '"' || ch == '`' || ch == ']' || ch == '$') {
+                break; // a closer, or the end of a region that may enclose an earlier opener
+            } else if (ch == '\n' || ch == '\r') {
+                crossedLineBreak = true;
+            }
+        }
+
+        return result;
+    }
+
+    /**
+     * Returns {@code true} if a {@code --} or a {@code #} (other than a MyBatis <code>#{</code>) precedes {@code slashIndex}
+     * on its line, so a {@code /*} there may sit inside a line comment.
+     */
+    private static boolean lineHasLineCommentTokenBefore(final String str, final int slashIndex) {
+        for (int i = slashIndex - 1; i >= 0; i--) {
+            final char ch = str.charAt(i);
+
+            if (ch == '\n' || ch == '\r') {
+                return false;
+            } else if ((ch == '-' && i >= 1 && str.charAt(i - 1) == '-') || (ch == '#' && (i + 1 >= str.length() || str.charAt(i + 1) != '{'))) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -3361,6 +3474,8 @@ public final class SqlParser {
         private char passQuoteChar;
         private boolean passBackslashEscaped;
         private boolean passInBracketQuotedIdentifier;
+        private int passSubscriptDepth;
+        private boolean passSubscriptChainOpen;
         private boolean passInBlockComment;
         private int passLineCommentOpener = -1;
         private boolean extendingPass;
@@ -3386,6 +3501,8 @@ public final class SqlParser {
         private char groupPassQuoteChar;
         private boolean groupPassBackslashEscaped;
         private int groupPassBracketOpener = -1;
+        private int groupPassSubscriptDepth;
+        private boolean groupPassSubscriptChainOpen;
         private boolean groupPassInBlockComment;
         private boolean groupPassInLineComment;
         private boolean groupPassUnbalanced;
@@ -3535,8 +3652,23 @@ public final class SqlParser {
                     } else if (ch == SK._SINGLE_QUOTE || ch == SK._DOUBLE_QUOTE || ch == SK._BACKTICK) {
                         groupPassQuoteChar = ch;
                         groupPassBackslashEscaped = false;
+                        groupPassSubscriptChainOpen = false;
                     } else if (ch == '[') {
-                        groupPassBracketOpener = i;
+                        if (groupPassSubscriptDepth > 0 || groupPassSubscriptChainOpen || (i > 0 && isIdentifierChar(str.charAt(i - 1)))
+                                || isMarkerLedSubscript(str, i)) {
+                            if (groupPassSubscriptDepth == 0) {
+                                groupPassSubscriptChainOpen = groupPassSubscriptChainOpen || (i > 0 && isIdentifierChar(str.charAt(i - 1)));
+                            }
+                            groupPassSubscriptDepth++;
+                        } else {
+                            groupPassBracketOpener = i;
+                        }
+                    } else if (ch == ']') {
+                        if (groupPassSubscriptDepth > 0) {
+                            groupPassSubscriptDepth--;
+                        } else {
+                            groupPassSubscriptChainOpen = false;
+                        }
                     } else if (ch == '/' && i + 1 < length && str.charAt(i + 1) == '*') {
                         groupOpeners[++i] = -1;
                         groupPassInBlockComment = true;
@@ -3550,17 +3682,23 @@ public final class SqlParser {
 
                         if (isHashCommentStart(str, length, i, tokenizerConfig, this)) {
                             groupPassInLineComment = true;
+                        } else if (groupPassSubscriptDepth == 0) {
+                            groupPassSubscriptChainOpen = false;
                         }
                     } else if (ch == '(') {
+                        groupPassSubscriptChainOpen = false;
                         if (!groupPassUnbalanced) {
                             groupPassOpenParentheses.add(i);
                         }
                     } else if (ch == ')') {
+                        groupPassSubscriptChainOpen = false;
                         if (groupPassUnbalanced || groupPassOpenParentheses.isEmpty()) {
                             groupPassUnbalanced = true;
                         } else {
                             groupOpeners[i] = groupPassOpenParentheses.removeLast();
                         }
+                    } else if (groupPassSubscriptDepth == 0 && !isTokenWhitespace(ch)) {
+                        groupPassSubscriptChainOpen = false;
                     }
 
                     i++;
@@ -3625,7 +3763,7 @@ public final class SqlParser {
                     // (code), and a quote in that comment would open a phantom string for every later bracket.
                     final String separator = matchMultiCharSeparator(str, length, index, tokenizerConfig);
 
-                    if (separator != null ? !separator.isBlank() : !isTokenWhitespace(ch)) {
+                    if (separator != null ? !isTokenWhitespaceOnly(separator) : !isTokenWhitespace(ch)) {
                         bracketChainOpen = false;
                     }
 
@@ -3786,8 +3924,23 @@ public final class SqlParser {
                     } else if (ch == SK._SINGLE_QUOTE || ch == SK._DOUBLE_QUOTE || ch == SK._BACKTICK) {
                         passQuoteChar = ch;
                         passBackslashEscaped = false;
+                        passSubscriptChainOpen = false;
                     } else if (ch == '[') {
-                        passInBracketQuotedIdentifier = true;
+                        if (passSubscriptDepth > 0 || passSubscriptChainOpen || (i > 0 && isIdentifierChar(str.charAt(i - 1)))
+                                || isMarkerLedSubscript(str, i)) {
+                            if (passSubscriptDepth == 0) {
+                                passSubscriptChainOpen = passSubscriptChainOpen || (i > 0 && isIdentifierChar(str.charAt(i - 1)));
+                            }
+                            passSubscriptDepth++;
+                        } else {
+                            passInBracketQuotedIdentifier = true;
+                        }
+                    } else if (ch == ']') {
+                        if (passSubscriptDepth > 0) {
+                            passSubscriptDepth--;
+                        } else {
+                            passSubscriptChainOpen = false;
+                        }
                     } else if (ch == '/' && i + 1 < length && str.charAt(i + 1) == '*') {
                         lineCommentOpeners[++i] = -1;
                         passInBlockComment = true;
@@ -3804,7 +3957,11 @@ public final class SqlParser {
                         if (isHashCommentStart(str, length, i, tokenizerConfig, this)) {
                             passLineCommentOpener = i;
                             lineCommentOpeners[i] = i;
+                        } else if (passSubscriptDepth == 0) {
+                            passSubscriptChainOpen = false;
                         }
+                    } else if (passSubscriptDepth == 0 && !isTokenWhitespace(ch)) {
+                        passSubscriptChainOpen = false;
                     }
 
                     i++;
@@ -3921,18 +4078,28 @@ public final class SqlParser {
         return (last == '-' && str.charAt(after) == '-') || (last == '/' && str.charAt(after) == '*');
     }
 
+    private static boolean isTokenWhitespaceOnly(final String text) {
+        for (int i = 0, len = text.length(); i < len; i++) {
+            if (!isTokenWhitespace(text.charAt(i))) {
+                return false;
+            }
+        }
+
+        return !text.isEmpty();
+    }
+
     /**
      * Whether a configured multi-character separator can never match as a unit, so that it is left out of the match
-     * tables: a quote or {@code '['} after its first character would reach into a quoted region, and a {@code --} or
-     * {@code /*} after its first character opens a comment, which takes precedence over separators ({@code "<--"} must not
-     * swallow the comment opener in {@code a <-- c}).
+     * tables: a quote or {@code '['} anywhere in it would reach into a quoted region, a {@code "#{"} opens a MyBatis
+     * binding, and a {@code --} or {@code /*} opens a comment, which takes precedence over separators ({@code "<--"}
+     * must not swallow the comment opener in {@code a <-- c}).
      */
     private static boolean isUnmatchableMultiCharSeparator(final String separator) {
-        return crossesQuotedRegionBoundary(separator) || separator.indexOf("--", 1) > 0 || separator.indexOf("/*", 1) > 0;
+        return crossesQuotedRegionBoundary(separator) || separator.indexOf("--") >= 0 || separator.indexOf("/*") >= 0 || separator.indexOf("#{") >= 0;
     }
 
     private static boolean crossesQuotedRegionBoundary(final String separator) {
-        for (int i = 1, len = separator.length(); i < len; i++) {
+        for (int i = 0, len = separator.length(); i < len; i++) {
             final char ch = separator.charAt(i);
 
             if (ch == SK._SINGLE_QUOTE || ch == SK._DOUBLE_QUOTE || ch == SK._BACKTICK || ch == '[') {
@@ -3974,15 +4141,17 @@ public final class SqlParser {
             return false;
         }
 
-        if (SK.SPACE.equals(tokens.get(index))) {
+        final String candidate = tokens.get(index);
+        if (Strings.isEmpty(candidate) || SK.SPACE.equals(candidate) || candidate.startsWith("/*") || candidate.startsWith("--")
+                || "(),;".indexOf(candidate.charAt(0)) >= 0) {
             return false;
         }
 
         for (int i = index + 1; i < size; i++) {
-            String token = tokens.get(i);
+            final String token = tokens.get(i);
             if (SK.PARENTHESIS_L.equals(token)) {
                 return true;
-            } else if (!SK.SPACE.equals(token)) {
+            } else if (!SK.SPACE.equals(token) && (token == null || !token.startsWith("/*"))) {
                 return false;
             }
         }
@@ -5535,7 +5704,7 @@ public final class SqlParser {
      *
      * <p>With {@code oracleReading} (always combined with {@code tsqlHashReading}, as Oracle has no {@code #} comments),
      * an Oracle alternative-quoted literal {@code q'X...X'} / {@code nq'X...X'} (the closing delimiter of
-     * {@code [ { < (} is {@code ] } > )}) is blanked as one literal although it may contain {@code '}, block
+     * <code>[ &#123; &lt; (</code> is <code>] &#125; &gt; )</code>) is blanked as one literal although it may contain {@code '}, block
      * comments do not nest, and a backtick is not a quote but a character that is blanked.</p>
      *
      * <p>With {@code tsqlHashReading}, no {@code #} starts a comment: SQL Server reads {@code #name},
@@ -6340,7 +6509,7 @@ public final class SqlParser {
     /**
      * Returns the index just past the Oracle alternative-quoted literal whose opening {@code '} is at {@code quoteIndex}
      * (see {@link #isOracleAlternativeQuoteStart(String, int)}), or -1 if it is unterminated. The literal ends at the
-     * first closing delimiter followed by {@code '}; the closing delimiter of {@code [ { < (} is {@code ] } > )}, of any
+     * first closing delimiter followed by {@code '}; the closing delimiter of <code>[ &#123; &lt; (</code> is <code>] &#125; &gt; )</code>, of any
      * other character that character itself.
      */
     private static int oracleAlternativeQuoteEnd(final String sql, final int quoteIndex) {
@@ -6925,12 +7094,18 @@ public final class SqlParser {
                         && matchesToken(sql, previousInsertWordStart, previousInsertWordEnd, "INSERT", false)) {
                     final int next = skipLeadingWhitespaceAndComments(sql, end, tokenizerConfig, memo);
                     insertTopExpression = next < sql.length() && sql.charAt(next) == '(';
-                } else if (!insertTopExpression && isAsciiWord(sql, index, end) && (matchesToken(sql, index, end, "SELECT", false)
-                        || matchesToken(sql, index, end, "VALUES", false) || matchesToken(sql, index, end, "DEFAULT", false))) {
+                } else if (insertDepth == 0 && matchesToken(sql, index, end, "OUTPUT", false) && isAsciiWord(sql, index, end) && isWordBoundary(sql, end)
+                        && !followsQualifierDot(sql, index, tokenizerConfig, memo)) {
+                    // SQL Server's OUTPUT clause precedes the query source ("INSERT INTO t (a) OUTPUT (SELECT 1) EXEC p"),
+                    // so a parenthesized subquery inside OUTPUT (...) must not settle the INSERT's source.
+                    insertTopExpression = true;
+                } else if (!insertTopExpression && isAsciiWord(sql, index, end) && isWordBoundary(sql, end)
+                        && !followsQualifierDot(sql, index, tokenizerConfig, memo) && (matchesToken(sql, index, end, "SELECT", false)
+                                || matchesToken(sql, index, end, "VALUES", false) || matchesToken(sql, index, end, "DEFAULT", false))) {
                     // The INSERT's source is settled, so a later EXEC/EXECUTE word cannot be the procedure this
                     // INSERT feeds from; it is an ordinary identifier (PostgreSQL allows "execute" as a column
                     // name, so "INSERT INTO t SELECT execute FROM s" must stay accepted).
-                    // A nested SELECT in TOP ((SELECT ...)) does not settle the source, while a parenthesized
+                    // A nested SELECT in TOP ((SELECT ...)) or OUTPUT ((SELECT ...)) does not settle the source, while a parenthesized
                     // query source does (including a later RETURNING column named execute).
                     insertStatement = false;
                 } else if (insertDepth == 0 && (matchesToken(sql, index, end, "EXEC", false) || matchesToken(sql, index, end, "EXECUTE", false))
@@ -6940,6 +7115,7 @@ public final class SqlParser {
                     // A '.' after the word is decided by startsProcedureReference: it does not by itself make the
                     // word a qualifier, since SQL Server names a module with omitted leading parts as "..p" / ".dbo.p".
                     final boolean identifier = previousInsertWordStart >= 0 && isAsciiWord(sql, previousInsertWordStart, previousInsertWordEnd)
+                            && isWordBoundary(sql, previousInsertWordEnd)
                             && (matchesToken(sql, previousInsertWordStart, previousInsertWordEnd, "INSERT", false)
                                     || matchesToken(sql, previousInsertWordStart, previousInsertWordEnd, "INTO", false)
                                     || matchesToken(sql, previousInsertWordStart, previousInsertWordEnd, "AS", false));
@@ -6970,7 +7146,9 @@ public final class SqlParser {
                         insertDepth++;
                     } else if (ch == ')' && insertDepth > 0) {
                         insertDepth--;
-                        if (insertDepth == 0) {
+                        if (insertDepth == 0 && ch != ',') {
+                            // Keep insertTopExpression active only inside the parenthesized TOP/OUTPUT expression;
+                            // reset when ')' returns to depth 0 unless OUTPUT continues with more items before the source.
                             insertTopExpression = false;
                         }
                     }
@@ -7093,7 +7271,7 @@ public final class SqlParser {
     private static boolean isReservedExpressionContinuation(final String sql, final int index) {
         final int end = identifierEnd(sql, index);
 
-        if (!isAsciiWord(sql, index, end)) {
+        if (!isAsciiWord(sql, index, end) || !isWordBoundary(sql, end)) {
             return false;
         }
 
@@ -7253,7 +7431,18 @@ public final class SqlParser {
 
             final char ch = sql.charAt(index);
 
-            if (ch == '\'' || ch == '"' || ch == '`') {
+            if (isNumericLiteralStart(sql, index)) {
+                index = numericLiteralTokenEnd(sql, index);
+                afterOn = false;
+                if (matched == 3) {
+                    matched = 2;
+                }
+                if (matched == 1) {
+                    matched = 0;
+                    conflictClauseDepth = 0;
+                }
+                continue;
+            } else if (ch == '\'' || ch == '"' || ch == '`') {
                 index = skipQuotedLiteral(sql, index, ch);
                 continue;
             } else if (ch == '[') {
@@ -7425,7 +7614,7 @@ public final class SqlParser {
                     }
                 } else if (matchesToken(sql, index, end, "DISTINCT", false)) {
                     afterDistinct = true;
-                } else if (matchesToken(sql, index, end, "FROM", false) && !touchesNonAscii(sql, index, end)
+                } else if (matchesToken(sql, index, end, "FROM", false) && !touchesNonAscii(sql, index, end) && isWordBoundary(sql, end)
                         && !isDotQualifiedToken(sql, index, end, tokenizerConfig, memo)) {
                     // A FROM glued to a non-ASCII character ("a€from") is part of an alias, so it must not end the
                     // select list and hide a following INTO.
@@ -8177,7 +8366,7 @@ public final class SqlParser {
                 final String word = readKeyword(sql, next, tokenizerConfig, memo);
 
                 if (isWordBoundary(sql, next + word.length())
-                        && (isOperandFollowingKeyword(word) || isOperatorWordWithLiteralOperand(sql, next, word, tokenizerConfig, memo))) {
+                        && (isOperandFollowingKeyword(word) || isOperatorWordWithLiteralOperand(sql, next, word, verb, tokenizerConfig, memo))) {
                     return NESTED_VERB_NONE;
                 }
             }
@@ -8216,8 +8405,12 @@ public final class SqlParser {
      *       {@code '['} could continue its qualified name or hints, and a {@code '#'} may start a comment.</li>
      * </ul>
      */
-    private static boolean isOperatorWordWithLiteralOperand(final String sql, final int wordIndex, final String word, final TokenizerConfig tokenizerConfig,
-            final HashScanMemo memo) {
+    private static boolean isOperatorWordWithLiteralOperand(final String sql, final int wordIndex, final String word, final byte verb,
+            final TokenizerConfig tokenizerConfig, final HashScanMemo memo) {
+        if (!isAsciiWord(word, 0, word.length())) {
+            return false;
+        }
+
         if ("VALUE".equalsIgnoreCase(word)) {
             return isJsonEntryValue(sql, skipLeadingWhitespaceAndComments(sql, wordIndex + word.length(), tokenizerConfig, memo), tokenizerConfig, memo);
         }
@@ -8232,11 +8425,12 @@ public final class SqlParser {
         int operand = skipLeadingWhitespaceAndComments(sql, wordIndex + word.length(), tokenizerConfig, memo);
 
         if (similar) {
-            if (!"TO".equalsIgnoreCase(readKeyword(sql, operand, tokenizerConfig, memo)) || !isWordBoundary(sql, operand + 2)) {
+            final String toWord = readKeyword(sql, operand, tokenizerConfig, memo);
+            if (!"TO".equalsIgnoreCase(toWord) || !isAsciiWord(toWord, 0, toWord.length()) || !isWordBoundary(sql, operand + toWord.length())) {
                 return false;
             }
 
-            operand = skipLeadingWhitespaceAndComments(sql, operand + 2, tokenizerConfig, memo);
+            operand = skipLeadingWhitespaceAndComments(sql, operand + toWord.length(), tokenizerConfig, memo);
         }
 
         if (isLiteralOrParameterStart(sql, operand) || isSignedNumberStart(sql, operand)) {
@@ -8245,8 +8439,12 @@ public final class SqlParser {
 
         final String keyword = readKeyword(sql, operand, tokenizerConfig, memo);
 
-        return ("NULL".equalsIgnoreCase(keyword) || "TRUE".equalsIgnoreCase(keyword) || "FALSE".equalsIgnoreCase(keyword))
-                && isWordBoundary(sql, operand + keyword.length());
+        if (!isAsciiWord(keyword, 0, keyword.length()) || !isWordBoundary(sql, operand + keyword.length())) {
+            return false;
+        }
+
+        // SQL Server does not reserve TRUE/FALSE, so "MERGE ilike true USING ..." can alias target table "ilike" as "true".
+        return "NULL".equalsIgnoreCase(keyword) || (verb != NESTED_VERB_MERGE && ("TRUE".equalsIgnoreCase(keyword) || "FALSE".equalsIgnoreCase(keyword)));
     }
 
     /** Whether the operand at {@code operand} after a {@code VALUE} cannot continue a statement on a table named {@code value}. */
@@ -8282,9 +8480,9 @@ public final class SqlParser {
             return true;
         }
 
-        final char ch = sql.charAt(index);
+        final int cp = sql.codePointAt(index);
 
-        return !Character.isJavaIdentifierPart(ch) && !Character.isLetterOrDigit(ch) && ch != '#' && ch != '@';
+        return !Character.isJavaIdentifierPart(cp) && !Character.isLetterOrDigit(cp) && cp != '#' && cp != '@';
     }
 
     /** A {@code '-'} or {@code '+'} directly followed by a digit, or by a {@code '.'} and a digit, at {@code index}. */
@@ -8510,6 +8708,7 @@ public final class SqlParser {
         // Keep both independent axes when present (including NO_BACKSLASH_ESCAPES + MySQL comments).
         final int quoteAxes = lexicalAxes(sql);
         final int commentModes = sql.indexOf("--") >= 0 ? 2 : 1;
+        final boolean hasNestedComments = containsNestedBlockCommentOpener(sql);
         for (int noEscapeQuotes = 0; noEscapeQuotes <= quoteAxes; noEscapeQuotes++) {
             if (isSkippedLexicalMode(noEscapeQuotes, quoteAxes)) {
                 continue;
@@ -8534,6 +8733,24 @@ public final class SqlParser {
                     resolvedKeyword = keyword;
                 } else if (!resolvedKeyword.equalsIgnoreCase(keyword)) {
                     return "";
+                }
+            }
+
+            if (hasNestedComments) {
+                final String nestedMaskedSql = maskQuotedRegionsForClassification(sql, tokenizerConfig, noEscapeQuotes, false, memo, READING_NESTED_COMMENTS);
+
+                if (nestedMaskedSql != null) {
+                    final String keyword = getLeadingQueryKeyword(nestedMaskedSql, tokenizerConfig,
+                            nestedMaskedSql == sql ? memo : hashScanMemo(nestedMaskedSql));
+                    hasValidMode = true;
+
+                    if (!keyword.isEmpty()) {
+                        if (resolvedKeyword == null) {
+                            resolvedKeyword = keyword;
+                        } else if (!resolvedKeyword.equalsIgnoreCase(keyword)) {
+                            return "";
+                        }
+                    }
                 }
             }
         }
@@ -8642,12 +8859,16 @@ public final class SqlParser {
                 continue;
             }
 
-            if (ch == ';' && withinStatement) {
+            if (ch == ';' && (withinStatement || depth == 0)) {
                 return -1;
             }
 
             if (ch == '(') {
                 if (depth == 0) {
+                    if (expectCteName) {
+                        return -1;
+                    }
+
                     if (cteBodyClosed) {
                         // The CTE list is complete, so this parenthesis wraps the main statement
                         // itself. Skip the leading parenthesis/parentheses the same way
@@ -8748,11 +8969,6 @@ public final class SqlParser {
         }
 
         return -1;
-    }
-
-    private static boolean isQueryKeyword(final String token) {
-        return "SELECT".equalsIgnoreCase(token) || "INSERT".equalsIgnoreCase(token) || "UPDATE".equalsIgnoreCase(token) || "DELETE".equalsIgnoreCase(token)
-                || "MERGE".equalsIgnoreCase(token);
     }
 
     /** {@link #isQueryKeyword(String)} for the word at {@code [start, end)}, without a substring. */
@@ -8858,8 +9074,9 @@ public final class SqlParser {
 
                     // A PostgreSQL constant can continue with a cast or another newline-separated string.
                     // Only an actual statement/CTE boundary establishes Oracle's shorter clause form.
+                    final String nextWord = readKeyword(sql, afterValue, tokenizerConfig, memo);
                     if (afterValue == sql.length() || ",();".indexOf(sql.charAt(afterValue)) >= 0
-                            || isQueryKeyword(readKeyword(sql, afterValue, tokenizerConfig, memo))) {
+                            || isCteStatementBoundaryKeyword(nextWord, 0, nextWord.length())) {
                         return valueEnd;
                     }
                 }
@@ -8925,12 +9142,15 @@ public final class SqlParser {
                     return end;
                 }
 
-                // Classification masks a dollar literal's contents and tag, retaining only its outer '$' characters.
+                // Classification masks a dollar literal's contents and tag, retaining only its outer '$' characters
+                // unless an identifier is glued directly to the closing '$' (which masks the closing '$' as well).
+                final int dollarStart = index;
                 while (++index < sql.length() && sql.charAt(index) == ' ') {
                     // Skip only the mask, never executable SQL between dollar characters.
                 }
 
-                return index < sql.length() && sql.charAt(index) == '$' ? index + 1 : -1;
+                return index < sql.length() && sql.charAt(index) == '$' ? index + 1
+                        : index - dollarStart >= 4 && isGluedToDollarQuoteEnd(sql, index) ? index : -1;
             }
 
             final boolean escapeString = sql.charAt(index) == 'E' || sql.charAt(index) == 'e';
@@ -9023,9 +9243,9 @@ public final class SqlParser {
                     return valueSeen ? end : -1;
                 }
 
-                if (isQueryKeyword(sql, index, end) || depth > 0 && matchesToken(sql, index, end, "WITH", false)) {
-                    // Nested WITH lists cannot be type modifiers. Stop before traversing their CTE bodies, preserving
-                    // linear scanning even when malformed input contains many groups without an early SELECT.
+                if (isCteStatementBoundaryKeyword(sql, index, end) || depth > 0 && matchesToken(sql, index, end, "WITH", false)) {
+                    // Nested WITH lists and statement verbs cannot be CYCLE mark values. Stop before traversing their bodies,
+                    // preserving linear scanning even when malformed input contains many groups without an early SELECT.
                     return -1;
                 }
 
@@ -9034,7 +9254,7 @@ public final class SqlParser {
             } else if (ch == ';' || depth == 0 && (ch == ')' || ch == ',')) {
                 return -1;
             } else if (ch == '(') {
-                if (depth == 0 && !afterName) {
+                if (depth == 0 && valueSeen && !afterName) {
                     return -1;
                 }
 
@@ -9127,12 +9347,26 @@ public final class SqlParser {
         if (quote < len && sql.charAt(quote) == '\'') {
             // As in skipCteCycleValue: a "'" delimiter can only be the empty literal of a typed literal named q/nq.
             final int alternativeEnd = isOracleAlternativeQuoteStart(sql, quote) && sql.charAt(quote + 1) != '\'' ? oracleAlternativeQuoteEnd(sql, quote) : -1;
-            return alternativeEnd >= 0 ? alternativeEnd : skipQuotedLiteral(sql, quote, '\'');
+            if (alternativeEnd >= 0) {
+                return alternativeEnd;
+            }
+            final int close = quotedTokenEndIndex(sql, quote + 1, '\'', quote > index && (sql.charAt(quote - 1) == 'e' || sql.charAt(quote - 1) == 'E'));
+            return close < len ? close + 1 : -1;
         }
 
         final String word = readKeyword(sql, index, tokenizerConfig, memo);
 
         return "TRUE".equalsIgnoreCase(word) || "FALSE".equalsIgnoreCase(word) || "NULL".equalsIgnoreCase(word) ? index + word.length() : -1;
+    }
+
+    private static boolean isCteStatementBoundaryKeyword(final String sql, final int start, final int end) {
+        return isQueryKeyword(sql, start, end) || isMutationVerb(sql, start, end, false) || switch (end - start) {
+            case 4 -> matchesToken(sql, start, end, "CALL", false) || matchesToken(sql, start, end, "EXEC", false);
+            case 5 -> matchesToken(sql, start, end, "TABLE", false);
+            case 6 -> matchesToken(sql, start, end, "VALUES", false);
+            case 7 -> matchesToken(sql, start, end, "EXECUTE", false);
+            default -> false;
+        };
     }
 
     private static int skipLeadingWhitespaceAndComments(final String sql, final int fromIndex, final TokenizerConfig tokenizerConfig, final HashScanMemo memo) {

@@ -1765,8 +1765,74 @@ public class AbstractConditionTest extends TestBase {
     @Nested
     class UncoveredPaths {
         @Test
+        void testCheckPropNameRejectsControlUnicodeSpaceAndComments() {
+            for (final String invalid : List.of("\u00A0", "\u0000", "\u3000", "/* comment */", "-- comment", "# comment", "id /* unclosed",
+                    "a /* outer */ /* open")) {
+                assertThrows(IllegalArgumentException.class, () -> AbstractCondition.checkPropName(invalid), invalid);
+                assertThrows(IllegalArgumentException.class, () -> new Equal(invalid, 1), invalid);
+            }
+
+            assertDoesNotThrow(() -> AbstractCondition.checkPropName("#temp"));
+            assertDoesNotThrow(() -> AbstractCondition.checkPropName("##global_temp"));
+            assertDoesNotThrow(() -> AbstractCondition.checkPropName("id /* closed */"));
+        }
+
+        @Test
+        void testEmptyLiteralAndClauseClassifiersHandleUnicodeSpacesAndComments() {
+            assertTrue(AbstractCondition.isEmptyLiteral("-- Keep comments\n/* c */"));
+            assertTrue(AbstractCondition.isEmptyLiteral("/* c */\u3000"));
+            assertTrue(AbstractCondition.isEmptyLiteral("\u00A0"));
+            assertTrue(AbstractCondition.isEmptyLiteral("#\u00A0"));
+            assertFalse(AbstractCondition.isEmptyLiteral("\u00A0#temp"));
+            assertFalse(AbstractCondition.isEmptyLiteral("-- Keep comments\n/* c */ x = 1"));
+
+            assertTrue(AbstractCondition.isClause(Filters.expr("ORDER\u3000BY id")));
+            assertTrue(AbstractCondition.isClause(Filters.expr("WHERE\u00A01 = 1")));
+            assertFalse(AbstractCondition.isClause(Filters.expr("offset\u3000> 5")));
+
+            assertTrue(AbstractCondition.isOnOrUsing(Filters.expr("ON\u3000a = b")));
+            assertTrue(AbstractCondition.isOnOrUsing(Filters.expr("USING\u00A0(id)")));
+            assertFalse(AbstractCondition.isOnOrUsing(Filters.expr("us\u0131ng (id)")));
+            assertFalse(AbstractCondition.isOnOrUsing(Filters.expr("US\u0130NG (id)")));
+        }
+
+        @Test
         void testGluedTildeAfterANonReservedKeywordIsNotAPredicateOperator() {
             assertTrue(AbstractCondition.isClause(Filters.expr("offset ~flags")));
+        }
+
+        @Test
+        void testProjectionWidthAndQuantifiedOperandValidationEdgeCases() {
+            // Commas inside MyBatis #{...} markers do not split projection columns.
+            assertDoesNotThrow(() -> AbstractCondition.validateSubQuerySelectArity(1, new SubQuery("t", List.of("#{val, jdbcType=INTEGER}"), null)));
+            assertThrows(IllegalArgumentException.class,
+                    () -> AbstractCondition.validateSubQuerySelectArity(2, new SubQuery("t", List.of("#{val, jdbcType=INTEGER}"), null)));
+
+            // Backslash-preceded quotes have dialect-dependent boundaries and defer arity checks (-1).
+            assertDoesNotThrow(() -> AbstractCondition.validateSubQuerySelectArity(1, new SubQuery("t", List.of("'a\\' , b'"), null)));
+            assertDoesNotThrow(() -> AbstractCondition.validateSubQuerySelectArity(2, new SubQuery("t", List.of("'a\\' , b'"), null)));
+
+            final IllegalArgumentException nullArg = assertThrows(IllegalArgumentException.class,
+                    () -> AbstractCondition.validateNonQuantifiedValueOperands(null, "myArg"));
+            assertTrue(nullArg.getMessage().contains("myArg"), nullArg.getMessage());
+
+            final SubQuery oneCol = new SubQuery("SELECT 1");
+            final IllegalArgumentException indexedArg = assertThrows(IllegalArgumentException.class,
+                    () -> AbstractCondition.validateNonQuantifiedValueOperands(Arrays.asList(1, 2, new Any(oneCol)), "myArg"));
+            assertTrue(indexedArg.getMessage().startsWith("myArg[2]"), indexedArg.getMessage());
+        }
+
+        @Test
+        void testSnapshotMutableValueRejectsDirectAndIndirectObjectArrayCycles() {
+            final Object[] direct = new Object[1];
+            direct[0] = direct;
+            assertThrows(IllegalArgumentException.class, () -> AbstractCondition.snapshotMutableValue(direct));
+
+            final Object[] left = new Object[1];
+            final Object[] right = new Object[1];
+            left[0] = right;
+            right[0] = left;
+            assertThrows(IllegalArgumentException.class, () -> AbstractCondition.snapshotMutableValue(left));
         }
     }
 

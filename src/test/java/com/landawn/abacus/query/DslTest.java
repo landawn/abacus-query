@@ -9488,6 +9488,30 @@ public class DslTest extends TestBase {
         }
 
         @Test
+        void testEntityDmlFactoriesRejectTrailingLineCommentMappedTableNames() {
+            final int before = AbstractQueryBuilder.activeStringBuilderCounter.get();
+
+            final IllegalArgumentException ins = assertThrows(IllegalArgumentException.class, () -> PSC.insertInto(TrailingLineCommentTableEntity.class));
+            assertEquals(0, ins.getSuppressed().length);
+
+            final IllegalArgumentException insEx = assertThrows(IllegalArgumentException.class,
+                    () -> PSC.insertInto(TrailingLineCommentTableEntity.class, Set.of("label")));
+            assertEquals(0, insEx.getSuppressed().length);
+
+            final IllegalArgumentException upd = assertThrows(IllegalArgumentException.class, () -> PSC.update(TrailingLineCommentTableEntity.class));
+            assertEquals(0, upd.getSuppressed().length);
+
+            final IllegalArgumentException updEx = assertThrows(IllegalArgumentException.class,
+                    () -> PSC.update(TrailingLineCommentTableEntity.class, Set.of("label")));
+            assertEquals(0, updEx.getSuppressed().length);
+
+            final IllegalArgumentException del = assertThrows(IllegalArgumentException.class, () -> PSC.deleteFrom(TrailingLineCommentTableEntity.class));
+            assertEquals(0, del.getSuppressed().length);
+
+            assertEquals(before, AbstractQueryBuilder.activeStringBuilderCounter.get());
+        }
+
+        @Test
         void testForDialectReturnsCachedPredefinedConstantsAndSingleColumnFactoriesWork() {
             for (final Factory factory : Factory.values()) {
                 assertSame(factory.dsl, Dsl.forDialect(factory.dsl.sqlDialect()), factory.name());
@@ -10024,6 +10048,28 @@ public class DslTest extends TestBase {
 
         public void setId(final long id) {
             this.id = id;
+        }
+    }
+
+    @Table(name = "users -- trailing")
+    static class TrailingLineCommentTableEntity {
+        private long id;
+        private String label;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public String getLabel() {
+            return label;
+        }
+
+        public void setLabel(final String label) {
+            this.label = label;
         }
     }
 }

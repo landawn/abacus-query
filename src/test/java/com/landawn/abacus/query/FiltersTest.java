@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.AbstractCollection;
+import java.util.AbstractMap;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
@@ -18,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -3605,6 +3607,65 @@ public class FiltersTest extends TestBase {
     @Nested
     class UncoveredPaths {
         @Test
+        void testEqualConditionsSortPairsAndPatternValidationEdgeCases() {
+            // Null Map.Entry in equalConditions throws IllegalArgumentException instead of NPE.
+            final Map<String, Object> nullEntryMap = new AbstractMap<>() {
+                @Override
+                public Set<Entry<String, Object>> entrySet() {
+                    return Collections.singleton(null);
+                }
+
+                @Override
+                public int size() {
+                    return 1;
+                }
+            };
+            assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(nullEntryMap));
+            assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual(nullEntryMap));
+
+            // Shrinking live Map inside anyOfAllEqual reports entitiesOrPropMaps rather than 'props'.
+            final Map<String, Object> shrinkingMap = new AbstractMap<>() {
+                private int calls;
+
+                @Override
+                public Set<Entry<String, Object>> entrySet() {
+                    return calls++ == 0 ? Collections.singleton(new SimpleImmutableEntry<>("a", 1)) : Collections.emptySet();
+                }
+
+                @Override
+                public boolean isEmpty() {
+                    return false;
+                }
+
+                @Override
+                public int size() {
+                    return 1;
+                }
+            };
+            shrinkingMap.entrySet(); // consume first call so entrySet() yields empty inside equalConditions
+            final IllegalArgumentException shrinkErr = assertThrows(IllegalArgumentException.class, () -> Filters.anyOfAllEqual(List.of(shrinkingMap)));
+            assertEquals("Map elements of entitiesOrPropMaps must not be empty", shrinkErr.getMessage());
+
+            // Pattern helpers and sort-pair helpers reject NBSP, comment-only, and unclosed comments before null value/direction.
+            for (final String bad : List.of("\u00A0", "/* comment */", "col /* unclosed")) {
+                assertThrows(IllegalArgumentException.class, () -> Filters.contains(bad, null), bad);
+                assertThrows(IllegalArgumentException.class, () -> Filters.notContains(bad, null), bad);
+                assertThrows(IllegalArgumentException.class, () -> Filters.startsWith(bad, null), bad);
+                assertThrows(IllegalArgumentException.class, () -> Filters.notStartsWith(bad, null), bad);
+                assertThrows(IllegalArgumentException.class, () -> Filters.endsWith(bad, null), bad);
+                assertThrows(IllegalArgumentException.class, () -> Filters.notEndsWith(bad, null), bad);
+                assertFalse(assertThrows(IllegalArgumentException.class, () -> Filters.orderBy(bad, null, "b", SortDirection.ASC)).getMessage()
+                        .contains("SortDirection"), bad);
+                assertFalse(assertThrows(IllegalArgumentException.class, () -> Filters.groupBy(bad, null, "b", SortDirection.ASC)).getMessage()
+                        .contains("SortDirection"), bad);
+            }
+
+            // Object-varargs in/notIn unwraps single primitive arrays cleanly via typed AbstractList views.
+            assertEquals(List.of(10, 20), Filters.in("id", (Object) new int[] { 10, 20 }).parameters());
+            assertEquals(List.of(10L, 20L), Filters.notIn("id", (Object) new long[] { 10L, 20L }).parameters());
+        }
+
+        @Test
         void testPatternFactoriesRejectABlankPropertyName() {
             final String expected = "Property name must not be null, empty, or blank";
 
@@ -3613,6 +3674,40 @@ public class FiltersTest extends TestBase {
             assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.notStartsWith("", "x")).getMessage());
             assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.endsWith("\t", "x")).getMessage());
             assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.notEndsWith(" ", "x")).getMessage());
+        }
+
+        @Test
+        void testPatternAndSortHelpersAcceptSqlServerTemporaryTableColumns() {
+            // A leading #name/##name is a SQL Server temporary-table reference, as the condition constructors read it,
+            // not a MySQL '#' comment: the helpers must not reject what new Like("#t.name", ...) accepts.
+            assertEquals(new Like("#t.name", "%x%"), Filters.contains("#t.name", "x"));
+            assertEquals(new NotLike("#t.name", "%x%"), Filters.notContains("#t.name", "x"));
+            assertEquals(new Like("##g.name", "x%"), Filters.startsWith("##g.name", "x"));
+            assertEquals(new NotLike("#t.name", "x%"), Filters.notStartsWith("#t.name", "x"));
+            assertEquals(new Like("#t.name", "%x"), Filters.endsWith("#t.name", "x"));
+            assertEquals(new NotLike("#t.name", "%x"), Filters.notEndsWith("#t.name", "x"));
+            assertNotNull(Filters.orderBy("#t.a", SortDirection.ASC, "#t.b", SortDirection.DESC));
+            assertNotNull(Filters.groupBy("#t.a", SortDirection.ASC, "#t.b", SortDirection.DESC));
+
+            final SqlDialect sqlServer = SqlDialect.builder()
+                    .namingPolicy(com.landawn.abacus.util.NamingPolicy.NO_CHANGE)
+                    .sqlPolicy(SqlDialect.SqlPolicy.PARAMETERIZED_SQL)
+                    .productInfo(SqlDialect.ProductInfo.of("Microsoft SQL Server"))
+                    .build();
+            assertEquals("SELECT a FROM #t WHERE #t.name LIKE ? ORDER BY #t.a ASC, #t.b DESC",
+                    Dsl.forDialect(sqlServer)
+                            .select("a")
+                            .from("#t")
+                            .where(Filters.contains("#t.name", "x"))
+                            .append(Filters.orderBy("#t.a", SortDirection.ASC, "#t.b", SortDirection.DESC))
+                            .build()
+                            .query());
+
+            // A bare '#' followed by a space, or a "--" comment, is still a comment-only name.
+            for (final String commentOnly : List.of("# note", "-- note")) {
+                assertThrows(IllegalArgumentException.class, () -> Filters.contains(commentOnly, "x"), commentOnly);
+                assertThrows(IllegalArgumentException.class, () -> Filters.orderBy(commentOnly, SortDirection.ASC, "b", SortDirection.ASC), commentOnly);
+            }
         }
     }
 

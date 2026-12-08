@@ -2932,4 +2932,66 @@ public class DynamicQueryTest extends TestBase {
             assertEquals("SELECT * FROM t WHERE id IN (" + expectedList + ") GROUP BY g HAVING COUNT(*) IN (" + expectedList + ") -- end\n", threeArg.build());
         }
     }
+
+    @Test
+    void testCrossFragmentBlockAndLineCommentAndLargePlaceholderBoundaries() {
+        // Cross-fragment quote pairing exposing an unclosed /* in FROM rolls back the buffer cleanly.
+        final Builder fromBlock = DynamicQuery.builder();
+        fromBlock.select().append("*");
+        fromBlock.from().append("t 'a");
+        assertThrows(IllegalArgumentException.class, () -> fromBlock.from().join("u 'b /*'", "1 = 1"));
+        assertEquals("SELECT * FROM t 'a", fromBlock.build());
+
+        // Cross-fragment quote pairing exposing "--" in WHERE terminates the line comment with '\n'.
+        final Builder whereLine = DynamicQuery.builder();
+        whereLine.select().append("*");
+        whereLine.from().append("t");
+        whereLine.where().append("x = 'a").and("' -- trailing");
+        whereLine.orderBy().append("id");
+        assertEquals("SELECT * FROM t WHERE x = 'a AND ' -- trailing\n ORDER BY id", whereLine.build());
+
+        // Chunked > 1000 placeholder sequence matches exact count.
+        final Builder large = DynamicQuery.builder();
+        large.select().append("id");
+        large.from().append("t");
+        large.where().append("id IN").appendPlaceholders(2005, " (", ")");
+        final String built = large.build();
+        assertEquals(2005, built.chars().filter(ch -> ch == '?').count());
+        assertTrue(built.endsWith("?)"));
+    }
+
+    @Test
+    void testWideProjectionDoesNotRescanEarlierFragments() {
+        // The cross-fragment line-comment check used to rescan the whole clause for every fragment: 20,000 plain columns took
+        // about 1.3 s and 50,000 about 8 s, and quoted MyBatis expressions grew the same way. The clause is now rescanned only
+        // while an earlier fragment may have left a quote or block comment open.
+        final List<String> columns = new java.util.ArrayList<>(50_000);
+
+        for (int i = 0; i < 50_000; i++) {
+            columns.add(i % 3 == 0 ? "col" + i : i % 3 == 1 ? "COALESCE(#{x" + i + "}, 'unknown') AS c" + i : "t.col_" + i + " AS c" + i);
+        }
+
+        org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), () -> {
+            final Builder wide = DynamicQuery.builder();
+            wide.select().append(columns);
+            wide.from().append("t");
+            final String sql = wide.build();
+            assertTrue(sql.startsWith("SELECT col0, COALESCE(#{x1}, 'unknown') AS c1, t.col_2 AS c2, col3, "), sql.substring(0, 80));
+            assertTrue(sql.endsWith("COALESCE(#{x49999}, 'unknown') AS c49999 FROM t"));
+        });
+
+        // A '-' that completes "--" with the previous fragment's trailing '-' still gets its line feed.
+        final Builder straddle = DynamicQuery.builder();
+        straddle.select().append("*");
+        straddle.from().append("t");
+        straddle.where().append("x = 1 -").appendPlaceholders(1, "- ", "").and("tenant = 1");
+        assertEquals("SELECT * FROM t WHERE x = 1 -- \n? AND tenant = 1", straddle.build());
+
+        // A quote left open stays open across a fragment without one, and the fragment that closes it exposes the comment.
+        final Builder spanning = DynamicQuery.builder();
+        spanning.select().append("*");
+        spanning.from().append("t");
+        spanning.where().append("x = 'a").and("b").and("c' -- note").and("y = 1");
+        assertEquals("SELECT * FROM t WHERE x = 'a AND b AND c' -- note\n AND y = 1", spanning.build());
+    }
 }

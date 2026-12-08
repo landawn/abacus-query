@@ -208,14 +208,38 @@ public enum SqlOperation {
             return null;
         }
 
-        final SqlOperation value = operationMap.get(name);
+        final int len = name.length();
 
-        if (value == null) {
-            final String lower = name.toLowerCase(Locale.ROOT);
-            return lower == name ? null : operationMap.get(lower);
+        if (len < 3 || len > 17) {
+            return null;
         }
 
-        return value;
+        final SqlOperation value = operationMap.get(name);
+
+        if (value != null) {
+            return value;
+        }
+
+        // SQL operation names are pure ASCII; reject non-ASCII characters (such as U+212A KELVIN SIGN) and
+        // skip allocating a lower-cased copy when the input is already all-uppercase or all-lowercase.
+        boolean hasUpper = false;
+        boolean hasLower = false;
+
+        for (int i = 0; i < len; i++) {
+            final char ch = name.charAt(i);
+
+            if (ch >= 0x80) {
+                return null;
+            }
+
+            if (ch >= 'A' && ch <= 'Z') {
+                hasUpper = true;
+            } else if (ch >= 'a' && ch <= 'z') {
+                hasLower = true;
+            }
+        }
+
+        return hasUpper && hasLower ? operationMap.get(name.toLowerCase(Locale.ROOT)) : null;
     }
 
     /**

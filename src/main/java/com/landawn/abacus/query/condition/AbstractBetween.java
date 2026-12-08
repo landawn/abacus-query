@@ -105,7 +105,7 @@ public abstract class AbstractBetween extends ComposableCondition {
      *                 non-null literal value, an explicit {@link SqlExpression}, or a scalar
      *                 {@link SubQuery} whose parameters will be spliced into {@link #parameters()}
      * @throws IllegalArgumentException if {@code operator} is {@code null} or is neither {@link Operator#BETWEEN} nor {@link Operator#NOT_BETWEEN},
-     *                                  if {@code propName} is {@code null}, empty, or blank,
+     *                                  if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
      *                                  if either bound is {@code null}, an ordinary predicate or query clause,
      *                                  a blank or comment-only {@link SqlExpression}, an {@link All}, {@link Any}, or {@link Some}
      *                                  quantified operand, or a scalar {@link SubQuery} with a known, non-wildcard
@@ -132,11 +132,11 @@ public abstract class AbstractBetween extends ComposableCondition {
     /**
      * Detects whether returning a memoized parameter list would expose a known mutable value: an array,
      * {@code Date} or {@code Calendar} bound, or a nested {@link Condition} whose spliced-in parameters may
-     * themselves be per-call defensive copies. Evaluated once at construction into
-     * {@link #rebuildParametersPerCall}.
+     * themselves be per-call defensive copies (excluding exact {@link SqlExpression}, which always has no parameters).
+     * Evaluated once at construction into {@link #rebuildParametersPerCall}.
      */
     private static boolean requiresPerCallParameters(final Object bound) {
-        return isSnapshotMutableValue(bound) || bound instanceof Condition;
+        return isSnapshotMutableValue(bound) || (bound instanceof Condition && bound.getClass() != SqlExpression.class);
     }
 
     /**
@@ -265,7 +265,7 @@ public abstract class AbstractBetween extends ComposableCondition {
      */
     @Override
     protected void appendParametersTo(final List<Object> out) {
-        if (!rebuildParametersPerCall) {
+        if (!rebuildParametersPerCall && !(minValue instanceof Condition) && !(maxValue instanceof Condition)) {
             out.add(minValue);
             out.add(maxValue);
             return;
@@ -275,8 +275,9 @@ public abstract class AbstractBetween extends ComposableCondition {
     }
 
     private ImmutableList<Object> computeParameters() {
-        if (!rebuildParametersPerCall) {
-            return ImmutableList.wrap(Arrays.asList(minValue, maxValue));
+        if (!rebuildParametersPerCall && !(minValue instanceof Condition) && !(maxValue instanceof Condition)) {
+            return minValue != null && maxValue != null ? ImmutableList.wrap(List.of(minValue, maxValue))
+                    : ImmutableList.wrap(Arrays.asList(minValue, maxValue));
         }
 
         final List<Object> parameters = new ArrayList<>(2);
@@ -363,9 +364,10 @@ public abstract class AbstractBetween extends ComposableCondition {
      */
     @Override
     public int hashCode() {
+        final Operator op = operator();
         int h = 17;
         h = (h * 31) + ((propName == null) ? 0 : propName.hashCode());
-        h = (h * 31) + ((operator == null) ? 0 : operator.hashCode());
+        h = (h * 31) + ((op == null) ? 0 : op.hashCode());
         h = (h * 31) + N.deepHashCode(minValue);
         h = (h * 31) + N.deepHashCode(maxValue);
 
@@ -409,7 +411,7 @@ public abstract class AbstractBetween extends ComposableCondition {
         }
 
         final AbstractBetween other = (AbstractBetween) obj;
-        return N.equals(propName, other.propName) && N.equals(operator, other.operator) && N.deepEquals(minValue, other.minValue)
+        return N.equals(propName, other.propName) && N.equals(operator(), other.operator()) && N.deepEquals(minValue, other.minValue)
                 && N.deepEquals(maxValue, other.maxValue);
     }
 }

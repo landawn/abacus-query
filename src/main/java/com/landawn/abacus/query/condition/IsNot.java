@@ -98,7 +98,7 @@ public class IsNot extends Binary {
      * @param propValue the right-hand value of the IS NOT predicate; must be {@code null} (renders as
      *            {@code IS NOT NULL}), a Boolean (normalized to the {@code TRUE}/{@code FALSE} keyword), or an
      *            explicit {@link SqlExpression} containing a SQL token for a SQL keyword
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if
      *                                  {@code propValue} is not {@code null}, a Boolean, or an
      *                                  {@link SqlExpression}, or is a blank or comment-only {@link SqlExpression}
      */

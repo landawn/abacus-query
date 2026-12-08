@@ -228,6 +228,21 @@ public class ClauseTest extends TestBase {
         assertEquals(2, params.size());
     }
 
+    @Test
+    void testWrappersAndSetOperationsRejectUninitializedSubQuery() {
+        final SubQuery uninitialized = new SubQuery();
+        assertThrows(IllegalArgumentException.class, () -> new All(uninitialized));
+        assertThrows(IllegalArgumentException.class, () -> new Any(uninitialized));
+        assertThrows(IllegalArgumentException.class, () -> new Some(uninitialized));
+        assertThrows(IllegalArgumentException.class, () -> new Exists(uninitialized));
+        assertThrows(IllegalArgumentException.class, () -> new NotExists(uninitialized));
+        assertThrows(IllegalArgumentException.class, () -> new Union(uninitialized));
+        assertThrows(IllegalArgumentException.class, () -> new UnionAll(uninitialized));
+        assertThrows(IllegalArgumentException.class, () -> new Intersect(uninitialized));
+        assertThrows(IllegalArgumentException.class, () -> new Except(uninitialized));
+        assertThrows(IllegalArgumentException.class, () -> new Minus(uninitialized));
+    }
+
     private static class TestClause extends Clause {
         public TestClause(Operator operator, Condition condition) {
             super(operator, condition);

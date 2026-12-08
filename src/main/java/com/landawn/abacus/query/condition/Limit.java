@@ -59,12 +59,12 @@ import com.landawn.abacus.util.Strings;
  *
  * <p><b>Usage Examples:</b></p>
  * <pre>{@code
- * new Limit(10);                                      // LIMIT 10
- * new Limit(20, 50);                                  // LIMIT 20 OFFSET 50
+ * new Limit(10);                                         // LIMIT 10
+ * new Limit(20, 50);                                     // LIMIT 20 OFFSET 50
  * new Limit("OFFSET 50 ROWS FETCH NEXT 20 ROWS ONLY");   // count() -> 20; offset() -> 50
- * new Limit("20, 10");                                // MySQL form: toString() -> "LIMIT 20, 10"; count() -> 10; offset() -> 20
- * new Limit("? OFFSET ?");                            // throws: raw placeholders cannot carry bindings
- * new Limit("LIMIT 1.0");                             // throws IllegalArgumentException
+ * new Limit("20, 10");                                   // MySQL form: toString() -> "LIMIT 20, 10"; count() -> 10; offset() -> 20
+ * new Limit("? OFFSET ?");                               // throws: raw placeholders cannot carry bindings
+ * new Limit("LIMIT 1.0");                                // throws IllegalArgumentException
  * }</pre>
  *
  * @see Clause
@@ -129,7 +129,7 @@ public class Limit extends Clause {
      */
     public Limit(final int count, final int offset) {
         super(Operator.LIMIT, new SqlExpression(offset == 0 ? String.valueOf(N.checkArgNotNegative(count, cs.count))
-                : N.checkArgNotNegative(count, cs.count) + " OFFSET " + N.checkArgNotNegative(offset, cs.offset)));
+                : N.checkArgNotNegative(count, cs.count) + " OFFSET " + N.checkArgNotNegative(offset, cs.offset)), true);
 
         this.count = count;
         this.offset = offset;
@@ -167,7 +167,7 @@ public class Limit extends Clause {
     }
 
     private Limit(final Prepared prepared) {
-        super(Operator.LIMIT, new SqlExpression(prepared.conditionExpr));
+        super(Operator.LIMIT, new SqlExpression(prepared.conditionExpr), true);
 
         this.expr = prepared.expr;
         this.count = prepared.count;
@@ -273,7 +273,7 @@ public class Limit extends Clause {
      * Tests whether both the count and offset are available as {@code int} values.
      *
      * <p>Numeric constructors and fully numeric expressions are resolved. An expression containing
-     * an out-of-range integer is unresolved.</p>
+     * an out-of-range integer or an uninitialized serialization instance is unresolved.</p>
      *
      * @return {@code true} if {@link #resolvedCount()} and {@link #resolvedOffset()} are both present
      */
@@ -284,7 +284,7 @@ public class Limit extends Clause {
     /**
      * Returns the row count when it can be represented as an {@code int}.
      *
-     * @return the resolved count, or an empty optional for an unresolved expression
+     * @return the resolved count, or an empty optional for an unresolved expression or an uninitialized serialization instance
      */
     public OptionalInt resolvedCount() {
         return isResolved() ? OptionalInt.of(count) : OptionalInt.empty();
@@ -293,7 +293,7 @@ public class Limit extends Clause {
     /**
      * Returns the row offset when it can be represented as an {@code int}.
      *
-     * @return the resolved offset, or an empty optional for an unresolved expression
+     * @return the resolved offset, or an empty optional for an unresolved expression or an uninitialized serialization instance
      */
     public OptionalInt resolvedOffset() {
         return isResolved() ? OptionalInt.of(offset) : OptionalInt.empty();
@@ -405,24 +405,20 @@ public class Limit extends Clause {
     /** SQL keywords upper-cased by {@link #normalizeAndFormat(String)}. */
     private static final Set<String> KEYWORDS = Set.of("LIMIT", "OFFSET", "FETCH", "FIRST", "NEXT", "ROW", "ROWS", "ONLY");
 
-    /** A non-negative integer-literal slot. */
-    private static final String SLOT = "\\d+";
-
     /**
      * Matches the {@code LIMIT}-family forms: {@code LIMIT count}, {@code LIMIT count OFFSET offset}, and
      * MySQL's {@code LIMIT offset, count}. Group 1 is the leading slot, group 2 the MySQL trailing count
      * slot, group 3 the {@code OFFSET} slot; each slot is an integer literal (see {@link #SLOT}).
+     * Keywords are already normalized to uppercase by {@link #normalizeAndFormat(String)}.
      */
-    private static final Pattern LIMIT_FAMILY_PATTERN = Pattern.compile("LIMIT\\s+(" + SLOT + ")(?:\\s*,\\s*(" + SLOT + ")|\\s+OFFSET\\s+(" + SLOT + "))?",
-            Pattern.CASE_INSENSITIVE);
+    private static final Pattern LIMIT_FAMILY_PATTERN = Pattern.compile("LIMIT (\\d+)(?: ?, ?(\\d+)| OFFSET (\\d+))?");
 
     /**
      * Matches the SQL:2008 {@code FETCH}-family forms: {@code FETCH FIRST|NEXT count ROW[S] ONLY} optionally
      * preceded by {@code OFFSET offset ROW[S]}. Group 1 is the optional {@code OFFSET} slot, group 2 the
      * {@code FETCH} count slot; each slot is an integer literal (see {@link #SLOT}).
      */
-    private static final Pattern FETCH_FAMILY_PATTERN = Pattern
-            .compile("(?:OFFSET\\s+(" + SLOT + ")\\s+ROWS?\\s+)?FETCH\\s+(?:FIRST|NEXT)\\s+(" + SLOT + ")\\s+ROWS?\\s+ONLY", Pattern.CASE_INSENSITIVE);
+    private static final Pattern FETCH_FAMILY_PATTERN = Pattern.compile("(?:OFFSET (\\d+) ROWS? )?FETCH (?:FIRST|NEXT) (\\d+) ROWS? ONLY");
 
     /**
      * Validates {@code expr} against the accepted grammar and, on success, returns its count/offset slot
@@ -433,9 +429,13 @@ public class Limit extends Clause {
      * @return the {@code [countToken, offsetToken]} slot tokens, or {@code null} if the form is not recognized
      */
     private static String[] matchSlots(final String expr) {
-        final Matcher limitMatcher = LIMIT_FAMILY_PATTERN.matcher(expr);
+        if (expr.startsWith("LIMIT ")) {
+            final Matcher limitMatcher = LIMIT_FAMILY_PATTERN.matcher(expr);
 
-        if (limitMatcher.matches()) {
+            if (!limitMatcher.matches()) {
+                return null;
+            }
+
             final String first = limitMatcher.group(1);
 
             if (limitMatcher.group(2) != null) {

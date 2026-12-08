@@ -784,6 +784,36 @@ public class JoinTest extends TestBase {
             assertEquals(1, new Join(entity, predicate).hashCode());
         }
 
+        @Test
+        void testJoinHonorsOverriddenOperatorAndRejectsUninitializedJoinCondition() {
+            assertThrows(IllegalArgumentException.class, () -> new Join("orders", new On()));
+            assertThrows(IllegalArgumentException.class, () -> new Join("orders", new Using()));
+
+            // Both instances of a pair share one runtime class and identical operands, so only the operator() they report can
+            // make them unequal (comparing a base Join with a subclass would be decided by the exact-class check).
+            final class ReportedJoin extends Join {
+                private final Operator reported;
+
+                ReportedJoin(final Operator reported) {
+                    super("orders", ON_AB);
+                    this.reported = reported;
+                }
+
+                @Override
+                public Operator operator() {
+                    return reported;
+                }
+            }
+
+            final ReportedJoin join = new ReportedJoin(Operator.JOIN);
+            final ReportedJoin sameJoin = new ReportedJoin(Operator.JOIN);
+            final ReportedJoin leftJoin = new ReportedJoin(Operator.LEFT_JOIN);
+            assertEquals(join, sameJoin);
+            assertEquals(join.hashCode(), sameJoin.hashCode());
+            assertNotEquals(join, leftJoin);
+            assertNotEquals(leftJoin, join);
+        }
+
         private static Equal equalWithHash(final int target) {
             final String propName = "age";
             int prefix = 17;

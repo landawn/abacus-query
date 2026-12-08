@@ -67,9 +67,20 @@ import com.landawn.abacus.util.Strings;
  */
 public class Criteria extends AbstractCondition {
 
+    private static final int MASK_JOIN = 1;
+    private static final int MASK_WHERE = 1 << 1;
+    private static final int MASK_GROUP_BY = 1 << 2;
+    private static final int MASK_HAVING = 1 << 3;
+    private static final int MASK_SET_OP = 1 << 4;
+    private static final int MASK_ORDER_BY = 1 << 5;
+    private static final int MASK_LIMIT = 1 << 6;
+
     private final String selectModifier;
 
     private final List<Condition> conditions;
+
+    /** Bitmask of clause categories present in {@link #conditions}, for O(1) absent-clause short-circuiting. */
+    private final byte clauseMask;
 
     /** Lazily memoized unmodifiable JOIN view (performance only). */
     private transient ImmutableList<Join> cachedJoinsView;
@@ -81,6 +92,16 @@ public class Criteria extends AbstractCondition {
     private transient ImmutableList<Condition> cachedConditionsView;
 
     /**
+     * Default constructor for serialization frameworks like Kryo.
+     */
+    Criteria() {
+        super(Operator.EMPTY);
+        this.selectModifier = null;
+        this.conditions = Collections.emptyList();
+        this.clauseMask = 0;
+    }
+
+    /**
      * Creates a new Criteria instance with the specified select modifier and condition list.
      * This constructor is package-private; use {@link #builder()} to construct instances.
      * The supplied {@code conditions} list is defensively copied so subsequent changes to the
@@ -90,7 +111,8 @@ public class Criteria extends AbstractCondition {
      * @param selectModifier the SELECT modifier (e.g., {@code DISTINCT}); {@code null}, empty, or blank means none,
      *                       and any surrounding whitespace is stripped
      * @param conditions the list of conditions representing the query clauses; defensively copied
-     * @throws IllegalArgumentException if {@code conditions} is {@code null}, contains {@code null}, contains a
+     * @throws IllegalArgumentException if {@code selectModifier} contains an unterminated block comment, or if
+     *                                  {@code conditions} is {@code null}, contains {@code null}, contains a
      *                                  condition whose operator is {@code null} or is not a clause-level operator,
      *                                  contains a condition that is not an instance of the clause type its operator
      *                                  requires, or contains more than one WHERE, GROUP BY, HAVING, ORDER BY, or LIMIT clause
@@ -99,28 +121,39 @@ public class Criteria extends AbstractCondition {
         super(Operator.EMPTY);
         N.checkArgNotNull(conditions, cs.conditions);
 
-        final List<Condition> conditionsCopy = conditions.isEmpty() ? Collections.emptyList() : new ArrayList<>(conditions);
+        if (selectModifier != null && QueryUtil.hasUnterminatedBlockComment(selectModifier)) {
+            throw new IllegalArgumentException("selectModifier must not contain an unterminated block comment: " + selectModifier);
+        }
+
+        final int size = conditions.size();
+        final List<Condition> conditionsCopy = size == 0 ? Collections.emptyList()
+                : (size == 1 ? Collections.singletonList(conditions.get(0)) : new ArrayList<>(conditions));
         // 5-bit mask tracking the singleton clauses (WHERE, GROUP BY, HAVING, ORDER BY, LIMIT) without allocating a Set.
         int seenSingletons = 0;
+        int presentClauses = 0;
 
         for (final Condition condition : conditionsCopy) {
             validateCriteriaCondition(condition);
 
-            final int bit = singletonClauseBit(condition.operator());
+            final Operator op = condition.operator();
+            final int bit = singletonClauseBit(op);
 
             if (bit != 0) {
                 if ((seenSingletons & bit) != 0) {
-                    throw new IllegalArgumentException("Duplicate " + condition.operator() + " clause in Criteria");
+                    throw new IllegalArgumentException("Duplicate " + op + " clause in Criteria");
                 }
 
                 seenSingletons |= bit;
             }
+
+            presentClauses |= clauseCategoryBit(op);
         }
 
         // strip(), not trim(): the blank test is Strings.isBlank (Character.isWhitespace), so trim() would keep a
         // modifier padded with EM SPACE (U+2003, above U+0020) while an all-EM-SPACE one normalizes to null.
         this.selectModifier = Strings.isBlank(selectModifier) ? null : selectModifier.strip();
-        this.conditions = conditionsCopy; // already Collections.emptyList() when no conditions were supplied
+        this.conditions = conditionsCopy;
+        this.clauseMask = (byte) presentClauses;
     }
 
     /**
@@ -132,9 +165,9 @@ public class Criteria extends AbstractCondition {
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
-     * Criteria.builder().build().selectModifier();                    // returns null
-     * Criteria.builder().distinct().build().selectModifier();         // returns "DISTINCT"
-     * Criteria.builder().distinctOn("a, b").build().selectModifier(); // returns "DISTINCT ON (a, b)"
+     * Criteria.builder().build().selectModifier();                              // returns null
+     * Criteria.builder().distinct().build().selectModifier();                   // returns "DISTINCT"
+     * Criteria.builder().distinctOn("a, b").build().selectModifier();           // returns "DISTINCT ON (a, b)"
      * Criteria.builder().selectModifier(" DISTINCT ").build().selectModifier(); // returns "DISTINCT" (stripped)
      * }</pre>
      *
@@ -169,22 +202,32 @@ public class Criteria extends AbstractCondition {
      * @return an immutable list of {@link Join} conditions; empty if none exist
      */
     public ImmutableList<Join> joins() {
+        if ((clauseMask & MASK_JOIN) == 0) {
+            return ImmutableList.empty();
+        }
+
         ImmutableList<Join> view = cachedJoinsView;
 
         if (view == null) {
+            Join first = null;
             List<Join> joins = null;
 
             for (final Condition cond : this.conditions) {
-                if (cond instanceof Join) {
-                    if (joins == null) {
-                        joins = new ArrayList<>();
-                    }
+                if (cond instanceof final Join join) {
+                    if (first == null) {
+                        first = join;
+                    } else {
+                        if (joins == null) {
+                            joins = new ArrayList<>(4);
+                            joins.add(first);
+                        }
 
-                    joins.add((Join) cond);
+                        joins.add(join);
+                    }
                 }
             }
 
-            view = joins == null ? ImmutableList.empty() : ImmutableList.wrap(joins);
+            view = joins != null ? ImmutableList.wrap(joins) : (first != null ? ImmutableList.wrap(Collections.singletonList(first)) : ImmutableList.empty());
             cachedJoinsView = view;
         }
 
@@ -205,7 +248,7 @@ public class Criteria extends AbstractCondition {
      * @return the {@link Where} clause, or {@code null}
      */
     public Where where() {
-        return (Where) find(Operator.WHERE);
+        return (clauseMask & MASK_WHERE) == 0 ? null : (Where) find(Operator.WHERE);
     }
 
     /**
@@ -222,7 +265,7 @@ public class Criteria extends AbstractCondition {
      * @return the {@link GroupBy} clause, or {@code null}
      */
     public GroupBy groupBy() {
-        return (GroupBy) find(Operator.GROUP_BY);
+        return (clauseMask & MASK_GROUP_BY) == 0 ? null : (GroupBy) find(Operator.GROUP_BY);
     }
 
     /**
@@ -239,7 +282,7 @@ public class Criteria extends AbstractCondition {
      * @return the {@link Having} clause, or {@code null}
      */
     public Having having() {
-        return (Having) find(Operator.HAVING);
+        return (clauseMask & MASK_HAVING) == 0 ? null : (Having) find(Operator.HAVING);
     }
 
     /**
@@ -256,22 +299,34 @@ public class Criteria extends AbstractCondition {
      * @return an immutable list of set operation clauses; empty if none exist
      */
     public ImmutableList<Clause> setOperations() {
+        if ((clauseMask & MASK_SET_OP) == 0) {
+            return ImmutableList.empty();
+        }
+
         ImmutableList<Clause> view = cachedSetOperationsView;
 
         if (view == null) {
+            Clause first = null;
             List<Clause> result = null;
 
             for (final Condition cond : this.conditions) {
                 if (isSetOperator(cond.operator())) {
-                    if (result == null) {
-                        result = new ArrayList<>();
-                    }
+                    final Clause clause = (Clause) cond;
 
-                    result.add((Clause) cond);
+                    if (first == null) {
+                        first = clause;
+                    } else {
+                        if (result == null) {
+                            result = new ArrayList<>(4);
+                            result.add(first);
+                        }
+
+                        result.add(clause);
+                    }
                 }
             }
 
-            view = result == null ? ImmutableList.empty() : ImmutableList.wrap(result);
+            view = result != null ? ImmutableList.wrap(result) : (first != null ? ImmutableList.wrap(Collections.singletonList(first)) : ImmutableList.empty());
             cachedSetOperationsView = view;
         }
 
@@ -292,7 +347,7 @@ public class Criteria extends AbstractCondition {
      * @return the {@link OrderBy} clause, or {@code null}
      */
     public OrderBy orderBy() {
-        return (OrderBy) find(Operator.ORDER_BY);
+        return (clauseMask & MASK_ORDER_BY) == 0 ? null : (OrderBy) find(Operator.ORDER_BY);
     }
 
     /**
@@ -309,7 +364,7 @@ public class Criteria extends AbstractCondition {
      * @return the {@link Limit} clause, or {@code null}
      */
     public Limit limit() {
-        return (Limit) find(Operator.LIMIT);
+        return (clauseMask & MASK_LIMIT) == 0 ? null : (Limit) find(Operator.LIMIT);
     }
 
     /**
@@ -367,30 +422,36 @@ public class Criteria extends AbstractCondition {
      * @return an immutable list of matching conditions; empty if none found
      */
     public ImmutableList<Condition> findConditions(final Operator operator) {
-        if (operator == null || this.conditions.isEmpty()) {
+        if (operator == null || (clauseMask & clauseCategoryBit(operator)) == 0) {
             return ImmutableList.empty();
         }
 
+        Condition first = null;
         List<Condition> result = null;
 
         for (final Condition cond : this.conditions) {
             if (cond.operator() == operator) {
-                if (result == null) {
-                    result = new ArrayList<>();
-                }
+                if (first == null) {
+                    first = cond;
+                } else {
+                    if (result == null) {
+                        result = new ArrayList<>(4);
+                        result.add(first);
+                    }
 
-                result.add(cond);
+                    result.add(cond);
+                }
             }
         }
 
-        return result == null ? ImmutableList.empty() : ImmutableList.wrap(result);
+        return result != null ? ImmutableList.wrap(result) : (first != null ? ImmutableList.wrap(Collections.singletonList(first)) : ImmutableList.empty());
     }
 
     /**
      * Collects parameters from all conditions in SQL clause order:
      * JOIN, WHERE, GROUP BY, HAVING, set operations, ORDER BY, LIMIT.
-     * The list is built afresh on every call (it is not memoized here), so mutable parameter values
-     * such as arrays or {@code Date}s come from the constituent conditions' own per-call defensive
+     * The list is built afresh on every call (it is not memoized here, even for a single clause), so mutable parameter
+     * values such as arrays or {@code Date}s come from the constituent conditions' own per-call defensive
      * copies and are never shared between callers.
      *
      * <p><b>Usage Examples:</b></p>
@@ -410,6 +471,7 @@ public class Criteria extends AbstractCondition {
             return ImmutableList.empty();
         }
 
+        // Always a new list, even for a single clause: a caller's earlier result must not change with a clause's state.
         final List<Object> parameters = new ArrayList<>();
 
         appendClauseParameters(parameters);
@@ -444,13 +506,12 @@ public class Criteria extends AbstractCondition {
             return;
         }
 
-        // Single pass: bucket conditions by clause while preserving the exact ordering used by
-        // the previous 7 independent scans (JOINs in order, then first WHERE, first GROUP BY,
-        // first HAVING, set operations in order, first ORDER BY, first LIMIT).
-        List<Join> joins = null;
+        // Single pass: JOINs come first in SQL clause order so their parameters can be emitted directly
+        // without allocating an intermediate list; later clauses are held in locals/lists and emitted in order.
         Condition where = null;
         Condition groupBy = null;
         Condition having = null;
+        Condition firstSetOp = null;
         List<Condition> setOperations = null;
         Condition orderBy = null;
         Condition limit = null;
@@ -459,10 +520,7 @@ public class Criteria extends AbstractCondition {
             final Operator op = cond.operator();
 
             if (cond instanceof Join) {
-                if (joins == null) {
-                    joins = new ArrayList<>();
-                }
-                joins.add((Join) cond);
+                appendParametersOf(cond, out);
             } else if (op == Operator.WHERE) {
                 if (where == null) {
                     where = cond;
@@ -484,16 +542,15 @@ public class Criteria extends AbstractCondition {
                     limit = cond;
                 }
             } else if (isSetOperator(op)) {
-                if (setOperations == null) {
-                    setOperations = new ArrayList<>();
+                if (firstSetOp == null) {
+                    firstSetOp = cond;
+                } else {
+                    if (setOperations == null) {
+                        setOperations = new ArrayList<>(4);
+                        setOperations.add(firstSetOp);
+                    }
+                    setOperations.add(cond);
                 }
-                setOperations.add(cond);
-            }
-        }
-
-        if (joins != null) {
-            for (final Join join : joins) {
-                appendParametersOf(join, out);
             }
         }
 
@@ -505,6 +562,8 @@ public class Criteria extends AbstractCondition {
             for (final Condition cond : setOperations) {
                 appendParametersOf(cond, out);
             }
+        } else {
+            appendParametersOf(firstSetOp, out);
         }
 
         appendParametersOf(orderBy, out);
@@ -556,12 +615,21 @@ public class Criteria extends AbstractCondition {
             return SK.SPACE + QueryUtil.terminateLineComment(this.selectModifier) + SK.SPACE + clauseSql;
         }
 
-        // Single pass: bucket clauses by slot, then render directly in SQL order into one sized StringBuilder
-        // (selectModifier, JOINs, WHERE, GROUP BY, HAVING, set operations, ORDER BY, LIMIT).
-        List<Join> joins = null;
+        // Compute terminated modifier once so any appended '\n' is included in the initial StringBuilder capacity.
+        final String modifierSql = Strings.isEmpty(this.selectModifier) ? null : QueryUtil.terminateLineComment(this.selectModifier);
+        final int modifierCapacity = modifierSql == null ? 0 : 1 + modifierSql.length();
+        final StringBuilder sb = new StringBuilder(modifierCapacity + (size << 5));
+
+        if (modifierSql != null) {
+            sb.append(SK._SPACE).append(modifierSql);
+        }
+
+        // Single pass: JOINs immediately follow selectModifier in SQL order so they can be appended directly
+        // without allocating an intermediate list; remaining clauses are emitted in SQL order afterwards.
         Condition where = null;
         Condition groupBy = null;
         Condition having = null;
+        Condition firstSetOp = null;
         List<Condition> setOperations = null;
         Condition orderBy = null;
         Condition limit = null;
@@ -570,10 +638,7 @@ public class Criteria extends AbstractCondition {
             final Operator op = cond.operator();
 
             if (cond instanceof Join) {
-                if (joins == null) {
-                    joins = new ArrayList<>();
-                }
-                joins.add((Join) cond);
+                appendClauseSql(sb, cond, effectiveNamingPolicy);
             } else if (op == Operator.WHERE) {
                 if (where == null) {
                     where = cond;
@@ -595,25 +660,15 @@ public class Criteria extends AbstractCondition {
                     limit = cond;
                 }
             } else if (isSetOperator(op)) {
-                if (setOperations == null) {
-                    setOperations = new ArrayList<>();
+                if (firstSetOp == null) {
+                    firstSetOp = cond;
+                } else {
+                    if (setOperations == null) {
+                        setOperations = new ArrayList<>(4);
+                        setOperations.add(firstSetOp);
+                    }
+                    setOperations.add(cond);
                 }
-                setOperations.add(cond);
-            }
-        }
-
-        // Compute terminated modifier once so any appended '\n' is included in the initial StringBuilder capacity.
-        final String modifierSql = Strings.isEmpty(this.selectModifier) ? null : QueryUtil.terminateLineComment(this.selectModifier);
-        final int modifierCapacity = modifierSql == null ? 0 : 1 + modifierSql.length();
-        final StringBuilder sb = new StringBuilder(modifierCapacity + (size << 5));
-
-        if (modifierSql != null) {
-            sb.append(SK._SPACE).append(modifierSql);
-        }
-
-        if (joins != null) {
-            for (final Join join : joins) {
-                appendClauseSql(sb, join, effectiveNamingPolicy);
             }
         }
 
@@ -625,6 +680,8 @@ public class Criteria extends AbstractCondition {
             for (final Condition setOp : setOperations) {
                 appendClauseSql(sb, setOp, effectiveNamingPolicy);
             }
+        } else {
+            appendClauseSql(sb, firstSetOp, effectiveNamingPolicy);
         }
 
         appendClauseSql(sb, orderBy, effectiveNamingPolicy);
@@ -819,6 +876,23 @@ public class Criteria extends AbstractCondition {
      * @param operator the operator to map
      * @return a single-bit mask for a singleton clause, or {@code 0} otherwise
      */
+    private static int clauseCategoryBit(final Operator operator) {
+        if (operator == null) {
+            return 0;
+        }
+
+        return switch (operator) {
+            case JOIN, LEFT_JOIN, RIGHT_JOIN, FULL_JOIN, CROSS_JOIN, INNER_JOIN, NATURAL_JOIN -> MASK_JOIN;
+            case WHERE -> MASK_WHERE;
+            case GROUP_BY -> MASK_GROUP_BY;
+            case HAVING -> MASK_HAVING;
+            case UNION, UNION_ALL, INTERSECT, EXCEPT, MINUS -> MASK_SET_OP;
+            case ORDER_BY -> MASK_ORDER_BY;
+            case LIMIT -> MASK_LIMIT;
+            default -> 0;
+        };
+    }
+
     private static int singletonClauseBit(final Operator operator) {
         if (operator == Operator.WHERE) {
             return 1;
@@ -1107,7 +1181,22 @@ public class Criteria extends AbstractCondition {
         public Builder join(final Collection<Join> joins) {
             N.checkArgNotNull(joins, cs.joins);
 
-            addConditions(joins);
+            final List<Join> joinsCopy = new ArrayList<>(joins.size());
+
+            for (final Object elem : joins) {
+                N.checkArgNotNull(elem, cs.condition);
+
+                if (!(elem instanceof final Join join)) {
+                    throw new IllegalArgumentException("Expected Join element in joins, but was: " + elem.getClass().getName());
+                }
+
+                checkCondition(join);
+                joinsCopy.add(join);
+            }
+
+            for (final Join join : joinsCopy) {
+                addCondition(join);
+            }
 
             return this;
         }
@@ -2027,7 +2116,7 @@ public class Criteria extends AbstractCondition {
             checkSortEntry(propName2, direction2);
             checkNoDuplicatePropName(propName, propName2);
 
-            groupBy(N.asMap(propName, direction, propName2, direction2));
+            addValidatedCondition(new GroupBy(Filters.expr(formatSortPair(propName, direction) + SK.COMMA_SPACE + formatSortPair(propName2, direction2))));
 
             return this;
         }
@@ -2063,7 +2152,8 @@ public class Criteria extends AbstractCondition {
             checkSortEntry(propName3, direction3);
             checkNoDuplicatePropName(propName, propName2, propName3);
 
-            groupBy(N.asMap(propName, direction, propName2, direction2, propName3, direction3));
+            addValidatedCondition(new GroupBy(Filters.expr(formatSortPair(propName, direction) + SK.COMMA_SPACE + formatSortPair(propName2, direction2)
+                    + SK.COMMA_SPACE + formatSortPair(propName3, direction3))));
 
             return this;
         }
@@ -2511,7 +2601,7 @@ public class Criteria extends AbstractCondition {
             checkSortEntry(propName2, direction2);
             checkNoDuplicatePropName(propName, propName2);
 
-            orderBy(N.asMap(propName, direction, propName2, direction2));
+            addValidatedCondition(new OrderBy(Filters.expr(formatSortPair(propName, direction) + SK.COMMA_SPACE + formatSortPair(propName2, direction2))));
 
             return this;
         }
@@ -2547,9 +2637,14 @@ public class Criteria extends AbstractCondition {
             checkSortEntry(propName3, direction3);
             checkNoDuplicatePropName(propName, propName2, propName3);
 
-            orderBy(N.asMap(propName, direction, propName2, direction2, propName3, direction3));
+            addValidatedCondition(new OrderBy(Filters.expr(formatSortPair(propName, direction) + SK.COMMA_SPACE + formatSortPair(propName2, direction2)
+                    + SK.COMMA_SPACE + formatSortPair(propName3, direction3))));
 
             return this;
+        }
+
+        private static String formatSortPair(final String propName, final SortDirection direction) {
+            return QueryUtil.terminateLineComment(propName) + SK.SPACE + direction;
         }
 
         /**
@@ -2955,31 +3050,38 @@ public class Criteria extends AbstractCondition {
                     break;
 
                 case UNION:
-                    union(requireConditionType(condition, Union.class).subQuery());
+                    checkSubQuery(requireConditionType(condition, Union.class).subQuery());
+                    addValidatedCondition(condition);
                     break;
 
                 case UNION_ALL:
-                    unionAll(requireConditionType(condition, UnionAll.class).subQuery());
+                    checkSubQuery(requireConditionType(condition, UnionAll.class).subQuery());
+                    addValidatedCondition(condition);
                     break;
 
                 case INTERSECT:
-                    intersect(requireConditionType(condition, Intersect.class).subQuery());
+                    checkSubQuery(requireConditionType(condition, Intersect.class).subQuery());
+                    addValidatedCondition(condition);
                     break;
 
                 case EXCEPT:
-                    except(requireConditionType(condition, Except.class).subQuery());
+                    checkSubQuery(requireConditionType(condition, Except.class).subQuery());
+                    addValidatedCondition(condition);
                     break;
 
                 case MINUS:
-                    minus(requireConditionType(condition, Minus.class).subQuery());
+                    checkSubQuery(requireConditionType(condition, Minus.class).subQuery());
+                    addValidatedCondition(condition);
+                    break;
+
+                case JOIN, LEFT_JOIN, RIGHT_JOIN, FULL_JOIN, CROSS_JOIN, INNER_JOIN, NATURAL_JOIN:
+                    addValidatedCondition(requireConditionType(condition, Join.class));
                     break;
 
                 default:
-                    if (condition instanceof Join) {
-                        addValidatedCondition(condition);
-                    } else {
-                        where(condition);
-                    }
+                    validateClauseCondition(condition, Operator.WHERE, "add");
+                    addValidatedCondition(new Where(condition));
+                    break;
             }
 
             return this;

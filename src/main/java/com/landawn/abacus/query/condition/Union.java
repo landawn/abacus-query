@@ -14,9 +14,6 @@
 
 package com.landawn.abacus.query.condition;
 
-import com.landawn.abacus.query.cs;
-import com.landawn.abacus.util.N;
-
 /**
  * Represents a UNION clause in SQL queries.
  * This class is used to combine the results of two or more SELECT statements,
@@ -153,14 +150,14 @@ public class Union extends Clause {
      *            have the same number of columns with compatible types as the main query. It is not checked here to be a
      *            {@code SELECT} query (raw subquery text is kept verbatim); the query builders reject a non-{@code SELECT}
      *            operand when this clause, or a {@link Criteria} carrying it, is appended.
-     * @throws IllegalArgumentException if {@code subQuery} is {@code null}
+     * @throws IllegalArgumentException if {@code subQuery} is {@code null} or reports a {@code null} operator
      * @see UnionAll
      * @see Intersect
      * @see Except
      * @see Minus
      */
     public Union(final SubQuery subQuery) {
-        super(Operator.UNION, N.checkArgNotNull(subQuery, cs.subQuery));
+        super(Operator.UNION, checkSubQuery(subQuery), true);
     }
 
     /**

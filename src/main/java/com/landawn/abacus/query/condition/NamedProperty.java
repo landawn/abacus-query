@@ -14,17 +14,16 @@
 
 package com.landawn.abacus.query.condition;
 
-import java.lang.reflect.Array;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import com.landawn.abacus.annotation.Beta;
 import com.landawn.abacus.query.Filters;
 import com.landawn.abacus.query.cs;
-import com.landawn.abacus.util.ConcurrentCacheMap;
 import com.landawn.abacus.util.N;
-import com.landawn.abacus.util.Strings;
 
 /**
  * A utility class that provides a fluent API for creating SQL conditions based on a property name.
@@ -94,7 +93,7 @@ import com.landawn.abacus.util.Strings;
 @Beta
 public class NamedProperty {
 
-    private static final ConcurrentCacheMap<String, NamedProperty> instancePool = new ConcurrentCacheMap<>(1024);
+    private static final Map<String, NamedProperty> instancePool = new ConcurrentHashMap<>(128);
 
     /**
      * The property name this NamedProperty is bound to.
@@ -106,6 +105,13 @@ public class NamedProperty {
     final String propName;
 
     /**
+     * Default constructor for serialization frameworks like Kryo.
+     */
+    NamedProperty() {
+        this.propName = null;
+    }
+
+    /**
      * Creates a NamedProperty with the specified property name.
      * Directly constructed instances do not participate in the {@link #of(String)} cache.
      *
@@ -115,13 +121,11 @@ public class NamedProperty {
      * // Use NamedProperty.of("age") when the name comes from a finite application schema
      * }</pre>
      *
-     * @param propName the property name; must not be {@code null}, empty, or blank
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank (whitespace-only)
+     * @param propName the property name; must not be {@code null}, empty, blank, comment-only, or contain an unterminated block comment
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      */
     public NamedProperty(final String propName) {
-        if (Strings.isBlank(propName)) {
-            throw new IllegalArgumentException("Property name must not be null, empty, or blank");
-        }
+        AbstractCondition.checkPropName(propName);
 
         this.propName = propName;
     }
@@ -145,26 +149,22 @@ public class NamedProperty {
      * }
      * }</pre>
      *
-     * @param propName the property name (must not be {@code null}, empty, or blank)
+     * @param propName the property name (must not be {@code null}, empty, blank, comment-only, or contain an unterminated block comment)
      * @return a cached or new NamedProperty instance
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      */
     public static NamedProperty of(final String propName) {
-        if (Strings.isBlank(propName)) {
-            throw new IllegalArgumentException("Property name must not be null, empty, or blank");
+        if (propName != null) {
+            final NamedProperty cached = instancePool.get(propName);
+
+            if (cached != null) {
+                return cached;
+            }
         }
 
-        // ConcurrentCacheMap.putIfAbsent delegates to ConcurrentHashMap.putIfAbsent and is genuinely atomic,
-        // so no external lock is needed: racing first callers all converge on the single pool winner.
-        NamedProperty cached = instancePool.get(propName);
-
-        if (cached == null) {
-            final NamedProperty created = new NamedProperty(propName);
-            final NamedProperty raced = instancePool.putIfAbsent(propName, created);
-            cached = raced == null ? created : raced;
-        }
-
-        return cached;
+        final NamedProperty created = new NamedProperty(propName);
+        final NamedProperty raced = instancePool.putIfAbsent(propName, created);
+        return raced == null ? created : raced;
     }
 
     /**
@@ -274,21 +274,26 @@ public class NamedProperty {
         }
 
         if (values.length == 1 && values[0] != null && values[0].getClass().isArray() && !(values[0] instanceof byte[])) {
-            final Object array = values[0];
-            final int len = Array.getLength(array);
+            return switch (values[0]) {
+                case final boolean[] a -> equalsAny(a);
+                case final char[] a -> equalsAny(a);
+                case final short[] a -> equalsAny(a);
+                case final int[] a -> equalsAny(a);
+                case final long[] a -> equalsAny(a);
+                case final float[] a -> equalsAny(a);
+                case final double[] a -> equalsAny(a);
+                case final Object[] a -> {
+                    N.checkArgNotEmpty(a, cs.values);
+                    final List<Condition> conditions = new ArrayList<>(a.length);
 
-            if (len == 0) {
-                // Same wording as N.checkArgNotEmpty, which the other equalsAny overloads (and HEAD's array path) report.
-                throw new IllegalArgumentException("'" + cs.values + "' cannot be null or empty");
-            }
+                    for (final Object elem : a) {
+                        conditions.add(Filters.equal(propName, elem));
+                    }
 
-            final List<Condition> conditions = new ArrayList<>(len);
-
-            for (int i = 0; i < len; i++) {
-                conditions.add(Filters.equal(propName, Array.get(array, i)));
-            }
-
-            return new Or(conditions, true);
+                    yield new Or(conditions, true);
+                }
+                default -> throw new AssertionError("Unexpected array type: " + values[0].getClass().getName());
+            };
         }
 
         final List<Condition> conditions = new ArrayList<>(values.length);
@@ -883,7 +888,7 @@ public class NamedProperty {
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
      * NamedProperty.of("calculation_result").isNaN();   // calculation_result IS NAN
-     * NamedProperty.of("ratio").isNaN();                 // ratio IS NAN
+     * NamedProperty.of("ratio").isNaN();                // ratio IS NAN
      * }</pre>
      *
      * @return an IsNaN condition for this property
@@ -1645,7 +1650,7 @@ public class NamedProperty {
      */
     @Override
     public int hashCode() {
-        return propName.hashCode();
+        return propName == null ? 0 : propName.hashCode();
     }
 
     /**

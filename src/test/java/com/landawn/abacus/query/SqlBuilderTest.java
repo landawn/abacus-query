@@ -6760,4 +6760,21 @@ public class SqlBuilderTest extends TestBase {
         assertEquals(SqlPolicy.RAW_SQL, builder._sqlPolicy);
         builder.releaseResources();
     }
+
+    @Test
+    void testSanitizedNamedInParametersAndEmptyInSubQueryGuard() {
+        // Expression and quoted column names in IN/NOT IN sanitize before appending index (":LOWER1, :LOWER2").
+        final SP exprIn = NSC.select("*").from("users").where(Filters.in("LOWER(name)", List.of("ada", "grace"))).build();
+        assertEquals("SELECT * FROM users WHERE LOWER(name) IN (:LOWER1, :LOWER2)", exprIn.query());
+        assertEquals(List.of("ada", "grace"), exprIn.parameters());
+
+        final SP quotedIn = NSC.select("*").from("users").where(Filters.in("\"status\"", List.of("A", "B"))).build();
+        assertEquals("SELECT * FROM users WHERE \"status\" IN (:status1, :status2)", quotedIn.query());
+
+        final SP multiExprIn = NSC.select("*")
+                .from("users")
+                .where(Filters.in(List.of("LOWER(firstName)", "\"status\""), List.of(List.of("ada", "A"), List.of("grace", "B"))))
+                .build();
+        assertEquals("SELECT * FROM users WHERE (LOWER(first_name), \"status\") IN ((:LOWER1, :status1), (:LOWER2, :status2))", multiExprIn.query());
+    }
 }

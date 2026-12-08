@@ -246,10 +246,13 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
             // Row-value mode must be dispatched explicitly (not on the property-name count): a
             // single-prop row-value condition ("(id) IN ((1), (2))") still carries tuple rows,
             // which the scalar path would bind whole as single parameters.
-            if (anyIn.usesRowValueConstructor() || anyIn.propNames().size() > 1) {
-                appendMultiColumnInClause(anyIn.propNames(), anyIn.operator(), anyIn.values());
+            final List<String> inPropNames = anyIn.propNames();
+            N.checkArgNotEmpty(inPropNames, cs.propNames);
+
+            if (anyIn.usesRowValueConstructor() || inPropNames.size() > 1) {
+                appendMultiColumnInClause(inPropNames, anyIn.operator(), anyIn.values());
             } else {
-                appendInClause(anyIn.propNames().get(0), anyIn.operator(), anyIn.values());
+                appendInClause(inPropNames.get(0), anyIn.operator(), anyIn.values());
             }
         } else if (cond instanceof final AbstractInSubQuery anyInSubQuery) {
             // Handles both InSubQuery and NotInSubQuery; the IN / NOT IN operator is carried by anyInSubQuery.operator().
@@ -427,6 +430,12 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
 
         if (values != null && !appendPositionalInValues(propName, values)) {
             final boolean indexedParamName = _sqlPolicy == SqlPolicy.NAMED_SQL || _sqlPolicy == SqlPolicy.IBATIS_SQL;
+            String baseParamName = null;
+
+            if (indexedParamName) {
+                final String sanitized = sanitizeNamedParameterName(propName);
+                baseParamName = Strings.isEmpty(sanitized) ? "param" : sanitized;
+            }
 
             for (int i = 0, len = values.size(); i < len; i++) {
                 if (i > 0) {
@@ -434,7 +443,7 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
                 }
 
                 if (indexedParamName) {
-                    setParameter(propName + (i + 1), values.get(i));
+                    setParameter(baseParamName + (i + 1), values.get(i));
                 } else {
                     setParameter(propName, values.get(i));
                 }
@@ -523,7 +532,8 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
      * @throws RuntimeException if a configured named-parameter handler or a raw value's custom string conversion throws an unchecked exception
      */
     private void appendMultiColumnInClause(final Collection<String> propNames, final Operator operator, final List<?> values) {
-        final String[] colNames = propNames.toArray(new String[0]);
+        N.checkArgNotEmpty(propNames, cs.propNames);
+        final String[] colNames = propNames.toArray(N.EMPTY_STRING_ARRAY);
 
         _sb.append(SK._PARENTHESIS_L);
 
@@ -542,22 +552,36 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
 
         if (values != null) {
             final boolean indexedParamName = _sqlPolicy == SqlPolicy.NAMED_SQL || _sqlPolicy == SqlPolicy.IBATIS_SQL;
+            String[] baseParamNames = null;
+
+            if (indexedParamName) {
+                baseParamNames = new String[colNames.length];
+
+                for (int c = 0; c < colNames.length; c++) {
+                    final String sanitized = sanitizeNamedParameterName(colNames[c]);
+                    baseParamNames[c] = Strings.isEmpty(sanitized) ? "param" : sanitized;
+                }
+            }
 
             for (int i = 0, len = values.size(); i < len; i++) {
                 if (i > 0) {
                     _sb.append(_COMMA_SPACE);
                 }
 
+                final Collection<?> row = (Collection<?>) values.get(i);
+                N.checkArgument(row != null && row.size() == colNames.length, "Each IN value row must have %s elements, but found %s",
+                        Integer.valueOf(colNames.length), row == null ? "null" : Integer.valueOf(row.size()));
+
                 _sb.append(SK._PARENTHESIS_L);
 
                 int c = 0;
-                for (final Object value : (Collection<?>) values.get(i)) {
+                for (final Object value : row) {
                     if (c > 0) {
                         _sb.append(_COMMA_SPACE);
                     }
 
                     if (indexedParamName) {
-                        setParameter(colNames[c] + (i + 1), value);
+                        setParameter(baseParamNames[c] + (i + 1), value);
                     } else {
                         setParameter(colNames[c], value);
                     }
@@ -588,19 +612,31 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
      * @throws RuntimeException if a configured named-parameter handler or a raw value's custom string conversion throws an unchecked exception
      */
     private void appendInSubQueryClause(final Collection<String> propNames, final Operator operator, final SubQuery subQuery) {
+        N.checkArgNotEmpty(propNames, cs.propNames);
+
         if (propNames.size() == 1) {
-            appendColumnName(propNames.iterator().next());
+            appendColumnName(propNames instanceof final List<String> list ? list.get(0) : propNames.iterator().next());
         } else {
             _sb.append(SK._PARENTHESIS_L);
 
-            int idx = 0;
+            if (propNames instanceof final List<String> list) {
+                for (int i = 0, size = list.size(); i < size; i++) {
+                    if (i > 0) {
+                        _sb.append(_COMMA_SPACE);
+                    }
 
-            for (final String e : propNames) {
-                if (idx++ > 0) {
-                    _sb.append(_COMMA_SPACE);
+                    appendColumnName(list.get(i));
                 }
+            } else {
+                int idx = 0;
 
-                appendColumnName(e);
+                for (final String e : propNames) {
+                    if (idx++ > 0) {
+                        _sb.append(_COMMA_SPACE);
+                    }
+
+                    appendColumnName(e);
+                }
             }
 
             _sb.append(SK._PARENTHESIS_R);

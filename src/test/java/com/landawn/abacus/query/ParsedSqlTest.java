@@ -5371,6 +5371,104 @@ public class ParsedSqlTest extends TestBase {
                 assertEquals(true, scan.invoke(null, word), word);
             }
         }
+
+        @Test
+        void testSubscriptGlueQuotedTokensAndJsonQuestionClassifierEdgeCases() {
+            // Colon-separated JSON entries, array slices and ':=' assignments precede placeholders rather than JSON '?' operators,
+            // while cast suffixes ('::jsonb') still precede JSON '?' operators.
+            assertEquals(1, ParsedSql.parse("SELECT JSON_OBJECT('k': ?-1)").parameterCount());
+            assertEquals(1, ParsedSql.parse("SELECT JSON_OBJECT('k' : ?-1)").parameterCount());
+            assertEquals(1, ParsedSql.parse("SELECT arr[1: ?-1] FROM t").parameterCount());
+            assertEquals(1, ParsedSql.parse("SELECT x := ?-1").parameterCount());
+            assertEquals(0, ParsedSql.parse("SELECT '{\"a\":1}'::jsonb ? 'a'").parameterCount());
+
+            // Non-identifier punctuation before '[' (":[col]", "::[fn]") stays a bracket-quoted identifier, while glued markers
+            // before a trailing quote (":id\"alias\"", "#{id}\"alias\"") still extract the parameter.
+            final ParsedSql colonBracket = ParsedSql.parse("SELECT ::[what?] FROM t");
+            assertEquals(0, colonBracket.parameterCount());
+            assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("SELECT :id\"alias\", #{name}\"label\" FROM t"));
+            assertEquals(List.of("id"), ParsedSql.parse("SELECT :id\"alias\" FROM t").namedParameters());
+            assertEquals("SELECT ?\"alias\" FROM t", ParsedSql.parse("SELECT :id\"alias\" FROM t").parameterizedSql());
+            assertEquals(List.of("name"), ParsedSql.parse("SELECT #{name}\"label\" FROM t").namedParameters());
+            assertEquals("SELECT ?\"label\" FROM t", ParsedSql.parse("SELECT #{name}\"label\" FROM t").parameterizedSql());
+
+            // Subscript classifier consults outer named markers and rejoins prefixed string literals inside '[...]'.
+            final ParsedSql outerNamed = ParsedSql.parse("SELECT arr[(SELECT skip ? x)] FROM t WHERE id = :id");
+            assertEquals(List.of("id"), outerNamed.namedParameters());
+            assertEquals(1, outerNamed.parameterCount());
+            assertEquals(0, ParsedSql.parse("SELECT arr[(SELECT skip ? E'key')] FROM t").parameterCount());
+
+            // MySQL XOR acts as a boolean operator boundary for '?' classification.
+            assertEquals(1, ParsedSql.parse("SELECT 1 FROM t WHERE a = 1 XOR ? IS NOT NULL").parameterCount());
+            assertEquals(1, ParsedSql.parse("SELECT 1 FROM t WHERE ? XOR a = 1").parameterCount());
+            assertEquals(2, ParsedSql.parse("SELECT 1 FROM t WHERE ? XOR ?").parameterCount());
+        }
+
+        @Test
+        void testXorColumnBeforeJsonExistenceOperator() {
+            // XOR is not reserved in PostgreSQL: where an operand is expected, "xor" names a column and "?" tests it.
+            final ParsedSql selected = ParsedSql.parse("SELECT xor ? 'key' FROM t WHERE id = :id");
+            assertEquals("SELECT xor ? 'key' FROM t WHERE id = ?", selected.parameterizedSql());
+            assertEquals(List.of("id"), selected.namedParameters());
+            assertEquals(1, ParsedSql.parse("SELECT 1 FROM t WHERE xor ? 'key' AND id = :id").parameterCount());
+            assertEquals(1, ParsedSql.parse("SELECT 1 FROM t WHERE (xor ? 'key') AND id = :id").parameterCount());
+            assertEquals(1, ParsedSql.parse("SELECT t.xor ? 'key' FROM t WHERE id = :id").parameterCount());
+
+            // The ')' closing DISTINCT ON (...) ends a clause group, not a left operand of MySQL's XOR.
+            final ParsedSql distinctOn = ParsedSql.parse("SELECT DISTINCT ON (id) xor ? 'key' FROM t WHERE id=:id ORDER BY id");
+            assertEquals("SELECT DISTINCT ON (id) xor ? 'key' FROM t WHERE id=? ORDER BY id", distinctOn.parameterizedSql());
+            assertEquals(List.of("id"), distinctOn.namedParameters());
+            assertEquals(2, ParsedSql.parse("SELECT 1 FROM t WHERE f(a) XOR ? AND b = ?").parameterCount());
+        }
+
+        @Test
+        void testQuotedStringBlockCommentOpenerDoesNotHideTemporaryTable() {
+            // The backward walk from a "*/" must not extend to a "/*" inside an earlier string literal.
+            final ParsedSql parsed = ParsedSql.parse("SELECT '/*' FROM /* c */ #t WHERE id=:id");
+            assertEquals("SELECT '/*' FROM #t WHERE id=?", parsed.parameterizedSql());
+            assertEquals(List.of("id"), parsed.namedParameters());
+            assertEquals("SELECT \"/*\" FROM #t WHERE id=?", ParsedSql.parse("SELECT \"/*\" FROM /* c */ #t WHERE id=:id").parameterizedSql());
+            assertEquals("SELECT [/*] FROM #t WHERE id=?", ParsedSql.parse("SELECT [/*] FROM /* c */ #t WHERE id=:id").parameterizedSql());
+            assertTrue(ParsedSql.parse("SELECT 1 -- /*\nFROM /* c */ #t WHERE id=:id").parameterizedSql().endsWith("FROM #t WHERE id=?"));
+            // A comment with an inner "/*" still starts at its first opener, also when the comment spans lines.
+            assertEquals("SELECT '/*' FROM #t WHERE id=?", ParsedSql.parse("SELECT '/*' FROM /* /tmp/* */ #t WHERE id=:id").parameterizedSql());
+            final ParsedSql multiLine = ParsedSql.parse("SELECT 1 FROM /* wildcards\n/tmp/* */ #t WHERE id=:id");
+            assertEquals("SELECT 1 FROM #t WHERE id=?", multiLine.parameterizedSql());
+            assertEquals(List.of("id"), multiLine.namedParameters());
+        }
+
+        @Test
+        void testNamedMarkerBeforeBracketOrQuotedAliasInSameToken() {
+            // SQL Server 2022 JSON_OBJECT key:value with a bracket-quoted value column.
+            final ParsedSql jsonObject = ParsedSql.parse("SELECT JSON_OBJECT(:key:[lastName])");
+            assertEquals("SELECT JSON_OBJECT(?:[lastName])", jsonObject.parameterizedSql());
+            assertEquals(List.of("key"), jsonObject.namedParameters());
+
+            // A quoted alias that holds a bracket no longer hides the marker before it.
+            assertEquals(List.of("id"), ParsedSql.parse("SELECT :id\"a[b\"").namedParameters());
+            assertEquals("SELECT ?\"a[b\"", ParsedSql.parse("SELECT :id\"a[b\"").parameterizedSql());
+            assertEquals(List.of("id"), ParsedSql.parse("SELECT #{id}\"a[b\"").namedParameters());
+
+            // A colon inside the bracket that cannot start a marker (a name character precedes it) does not hide the binding.
+            final ParsedSql colonInBracket = ParsedSql.parse("SELECT JSON_OBJECT(:key:[a:b])");
+            assertEquals("SELECT JSON_OBJECT(?:[a:b])", colonInBracket.parameterizedSql());
+            assertEquals(List.of("key"), colonInBracket.namedParameters());
+
+            // Bracket-quoted identifiers without a preceding marker, or whose content could be read as one, stay opaque.
+            assertEquals(0, ParsedSql.parse("SELECT x:[a :b] FROM t").parameterCount());
+            assertEquals(0, ParsedSql.parse("SELECT :[col] FROM t").parameterCount());
+        }
+
+        @Test
+        void testSubscriptAfterCombiningMarkKeepsBindings() {
+            // "cafe" + U+0301 COMBINING ACUTE ACCENT is one identifier; the glued '[' opens a subscript.
+            final String identifier = "cafe" + (char) 0x0301;
+            assertEquals(1, ParsedSql.parse("SELECT " + identifier + "[?] FROM t").parameterCount());
+
+            final ParsedSql named = ParsedSql.parse("SELECT " + identifier + "[:i] FROM t");
+            assertEquals(List.of("i"), named.namedParameters());
+            assertEquals("SELECT " + identifier + "[?] FROM t", named.parameterizedSql());
+        }
     }
 
     @Nested

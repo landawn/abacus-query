@@ -16,6 +16,7 @@ package com.landawn.abacus.query.condition;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 
 import com.landawn.abacus.annotation.Beta;
@@ -154,8 +155,8 @@ public class Using extends Cell {
      * @throws IllegalArgumentException if {@code columnNames} is {@code null}, empty, contains a {@code null}, empty,
      *                                  or blank entry, a qualified (dotted) column name, or a name containing
      *                                  {@code ,}, {@code (}, or {@code )}, or an unquoted name containing a SQL comment
-     *                                  token ({@code --}, {@code #}, or {@code /*}), which rendering would strip (a closed
-     *                                  block comment included)
+     *                                  token ({@code --}, a single {@code #} not part of {@code ##name}, or {@code /*}),
+     *                                  which rendering would strip (a closed block comment included)
      */
     @Beta
     public Using(final String... columnNames) {
@@ -196,11 +197,12 @@ public class Using extends Cell {
      *                    {@code (}, or {@code )}).
      *                    The collection is read once and snapshotted. Order matters for some databases; use a
      *                    {@code LinkedHashSet} or {@code List} to preserve insertion order.
-     * @throws IllegalArgumentException if {@code columnNames} is {@code null}, empty, contains a {@code null}, empty,
+     * @throws IllegalArgumentException if {@code columnNames} is {@code null}, empty, yields no elements when iterated,
+     *                                  contains a {@code null}, empty,
      *                                  or blank entry, a qualified (dotted) column name, or a name containing
      *                                  {@code ,}, {@code (}, or {@code )}, or an unquoted name containing a SQL comment
-     *                                  token ({@code --}, {@code #}, or {@code /*}), which rendering would strip (a closed
-     *                                  block comment included)
+     *                                  token ({@code --}, a single {@code #} not part of {@code ##name}, or {@code /*}),
+     *                                  which rendering would strip (a closed block comment included)
      */
     @Beta
     public Using(final Collection<String> columnNames) {
@@ -267,6 +269,13 @@ public class Using extends Cell {
     private static Prepared prepare(final String... columnNames) {
         N.checkArgNotEmpty(columnNames, cs.columnNames);
 
+        if (columnNames.length == 1) {
+            final String single = columnNames[0];
+            validateColumnName(single);
+            final List<String> copy = Collections.singletonList(single);
+            return new Prepared(copy, createUsingConditionFromSnapshot(copy));
+        }
+
         final List<String> copy = new ArrayList<>(columnNames.length);
 
         for (final String columnName : columnNames) {
@@ -291,18 +300,34 @@ public class Using extends Cell {
     private static Prepared prepare(final Collection<String> columnNames) {
         N.checkArgNotEmpty(columnNames, cs.columnNames);
 
-        final List<String> copy = new ArrayList<>(columnNames.size());
+        String single = null;
+        List<String> copy = null;
 
         // Validate and copy in the same pass. Besides avoiding redundant iteration, this keeps the
         // structured accessor and rendered expression consistent for live/custom collections.
         for (final String columnName : columnNames) {
             validateColumnName(columnName);
-            copy.add(columnName);
+
+            if (single == null && copy == null) {
+                single = columnName;
+            } else {
+                if (copy == null) {
+                    copy = new ArrayList<>(Math.max(columnNames.size(), 2));
+                    copy.add(single);
+                }
+                copy.add(columnName);
+            }
         }
 
         // Re-check the snapshot: a live collection can report a non-zero size yet yield no elements
         // while being copied.
-        N.checkArgNotEmpty(copy, cs.columnNames);
+        if (copy == null) {
+            if (single == null) {
+                throw new IllegalArgumentException("'" + cs.columnNames + "' cannot be null or empty");
+            }
+            copy = Collections.singletonList(single);
+        }
+
         return new Prepared(copy, createUsingConditionFromSnapshot(copy));
     }
 
@@ -386,10 +411,10 @@ public class Using extends Cell {
 
         // SqlExpression rendering strips SQL comments (--, #, /*): a line comment in a column name swallows the
         // closing parenthesis ("USING (a"), and even a closed block comment silently drops text ("/* x */" renders
-        // "USING ()", "a/* x */" renders "USING (a)"). Rendering otherwise changes only whitespace, so reject any
-        // name whose rendering loses other text, as the query builder's using(...) does. Quoted identifiers such
-        // as "a--b" render unchanged and stay accepted.
-        if (!equalsIgnoringWhitespace(columnList, expr.toSql(NamingPolicy.NO_CHANGE))) {
+        // "USING ()", "a/* x */" renders "USING (a)"). Rendering otherwise changes only whitespace, so skip
+        // tokenizing when no comment introducer is present and reject any name whose rendering loses other text.
+        if ((columnList.indexOf('#') >= 0 || columnList.indexOf("--") >= 0 || columnList.indexOf("/*") >= 0)
+                && !equalsIgnoringWhitespace(columnList, expr.toSql(NamingPolicy.NO_CHANGE))) {
             throw new IllegalArgumentException("SQL comment token is not allowed in USING column names: " + columnNames);
         }
 

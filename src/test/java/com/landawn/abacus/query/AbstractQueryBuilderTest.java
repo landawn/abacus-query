@@ -10204,5 +10204,67 @@ public class AbstractQueryBuilderTest extends TestBase {
             assertEquals("SELECT first_name AS \"firstName\" FROM account\u00A0JOIN\u00A0orders\u00A0ON\u00A0a.id = b",
                     PSC.select("firstName").from("account\u00A0JOIN\u00A0orders\u00A0ON\u00A0a.id = b", Account.class).build().query());
         }
+
+        @Test
+        void testUsingAndInsertSelectAndAliasAndSubscriptRegressions() {
+            // ProductInfo containing "h2" inside a PostgreSQL version string ("patch2") does not enable H2 "//" comments.
+            final Dsl pgPatch2 = Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of("PostgreSQL 16 (patch2)")).build());
+            assertEquals("SELECT id FROM t ORDER BY a // b", pgPatch2.select("id").from("t").orderBy("a // b").build().query());
+
+            // Fractional Number with longValue() == 0 is not treated as a default/unset ID value.
+            final java.util.concurrent.atomic.DoubleAdder adder = new java.util.concurrent.atomic.DoubleAdder();
+            adder.add(0.5);
+            assertFalse(SqlBuilder.isDefaultIdPropValue(adder));
+            assertTrue(SqlBuilder.isDefaultIdPropValue(0L));
+            assertTrue(SqlBuilder.isDefaultIdPropValue(0));
+
+            // Comma-separated SELECT items in INSERT ... SELECT strip individual AS aliases when deriving target columns.
+            assertEquals("INSERT INTO dst (first_name, last_name) SELECT first_name AS fn, last_name AS ln FROM src",
+                    PSC.select("first_name AS fn, last_name AS ln").into("dst").from("src").build().query());
+
+            // Derived-table child lifecycle error precedes policy-mismatch check.
+            final SqlBuilder closedChild = NSC.select("id").from("t").where(Filters.eq("id", 1));
+            closedChild.build();
+            assertThrows(IllegalStateException.class, () -> PSC.select("id").from(closedChild, "c"));
+
+            // USING "(a), (b)" is not misclassified as a single parenthesized column list; empty "()" is rejected;
+            // SQLite "[a]].b]" exposes its dot after the first ']' and is rejected in USING.
+            assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from("a").join("b").using("()"));
+            final Dsl sqlite = Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of("SQLite")).build());
+            assertThrows(IllegalArgumentException.class, () -> sqlite.select("*").from("a").join("b").using("([a]].b])"));
+
+            // Duplicate explicit FETCH reports "already been set" even when LIMIT was also recorded earlier via pagination.
+            final SqlBuilder fetchDup = PSC.select("id").from("t").fetchFirstRows(5);
+            final IllegalStateException fetchEx = assertThrows(IllegalStateException.class, () -> fetchDup.fetchNextRows(5));
+            assertTrue(fetchEx.getMessage().contains("already been set"));
+
+            // Set operations clear prior JOIN alias mappings so later clauses/compound ORDER BY do not resolve via Operand 1's JOIN alias map.
+            assertEquals("SELECT u.id FROM users u JOIN account myAcc ON u.id = myAcc.id UNION SELECT id FROM admins ORDER BY my_acc.first_name",
+                    PSC.select("u.id")
+                            .from("users u")
+                            .join(Account.class, "myAcc")
+                            .on("u.id = myAcc.id")
+                            .unionSelect(List.of("id"))
+                            .from("admins")
+                            .orderBy("myAcc.firstName")
+                            .build()
+                            .query());
+
+            // Declared JOIN alias preserves its exact case when normalizing unmapped columns under that alias in later clauses.
+            assertEquals("SELECT u.id FROM users u JOIN account myAcc ON u.id = myAcc.id WHERE myAcc.custom_col = 1",
+                    PSC.select("u.id").from("users u").join(Account.class, "myAcc").on("u.id = myAcc.id").where("myAcc.customCol = 1").build().query());
+
+            // Array-subscript '=' in SET target generates a placeholder on DEFAULT/SQL Server dialects while '[a=b]' remains a quoted column.
+            assertEquals("UPDATE t SET arr[i = 1] = ?", PSC.update("t").set("arr[i = 1]").build().query());
+            assertEquals("UPDATE t SET [a=b] = ?", PSC.update("t").set("[a=b]").build().query());
+
+            // set(Map, excluded) rejects an empty map even when exclusions are supplied, and non-value Conditions are rejected in SET.
+            assertThrows(IllegalArgumentException.class, () -> PSC.update("t").set(Collections.emptyMap(), Set.of("x")));
+            assertThrows(IllegalArgumentException.class, () -> PSC.update("t").set("x", Filters.where(Filters.eq("a", 1))));
+            assertThrows(IllegalArgumentException.class, () -> PSC.update("t").set("x", Filters.all(PSC.select("id").from("s").toSubQuery())));
+
+            // Unicode space-only expression is rejected as containing no SQL token.
+            assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from("t").where("\u00A0\u3000"));
+        }
     }
 }
