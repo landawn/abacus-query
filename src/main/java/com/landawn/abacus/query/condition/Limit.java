@@ -142,7 +142,8 @@ public class Limit extends Clause {
      *
      * <p>The accepted forms are listed in the class description. Leading and trailing whitespace is removed,
      * internal whitespace is collapsed, and pagination keywords are converted to upper case. An expression beginning with a number is interpreted as a
-     * {@code LIMIT} expression, so {@code "10 OFFSET 20"} becomes {@code "LIMIT 10 OFFSET 20"}.</p>
+     * {@code LIMIT} expression, so {@code "10 OFFSET 20"} becomes {@code "LIMIT 10 OFFSET 20"}. The MySQL comma form is
+     * always spelled {@code LIMIT offset, count}, so {@code "10,5"} and {@code "LIMIT 10 , 5"} both become {@code "LIMIT 10, 5"}.</p>
      *
      * <p>If every slot is an {@code int}-range integer, the count and offset are resolved. Otherwise the
      * normalized expression is retained but its numeric values remain unresolved. Floating-point and negative
@@ -195,8 +196,8 @@ public class Limit extends Clause {
      *         accepted limit forms
      */
     private static Prepared prepare(final String expr) {
-        final String normalizedExpr = normalizeAndFormat(expr);
-        final String[] slots = matchSlots(normalizedExpr);
+        final String formattedExpr = normalizeAndFormat(expr);
+        final String[] slots = matchSlots(formattedExpr);
 
         if (slots == null) {
             throw new IllegalArgumentException("Invalid LIMIT expression. Supported forms are"
@@ -206,6 +207,9 @@ public class Limit extends Clause {
 
         final String countToken = slots[0];
         final String offsetToken = slots[1];
+        // The MySQL "LIMIT offset, count" form is the only accepted form with a comma; the grammar allows a space on either
+        // side of it, so spell it one way ("LIMIT 10,5", "LIMIT 10 , 5" -> "LIMIT 10, 5") for equals()/hashCode() and rendering.
+        final String normalizedExpr = formattedExpr.indexOf(',') >= 0 ? SK.LIMIT + _SPACE + offsetToken + SK.COMMA_SPACE + countToken : formattedExpr;
         final String conditionExpr = offsetToken == null ? countToken : countToken + _SPACE + SK.OFFSET + _SPACE + offsetToken;
 
         final Integer count = toInt(countToken);
@@ -249,8 +253,8 @@ public class Limit extends Clause {
      * <p><b>API note:</b> Prefer {@link #resolvedCount()} when {@link Integer#MAX_VALUE} could be a
      * legitimate count.</p>
      *
-     * @return the resolved count, {@link Integer#MAX_VALUE} when an expression is unresolved,
-     *         or zero for an uninitialized serialization instance
+     * @return the resolved count, {@link Integer#MAX_VALUE} when an expression is unresolved (even when only its
+     *         offset is out of the {@code int} range), or zero for an uninitialized serialization instance
      */
     public int count() {
         return count;
@@ -282,7 +286,9 @@ public class Limit extends Clause {
     }
 
     /**
-     * Returns the row count when it can be represented as an {@code int}.
+     * Returns the row count when this limit is resolved, that is, when both its count and its offset can be
+     * represented as an {@code int}. An expression whose offset alone overflows (for example
+     * {@code "LIMIT 5 OFFSET 99999999999"}) is unresolved, so its count is not reported here either.
      *
      * @return the resolved count, or an empty optional for an unresolved expression or an uninitialized serialization instance
      */
@@ -291,7 +297,8 @@ public class Limit extends Clause {
     }
 
     /**
-     * Returns the row offset when it can be represented as an {@code int}.
+     * Returns the row offset when this limit is resolved, that is, when both its count and its offset can be
+     * represented as an {@code int}.
      *
      * @return the resolved offset, or an empty optional for an unresolved expression or an uninitialized serialization instance
      */
@@ -464,20 +471,10 @@ public class Limit extends Clause {
      * Parses a slot token as a non-negative {@code int}, or returns {@code null} when the integer literal
      * overflows {@code int} (in which case the value stays unresolved).
      *
-     * @param token a non-null count/offset slot token
-     * @return the parsed value, or {@code null} if the token is not a resolvable integer
+     * @param token a count/offset slot token: a non-empty run of ASCII digits (a {@code \d+} group of the grammar patterns)
+     * @return the parsed value, or {@code null} if the token overflows {@code int}
      */
     private static Integer toInt(final String token) {
-        if (token.isEmpty()) {
-            return null;
-        }
-
-        for (int i = 0, len = token.length(); i < len; i++) {
-            if (!Character.isDigit(token.charAt(i))) {
-                return null;
-            }
-        }
-
         try {
             return Integer.parseInt(token);
         } catch (final NumberFormatException e) {

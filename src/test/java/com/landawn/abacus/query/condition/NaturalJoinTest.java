@@ -65,4 +65,13 @@ public class NaturalJoinTest extends TestBase {
         assertThrows(IllegalArgumentException.class, () -> new NaturalJoin("t --/*"));
         assertEquals("NATURAL JOIN t /* x */", new NaturalJoin("t /* x */").toString());
     }
+
+    // R21-1 / R21-3: a comment-only entity, or one carrying its own USING/ON, rendered an empty or contradictory NATURAL JOIN.
+    @Test
+    void testCommentOnlyOrConnectorCarryingEntityIsRejected() {
+        assertThrows(IllegalArgumentException.class, () -> new NaturalJoin("/* t */"));
+        assertThrows(IllegalArgumentException.class, () -> new NaturalJoin(String.valueOf((char) 0xA0)));
+        assertThrows(IllegalArgumentException.class, () -> new NaturalJoin("orders o USING (id)"));
+        assertThrows(IllegalArgumentException.class, () -> new NaturalJoin(Arrays.asList("a", "b ON a.id = b.id")));
+    }
 }

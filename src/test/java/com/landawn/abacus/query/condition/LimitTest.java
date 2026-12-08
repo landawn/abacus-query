@@ -155,6 +155,24 @@ public class LimitTest extends TestBase {
         assertEquals(20, limit.offset());
     }
 
+    // R21-5: the MySQL comma form kept the caller's spacing, so "LIMIT 10,5" and "LIMIT 10, 5" rendered and compared differently.
+    @Test
+    void testConstructorWithExpression_CanonicalizesMySqlCommaSpacing() {
+        assertEquals("LIMIT 10, 5", new Limit("10 ,5").expression());
+        assertEquals("LIMIT 10, 5", new Limit("LIMIT 10 , 5").toString());
+        assertEquals("LIMIT 10, 5", new Limit("limit   10,5").toSql(NamingPolicy.NO_CHANGE));
+
+        final Limit compact = new Limit("LIMIT 10,5");
+        final Limit spaced = new Limit("LIMIT 10, 5");
+        assertEquals(spaced, compact);
+        assertEquals(spaced.hashCode(), compact.hashCode());
+        assertEquals(5, compact.count());
+        assertEquals(10, compact.offset());
+
+        // Unresolved (int-overflowing) slots are spelled the same way.
+        assertEquals("LIMIT 5, 99999999999", new Limit("LIMIT 5 ,99999999999").expression());
+    }
+
     @Test
     void testConstructorWithExpression_RejectsUnboundPlaceholders() {
         assertThrows(IllegalArgumentException.class, () -> new Limit("?"));

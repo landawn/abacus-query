@@ -170,6 +170,15 @@ public class ComposableCellTest extends TestBase {
         }
     }
 
+    // R22-X: an anonymous subclass has an empty simple name; the composition error message must still name its type.
+    @Test
+    public void testCompositionErrorNamesAnAnonymousConditionType() {
+        final ComposableCell anonymous = new ComposableCell(Operator.NOT, new Where(Filters.eq("a", 1))) {
+        };
+        final IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> anonymous.and(Filters.eq("b", 2)));
+        assertTrue(e.getMessage().startsWith("Condition " + anonymous.getClass().getName() + " with operator 'NOT'"), e.getMessage());
+    }
+
     private static final class TestComposableCell extends ComposableCell {
         TestComposableCell(final Operator operator, final Condition condition) {
             super(operator, condition);

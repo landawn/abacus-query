@@ -2994,4 +2994,302 @@ public class DynamicQueryTest extends TestBase {
         spanning.where().append("x = 'a").and("b").and("c' -- note").and("y = 1");
         assertEquals("SELECT * FROM t WHERE x = 'a AND b AND c' -- note\n AND y = 1", spanning.build());
     }
+
+    // R15-4: a reading that never closes again (MySQL reads '\', '/' as one string, leaving the last quote open) used to
+    // rescan the whole clause for every later quoted fragment; the rescans now wait until the clause has doubled.
+    @Test
+    void testWideProjectionAfterBackslashLiteralDoesNotRescanEarlierFragments() {
+        final List<String> columns = new java.util.ArrayList<>(50_001);
+        columns.add("REPLACE(path, '\\', '/') AS p");
+
+        for (int i = 0; i < 50_000; i++) {
+            columns.add(i % 3 == 0 ? "col" + i : i % 3 == 1 ? "COALESCE(#{x" + i + "}, 'unknown') AS c" + i : "t.col_" + i + " AS c" + i);
+        }
+
+        org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), () -> {
+            final Builder wide = DynamicQuery.builder();
+            wide.select().append(columns);
+            wide.from().append("t");
+            final String sql = wide.build();
+            assertTrue(sql.startsWith("SELECT REPLACE(path, '\\', '/') AS p, col0, COALESCE(#{x1}, 'unknown') AS c1, "), sql.substring(0, 80));
+            assertTrue(sql.endsWith("COALESCE(#{x49999}, 'unknown') AS c49999 FROM t"));
+        });
+
+        org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), () -> {
+            final Builder escaped = DynamicQuery.builder();
+            escaped.select().append("*");
+            escaped.from().append("t");
+            final DynamicQuery.WhereClause where = escaped.where().append("name LIKE 'a!%' ESCAPE '\\'");
+
+            for (int i = 0; i < 50_000; i++) {
+                where.or("name = 'v" + i + "'");
+            }
+
+            final String sql = escaped.build();
+            assertTrue(sql.startsWith("SELECT * FROM t WHERE name LIKE 'a!%' ESCAPE '\\' OR name = 'v0' OR "), sql.substring(0, 80));
+            assertTrue(sql.endsWith(" OR name = 'v49999'"));
+        });
+
+        // The state stays open while rescans wait, so a fragment that exposes a comment still gets its line feed.
+        final Builder exposed = DynamicQuery.builder();
+        exposed.select().append("*");
+        exposed.from().append("t");
+        exposed.where().append("name LIKE 'a!%' ESCAPE '\\'").or("note = 'x'").or("x = 'a").and("' -- c").and("tenant = 1");
+        assertEquals("SELECT * FROM t WHERE name LIKE 'a!%' ESCAPE '\\' OR note = 'x' OR x = 'a AND ' -- c\n AND tenant = 1", exposed.build());
+    }
+
+    // R15-7: once the FROM clause held a "/*" comment, every join rescanned the whole clause for an unterminated one.
+    @Test
+    void testFromWithBlockCommentDoesNotRescanOnEveryJoin() {
+        org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), () -> {
+            final Builder b = DynamicQuery.builder();
+            b.select().append("*");
+            final DynamicQuery.FromClause from = b.from().append("t /* main table */");
+
+            for (int i = 0; i < 20_000; i++) {
+                from.join("u" + i, "u" + i + ".id = t.id");
+            }
+
+            final String sql = b.build();
+            assertTrue(sql.startsWith("SELECT * FROM t /* main table */ JOIN u0 ON u0.id = t.id JOIN u1 ON "), sql.substring(0, 80));
+            assertTrue(sql.endsWith(" JOIN u19999 ON u19999.id = t.id"));
+        });
+    }
+
+    // R15-1: a '*' after the '/' that closed an earlier "*/" opens no block comment, so its "--" comment gets a line feed.
+    @Test
+    void testPlaceholderPrefixStarAfterClosedBlockCommentGetsLineFeed() {
+        final Builder b = DynamicQuery.builder();
+        b.select().append("*");
+        b.from().append("t");
+        b.where().append("x = 1 /* note */").appendPlaceholders(1, "* -- c ", "").and("tenant = 1");
+        b.orderBy().append("id");
+        final String sql = b.build();
+        assertTrue(sql.contains("-- c \n?"), sql);
+        assertEquals("SELECT * FROM t WHERE x = 1 /* note */* -- c \n? AND tenant = 1 ORDER BY id", sql);
+    }
+
+    // R15-2: a dollar-quote tag inside a quoted string ('$a$') pairs with no other tag, so "$a$ x" leaves a dollar-quoted
+    // string open that the last fragment closes, exposing its "--" comment (PostgreSQL would drop ORDER BY and LIMIT).
+    @Test
+    void testDollarTagInsideQuotedStringDoesNotCloseDollarQuote() {
+        final Builder b = DynamicQuery.builder();
+        b.select().append("*");
+        b.from().append("t");
+        b.where().append("note = '$a$'").and("body = $a$ x").and("' $a$ -- c '");
+        b.orderBy().append("id");
+        b.limit(10);
+        final String sql = b.build();
+        assertTrue(sql.contains("-- c '\n ORDER BY"), sql);
+        assertEquals("SELECT * FROM t WHERE note = '$a$' AND body = $a$ x AND ' $a$ -- c '\n ORDER BY id LIMIT 10", sql);
+    }
+
+    // R15-3: MySQL starts a "--" comment only before whitespace, so "--don't" and "--'" open a string there even without a '#'.
+    @Test
+    void testMySqlDashWithoutWhitespaceOpensStringForLineCommentCheck() {
+        final Builder twoFragments = DynamicQuery.builder();
+        twoFragments.select().append("*");
+        twoFragments.from().append("t");
+        twoFragments.where().append("price = 10 --don't use").and("note = '#1'").and("tenant = 1");
+        final String sql = twoFragments.build();
+        assertTrue(sql.contains("'#1'\n AND tenant = 1"), sql);
+        assertEquals("SELECT * FROM t WHERE price = 10 --don't use\n AND note = '#1'\n AND tenant = 1", sql);
+
+        final Builder oneFragment = DynamicQuery.builder();
+        oneFragment.select().append("*");
+        oneFragment.from().append("t");
+        oneFragment.where().append("x = 1 --'\n' -- c").and("tenant = 1");
+        assertEquals("SELECT * FROM t WHERE x = 1 --'\n' -- c\n AND tenant = 1", oneFragment.build());
+
+        assertTrue(AbstractQueryBuilder.endsInsideLineCommentUnderAnyReading("x = 1 --'\n' -- c"));
+        assertFalse(AbstractQueryBuilder.endsInsideLineCommentUnderAnyReading("x = 1 -- '\n' -- c'"));
+    }
+
+    // R15-5: a clause that closes a quote an earlier clause left open exposes its comment in the merged statement.
+    @Test
+    void testClauseClosingQuoteOfEarlierClauseGetsLineFeed() {
+        final Builder orderBy = DynamicQuery.builder();
+        orderBy.select().append("*");
+        orderBy.from().append("t");
+        orderBy.where().append("x = 'a");
+        orderBy.orderBy().append("' -- c");
+        orderBy.limit(10);
+        final String sql = orderBy.build();
+        assertTrue(sql.contains("' -- c\n LIMIT 10"), sql);
+        assertEquals("SELECT * FROM t WHERE x = 'a ORDER BY ' -- c\n LIMIT 10", sql);
+
+        final Builder union = DynamicQuery.builder();
+        union.select().append("*");
+        union.from().append("t");
+        union.where().append("x = 'a");
+        union.union("' -- c");
+        union.limit(10);
+        assertEquals("SELECT * FROM t WHERE x = 'a UNION ' -- c\n LIMIT 10", union.build());
+
+        // A clause whose quote state is balanced on its own carries an earlier open quote through to the next clause.
+        final Builder carried = DynamicQuery.builder();
+        carried.select().append("*");
+        carried.from().append("t");
+        carried.where().append("x = 'a");
+        carried.groupBy().append("g");
+        carried.having().append("' -- c");
+        carried.orderBy().append("id");
+        assertEquals("SELECT * FROM t WHERE x = 'a GROUP BY g HAVING ' -- c\n ORDER BY id", carried.build());
+
+        // Clauses that leave nothing open are merged unchanged.
+        final Builder closed = DynamicQuery.builder();
+        closed.select().append("*");
+        closed.from().append("t");
+        closed.where().append("x = 'a'");
+        closed.orderBy().append("'b' -- c");
+        closed.limit(10);
+        assertEquals("SELECT * FROM t WHERE x = 'a' ORDER BY 'b' -- c\n LIMIT 10", closed.build());
+    }
+
+    // R15-6: a placeholder prefix glued to the previous fragment can continue its last bracket identifier or dollar tag.
+    @Test
+    void testPlaceholderPrefixContinuingPreviousTokenGetsLineFeed() {
+        // SQL Server: "[a]]'] -- c'" is the identifier [a]]'] followed by a comment.
+        final Builder bracket = DynamicQuery.builder();
+        bracket.select().append("*");
+        bracket.from().append("t");
+        bracket.where().append("[a]").appendPlaceholders(1, "]'] -- c'", "");
+        bracket.orderBy().append("id");
+        assertEquals("SELECT * FROM t WHERE [a]]'] -- c'\n? ORDER BY id", bracket.build());
+
+        // PostgreSQL: "$a$ ' $a$" is a dollar-quoted string followed by a comment.
+        final Builder dollar = DynamicQuery.builder();
+        dollar.select().append("*");
+        dollar.from().append("t");
+        dollar.where().append("x = $a").appendPlaceholders(1, "$ ' $a$ -- c '", "");
+        dollar.orderBy().append("id");
+        assertEquals("SELECT * FROM t WHERE x = $a$ ' $a$ -- c '\n? ORDER BY id", dollar.build());
+
+        // A name glued before "E'" keeps the E from starting an E-string, so its backslash escapes nothing and "--" is a comment.
+        final Builder unprefixed = DynamicQuery.builder();
+        unprefixed.select().append("*");
+        unprefixed.from().append("t");
+        unprefixed.where().append("a = x").appendPlaceholders(1, "E'\\' -- c", "");
+        unprefixed.orderBy().append("id");
+        assertEquals("SELECT * FROM t WHERE a = xE'\\' -- c\n? ORDER BY id", unprefixed.build());
+
+        // A prefix after a space, and a postfix after the '?' it follows, are read on their own.
+        final Builder spaced = DynamicQuery.builder();
+        spaced.select().append("*");
+        spaced.from().append("t");
+        spaced.where().append("id IN").appendPlaceholders(2, " ('a', ", ") AND n = '--'");
+        spaced.orderBy().append("id");
+        assertEquals("SELECT * FROM t WHERE id IN ('a', ?, ?) AND n = '--' ORDER BY id", spaced.build());
+
+        // A glued prefix that continues no token ("LIKE'%'" holds no E-string) is read on its own too: rescanning the whole
+        // clause for each of these took about 85 s for 20,000 of them.
+        org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), () -> {
+            final Builder like = DynamicQuery.builder();
+            like.select().append("*");
+            like.from().append("t");
+            final DynamicQuery.WhereClause where = like.where().append("1 = 0");
+
+            for (int i = 0; i < 20_000; i++) {
+                where.or("name LIKE").appendPlaceholders(1, "'%' || ", " || '%'");
+            }
+
+            final String sql = like.build();
+            assertTrue(sql.startsWith("SELECT * FROM t WHERE 1 = 0 OR name LIKE'%' || ? || '%' OR name LIKE'%' || ? || '%' OR "), sql.substring(0, 80));
+            assertTrue(sql.endsWith(" OR name LIKE'%' || ? || '%'"));
+        });
+    }
+
+    // V1-2: a closed dollar quote leaves the clause closed again, so later fragments are checked on their own instead of
+    // rescanning the whole clause each (8,000 of them took about 19 s).
+    @Test
+    void testClosedDollarQuoteDoesNotKeepClauseOpen() {
+        for (final String fragmentPrefix : List.of("tag = '#v", "note = 'a -- b")) {
+            org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), () -> {
+                final Builder b = DynamicQuery.builder();
+                b.select().append("*");
+                b.from().append("t");
+                final DynamicQuery.WhereClause where = b.where().append("body = $$x$$");
+
+                for (int i = 0; i < 50_000; i++) {
+                    where.or(fragmentPrefix + i + "'");
+                }
+
+                final String sql = b.build();
+                assertTrue(sql.startsWith("SELECT * FROM t WHERE body = $$x$$ OR " + fragmentPrefix + "0' OR "), sql.substring(0, 80));
+                assertTrue(sql.endsWith(" OR " + fragmentPrefix + "49999'"));
+                assertFalse(sql.contains("\n"));
+            });
+        }
+
+        assertFalse(DynamicQuery.mayEndInsideOpenRegion("body = $$x$$"));
+        assertFalse(DynamicQuery.mayEndInsideOpenRegion("body = $a$ x # y $a$ AND note = '$b$'"));
+        assertFalse(DynamicQuery.mayEndInsideOpenRegion("body = $$x$$ -- $y$\n AND z = 1"));
+        // An unpaired opener, a tag that only a quoted string closes, an opener that a '#' line or a [...] region may hide
+        // (where the readings disagree), or one after a quote whose extent depends on backslash escapes still counts as
+        // possibly open.
+        assertTrue(DynamicQuery.mayEndInsideOpenRegion("body = $$x"));
+        assertTrue(DynamicQuery.mayEndInsideOpenRegion("body = $a$ x AND note = '$a$'"));
+        assertTrue(DynamicQuery.mayEndInsideOpenRegion("note # $a$\n AND body = $a$ x"));
+        assertTrue(DynamicQuery.mayEndInsideOpenRegion("[$a$] AND body = $a$ x"));
+        assertTrue(DynamicQuery.mayEndInsideOpenRegion("note = 'a\\' $a$ '"));
+    }
+
+    // V1-2: after a closed dollar quote, a fragment that closes a quote an earlier one opened still gets its line feed.
+    @Test
+    void testLineCommentGuardAfterClosedDollarQuote() {
+        final Builder b = DynamicQuery.builder();
+        b.select().append("*");
+        b.from().append("t");
+        b.where().append("body = $$x$$").and("x = 'a").and("' -- c").and("tenant = 1");
+        assertEquals("SELECT * FROM t WHERE body = $$x$$ AND x = 'a AND ' -- c\n AND tenant = 1", b.build());
+
+        // R15-2's shape behind a closed dollar quote: the quoted '$a$' does not close the real opener.
+        final Builder tagged = DynamicQuery.builder();
+        tagged.select().append("*");
+        tagged.from().append("t");
+        tagged.where().append("body = $$x$$").and("note = '$a$'").and("body = $a$ x").and("' $a$ -- c '");
+        tagged.limit(10);
+        assertEquals("SELECT * FROM t WHERE body = $$x$$ AND note = '$a$' AND body = $a$ x AND ' $a$ -- c '\n LIMIT 10", tagged.build());
+    }
+
+    // V1-3: a b prefix glued on starts (or a name glued before it stops) a CockroachDB b'...' byte string, as E does.
+    @Test
+    void testGluedByteStringPrefixMayContinuePrecedingToken() {
+        assertTrue(DynamicQuery.mayContinuePrecedingToken(new StringBuilder("x = b'\\''"), 5, "'\\''"));
+        assertTrue(DynamicQuery.mayContinuePrecedingToken(new StringBuilder("x = B'\\''"), 5, "'\\''"));
+        assertTrue(DynamicQuery.mayContinuePrecedingToken(new StringBuilder("a = xb'\\' -- c"), 5, "b'\\' -- c"));
+        assertFalse(DynamicQuery.mayContinuePrecedingToken(new StringBuilder("x = ab'\\''"), 6, "'\\''"));
+    }
+
+    // V1-4: a raw trailing fragment that closes a quote an earlier clause left open gets its line feed before the next one.
+    @Test
+    void testRawPartClosingQuoteOfEarlierClauseGetsLineFeedBeforeNextPart() {
+        final Builder raw = DynamicQuery.builder();
+        raw.select().append("*");
+        raw.from().append("t");
+        raw.where().append("x = 'a");
+        raw.append("' -- c");
+        raw.append("FOR UPDATE");
+        raw.orderBy().append("id");
+        assertEquals("SELECT * FROM t WHERE x = 'a ORDER BY id ' -- c\n FOR UPDATE", raw.build());
+
+        // So does a set-operation query before the next set operation.
+        final Builder union = DynamicQuery.builder();
+        union.select().append("*");
+        union.from().append("t");
+        union.where().append("x = 'a");
+        union.union("' -- c");
+        union.union("SELECT 2");
+        union.limit(5);
+        assertEquals("SELECT * FROM t WHERE x = 'a UNION ' -- c\n UNION SELECT 2 LIMIT 5", union.build());
+
+        // The spacing of raw fragments and of set operations in an otherwise empty statement is unchanged.
+        final Builder spaced = DynamicQuery.builder();
+        spaced.select().append("*");
+        spaced.from().append("t ");
+        spaced.append("LIMIT 1").append(" OFFSET 2").append("-- x").append("FOR UPDATE");
+        assertEquals("SELECT * FROM t  LIMIT 1 OFFSET 2 -- x\n FOR UPDATE", spaced.build());
+        assertEquals("FOR UPDATE x", DynamicQuery.builder().append(" FOR UPDATE").append("x").build());
+        assertEquals("UNION SELECT 1 UNION ALL SELECT 2", DynamicQuery.builder().union("SELECT 1").unionAll("SELECT 2").build());
+    }
 }

@@ -25,7 +25,6 @@ import com.landawn.abacus.query.cs;
 import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.N;
 import com.landawn.abacus.util.NamingPolicy;
-import com.landawn.abacus.util.Strings;
 
 /**
  * Represents a USING clause in SQL JOIN operations.
@@ -356,8 +355,8 @@ public class Using extends Cell {
      * @throws IllegalArgumentException if {@code columnNames} is {@code null}, empty, contains a {@code null}, empty,
      *                                  or blank entry, a qualified (dotted) column name, or a name containing
      *                                  {@code ,}, {@code (}, or {@code )}, or an unquoted name containing a SQL comment
-     *                                  token ({@code --}, {@code #}, or {@code /*}), which rendering would strip (a closed
-     *                                  block comment included)
+     *                                  token ({@code --}, a single {@code #} not part of {@code ##name}, or {@code /*}),
+     *                                  which rendering would strip (a closed block comment included)
      */
     static Condition createUsingCondition(final String... columnNames) {
         return prepare(columnNames).condition;
@@ -390,8 +389,8 @@ public class Using extends Cell {
      * @throws IllegalArgumentException if {@code columnNames} is {@code null}, empty, contains a {@code null}, empty,
      *                                  or blank entry, a qualified (dotted) column name, or a name containing
      *                                  {@code ,}, {@code (}, or {@code )}, or an unquoted name containing a SQL comment
-     *                                  token ({@code --}, {@code #}, or {@code /*}), which rendering would strip (a closed
-     *                                  block comment included)
+     *                                  token ({@code --}, a single {@code #} not part of {@code ##name}, or {@code /*}),
+     *                                  which rendering would strip (a closed block comment included)
      */
     static Condition createUsingCondition(final Collection<String> columnNames) {
         return prepare(columnNames).condition;
@@ -406,7 +405,8 @@ public class Using extends Cell {
      *         would strip
      */
     private static Condition createUsingConditionFromSnapshot(final List<String> columnNames) {
-        final String columnList = parenthesizeColumnNames(concatPropNames(columnNames));
+        // Validated names contain no parentheses or commas, so the list is always parenthesized here, even for one column.
+        final String columnList = "(" + String.join(", ", columnNames) + ")";
         final SqlExpression expr = Filters.expr(columnList);
 
         // SqlExpression rendering strips SQL comments (--, #, /*): a line comment in a column name swallows the
@@ -466,7 +466,7 @@ public class Using extends Cell {
      *         a dot, comma, or parenthesis
      */
     private static void validateColumnName(final String columnName) {
-        if (Strings.isBlank(columnName)) {
+        if (isBlankOrControlOrSpace(columnName)) {
             throw new IllegalArgumentException("columnName in columnNames must not be null, empty, or blank");
         }
 
@@ -485,13 +485,5 @@ public class Using extends Cell {
         if (columnName.indexOf(',') >= 0 || columnName.indexOf('(') >= 0 || columnName.indexOf(')') >= 0) {
             throw new IllegalArgumentException("USING column names must be single column names without ',', '(' or ')'");
         }
-    }
-
-    private static String parenthesizeColumnNames(final String columnNamesExpr) {
-        if (columnNamesExpr.startsWith("(") && columnNamesExpr.endsWith(")")) {
-            return columnNamesExpr;
-        }
-
-        return "(" + columnNamesExpr + ")";
     }
 }

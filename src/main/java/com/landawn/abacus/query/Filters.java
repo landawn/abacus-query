@@ -27,6 +27,7 @@ import com.landawn.abacus.annotation.Beta;
 import com.landawn.abacus.parser.ParserUtil;
 import com.landawn.abacus.parser.ParserUtil.BeanInfo;
 import com.landawn.abacus.parser.ParserUtil.PropInfo;
+import com.landawn.abacus.query.condition.AbstractCondition;
 import com.landawn.abacus.query.condition.All;
 import com.landawn.abacus.query.condition.And;
 import com.landawn.abacus.query.condition.Any;
@@ -103,6 +104,10 @@ import com.landawn.abacus.util.Strings;
  * (e.g., {@code expr(...)}) treat those fragments as SQL rather than bind values; detected identifiers may still
  * be converted by the builder's naming policy. Raw fragments must not be built from untrusted data.</p>
  *
+ * <p>A {@link NamedProperty} is a column-reference helper, not a value: passing one where a value is expected
+ * (for example {@code eq("a", namedProperty("b"))}) throws {@link IllegalArgumentException}; to compare two columns,
+ * use {@link #expr(String)} (for example {@code expr("a = b")}).</p>
+ *
  * <p><b>API Categories:</b></p>
  * <ul>
  *   <li><b>Comparison:</b> {@code equal/eq}, {@code notEqual/ne}, {@code greaterThan/gt}, {@code lessThan/lt},
@@ -114,7 +119,8 @@ import com.landawn.abacus.util.Strings;
  *       {@code startsWith}, {@code notStartsWith}, {@code endsWith}, {@code notEndsWith}</li>
  *   <li><b>Null/Boolean Checks:</b> {@code isNull}, {@code isNotNull}, {@code isTrue}, {@code isFalse}</li>
  *   <li><b>Logical:</b> {@code and}, {@code or}, {@code not}</li>
- *   <li><b>Subquery:</b> {@code subQuery}, {@code exists}, {@code notExists}, {@code in(String, SubQuery)}, {@code notIn(String, SubQuery)}</li>
+ *   <li><b>Subquery:</b> {@code subQuery}, {@code exists}, {@code notExists}, {@code in(String, SubQuery)}, {@code notIn(String, SubQuery)},
+ *       and the quantified operands {@code all}, {@code any}, {@code some} (used as the right-hand side of a comparison)</li>
  *   <li><b>Joins:</b> {@code join}, {@code leftJoin}, {@code rightJoin}, {@code innerJoin},
  *       {@code fullJoin}, {@code crossJoin}, {@code naturalJoin}</li>
  *   <li><b>Clauses:</b> {@code where}, {@code having}, {@code groupBy}, {@code orderBy},
@@ -221,10 +227,10 @@ public final class Filters {
     }
 
     /**
-     * Creates (or returns a cached) {@link NamedProperty} instance representing a property/column name.
+     * Creates a {@link NamedProperty} instance representing a property/column name.
      * This is used to reference database columns through a dedicated value object that exposes a
-     * fluent condition-building API. Instances are cached by {@link NamedProperty#of(String)} so
-     * repeated calls with the same name can reuse an instance.
+     * fluent condition-building API. Each call returns a new instance; instances created for the same
+     * name are {@linkplain NamedProperty#equals(Object) equal}.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -232,9 +238,11 @@ public final class Filters {
      * // Renders as: user_name
      * }</pre>
      *
-     * @param propName the name of the property/column (must not be {@code null}, empty, or blank)
-     * @return a {@link NamedProperty} instance
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank
+     * @param propName the name of the property/column (must not be {@code null}, empty, blank, comment-only,
+     *                 or contain an unterminated block comment)
+     * @return a new {@link NamedProperty} instance
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an
+     *                                  unterminated block comment
      */
     @Beta
     public static NamedProperty namedProperty(final String propName) {
@@ -337,7 +345,7 @@ public final class Filters {
      * // SQL fragment: price > 100
      * }</pre>
      *
-     * @param propName the property/column name (must not be {@code null}, empty, or blank)
+     * @param propName the property/column name (must not be {@code null}, empty, blank, comment-only, or contain an unterminated block comment)
      * @param operator the binary comparison or membership operator to use (must not be {@code null}; structural operators are rejected)
      * @param propValue the value to compare against: a literal, an {@link SqlExpression}, or a scalar
      *                  {@link SubQuery}. {@code null} is accepted only for {@code EQUAL}, {@code NOT_EQUAL},
@@ -351,7 +359,7 @@ public final class Filters {
      *                  elements (copied defensively), an {@link SqlExpression}, or a single-column {@link SubQuery}
      * @return a {@link Binary} condition
      * @throws IllegalArgumentException if {@code operator} is {@code null}; if a scalar subquery operand has a known, non-wildcard projection
-     *                                  with more than one column; if {@code propName} is {@code null}, empty, or blank; if {@code operator}
+     *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment; if {@code operator}
      *                                  is not a valid binary comparison/membership operator (e.g. a structural
      *                                  operator); if {@code propValue} is {@code null} for any operator other than
      *                                  {@code EQUAL}, {@code NOT_EQUAL}, {@code NOT_EQUAL_ANSI}, {@code IS} or {@code IS_NOT};
@@ -392,11 +400,11 @@ public final class Filters {
      * // SQL fragment: price > ?
      * }</pre>
      *
-     * @param propName the property/column name (must not be {@code null}, empty, or blank)
+     * @param propName the property/column name (must not be {@code null}, empty, blank, comment-only, or contain an unterminated block comment)
      * @param operator the binary comparison operator to use (must not be {@code null}; membership, {@code IS}/{@code IS NOT},
      *                 and structural operators are rejected)
      * @return a {@link Binary} condition with a {@code ?} placeholder value
-     * @throws IllegalArgumentException if {@code operator} is {@code null}, if {@code propName} is {@code null}, empty, or blank,
+     * @throws IllegalArgumentException if {@code operator} is {@code null}, if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
      *                                  or if {@code operator} is {@code IN}, {@code NOT_IN}, {@code IS}, {@code IS_NOT}, or is not a valid
      *                                  binary comparison operator
      * @see #binary(String, Operator, Object)
@@ -423,12 +431,12 @@ public final class Filters {
      * // SQL fragment: username = 'john_doe'
      * }</pre>
      *
-     * @param propName the property/column name (must not be {@code null}, empty, or blank)
+     * @param propName the property/column name (must not be {@code null}, empty, blank, comment-only, or contain an unterminated block comment)
      * @param propValue the value to compare for equality: a literal, {@code null} (renders as {@code IS NULL}),
      *                  an {@link SqlExpression}, a scalar {@link SubQuery}, or a direct {@link All}/{@link Any}/{@link Some} operand
      * @return an {@link Equal} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
-     *                                  with more than one column; if {@code propName} is {@code null}, empty, or blank, if {@code propValue}
+     *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code propValue}
      *                                  is a blank or comment-only {@link SqlExpression}, or if {@code propValue} is any other {@link Condition}
      *                                  (an ordinary predicate, Criteria, clause, JOIN or {@code ON}/{@code USING} connector, or a
      *                                  nested {@link All}/{@link Any}/{@link Some} operand); or if {@code propValue} is a cyclic
@@ -450,7 +458,7 @@ public final class Filters {
      *
      * @param propName the property/column name
      * @return an {@link Equal} condition with a parameter placeholder
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      * @see com.landawn.abacus.query.SqlBuilder
      */
     public static Equal equal(final String propName) {//NOSONAR
@@ -472,7 +480,7 @@ public final class Filters {
      *                  an {@link SqlExpression}, a scalar {@link SubQuery}, or a direct {@link All}/{@link Any}/{@link Some} operand
      * @return an {@link Equal} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
-     *                                  with more than one column; if {@code propName} is {@code null}, empty, or blank, if {@code propValue}
+     *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code propValue}
      *                                  is a blank or comment-only {@link SqlExpression}, or if {@code propValue} is any other {@link Condition}
      *                                  (an ordinary predicate, Criteria, clause, JOIN or {@code ON}/{@code USING} connector, or a
      *                                  nested {@link All}/{@link Any}/{@link Some} operand); or if {@code propValue} is a cyclic
@@ -494,7 +502,7 @@ public final class Filters {
      *
      * @param propName the property/column name
      * @return an {@link Equal} condition with a parameter placeholder
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      * @see com.landawn.abacus.query.SqlBuilder
      */
     public static Equal eq(final String propName) {
@@ -522,7 +530,7 @@ public final class Filters {
      *              this call; later additions, removals, and value replacements in the map do not affect
      *              the returned condition. Mutable value objects follow {@link Binary}'s copying rules
      * @return an {@link Or} condition
-     * @throws IllegalArgumentException if {@code props} is {@code null} or empty, or any property name key is {@code null}, empty, or blank;
+     * @throws IllegalArgumentException if {@code props} is {@code null} or empty, or any property name key is {@code null}, empty, blank, comment-only, or contains an unterminated block comment;
      *                                  if a condition-valued entry is invalid as a scalar operand, including a structured
      *                                  {@link SubQuery} whose known, non-wildcard projection contains more than one column;
      *                                  or if a value is a cyclic object array
@@ -538,8 +546,9 @@ public final class Filters {
      * across <b>different</b> columns/properties.
      *
      * <p>Properties whose value is {@code null} are included too and render as {@code propName IS NULL}
-     * (see {@link #equal(String, Object)}), so any row with one of those columns {@code NULL} matches; use
-     * {@link #anyEqual(Object, Collection)} to restrict the properties.</p>
+     * (see {@link #equal(String, Object)}), so any row with one of those columns {@code NULL} matches, and
+     * unset primitive properties contribute their default value (for example {@code status = 0}), so any row
+     * holding that default matches as well; use {@link #anyEqual(Object, Collection)} to restrict the properties.</p>
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -614,7 +623,7 @@ public final class Filters {
      * @param propName2 second property name
      * @param propValue2 second property value
      * @return an {@link Or} condition
-     * @throws IllegalArgumentException if any property name is {@code null}, empty, or blank;
+     * @throws IllegalArgumentException if any property name is {@code null}, empty, blank, comment-only, or contains an unterminated block comment;
      *                                  if a condition-valued entry is invalid as a scalar operand, including a structured
      *                                  {@link SubQuery} whose known, non-wildcard projection contains more than one column;
      *                                  or if a value is a cyclic object array
@@ -645,7 +654,7 @@ public final class Filters {
      * @param propName3 third property name
      * @param propValue3 third property value
      * @return an {@link Or} condition
-     * @throws IllegalArgumentException if any property name is {@code null}, empty, or blank;
+     * @throws IllegalArgumentException if any property name is {@code null}, empty, blank, comment-only, or contains an unterminated block comment;
      *                                  if a condition-valued entry is invalid as a scalar operand, including a structured
      *                                  {@link SubQuery} whose known, non-wildcard projection contains more than one column;
      *                                  or if a value is a cyclic object array
@@ -672,7 +681,7 @@ public final class Filters {
      *              this call; later additions, removals, and value replacements in the map do not affect
      *              the returned condition. Mutable value objects follow {@link Binary}'s copying rules
      * @return an {@link And} condition
-     * @throws IllegalArgumentException if {@code props} is {@code null} or empty, or any property name key is {@code null}, empty, or blank;
+     * @throws IllegalArgumentException if {@code props} is {@code null} or empty, or any property name key is {@code null}, empty, blank, comment-only, or contains an unterminated block comment;
      *                                  if a condition-valued entry is invalid as a scalar operand, including a structured
      *                                  {@link SubQuery} whose known, non-wildcard projection contains more than one column;
      *                                  or if a value is a cyclic object array
@@ -894,7 +903,7 @@ public final class Filters {
      * @param propName2 second property name
      * @param propValue2 second property value
      * @return an {@link And} condition
-     * @throws IllegalArgumentException if any property name is {@code null}, empty, or blank;
+     * @throws IllegalArgumentException if any property name is {@code null}, empty, blank, comment-only, or contains an unterminated block comment;
      *                                  if a condition-valued entry is invalid as a scalar operand, including a structured
      *                                  {@link SubQuery} whose known, non-wildcard projection contains more than one column;
      *                                  or if a value is a cyclic object array
@@ -925,7 +934,7 @@ public final class Filters {
      * @param propName3 third property name
      * @param propValue3 third property value
      * @return an {@link And} condition
-     * @throws IllegalArgumentException if any property name is {@code null}, empty, or blank;
+     * @throws IllegalArgumentException if any property name is {@code null}, empty, blank, comment-only, or contains an unterminated block comment;
      *                                  if a condition-valued entry is invalid as a scalar operand, including a structured
      *                                  {@link SubQuery} whose known, non-wildcard projection contains more than one column;
      *                                  or if a value is a cyclic object array
@@ -944,8 +953,10 @@ public final class Filters {
      *
      * <p>If the first non-null element is a {@link Map}, all non-null elements must be maps with non-null
      * {@link String} keys. Otherwise, every non-null element must be an entity rather than a map, and all
-     * properties selected from the first entity's class are used. The outer collection is snapshotted before
-     * its element kind is determined.</p>
+     * properties selected from the first entity's class are used; as with {@link #allEqual(Object)}, a
+     * {@code null} property value renders as {@code propName IS NULL} and an unset primitive property contributes
+     * its default value, so every selected property constrains its row. {@code null} elements are skipped. The
+     * outer collection is snapshotted before its element kind is determined.</p>
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -1083,7 +1094,13 @@ public final class Filters {
             final T entity = entitySnapshot.get(i);
 
             if (entity != null) {
-                N.checkArgument(!(entity instanceof Map), "All non-null elements must be entity objects; maps require the map overload");
+                if (entity instanceof Map) {
+                    // trustedPropNames is set only by anyOfAllEqual(Collection), which got here because its first non-null
+                    // element is an entity; that overload accepts property maps, just not mixed with entities.
+                    throw new IllegalArgumentException(trustedPropNames
+                            ? "All non-null elements must be entity objects when the first non-null element is an entity; property maps and entities cannot be mixed"
+                            : "All non-null elements must be entity objects; maps require the map overload anyOfAllEqual(Collection), which takes no includedPropNames");
+                }
 
                 // Only previously read positions are overwritten; the private list preserves row order for later passes.
                 if (nonNullCount != i) {
@@ -1165,7 +1182,7 @@ public final class Filters {
      * @param maxValue the maximum value (exclusive, must not be {@code null})
      * @return an {@link And} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
-     *                                  with more than one column; if {@code propName} is {@code null}, empty, or blank, if {@code minValue}
+     *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code minValue}
      *                                  or {@code maxValue} is {@code null} or a blank or comment-only {@link SqlExpression}, or if either is any other
      *                                  {@link Condition} (an ordinary predicate, Criteria, clause, JOIN or {@code ON}/{@code USING}
      *                                  connector, or a nested {@link All}/{@link Any}/{@link Some} operand); or if either is a
@@ -1190,7 +1207,7 @@ public final class Filters {
      *
      * @param propName the property/column name
      * @return an {@link And} condition with parameter placeholders
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      */
     public static And gtAndLt(final String propName) {
         return gt(propName).and(lt(propName));
@@ -1214,7 +1231,7 @@ public final class Filters {
      * @param maxValue the maximum value (exclusive, must not be {@code null})
      * @return an {@link And} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
-     *                                  with more than one column; if {@code propName} is {@code null}, empty, or blank, if {@code minValue}
+     *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code minValue}
      *                                  or {@code maxValue} is {@code null} or a blank or comment-only {@link SqlExpression}, or if either is any other
      *                                  {@link Condition} (an ordinary predicate, Criteria, clause, JOIN or {@code ON}/{@code USING}
      *                                  connector, or a nested {@link All}/{@link Any}/{@link Some} operand); or if either is a
@@ -1239,7 +1256,7 @@ public final class Filters {
      *
      * @param propName the property/column name
      * @return an {@link And} condition with parameter placeholders
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      */
     public static And geAndLt(final String propName) {
         return ge(propName).and(lt(propName));
@@ -1263,7 +1280,7 @@ public final class Filters {
      * @param maxValue the maximum value (inclusive, must not be {@code null})
      * @return an {@link And} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
-     *                                  with more than one column; if {@code propName} is {@code null}, empty, or blank, if {@code minValue}
+     *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code minValue}
      *                                  or {@code maxValue} is {@code null} or a blank or comment-only {@link SqlExpression}, or if either is any other
      *                                  {@link Condition} (an ordinary predicate, Criteria, clause, JOIN or {@code ON}/{@code USING}
      *                                  connector, or a nested {@link All}/{@link Any}/{@link Some} operand); or if either is a
@@ -1288,7 +1305,7 @@ public final class Filters {
      *
      * @param propName the property/column name
      * @return an {@link And} condition with parameter placeholders
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      */
     public static And geAndLe(final String propName) {
         return ge(propName).and(le(propName));
@@ -1312,7 +1329,7 @@ public final class Filters {
      * @param maxValue the maximum value (inclusive, must not be {@code null})
      * @return an {@link And} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
-     *                                  with more than one column; if {@code propName} is {@code null}, empty, or blank, if {@code minValue}
+     *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code minValue}
      *                                  or {@code maxValue} is {@code null} or a blank or comment-only {@link SqlExpression}, or if either is any other
      *                                  {@link Condition} (an ordinary predicate, Criteria, clause, JOIN or {@code ON}/{@code USING}
      *                                  connector, or a nested {@link All}/{@link Any}/{@link Some} operand); or if either is a
@@ -1337,7 +1354,7 @@ public final class Filters {
      *
      * @param propName the property/column name
      * @return an {@link And} condition with parameter placeholders
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      */
     public static And gtAndLe(final String propName) {
         return gt(propName).and(le(propName));
@@ -1449,12 +1466,12 @@ public final class Filters {
      * // SQL fragment: status != 'deleted'
      * }</pre>
      *
-     * @param propName the property/column name (must not be {@code null}, empty, or blank)
+     * @param propName the property/column name (must not be {@code null}, empty, blank, comment-only, or contain an unterminated block comment)
      * @param propValue the value to compare for inequality: a literal, {@code null} (renders as {@code IS NOT NULL}),
      *                  an {@link SqlExpression}, a scalar {@link SubQuery}, or a direct {@link All}/{@link Any}/{@link Some} operand
      * @return a {@link NotEqual} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
-     *                                  with more than one column; if {@code propName} is {@code null}, empty, or blank, if {@code propValue}
+     *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code propValue}
      *                                  is a blank or comment-only {@link SqlExpression}, or if {@code propValue} is any other {@link Condition}
      *                                  (an ordinary predicate, Criteria, clause, JOIN or {@code ON}/{@code USING} connector, or a
      *                                  nested {@link All}/{@link Any}/{@link Some} operand); or if {@code propValue} is a cyclic
@@ -1476,7 +1493,7 @@ public final class Filters {
      *
      * @param propName the property/column name
      * @return a {@link NotEqual} condition with a parameter placeholder
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      * @see com.landawn.abacus.query.SqlBuilder
      */
     public static NotEqual notEqual(final String propName) {
@@ -1498,7 +1515,7 @@ public final class Filters {
      *                  an {@link SqlExpression}, a scalar {@link SubQuery}, or a direct {@link All}/{@link Any}/{@link Some} operand
      * @return a {@link NotEqual} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
-     *                                  with more than one column; if {@code propName} is {@code null}, empty, or blank, if {@code propValue}
+     *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code propValue}
      *                                  is a blank or comment-only {@link SqlExpression}, or if {@code propValue} is any other {@link Condition}
      *                                  (an ordinary predicate, Criteria, clause, JOIN or {@code ON}/{@code USING} connector, or a
      *                                  nested {@link All}/{@link Any}/{@link Some} operand); or if {@code propValue} is a cyclic
@@ -1520,7 +1537,7 @@ public final class Filters {
      *
      * @param propName the property/column name
      * @return a {@link NotEqual} condition with a parameter placeholder
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      * @see com.landawn.abacus.query.SqlBuilder
      */
     public static NotEqual ne(final String propName) {
@@ -1536,13 +1553,13 @@ public final class Filters {
      * // SQL fragment: age > 18
      * }</pre>
      *
-     * @param propName the property/column name (must not be {@code null}, empty, or blank)
+     * @param propName the property/column name (must not be {@code null}, empty, blank, comment-only, or contain an unterminated block comment)
      * @param propValue the value to compare against: a literal, an {@link SqlExpression}, a scalar {@link SubQuery},
      *                  or a direct {@link All}/{@link Any}/{@link Some} operand (must not be {@code null}; use
      *                  {@link #isNull(String)} / {@link #isNotNull(String)} for null tests)
      * @return a {@link GreaterThan} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
-     *                                  with more than one column; if {@code propName} is {@code null}, empty, or blank, if {@code propValue}
+     *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code propValue}
      *                                  is {@code null} or a blank or comment-only {@link SqlExpression}, or if {@code propValue} is any other
      *                                  {@link Condition} (an ordinary predicate, Criteria, clause, JOIN or {@code ON}/{@code USING}
      *                                  connector, or a nested {@link All}/{@link Any}/{@link Some} operand); or if {@code propValue}
@@ -1563,7 +1580,7 @@ public final class Filters {
      *
      * @param propName the property/column name
      * @return a {@link GreaterThan} condition with a parameter placeholder
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      * @see com.landawn.abacus.query.SqlBuilder
      */
     public static GreaterThan greaterThan(final String propName) {
@@ -1586,7 +1603,7 @@ public final class Filters {
      *                  {@link #isNull(String)} / {@link #isNotNull(String)} for null tests)
      * @return a {@link GreaterThan} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
-     *                                  with more than one column; if {@code propName} is {@code null}, empty, or blank, if {@code propValue}
+     *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code propValue}
      *                                  is {@code null} or a blank or comment-only {@link SqlExpression}, or if {@code propValue} is any other
      *                                  {@link Condition} (an ordinary predicate, Criteria, clause, JOIN or {@code ON}/{@code USING}
      *                                  connector, or a nested {@link All}/{@link Any}/{@link Some} operand); or if {@code propValue}
@@ -1608,7 +1625,7 @@ public final class Filters {
      *
      * @param propName the property/column name
      * @return a {@link GreaterThan} condition with a parameter placeholder
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      * @see com.landawn.abacus.query.SqlBuilder
      */
     public static GreaterThan gt(final String propName) {
@@ -1624,13 +1641,13 @@ public final class Filters {
      * // SQL fragment: score >= 60
      * }</pre>
      *
-     * @param propName the property/column name (must not be {@code null}, empty, or blank)
+     * @param propName the property/column name (must not be {@code null}, empty, blank, comment-only, or contain an unterminated block comment)
      * @param propValue the value to compare against: a literal, an {@link SqlExpression}, a scalar {@link SubQuery},
      *                  or a direct {@link All}/{@link Any}/{@link Some} operand (must not be {@code null}; use
      *                  {@link #isNull(String)} / {@link #isNotNull(String)} for null tests)
      * @return a {@link GreaterThanOrEqual} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
-     *                                  with more than one column; if {@code propName} is {@code null}, empty, or blank, if {@code propValue}
+     *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code propValue}
      *                                  is {@code null} or a blank or comment-only {@link SqlExpression}, or if {@code propValue} is any other
      *                                  {@link Condition} (an ordinary predicate, Criteria, clause, JOIN or {@code ON}/{@code USING}
      *                                  connector, or a nested {@link All}/{@link Any}/{@link Some} operand); or if {@code propValue}
@@ -1651,7 +1668,7 @@ public final class Filters {
      *
      * @param propName the property/column name
      * @return a {@link GreaterThanOrEqual} condition with a parameter placeholder
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      * @see com.landawn.abacus.query.SqlBuilder
      */
     public static GreaterThanOrEqual greaterThanOrEqual(final String propName) {
@@ -1674,7 +1691,7 @@ public final class Filters {
      *                  {@link #isNull(String)} / {@link #isNotNull(String)} for null tests)
      * @return a {@link GreaterThanOrEqual} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
-     *                                  with more than one column; if {@code propName} is {@code null}, empty, or blank, if {@code propValue}
+     *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code propValue}
      *                                  is {@code null} or a blank or comment-only {@link SqlExpression}, or if {@code propValue} is any other
      *                                  {@link Condition} (an ordinary predicate, Criteria, clause, JOIN or {@code ON}/{@code USING}
      *                                  connector, or a nested {@link All}/{@link Any}/{@link Some} operand); or if {@code propValue}
@@ -1696,7 +1713,7 @@ public final class Filters {
      *
      * @param propName the property/column name
      * @return a {@link GreaterThanOrEqual} condition with a parameter placeholder
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      * @see com.landawn.abacus.query.SqlBuilder
      */
     public static GreaterThanOrEqual ge(final String propName) {
@@ -1712,13 +1729,13 @@ public final class Filters {
      * // SQL fragment: age < 65
      * }</pre>
      *
-     * @param propName the property/column name (must not be {@code null}, empty, or blank)
+     * @param propName the property/column name (must not be {@code null}, empty, blank, comment-only, or contain an unterminated block comment)
      * @param propValue the value to compare against: a literal, an {@link SqlExpression}, a scalar {@link SubQuery},
      *                  or a direct {@link All}/{@link Any}/{@link Some} operand (must not be {@code null}; use
      *                  {@link #isNull(String)} / {@link #isNotNull(String)} for null tests)
      * @return a {@link LessThan} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
-     *                                  with more than one column; if {@code propName} is {@code null}, empty, or blank, if {@code propValue}
+     *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code propValue}
      *                                  is {@code null} or a blank or comment-only {@link SqlExpression}, or if {@code propValue} is any other
      *                                  {@link Condition} (an ordinary predicate, Criteria, clause, JOIN or {@code ON}/{@code USING}
      *                                  connector, or a nested {@link All}/{@link Any}/{@link Some} operand); or if {@code propValue}
@@ -1739,7 +1756,7 @@ public final class Filters {
      *
      * @param propName the property/column name
      * @return a {@link LessThan} condition with a parameter placeholder
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      * @see com.landawn.abacus.query.SqlBuilder
      */
     public static LessThan lessThan(final String propName) {
@@ -1762,7 +1779,7 @@ public final class Filters {
      *                  {@link #isNull(String)} / {@link #isNotNull(String)} for null tests)
      * @return a {@link LessThan} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
-     *                                  with more than one column; if {@code propName} is {@code null}, empty, or blank, if {@code propValue}
+     *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code propValue}
      *                                  is {@code null} or a blank or comment-only {@link SqlExpression}, or if {@code propValue} is any other
      *                                  {@link Condition} (an ordinary predicate, Criteria, clause, JOIN or {@code ON}/{@code USING}
      *                                  connector, or a nested {@link All}/{@link Any}/{@link Some} operand); or if {@code propValue}
@@ -1784,7 +1801,7 @@ public final class Filters {
      *
      * @param propName the property/column name
      * @return a {@link LessThan} condition with a parameter placeholder
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      * @see com.landawn.abacus.query.SqlBuilder
      */
     public static LessThan lt(final String propName) {
@@ -1800,13 +1817,13 @@ public final class Filters {
      * // SQL fragment: discount <= 50
      * }</pre>
      *
-     * @param propName the property/column name (must not be {@code null}, empty, or blank)
+     * @param propName the property/column name (must not be {@code null}, empty, blank, comment-only, or contain an unterminated block comment)
      * @param propValue the value to compare against: a literal, an {@link SqlExpression}, a scalar {@link SubQuery},
      *                  or a direct {@link All}/{@link Any}/{@link Some} operand (must not be {@code null}; use
      *                  {@link #isNull(String)} / {@link #isNotNull(String)} for null tests)
      * @return a {@link LessThanOrEqual} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
-     *                                  with more than one column; if {@code propName} is {@code null}, empty, or blank, if {@code propValue}
+     *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code propValue}
      *                                  is {@code null} or a blank or comment-only {@link SqlExpression}, or if {@code propValue} is any other
      *                                  {@link Condition} (an ordinary predicate, Criteria, clause, JOIN or {@code ON}/{@code USING}
      *                                  connector, or a nested {@link All}/{@link Any}/{@link Some} operand); or if {@code propValue}
@@ -1827,7 +1844,7 @@ public final class Filters {
      *
      * @param propName the property/column name
      * @return a {@link LessThanOrEqual} condition with a parameter placeholder
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      * @see com.landawn.abacus.query.SqlBuilder
      */
     public static LessThanOrEqual lessThanOrEqual(final String propName) {
@@ -1850,7 +1867,7 @@ public final class Filters {
      *                  {@link #isNull(String)} / {@link #isNotNull(String)} for null tests)
      * @return a {@link LessThanOrEqual} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
-     *                                  with more than one column; if {@code propName} is {@code null}, empty, or blank, if {@code propValue}
+     *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code propValue}
      *                                  is {@code null} or a blank or comment-only {@link SqlExpression}, or if {@code propValue} is any other
      *                                  {@link Condition} (an ordinary predicate, Criteria, clause, JOIN or {@code ON}/{@code USING}
      *                                  connector, or a nested {@link All}/{@link Any}/{@link Some} operand); or if {@code propValue}
@@ -1872,7 +1889,7 @@ public final class Filters {
      *
      * @param propName the property/column name
      * @return a {@link LessThanOrEqual} condition with a parameter placeholder
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      * @see com.landawn.abacus.query.SqlBuilder
      */
     public static LessThanOrEqual le(final String propName) {
@@ -1894,7 +1911,7 @@ public final class Filters {
      * @param maxValue the maximum value (inclusive, must not be {@code null})
      * @return a {@link Between} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
-     *                                  with more than one column; if {@code propName} is {@code null}, empty, or blank, if either bound is
+     *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if either bound is
      *                                  {@code null} or a blank or comment-only {@link SqlExpression}, or if either bound is any other {@link Condition}
      *                                  than an {@link SqlExpression} or a scalar {@link SubQuery} (an ordinary predicate, Criteria,
      *                                  clause, JOIN or {@code ON}/{@code USING} connector, or an {@link All}/{@link Any}/{@link Some} operand);
@@ -1915,7 +1932,7 @@ public final class Filters {
      *
      * @param propName the property/column name
      * @return a {@link Between} condition with parameter placeholders
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      * @see com.landawn.abacus.query.SqlBuilder
      */
     public static Between between(final String propName) {
@@ -1938,7 +1955,7 @@ public final class Filters {
      * @param maxValue the maximum value of the excluded range (inclusive, must not be {@code null})
      * @return a {@link NotBetween} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
-     *                                  with more than one column; if {@code propName} is {@code null}, empty, or blank, if either bound is
+     *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if either bound is
      *                                  {@code null} or a blank or comment-only {@link SqlExpression}, or if either bound is any other {@link Condition}
      *                                  than an {@link SqlExpression} or a scalar {@link SubQuery} (an ordinary predicate, Criteria,
      *                                  clause, JOIN or {@code ON}/{@code USING} connector, or an {@link All}/{@link Any}/{@link Some} operand);
@@ -1959,7 +1976,7 @@ public final class Filters {
      *
      * @param propName the property/column name
      * @return a {@link NotBetween} condition with parameter placeholders
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      * @see com.landawn.abacus.query.SqlBuilder
      */
     public static NotBetween notBetween(final String propName) {
@@ -1979,7 +1996,7 @@ public final class Filters {
      * @param propName the property/column name
      * @param pattern the pattern to match (can include SQL wildcards); must not be {@code null}
      * @return a {@link Like} condition
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code pattern} is {@code null}
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code pattern} is {@code null}
      */
     public static Like like(final String propName, final String pattern) {
         return new Like(propName, pattern);
@@ -1994,12 +2011,12 @@ public final class Filters {
      * // SQL fragment: email LIKE CONCAT(domain, '%')
      * }</pre>
      *
-     * @param propName the property/column name (must not be {@code null}, empty, or blank)
+     * @param propName the property/column name (must not be {@code null}, empty, blank, comment-only, or contain an unterminated block comment)
      * @param propValue the operand to compare with {@code LIKE}: a literal, an {@link SqlExpression}, or a scalar
      *                  {@link SubQuery} (must not be {@code null})
      * @return a {@link Like} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
-     *                                  with more than one column; if {@code propName} is {@code null}, empty, or blank, if {@code propValue} is
+     *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code propValue} is
      *                                  {@code null}, a blank or comment-only {@link SqlExpression}, or an {@link All}/{@link Any}/{@link Some} operand, or if
      *                                  {@code propValue} is any other {@link Condition} (an ordinary predicate, Criteria, clause,
      *                                  JOIN or {@code ON}/{@code USING} connector); or if {@code propValue} is a cyclic object array
@@ -2019,7 +2036,7 @@ public final class Filters {
      *
      * @param propName the property/column name
      * @return a {@link Like} condition with a parameter placeholder
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      * @see com.landawn.abacus.query.SqlBuilder
      */
     public static Like like(final String propName) {
@@ -2039,7 +2056,7 @@ public final class Filters {
      * @param propName the property/column name
      * @param pattern the pattern to exclude (can include SQL wildcards); must not be {@code null}
      * @return a {@link NotLike} condition
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code pattern} is {@code null}
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code pattern} is {@code null}
      */
     public static NotLike notLike(final String propName, final String pattern) {
         return new NotLike(propName, pattern);
@@ -2054,12 +2071,12 @@ public final class Filters {
      * // SQL fragment: email NOT LIKE CONCAT('%', blocked_domain)
      * }</pre>
      *
-     * @param propName the property/column name (must not be {@code null}, empty, or blank)
+     * @param propName the property/column name (must not be {@code null}, empty, blank, comment-only, or contain an unterminated block comment)
      * @param propValue the operand to compare with {@code NOT LIKE}: a literal, an {@link SqlExpression}, or a scalar
      *                  {@link SubQuery} (must not be {@code null})
      * @return a {@link NotLike} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
-     *                                  with more than one column; if {@code propName} is {@code null}, empty, or blank, if {@code propValue} is
+     *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code propValue} is
      *                                  {@code null}, a blank or comment-only {@link SqlExpression}, or an {@link All}/{@link Any}/{@link Some} operand, or if
      *                                  {@code propValue} is any other {@link Condition} (an ordinary predicate, Criteria, clause,
      *                                  JOIN or {@code ON}/{@code USING} connector); or if {@code propValue} is a cyclic object array
@@ -2079,7 +2096,7 @@ public final class Filters {
      *
      * @param propName the property/column name
      * @return a {@link NotLike} condition with a parameter placeholder
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      * @see com.landawn.abacus.query.SqlBuilder
      */
     public static NotLike notLike(final String propName) {
@@ -2090,7 +2107,8 @@ public final class Filters {
      * Creates a {@link Like} condition that checks if the property contains the specified value.
      * Automatically wraps the value with {@code %} wildcards.
      * Wildcard characters ({@code %}, {@code _}) already present in {@code propValue} are not
-     * escaped and remain active in the generated {@code LIKE} pattern.
+     * escaped and remain active in the generated {@code LIKE} pattern. An empty {@code propValue}
+     * yields the pattern {@code '%%'}, which matches every non-{@code NULL} value.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -2104,8 +2122,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code propValue} is {@code null}
      */
     public static Like contains(final String propName, final String propValue) {
-        checkPropName(propName);
-        N.checkArgNotNull(propValue, cs.propValue);
+        checkPatternArgs(propName, propValue);
         return new Like(propName, SK._PERCENT + propValue + SK._PERCENT);
     }
 
@@ -2113,7 +2130,8 @@ public final class Filters {
      * Creates a {@link NotLike} condition that checks if the property does not contain the specified value.
      * Automatically wraps the value with {@code %} wildcards.
      * Wildcard characters ({@code %}, {@code _}) already present in {@code propValue} are not
-     * escaped and remain active in the generated {@code LIKE} pattern.
+     * escaped and remain active in the generated {@code LIKE} pattern. An empty {@code propValue}
+     * yields the pattern {@code '%%'}, so the condition matches no row.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -2127,8 +2145,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code propValue} is {@code null}
      */
     public static NotLike notContains(final String propName, final String propValue) {
-        checkPropName(propName);
-        N.checkArgNotNull(propValue, cs.propValue);
+        checkPatternArgs(propName, propValue);
         return new NotLike(propName, SK._PERCENT + propValue + SK._PERCENT);
     }
 
@@ -2136,7 +2153,8 @@ public final class Filters {
      * Creates a {@link Like} condition that checks if the property starts with the specified value.
      * Automatically appends a {@code %} wildcard.
      * Wildcard characters ({@code %}, {@code _}) already present in {@code propValue} are not
-     * escaped and remain active in the generated {@code LIKE} pattern.
+     * escaped and remain active in the generated {@code LIKE} pattern. An empty {@code propValue}
+     * yields the pattern {@code '%'}, which matches every non-{@code NULL} value.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -2150,8 +2168,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code propValue} is {@code null}
      */
     public static Like startsWith(final String propName, final String propValue) {
-        checkPropName(propName);
-        N.checkArgNotNull(propValue, cs.propValue);
+        checkPatternArgs(propName, propValue);
         return new Like(propName, propValue + SK._PERCENT);
     }
 
@@ -2159,7 +2176,8 @@ public final class Filters {
      * Creates a {@link NotLike} condition that checks if the property does not start with the specified value.
      * Automatically appends a {@code %} wildcard.
      * Wildcard characters ({@code %}, {@code _}) already present in {@code propValue} are not
-     * escaped and remain active in the generated {@code LIKE} pattern.
+     * escaped and remain active in the generated {@code LIKE} pattern. An empty {@code propValue}
+     * yields the pattern {@code '%'}, so the condition matches no row.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -2173,8 +2191,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code propValue} is {@code null}
      */
     public static NotLike notStartsWith(final String propName, final String propValue) {
-        checkPropName(propName);
-        N.checkArgNotNull(propValue, cs.propValue);
+        checkPatternArgs(propName, propValue);
         return new NotLike(propName, propValue + SK._PERCENT);
     }
 
@@ -2182,7 +2199,8 @@ public final class Filters {
      * Creates a {@link Like} condition that checks if the property ends with the specified value.
      * Automatically prepends a {@code %} wildcard.
      * Wildcard characters ({@code %}, {@code _}) already present in {@code propValue} are not
-     * escaped and remain active in the generated {@code LIKE} pattern.
+     * escaped and remain active in the generated {@code LIKE} pattern. An empty {@code propValue}
+     * yields the pattern {@code '%'}, which matches every non-{@code NULL} value.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -2196,8 +2214,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code propValue} is {@code null}
      */
     public static Like endsWith(final String propName, final String propValue) {
-        checkPropName(propName);
-        N.checkArgNotNull(propValue, cs.propValue);
+        checkPatternArgs(propName, propValue);
         return new Like(propName, SK._PERCENT + propValue);
     }
 
@@ -2205,7 +2222,8 @@ public final class Filters {
      * Creates a {@link NotLike} condition that checks if the property does not end with the specified value.
      * Automatically prepends a {@code %} wildcard.
      * Wildcard characters ({@code %}, {@code _}) already present in {@code propValue} are not
-     * escaped and remain active in the generated {@code LIKE} pattern.
+     * escaped and remain active in the generated {@code LIKE} pattern. An empty {@code propValue}
+     * yields the pattern {@code '%'}, so the condition matches no row.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -2219,9 +2237,24 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code propValue} is {@code null}
      */
     public static NotLike notEndsWith(final String propName, final String propValue) {
-        checkPropName(propName);
-        N.checkArgNotNull(propValue, cs.propValue);
+        checkPatternArgs(propName, propValue);
         return new NotLike(propName, SK._PERCENT + propValue);
+    }
+
+    /**
+     * Validates the arguments of the {@code contains}/{@code startsWith}/{@code endsWith} family in signature order.
+     *
+     * @param propName the property name
+     * @param propValue the value to be wrapped with {@code %} wildcards
+     * @throws IllegalArgumentException if {@code propValue} is {@code null}, reporting an invalid {@code propName} first
+     */
+    private static void checkPatternArgs(final String propName, final String propValue) {
+        // The Like/NotLike constructor validates propName itself, so the name is checked here only on the null-value
+        // error path: that keeps signature-order errors without validating a valid name twice.
+        if (propValue == null) {
+            AbstractCondition.checkPropName(propName);
+            N.checkArgNotNull(propValue, cs.propValue);
+        }
     }
 
     /**
@@ -2235,7 +2268,7 @@ public final class Filters {
      *
      * @param propName the property/column name
      * @return an {@link IsNull} condition
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      */
     public static IsNull isNull(final String propName) {
         return new IsNull(propName);
@@ -2253,7 +2286,7 @@ public final class Filters {
      *
      * @param propName the property/column name
      * @return an {@link Or} condition combining null and empty checks
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      */
     @Beta
     public static Or isNullOrEmpty(final String propName) {
@@ -2272,7 +2305,7 @@ public final class Filters {
      *
      * @param propName the property/column name
      * @return an {@link Or} condition combining null and zero checks
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      */
     @Beta
     public static Or isNullOrZero(final String propName) {
@@ -2290,7 +2323,7 @@ public final class Filters {
      *
      * @param propName the property/column name
      * @return an {@link IsNotNull} condition
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      */
     public static IsNotNull isNotNull(final String propName) {
         return new IsNotNull(propName);
@@ -2309,7 +2342,7 @@ public final class Filters {
      *
      * @param propName the property/column name
      * @return an {@link And} condition combining not-null and not-empty checks
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      */
     @Beta
     public static And isNotNullAndNotEmpty(final String propName) {
@@ -2327,7 +2360,7 @@ public final class Filters {
      *
      * @param propName the property/column name
      * @return an {@link And} condition combining not-null and non-zero checks
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      */
     @Beta
     public static And isNotNullAndNotZero(final String propName) {
@@ -2346,7 +2379,7 @@ public final class Filters {
      *
      * @param propName the property/column name
      * @return an {@link IsNaN} condition
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      */
     public static IsNaN isNaN(final String propName) {
         return new IsNaN(propName);
@@ -2364,7 +2397,7 @@ public final class Filters {
      *
      * @param propName the property/column name
      * @return an {@link IsNotNaN} condition
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      */
     public static IsNotNaN isNotNaN(final String propName) {
         return new IsNotNaN(propName);
@@ -2382,7 +2415,7 @@ public final class Filters {
      *
      * @param propName the property/column name
      * @return an {@link IsInfinite} condition
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      */
     public static IsInfinite isInfinite(final String propName) {
         return new IsInfinite(propName);
@@ -2400,7 +2433,7 @@ public final class Filters {
      *
      * @param propName the property/column name
      * @return an {@link IsNotInfinite} condition
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      */
     public static IsNotInfinite isNotInfinite(final String propName) {
         return new IsNotInfinite(propName);
@@ -2425,12 +2458,12 @@ public final class Filters {
      * // SQL fragment: status IS UNKNOWN
      * }</pre>
      *
-     * @param propName the property/column name (must not be {@code null}, empty, or blank)
+     * @param propName the property/column name (must not be {@code null}, empty, blank, comment-only, or contain an unterminated block comment)
      * @param propValue the right-hand value; must be {@code null} (renders as {@code IS NULL}), a {@link Boolean}
      *                  (normalized to {@code IS TRUE}/{@code IS FALSE}, no bind parameter), or an {@link SqlExpression}
      *                  naming the SQL keyword
      * @return an {@link Is} condition
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code propValue}
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code propValue}
      *                                  is a blank or comment-only {@link SqlExpression} or is not {@code null}, a {@code Boolean}, or an {@link SqlExpression}
      */
     public static Is is(final String propName, final Object propValue) {
@@ -2449,7 +2482,7 @@ public final class Filters {
      *
      * @param propName the property or column to test
      * @return an {@link Is} condition rendering {@code propName IS TRUE}
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      */
     public static Is isTrue(final String propName) {
         return is(propName, SQL_TRUE);
@@ -2467,7 +2500,7 @@ public final class Filters {
      *
      * @param propName the property or column to test
      * @return an {@link Is} condition rendering {@code propName IS FALSE}
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      */
     public static Is isFalse(final String propName) {
         return is(propName, SQL_FALSE);
@@ -2493,12 +2526,12 @@ public final class Filters {
      * // SQL fragment: status IS NOT UNKNOWN
      * }</pre>
      *
-     * @param propName the property/column name (must not be {@code null}, empty, or blank)
+     * @param propName the property/column name (must not be {@code null}, empty, blank, comment-only, or contain an unterminated block comment)
      * @param propValue the right-hand value; must be {@code null} (renders as {@code IS NOT NULL}), a {@link Boolean}
      *                  (normalized to {@code IS NOT TRUE}/{@code IS NOT FALSE}, no bind parameter), or an
      *                  {@link SqlExpression} naming the SQL keyword
      * @return an {@link IsNot} condition
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code propValue}
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code propValue}
      *                                  is a blank or comment-only {@link SqlExpression} or is not {@code null}, a {@code Boolean}, or an {@link SqlExpression}
      */
     public static IsNot isNot(final String propName, final Object propValue) {
@@ -2733,10 +2766,7 @@ public final class Filters {
      *
      * @param propOrColumnName the property/column name to group by ascending
      * @return a {@link GroupBy} clause
-     * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment), or if {@code propOrColumnName}
-     *                                  begins with a SQL clause keyword (for example {@code WHERE}, {@code JOIN}, {@code LIMIT}, or
-     *                                  {@code UNION}) or with {@code ON}/{@code USING}, matched case-insensitively as a whole token
-     *                                  (so {@code where_x} is accepted), which cannot be nested inside a clause
+     * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment)
      */
     public static GroupBy groupByAsc(final String propOrColumnName) {
         return new GroupBy(propOrColumnName, SortDirection.ASC);
@@ -2753,11 +2783,7 @@ public final class Filters {
      *
      * @param propNames the property/column names to group by ascending
      * @return a {@link GroupBy} clause
-     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment),
-     *                                  or if the first property name begins with a SQL clause keyword (for example {@code WHERE},
-     *                                  {@code JOIN}, {@code LIMIT}, or {@code UNION}) or with {@code ON}/{@code USING}, matched
-     *                                  case-insensitively as a whole token (so {@code where_x} is accepted), which cannot be nested
-     *                                  inside a clause
+     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment)
      */
     public static GroupBy groupByAsc(final String... propNames) {
         return new GroupBy(propNames == null ? Collections.emptyList() : Arrays.asList(propNames), SortDirection.ASC);
@@ -2776,11 +2802,7 @@ public final class Filters {
      * @param propNames collection of property/column names to group by ascending
      * @return a {@link GroupBy} clause
      * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields an empty snapshot,
-     *                                  or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment),
-     *                                  or if the first property name begins with a SQL clause keyword (for example {@code WHERE},
-     *                                  {@code JOIN}, {@code LIMIT}, or {@code UNION}) or with {@code ON}/{@code USING}, matched
-     *                                  case-insensitively as a whole token (so {@code where_x} is accepted), which cannot be nested
-     *                                  inside a clause
+     *                                  or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment)
      */
     public static GroupBy groupByAsc(final Collection<String> propNames) {
         return new GroupBy(propNames, SortDirection.ASC);
@@ -2797,10 +2819,7 @@ public final class Filters {
      *
      * @param propOrColumnName the property/column name to group by descending
      * @return a {@link GroupBy} clause
-     * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment), or if {@code propOrColumnName}
-     *                                  begins with a SQL clause keyword (for example {@code WHERE}, {@code JOIN}, {@code LIMIT}, or
-     *                                  {@code UNION}) or with {@code ON}/{@code USING}, matched case-insensitively as a whole token
-     *                                  (so {@code where_x} is accepted), which cannot be nested inside a clause
+     * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment)
      */
     public static GroupBy groupByDesc(final String propOrColumnName) {
         return new GroupBy(propOrColumnName, SortDirection.DESC);
@@ -2817,11 +2836,7 @@ public final class Filters {
      *
      * @param propNames the property/column names to group by descending
      * @return a {@link GroupBy} clause
-     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment),
-     *                                  or if the first property name begins with a SQL clause keyword (for example {@code WHERE},
-     *                                  {@code JOIN}, {@code LIMIT}, or {@code UNION}) or with {@code ON}/{@code USING}, matched
-     *                                  case-insensitively as a whole token (so {@code where_x} is accepted), which cannot be nested
-     *                                  inside a clause
+     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment)
      */
     public static GroupBy groupByDesc(final String... propNames) {
         return new GroupBy(propNames == null ? Collections.emptyList() : Arrays.asList(propNames), SortDirection.DESC);
@@ -2840,11 +2855,7 @@ public final class Filters {
      * @param propNames collection of property/column names to group by descending
      * @return a {@link GroupBy} clause
      * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields an empty snapshot,
-     *                                  or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment),
-     *                                  or if the first property name begins with a SQL clause keyword (for example {@code WHERE},
-     *                                  {@code JOIN}, {@code LIMIT}, or {@code UNION}) or with {@code ON}/{@code USING}, matched
-     *                                  case-insensitively as a whole token (so {@code where_x} is accepted), which cannot be nested
-     *                                  inside a clause
+     *                                  or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment)
      */
     public static GroupBy groupByDesc(final Collection<String> propNames) {
         return new GroupBy(propNames, SortDirection.DESC);
@@ -2863,11 +2874,7 @@ public final class Filters {
      *
      * @param propNames the property/column names to group by
      * @return a {@link GroupBy} clause
-     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment),
-     *                                  or if the first property name begins with a SQL clause keyword (for example {@code WHERE},
-     *                                  {@code JOIN}, {@code LIMIT}, or {@code UNION}) or with {@code ON}/{@code USING}, matched
-     *                                  case-insensitively as a whole token (so {@code where_x} is accepted), which cannot be nested
-     *                                  inside a clause
+     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment)
      */
     public static GroupBy groupBy(final String... propNames) {
         return new GroupBy(propNames);
@@ -2888,11 +2895,8 @@ public final class Filters {
      *
      * @param propNames collection of property/column names to group by
      * @return a {@link GroupBy} clause
-     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment),
-     *                                  or if the first property name begins with a SQL clause keyword (for example {@code WHERE},
-     *                                  {@code JOIN}, {@code LIMIT}, or {@code UNION}) or with {@code ON}/{@code USING}, matched
-     *                                  case-insensitively as a whole token (so {@code where_x} is accepted), which cannot be nested
-     *                                  inside a clause
+     * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields an empty snapshot,
+     *                                  or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment)
      */
     public static GroupBy groupBy(final Collection<String> propNames) {
         return new GroupBy(propNames);
@@ -2911,11 +2915,7 @@ public final class Filters {
      * @param direction the sort direction ({@code ASC} or {@code DESC})
      * @return a {@link GroupBy} clause
      * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields an empty snapshot,
-     *                                  if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment), if {@code direction} is {@code null},
-     *                                  or if the first property name begins with a SQL clause keyword (for example {@code WHERE},
-     *                                  {@code JOIN}, {@code LIMIT}, or {@code UNION}) or with {@code ON}/{@code USING}, matched
-     *                                  case-insensitively as a whole token (so {@code where_x} is accepted), which cannot be nested
-     *                                  inside a clause
+     *                                  if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment), or if {@code direction} is {@code null}
      */
     public static GroupBy groupBy(final Collection<String> propNames, final SortDirection direction) {
         return new GroupBy(propNames, direction);
@@ -2933,11 +2933,7 @@ public final class Filters {
      * @param propName the property/column name to group by
      * @param direction the sort direction ({@code ASC} or {@code DESC})
      * @return a {@link GroupBy} clause
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment), if {@code direction} is {@code null},
-     *                                  or if {@code propName} begins with a SQL clause keyword (for example {@code WHERE},
-     *                                  {@code JOIN}, {@code LIMIT}, or {@code UNION}) or with {@code ON}/{@code USING}, matched
-     *                                  case-insensitively as a whole token (so {@code where_x} is accepted), which cannot be nested
-     *                                  inside a clause
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment), or if {@code direction} is {@code null}
      */
     public static GroupBy groupBy(final String propName, final SortDirection direction) {
         return new GroupBy(propName, direction);
@@ -2958,15 +2954,12 @@ public final class Filters {
      * @param direction2 second property sort direction
      * @return a {@link GroupBy} clause
      * @throws IllegalArgumentException if a property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment), or its direction is {@code null}
-     *                                  (null, empty or blank names and null directions are checked pair by pair in signature order), if the names are not distinct, or if {@code propName1} begins with a SQL clause
-     *                                  keyword (for example {@code WHERE}, {@code JOIN}, {@code LIMIT}, or {@code UNION}) or with
-     *                                  {@code ON}/{@code USING}, matched case-insensitively as a whole token (so {@code where_x} is
-     *                                  accepted), which cannot be nested inside a clause
+     *                                  (names and directions are checked pair by pair in signature order, before distinctness), or if the
+     *                                  property names are not distinct: each pair assigns that property's direction, so a name may appear
+     *                                  only once (names are compared exactly and case-sensitively)
      */
     public static GroupBy groupBy(final String propName1, final SortDirection direction1, final String propName2, final SortDirection direction2) {
-        checkSortEntry(propName1, direction1);
-        checkSortEntry(propName2, direction2);
-        checkDistinctPropNames(propName1, propName2);
+        checkDistinctSortEntries(propName1, direction1, propName2, direction2);
 
         return groupBy(N.asMap(propName1, direction1, propName2, direction2));
     }
@@ -2988,17 +2981,13 @@ public final class Filters {
      * @param direction3 third property sort direction
      * @return a {@link GroupBy} clause
      * @throws IllegalArgumentException if a property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment), or its direction is {@code null}
-     *                                  (null, empty or blank names and null directions are checked pair by pair in signature order), if the names are not distinct, or if {@code propName1} begins with a SQL clause
-     *                                  keyword (for example {@code WHERE}, {@code JOIN}, {@code LIMIT}, or {@code UNION}) or with
-     *                                  {@code ON}/{@code USING}, matched case-insensitively as a whole token (so {@code where_x} is
-     *                                  accepted), which cannot be nested inside a clause
+     *                                  (names and directions are checked pair by pair in signature order, before distinctness), or if the
+     *                                  property names are not distinct: each pair assigns that property's direction, so a name may appear
+     *                                  only once (names are compared exactly and case-sensitively)
      */
     public static GroupBy groupBy(final String propName1, final SortDirection direction1, final String propName2, final SortDirection direction2,
             final String propName3, final SortDirection direction3) {
-        checkSortEntry(propName1, direction1);
-        checkSortEntry(propName2, direction2);
-        checkSortEntry(propName3, direction3);
-        checkDistinctPropNames(propName1, propName2, propName3);
+        checkDistinctSortEntries(propName1, direction1, propName2, direction2, propName3, direction3);
 
         return groupBy(N.asMap(propName1, direction1, propName2, direction2, propName3, direction3));
     }
@@ -3019,11 +3008,7 @@ public final class Filters {
      * @param groupings map of property names to sort directions (should be a {@link java.util.LinkedHashMap} to preserve order)
      * @return a {@link GroupBy} clause
      * @throws IllegalArgumentException if {@code groupings} is {@code null} or empty, if any map entry is {@code null},
-     *                                  if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment), if any sort direction is {@code null},
-     *                                  or if the first key begins with a SQL clause keyword (for example {@code WHERE},
-     *                                  {@code JOIN}, {@code LIMIT}, or {@code UNION}) or with {@code ON}/{@code USING}, matched
-     *                                  case-insensitively as a whole token (so {@code where_x} is accepted), which cannot be nested
-     *                                  inside a clause
+     *                                  if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment), or if any sort direction is {@code null}
      */
     public static GroupBy groupBy(final Map<String, SortDirection> groupings) {
         return new GroupBy(groupings);
@@ -3106,10 +3091,7 @@ public final class Filters {
      *
      * @param propOrColumnName the property/column name to order by ascending
      * @return an {@link OrderBy} clause
-     * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment), or if {@code propOrColumnName}
-     *                                  begins with a SQL clause keyword (for example {@code WHERE}, {@code JOIN}, {@code LIMIT}, or
-     *                                  {@code UNION}) or with {@code ON}/{@code USING}, matched case-insensitively as a whole token
-     *                                  (so {@code where_x} is accepted), which cannot be nested inside a clause
+     * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment)
      */
     public static OrderBy orderByAsc(final String propOrColumnName) {
         return new OrderBy(propOrColumnName, SortDirection.ASC);
@@ -3126,11 +3108,7 @@ public final class Filters {
      *
      * @param propNames the property/column names to order by ascending
      * @return an {@link OrderBy} clause
-     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment),
-     *                                  or if the first property name begins with a SQL clause keyword (for example {@code WHERE},
-     *                                  {@code JOIN}, {@code LIMIT}, or {@code UNION}) or with {@code ON}/{@code USING}, matched
-     *                                  case-insensitively as a whole token (so {@code where_x} is accepted), which cannot be nested
-     *                                  inside a clause
+     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment)
      */
     public static OrderBy orderByAsc(final String... propNames) {
         return new OrderBy(propNames == null ? Collections.emptyList() : Arrays.asList(propNames), SortDirection.ASC);
@@ -3149,11 +3127,7 @@ public final class Filters {
      * @param propNames collection of property/column names to order by ascending
      * @return an {@link OrderBy} clause
      * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields an empty snapshot,
-     *                                  or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment),
-     *                                  or if the first property name begins with a SQL clause keyword (for example {@code WHERE},
-     *                                  {@code JOIN}, {@code LIMIT}, or {@code UNION}) or with {@code ON}/{@code USING}, matched
-     *                                  case-insensitively as a whole token (so {@code where_x} is accepted), which cannot be nested
-     *                                  inside a clause
+     *                                  or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment)
      */
     public static OrderBy orderByAsc(final Collection<String> propNames) {
         return new OrderBy(propNames, SortDirection.ASC);
@@ -3170,10 +3144,7 @@ public final class Filters {
      *
      * @param propOrColumnName the property/column name to order by descending
      * @return an {@link OrderBy} clause
-     * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment), or if {@code propOrColumnName}
-     *                                  begins with a SQL clause keyword (for example {@code WHERE}, {@code JOIN}, {@code LIMIT}, or
-     *                                  {@code UNION}) or with {@code ON}/{@code USING}, matched case-insensitively as a whole token
-     *                                  (so {@code where_x} is accepted), which cannot be nested inside a clause
+     * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment)
      */
     public static OrderBy orderByDesc(final String propOrColumnName) {
         return new OrderBy(propOrColumnName, SortDirection.DESC);
@@ -3190,11 +3161,7 @@ public final class Filters {
      *
      * @param propNames the property/column names to order by descending
      * @return an {@link OrderBy} clause
-     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment),
-     *                                  or if the first property name begins with a SQL clause keyword (for example {@code WHERE},
-     *                                  {@code JOIN}, {@code LIMIT}, or {@code UNION}) or with {@code ON}/{@code USING}, matched
-     *                                  case-insensitively as a whole token (so {@code where_x} is accepted), which cannot be nested
-     *                                  inside a clause
+     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment)
      */
     public static OrderBy orderByDesc(final String... propNames) {
         return new OrderBy(propNames == null ? Collections.emptyList() : Arrays.asList(propNames), SortDirection.DESC);
@@ -3213,11 +3180,7 @@ public final class Filters {
      * @param propNames collection of property/column names to order by descending
      * @return an {@link OrderBy} clause
      * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields an empty snapshot,
-     *                                  or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment),
-     *                                  or if the first property name begins with a SQL clause keyword (for example {@code WHERE},
-     *                                  {@code JOIN}, {@code LIMIT}, or {@code UNION}) or with {@code ON}/{@code USING}, matched
-     *                                  case-insensitively as a whole token (so {@code where_x} is accepted), which cannot be nested
-     *                                  inside a clause
+     *                                  or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment)
      */
     public static OrderBy orderByDesc(final Collection<String> propNames) {
         return new OrderBy(propNames, SortDirection.DESC);
@@ -3235,11 +3198,7 @@ public final class Filters {
      *
      * @param propNames the property/column names to order by
      * @return an {@link OrderBy} clause
-     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment),
-     *                                  or if the first property name begins with a SQL clause keyword (for example {@code WHERE},
-     *                                  {@code JOIN}, {@code LIMIT}, or {@code UNION}) or with {@code ON}/{@code USING}, matched
-     *                                  case-insensitively as a whole token (so {@code where_x} is accepted), which cannot be nested
-     *                                  inside a clause
+     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment)
      */
     public static OrderBy orderBy(final String... propNames) {
         return new OrderBy(propNames);
@@ -3261,11 +3220,8 @@ public final class Filters {
      *
      * @param propNames collection of property/column names to order by
      * @return an {@link OrderBy} clause
-     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment),
-     *                                  or if the first property name begins with a SQL clause keyword (for example {@code WHERE},
-     *                                  {@code JOIN}, {@code LIMIT}, or {@code UNION}) or with {@code ON}/{@code USING}, matched
-     *                                  case-insensitively as a whole token (so {@code where_x} is accepted), which cannot be nested
-     *                                  inside a clause
+     * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields an empty snapshot,
+     *                                  or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment)
      */
     public static OrderBy orderBy(final Collection<String> propNames) {
         return new OrderBy(propNames);
@@ -3284,11 +3240,7 @@ public final class Filters {
      * @param direction the sort direction ({@code ASC} or {@code DESC})
      * @return an {@link OrderBy} clause
      * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields an empty snapshot,
-     *                                  if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment), if {@code direction} is {@code null},
-     *                                  or if the first property name begins with a SQL clause keyword (for example {@code WHERE},
-     *                                  {@code JOIN}, {@code LIMIT}, or {@code UNION}) or with {@code ON}/{@code USING}, matched
-     *                                  case-insensitively as a whole token (so {@code where_x} is accepted), which cannot be nested
-     *                                  inside a clause
+     *                                  if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment), or if {@code direction} is {@code null}
      */
     public static OrderBy orderBy(final Collection<String> propNames, final SortDirection direction) {
         return new OrderBy(propNames, direction);
@@ -3306,11 +3258,7 @@ public final class Filters {
      * @param propName the property/column name to order by
      * @param direction the sort direction ({@code ASC} or {@code DESC})
      * @return an {@link OrderBy} clause
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment), if {@code direction} is {@code null},
-     *                                  or if {@code propName} begins with a SQL clause keyword (for example {@code WHERE},
-     *                                  {@code JOIN}, {@code LIMIT}, or {@code UNION}) or with {@code ON}/{@code USING}, matched
-     *                                  case-insensitively as a whole token (so {@code where_x} is accepted), which cannot be nested
-     *                                  inside a clause
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment), or if {@code direction} is {@code null}
      */
     public static OrderBy orderBy(final String propName, final SortDirection direction) {
         return new OrderBy(propName, direction);
@@ -3331,15 +3279,12 @@ public final class Filters {
      * @param direction2 second property sort direction
      * @return an {@link OrderBy} clause
      * @throws IllegalArgumentException if a property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment), or its direction is {@code null}
-     *                                  (null, empty or blank names and null directions are checked pair by pair in signature order), if the names are not distinct, or if {@code propName1} begins with a SQL clause
-     *                                  keyword (for example {@code WHERE}, {@code JOIN}, {@code LIMIT}, or {@code UNION}) or with
-     *                                  {@code ON}/{@code USING}, matched case-insensitively as a whole token (so {@code where_x} is
-     *                                  accepted), which cannot be nested inside a clause
+     *                                  (names and directions are checked pair by pair in signature order, before distinctness), or if the
+     *                                  property names are not distinct: each pair assigns that property's direction, so a name may appear
+     *                                  only once (names are compared exactly and case-sensitively)
      */
     public static OrderBy orderBy(final String propName1, final SortDirection direction1, final String propName2, final SortDirection direction2) {
-        checkSortEntry(propName1, direction1);
-        checkSortEntry(propName2, direction2);
-        checkDistinctPropNames(propName1, propName2);
+        checkDistinctSortEntries(propName1, direction1, propName2, direction2);
 
         return orderBy(N.asMap(propName1, direction1, propName2, direction2));
     }
@@ -3361,71 +3306,74 @@ public final class Filters {
      * @param direction3 third property sort direction
      * @return an {@link OrderBy} clause
      * @throws IllegalArgumentException if a property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment), or its direction is {@code null}
-     *                                  (null, empty or blank names and null directions are checked pair by pair in signature order), if the names are not distinct, or if {@code propName1} begins with a SQL clause
-     *                                  keyword (for example {@code WHERE}, {@code JOIN}, {@code LIMIT}, or {@code UNION}) or with
-     *                                  {@code ON}/{@code USING}, matched case-insensitively as a whole token (so {@code where_x} is
-     *                                  accepted), which cannot be nested inside a clause
+     *                                  (names and directions are checked pair by pair in signature order, before distinctness), or if the
+     *                                  property names are not distinct: each pair assigns that property's direction, so a name may appear
+     *                                  only once (names are compared exactly and case-sensitively)
      */
     public static OrderBy orderBy(final String propName1, final SortDirection direction1, final String propName2, final SortDirection direction2,
             final String propName3, final SortDirection direction3) {
-        checkSortEntry(propName1, direction1);
-        checkSortEntry(propName2, direction2);
-        checkSortEntry(propName3, direction3);
-        checkDistinctPropNames(propName1, propName2, propName3);
+        checkDistinctSortEntries(propName1, direction1, propName2, direction2, propName3, direction3);
 
         return orderBy(N.asMap(propName1, direction1, propName2, direction2, propName3, direction3));
     }
 
     /**
-     * Validates one property/direction pair before a multi-property sort is assembled.
+     * Rejects a repeated property name in a two-pair sort specification before the pairs are collected into a map.
      *
-     * @param propName the property name
-     * @param direction the sort direction
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an
-     *         unterminated block comment (see {@link #checkPropName(String)}), or {@code direction} is {@code null}
+     * @param propName1 the first property name
+     * @param direction1 the first sort direction
+     * @param propName2 the second property name
+     * @param direction2 the second sort direction
+     * @throws IllegalArgumentException if the names are equal (after reporting an invalid name or {@code null} direction
+     *         among the pairs first, in signature order)
      */
-    private static void checkSortEntry(final String propName, final SortDirection direction) {
-        checkPropName(propName);
-
-        if (direction == null) {
-            throw new IllegalArgumentException("SortDirection for '" + propName + "' must not be null");
-        }
-    }
-
-    /**
-     * Validates a property name before a helper checks its other arguments, with the rules the condition constructors
-     * apply: not {@code null}, empty, blank or control/space-only; not comment-only, where a leading SQL Server
-     * {@code #name}/{@code ##name} temporary-table reference ({@code "#t.name"}) is a name rather than a MySQL
-     * {@code #} comment; and no unterminated block comment.
-     *
-     * @param propName the property name to validate
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an
-     *         unterminated block comment
-     */
-    private static void checkPropName(final String propName) {
-        if (QueryUtil.isBlankOrControlOrSpaceOnly(propName)) {
-            throw new IllegalArgumentException("Property name must not be null, empty, or blank");
-        }
-
-        if (!QueryUtil.hasSqlTokenOutsideComments(propName) && !QueryUtil.startsWithTemporaryTableName(propName)) {
-            throw new IllegalArgumentException("Property name must not consist only of SQL comments: " + propName);
-        }
-
-        if (QueryUtil.hasUnterminatedBlockComment(propName)) {
-            throw new IllegalArgumentException("Property name must not contain an unterminated block comment: " + propName);
-        }
-    }
-
-    private static void checkDistinctPropNames(final String propName1, final String propName2) {
-        if (propName1 != null && propName1.equals(propName2)) {
+    private static void checkDistinctSortEntries(final String propName1, final SortDirection direction1, final String propName2,
+            final SortDirection direction2) {
+        // A repeated name would silently collapse into one map entry, so it is caught here. The GroupBy/OrderBy map
+        // constructor validates every name and direction itself, so the pairs are validated here only on this error path,
+        // which keeps signature-order errors without validating valid pairs twice.
+        if (isSamePropName(propName1, propName2)) {
+            checkSortEntry(propName1, direction1);
+            checkSortEntry(propName2, direction2);
             throw new IllegalArgumentException("Duplicate property name: " + propName1);
         }
     }
 
-    private static void checkDistinctPropNames(final String propName1, final String propName2, final String propName3) {
-        checkDistinctPropNames(propName1, propName2);
-        checkDistinctPropNames(propName1, propName3);
-        checkDistinctPropNames(propName2, propName3);
+    /**
+     * Rejects a repeated property name in a three-pair sort specification before the pairs are collected into a map.
+     *
+     * @param propName1 the first property name
+     * @param direction1 the first sort direction
+     * @param propName2 the second property name
+     * @param direction2 the second sort direction
+     * @param propName3 the third property name
+     * @param direction3 the third sort direction
+     * @throws IllegalArgumentException if two of the names are equal (after reporting an invalid name or {@code null}
+     *         direction among the pairs first, in signature order)
+     * @see #checkDistinctSortEntries(String, SortDirection, String, SortDirection)
+     */
+    private static void checkDistinctSortEntries(final String propName1, final SortDirection direction1, final String propName2,
+            final SortDirection direction2, final String propName3, final SortDirection direction3) {
+        final boolean firstRepeats = isSamePropName(propName1, propName2) || isSamePropName(propName1, propName3);
+
+        if (firstRepeats || isSamePropName(propName2, propName3)) {
+            checkSortEntry(propName1, direction1);
+            checkSortEntry(propName2, direction2);
+            checkSortEntry(propName3, direction3);
+            throw new IllegalArgumentException("Duplicate property name: " + (firstRepeats ? propName1 : propName2));
+        }
+    }
+
+    private static boolean isSamePropName(final String propName1, final String propName2) {
+        return propName1 != null && propName1.equals(propName2);
+    }
+
+    private static void checkSortEntry(final String propName, final SortDirection direction) {
+        AbstractCondition.checkPropName(propName);
+
+        if (direction == null) {
+            throw new IllegalArgumentException("SortDirection for '" + propName + "' must not be null");
+        }
     }
 
     /**
@@ -3445,11 +3393,7 @@ public final class Filters {
      * @param orders map of property names to sort directions (should be a {@link java.util.LinkedHashMap} to preserve order)
      * @return an {@link OrderBy} clause
      * @throws IllegalArgumentException if {@code orders} is {@code null} or empty, if any map entry is {@code null},
-     *                                  if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment), if any sort direction is {@code null},
-     *                                  or if the first key begins with a SQL clause keyword (for example {@code WHERE},
-     *                                  {@code JOIN}, {@code LIMIT}, or {@code UNION}) or with {@code ON}/{@code USING}, matched
-     *                                  case-insensitively as a whole token (so {@code where_x} is accepted), which cannot be nested
-     *                                  inside a clause
+     *                                  if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment), or if any sort direction is {@code null}
      */
     public static OrderBy orderBy(final Map<String, SortDirection> orders) {
         return new OrderBy(orders);
@@ -3614,33 +3558,6 @@ public final class Filters {
     }
 
     /**
-     * Creates a {@link Join} clause for the specified entity/table without a join condition.
-     *
-     * <p><b>This factory always throws {@link IllegalArgumentException}:</b> a qualified {@code JOIN} requires an
-     * {@code ON}/{@code USING} predicate, so a {@link Join} cannot be built from an entity name alone. Use
-     * {@link #join(String, Condition)} with {@link #on(String, String)} / {@link #using(String...)} to supply the
-     * predicate, or {@link #crossJoin(String)} for an unconditional join.</p>
-     *
-     * <p><b>Usage Examples:</b></p>
-     * <pre>{@code
-     * // Filters.join("orders") always throws; supply the predicate instead:
-     * Join join = Filters.join("orders", Filters.on("users.id", "orders.user_id"));
-     * // Results in SQL like: JOIN orders ON users.id = orders.user_id
-     * }</pre>
-     *
-     * @param joinEntity the entity/table name to join
-     * @return never returns normally
-     * @throws IllegalArgumentException always: if {@code joinEntity} is {@code null}, empty, or blank, or contains an unterminated block comment that is reported
-     *                                  first; otherwise because a qualified {@code JOIN} requires a non-null
-     *                                  {@code ON}/{@code USING} predicate
-     * @deprecated always throws; use {@link #join(String, Condition)} or {@link #crossJoin(String)} instead
-     */
-    @Deprecated
-    public static Join join(final String joinEntity) {
-        return new Join(joinEntity);
-    }
-
-    /**
      * Creates a {@link Join} clause with the specified entity and join condition.
      *
      * <p><b>Usage Examples:</b></p>
@@ -3655,7 +3572,8 @@ public final class Filters {
      *                      prefix, an {@link On}/{@link Using} supplies its own keyword — use {@link #crossJoin(String)} /
      *                      {@link #naturalJoin(String)} for a join without an explicit condition
      * @return a {@link Join} clause
-     * @throws IllegalArgumentException if {@code joinEntity} is {@code null}, empty, or blank, or contains an unterminated block comment; if {@code joinCondition} is {@code null};
+     * @throws IllegalArgumentException if {@code joinEntity} is {@code null}, empty, blank, or comment-only, contains an unterminated block comment,
+     *                                  or contains a top-level {@code ON}/{@code USING} connector; if {@code joinCondition} is {@code null};
      *                                  or if {@code joinCondition} is or contains a
      *                                  {@link com.landawn.abacus.query.condition.Criteria Criteria}, a null operator, a SQL clause,
      *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING}, a nested ON/USING
@@ -3681,7 +3599,8 @@ public final class Filters {
      *                      prefix, an {@link On}/{@link Using} supplies its own keyword — use {@link #crossJoin(String)} /
      *                      {@link #naturalJoin(String)} for a join without an explicit condition
      * @return a {@link Join} clause
-     * @throws IllegalArgumentException if {@code joinEntities} is {@code null}, empty, or contains a {@code null}/empty/blank element or an element containing an unterminated block comment;
+     * @throws IllegalArgumentException if {@code joinEntities} is {@code null} or empty, or contains {@code null}, empty, blank, or comment-only elements, an element
+     *                                  containing an unterminated block comment, or an element containing a top-level {@code ON}/{@code USING} connector;
      *                                  if {@code joinCondition} is {@code null}; or if {@code joinCondition} is or contains a
      *                                  {@link com.landawn.abacus.query.condition.Criteria Criteria}, a null operator, a SQL clause,
      *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING}, a nested ON/USING
@@ -3690,33 +3609,6 @@ public final class Filters {
      */
     public static Join join(final Collection<String> joinEntities, final Condition joinCondition) {
         return new Join(joinEntities, joinCondition);
-    }
-
-    /**
-     * Creates a {@link LeftJoin} clause for the specified entity/table without a join condition.
-     *
-     * <p><b>This factory always throws {@link IllegalArgumentException}:</b> a qualified {@code LEFT JOIN} requires an
-     * {@code ON}/{@code USING} predicate, so a {@link LeftJoin} cannot be built from an entity name alone. Use
-     * {@link #leftJoin(String, Condition)} with {@link #on(String, String)} / {@link #using(String...)} to supply the
-     * predicate, or {@link #crossJoin(String)} for an unconditional join.</p>
-     *
-     * <p><b>Usage Examples:</b></p>
-     * <pre>{@code
-     * // Filters.leftJoin("orders") always throws; supply the predicate instead:
-     * LeftJoin join = Filters.leftJoin("orders", Filters.on("users.id", "orders.user_id"));
-     * // Results in SQL like: LEFT JOIN orders ON users.id = orders.user_id
-     * }</pre>
-     *
-     * @param joinEntity the entity/table name to join
-     * @return never returns normally
-     * @throws IllegalArgumentException always: if {@code joinEntity} is {@code null}, empty, or blank, or contains an unterminated block comment that is reported
-     *                                  first; otherwise because a qualified {@code LEFT JOIN} requires a non-null
-     *                                  {@code ON}/{@code USING} predicate
-     * @deprecated always throws; use {@link #leftJoin(String, Condition)} or {@link #crossJoin(String)} instead
-     */
-    @Deprecated
-    public static LeftJoin leftJoin(final String joinEntity) {
-        return new LeftJoin(joinEntity);
     }
 
     /**
@@ -3734,7 +3626,8 @@ public final class Filters {
      *                      prefix, an {@link On}/{@link Using} supplies its own keyword — use {@link #crossJoin(String)} /
      *                      {@link #naturalJoin(String)} for a join without an explicit condition
      * @return a {@link LeftJoin} clause
-     * @throws IllegalArgumentException if {@code joinEntity} is {@code null}, empty, or blank, or contains an unterminated block comment; if {@code joinCondition} is {@code null};
+     * @throws IllegalArgumentException if {@code joinEntity} is {@code null}, empty, blank, or comment-only, contains an unterminated block comment,
+     *                                  or contains a top-level {@code ON}/{@code USING} connector; if {@code joinCondition} is {@code null};
      *                                  or if {@code joinCondition} is or contains a
      *                                  {@link com.landawn.abacus.query.condition.Criteria Criteria}, a null operator, a SQL clause,
      *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING}, a nested ON/USING
@@ -3760,7 +3653,8 @@ public final class Filters {
      *                      prefix, an {@link On}/{@link Using} supplies its own keyword — use {@link #crossJoin(String)} /
      *                      {@link #naturalJoin(String)} for a join without an explicit condition
      * @return a {@link LeftJoin} clause
-     * @throws IllegalArgumentException if {@code joinEntities} is {@code null}, empty, or contains a {@code null}/empty/blank element or an element containing an unterminated block comment;
+     * @throws IllegalArgumentException if {@code joinEntities} is {@code null} or empty, or contains {@code null}, empty, blank, or comment-only elements, an element
+     *                                  containing an unterminated block comment, or an element containing a top-level {@code ON}/{@code USING} connector;
      *                                  if {@code joinCondition} is {@code null}; or if {@code joinCondition} is or contains a
      *                                  {@link com.landawn.abacus.query.condition.Criteria Criteria}, a null operator, a SQL clause,
      *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING}, a nested ON/USING
@@ -3769,33 +3663,6 @@ public final class Filters {
      */
     public static LeftJoin leftJoin(final Collection<String> joinEntities, final Condition joinCondition) {
         return new LeftJoin(joinEntities, joinCondition);
-    }
-
-    /**
-     * Creates a {@link RightJoin} clause for the specified entity/table without a join condition.
-     *
-     * <p><b>This factory always throws {@link IllegalArgumentException}:</b> a qualified {@code RIGHT JOIN} requires an
-     * {@code ON}/{@code USING} predicate, so a {@link RightJoin} cannot be built from an entity name alone. Use
-     * {@link #rightJoin(String, Condition)} with {@link #on(String, String)} / {@link #using(String...)} to supply the
-     * predicate, or {@link #crossJoin(String)} for an unconditional join.</p>
-     *
-     * <p><b>Usage Examples:</b></p>
-     * <pre>{@code
-     * // Filters.rightJoin("users") always throws; supply the predicate instead:
-     * RightJoin join = Filters.rightJoin("users", Filters.on("orders.user_id", "users.id"));
-     * // Results in SQL like: RIGHT JOIN users ON orders.user_id = users.id
-     * }</pre>
-     *
-     * @param joinEntity the entity/table name to join
-     * @return never returns normally
-     * @throws IllegalArgumentException always: if {@code joinEntity} is {@code null}, empty, or blank, or contains an unterminated block comment that is reported
-     *                                  first; otherwise because a qualified {@code RIGHT JOIN} requires a non-null
-     *                                  {@code ON}/{@code USING} predicate
-     * @deprecated always throws; use {@link #rightJoin(String, Condition)} or {@link #crossJoin(String)} instead
-     */
-    @Deprecated
-    public static RightJoin rightJoin(final String joinEntity) {
-        return new RightJoin(joinEntity);
     }
 
     /**
@@ -3813,7 +3680,8 @@ public final class Filters {
      *                      prefix, an {@link On}/{@link Using} supplies its own keyword — use {@link #crossJoin(String)} /
      *                      {@link #naturalJoin(String)} for a join without an explicit condition
      * @return a {@link RightJoin} clause
-     * @throws IllegalArgumentException if {@code joinEntity} is {@code null}, empty, or blank, or contains an unterminated block comment; if {@code joinCondition} is {@code null};
+     * @throws IllegalArgumentException if {@code joinEntity} is {@code null}, empty, blank, or comment-only, contains an unterminated block comment,
+     *                                  or contains a top-level {@code ON}/{@code USING} connector; if {@code joinCondition} is {@code null};
      *                                  or if {@code joinCondition} is or contains a
      *                                  {@link com.landawn.abacus.query.condition.Criteria Criteria}, a null operator, a SQL clause,
      *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING}, a nested ON/USING
@@ -3839,7 +3707,8 @@ public final class Filters {
      *                      prefix, an {@link On}/{@link Using} supplies its own keyword — use {@link #crossJoin(String)} /
      *                      {@link #naturalJoin(String)} for a join without an explicit condition
      * @return a {@link RightJoin} clause
-     * @throws IllegalArgumentException if {@code joinEntities} is {@code null}, empty, or contains a {@code null}/empty/blank element or an element containing an unterminated block comment;
+     * @throws IllegalArgumentException if {@code joinEntities} is {@code null} or empty, or contains {@code null}, empty, blank, or comment-only elements, an element
+     *                                  containing an unterminated block comment, or an element containing a top-level {@code ON}/{@code USING} connector;
      *                                  if {@code joinCondition} is {@code null}; or if {@code joinCondition} is or contains a
      *                                  {@link com.landawn.abacus.query.condition.Criteria Criteria}, a null operator, a SQL clause,
      *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING}, a nested ON/USING
@@ -3862,7 +3731,8 @@ public final class Filters {
      *
      * @param joinEntity the entity/table name to cross join
      * @return a {@link CrossJoin} clause
-     * @throws IllegalArgumentException if {@code joinEntity} is {@code null}, empty, or blank, or contains an unterminated block comment
+     * @throws IllegalArgumentException if {@code joinEntity} is {@code null}, empty, blank, or comment-only, contains an unterminated block comment,
+     *                                  or contains a top-level {@code ON}/{@code USING} connector
      */
     public static CrossJoin crossJoin(final String joinEntity) {
         return new CrossJoin(joinEntity);
@@ -3879,37 +3749,11 @@ public final class Filters {
      *
      * @param joinEntities the entity/table names to cross join
      * @return a {@link CrossJoin} clause
-     * @throws IllegalArgumentException if {@code joinEntities} is {@code null}, empty, or contains a null, empty, or blank name or a name containing an unterminated block comment
+     * @throws IllegalArgumentException if {@code joinEntities} is {@code null} or empty, or contains {@code null}, empty, blank, or comment-only elements, an element
+     *                                  containing an unterminated block comment, or an element containing a top-level {@code ON}/{@code USING} connector
      */
     public static CrossJoin crossJoin(final Collection<String> joinEntities) {
         return new CrossJoin(joinEntities);
-    }
-
-    /**
-     * Creates a {@link FullJoin} clause for the specified entity/table without a join condition.
-     *
-     * <p><b>This factory always throws {@link IllegalArgumentException}:</b> a qualified {@code FULL JOIN} requires an
-     * {@code ON}/{@code USING} predicate, so a {@link FullJoin} cannot be built from an entity name alone. Use
-     * {@link #fullJoin(String, Condition)} with {@link #on(String, String)} / {@link #using(String...)} to supply the
-     * predicate, or {@link #crossJoin(String)} for an unconditional join.</p>
-     *
-     * <p><b>Usage Examples:</b></p>
-     * <pre>{@code
-     * // Filters.fullJoin("employees") always throws; supply the predicate instead:
-     * FullJoin join = Filters.fullJoin("employees", Filters.on("departments.id", "employees.dept_id"));
-     * // Results in SQL like: FULL JOIN employees ON departments.id = employees.dept_id
-     * }</pre>
-     *
-     * @param joinEntity the entity/table name to join
-     * @return never returns normally
-     * @throws IllegalArgumentException always: if {@code joinEntity} is {@code null}, empty, or blank, or contains an unterminated block comment that is reported
-     *                                  first; otherwise because a qualified {@code FULL JOIN} requires a non-null
-     *                                  {@code ON}/{@code USING} predicate
-     * @deprecated always throws; use {@link #fullJoin(String, Condition)} or {@link #crossJoin(String)} instead
-     */
-    @Deprecated
-    public static FullJoin fullJoin(final String joinEntity) {
-        return new FullJoin(joinEntity);
     }
 
     /**
@@ -3927,7 +3771,8 @@ public final class Filters {
      *                      prefix, an {@link On}/{@link Using} supplies its own keyword — use {@link #crossJoin(String)} /
      *                      {@link #naturalJoin(String)} for a join without an explicit condition
      * @return a {@link FullJoin} clause
-     * @throws IllegalArgumentException if {@code joinEntity} is {@code null}, empty, or blank, or contains an unterminated block comment; if {@code joinCondition} is {@code null};
+     * @throws IllegalArgumentException if {@code joinEntity} is {@code null}, empty, blank, or comment-only, contains an unterminated block comment,
+     *                                  or contains a top-level {@code ON}/{@code USING} connector; if {@code joinCondition} is {@code null};
      *                                  or if {@code joinCondition} is or contains a
      *                                  {@link com.landawn.abacus.query.condition.Criteria Criteria}, a null operator, a SQL clause,
      *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING}, a nested ON/USING
@@ -3953,7 +3798,8 @@ public final class Filters {
      *                      prefix, an {@link On}/{@link Using} supplies its own keyword — use {@link #crossJoin(String)} /
      *                      {@link #naturalJoin(String)} for a join without an explicit condition
      * @return a {@link FullJoin} clause
-     * @throws IllegalArgumentException if {@code joinEntities} is {@code null}, empty, or contains a {@code null}/empty/blank element or an element containing an unterminated block comment;
+     * @throws IllegalArgumentException if {@code joinEntities} is {@code null} or empty, or contains {@code null}, empty, blank, or comment-only elements, an element
+     *                                  containing an unterminated block comment, or an element containing a top-level {@code ON}/{@code USING} connector;
      *                                  if {@code joinCondition} is {@code null}; or if {@code joinCondition} is or contains a
      *                                  {@link com.landawn.abacus.query.condition.Criteria Criteria}, a null operator, a SQL clause,
      *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING}, a nested ON/USING
@@ -3962,33 +3808,6 @@ public final class Filters {
      */
     public static FullJoin fullJoin(final Collection<String> joinEntities, final Condition joinCondition) {
         return new FullJoin(joinEntities, joinCondition);
-    }
-
-    /**
-     * Creates an {@link InnerJoin} clause for the specified entity/table without a join condition.
-     *
-     * <p><b>This factory always throws {@link IllegalArgumentException}:</b> a qualified {@code INNER JOIN} requires an
-     * {@code ON}/{@code USING} predicate, so an {@link InnerJoin} cannot be built from an entity name alone. Use
-     * {@link #innerJoin(String, Condition)} with {@link #on(String, String)} / {@link #using(String...)} to supply the
-     * predicate, or {@link #crossJoin(String)} for an unconditional join.</p>
-     *
-     * <p><b>Usage Examples:</b></p>
-     * <pre>{@code
-     * // Filters.innerJoin("products") always throws; supply the predicate instead:
-     * InnerJoin join = Filters.innerJoin("products", Filters.on("order_items.product_id", "products.id"));
-     * // Results in SQL like: INNER JOIN products ON order_items.product_id = products.id
-     * }</pre>
-     *
-     * @param joinEntity the entity/table name to join
-     * @return never returns normally
-     * @throws IllegalArgumentException always: if {@code joinEntity} is {@code null}, empty, or blank, or contains an unterminated block comment that is reported
-     *                                  first; otherwise because a qualified {@code INNER JOIN} requires a non-null
-     *                                  {@code ON}/{@code USING} predicate
-     * @deprecated always throws; use {@link #innerJoin(String, Condition)} or {@link #crossJoin(String)} instead
-     */
-    @Deprecated
-    public static InnerJoin innerJoin(final String joinEntity) {
-        return new InnerJoin(joinEntity);
     }
 
     /**
@@ -4006,7 +3825,8 @@ public final class Filters {
      *                      prefix, an {@link On}/{@link Using} supplies its own keyword — use {@link #crossJoin(String)} /
      *                      {@link #naturalJoin(String)} for a join without an explicit condition
      * @return an {@link InnerJoin} clause
-     * @throws IllegalArgumentException if {@code joinEntity} is {@code null}, empty, or blank, or contains an unterminated block comment; if {@code joinCondition} is {@code null};
+     * @throws IllegalArgumentException if {@code joinEntity} is {@code null}, empty, blank, or comment-only, contains an unterminated block comment,
+     *                                  or contains a top-level {@code ON}/{@code USING} connector; if {@code joinCondition} is {@code null};
      *                                  or if {@code joinCondition} is or contains a
      *                                  {@link com.landawn.abacus.query.condition.Criteria Criteria}, a null operator, a SQL clause,
      *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING}, a nested ON/USING
@@ -4032,7 +3852,8 @@ public final class Filters {
      *                      prefix, an {@link On}/{@link Using} supplies its own keyword — use {@link #crossJoin(String)} /
      *                      {@link #naturalJoin(String)} for a join without an explicit condition
      * @return an {@link InnerJoin} clause
-     * @throws IllegalArgumentException if {@code joinEntities} is {@code null}, empty, or contains a {@code null}/empty/blank element or an element containing an unterminated block comment;
+     * @throws IllegalArgumentException if {@code joinEntities} is {@code null} or empty, or contains {@code null}, empty, blank, or comment-only elements, an element
+     *                                  containing an unterminated block comment, or an element containing a top-level {@code ON}/{@code USING} connector;
      *                                  if {@code joinCondition} is {@code null}; or if {@code joinCondition} is or contains a
      *                                  {@link com.landawn.abacus.query.condition.Criteria Criteria}, a null operator, a SQL clause,
      *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING}, a nested ON/USING
@@ -4055,7 +3876,8 @@ public final class Filters {
      *
      * @param joinEntity the entity/table name to natural join
      * @return a {@link NaturalJoin} clause
-     * @throws IllegalArgumentException if {@code joinEntity} is {@code null}, empty, or blank, or contains an unterminated block comment
+     * @throws IllegalArgumentException if {@code joinEntity} is {@code null}, empty, blank, or comment-only, contains an unterminated block comment,
+     *                                  or contains a top-level {@code ON}/{@code USING} connector
      */
     public static NaturalJoin naturalJoin(final String joinEntity) {
         return new NaturalJoin(joinEntity);
@@ -4072,7 +3894,8 @@ public final class Filters {
      *
      * @param joinEntities the entity/table names to natural join
      * @return a {@link NaturalJoin} clause
-     * @throws IllegalArgumentException if {@code joinEntities} is {@code null}, empty, or contains a null, empty, or blank name or a name containing an unterminated block comment
+     * @throws IllegalArgumentException if {@code joinEntities} is {@code null} or empty, or contains {@code null}, empty, blank, or comment-only elements, an element
+     *                                  containing an unterminated block comment, or an element containing a top-level {@code ON}/{@code USING} connector
      */
     public static NaturalJoin naturalJoin(final Collection<String> joinEntities) {
         return new NaturalJoin(joinEntities);
@@ -4090,7 +3913,7 @@ public final class Filters {
      * @param propName the property/column name
      * @param values array of boolean values
      * @return an {@link In} condition
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code values} is {@code null} or empty
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code values} is {@code null} or empty
      */
     public static In in(final String propName, final boolean[] values) {
         return in(propName, primitiveArrayAsList(values));
@@ -4108,7 +3931,7 @@ public final class Filters {
      * @param propName the property/column name
      * @param values array of char values
      * @return an {@link In} condition
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code values} is {@code null} or empty
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code values} is {@code null} or empty
      */
     public static In in(final String propName, final char[] values) {
         return in(propName, primitiveArrayAsList(values));
@@ -4126,7 +3949,7 @@ public final class Filters {
      * @param propName the property/column name
      * @param values array of byte values
      * @return an {@link In} condition
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code values} is {@code null} or empty
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code values} is {@code null} or empty
      */
     public static In in(final String propName, final byte[] values) {
         return in(propName, primitiveArrayAsList(values));
@@ -4144,7 +3967,7 @@ public final class Filters {
      * @param propName the property/column name
      * @param values array of short values
      * @return an {@link In} condition
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code values} is {@code null} or empty
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code values} is {@code null} or empty
      */
     public static In in(final String propName, final short[] values) {
         return in(propName, primitiveArrayAsList(values));
@@ -4162,7 +3985,7 @@ public final class Filters {
      * @param propName the property/column name
      * @param values array of integer values
      * @return an {@link In} condition
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code values} is {@code null} or empty
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code values} is {@code null} or empty
      */
     public static In in(final String propName, final int[] values) {
         return in(propName, primitiveArrayAsList(values));
@@ -4180,7 +4003,7 @@ public final class Filters {
      * @param propName the property/column name
      * @param values array of long values
      * @return an {@link In} condition
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code values} is {@code null} or empty
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code values} is {@code null} or empty
      */
     public static In in(final String propName, final long[] values) {
         return in(propName, primitiveArrayAsList(values));
@@ -4198,7 +4021,7 @@ public final class Filters {
      * @param propName the property/column name
      * @param values array of float values
      * @return an {@link In} condition
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code values} is {@code null} or empty
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code values} is {@code null} or empty
      */
     public static In in(final String propName, final float[] values) {
         return in(propName, primitiveArrayAsList(values));
@@ -4216,7 +4039,7 @@ public final class Filters {
      * @param propName the property/column name
      * @param values array of double values
      * @return an {@link In} condition
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code values} is {@code null} or empty
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code values} is {@code null} or empty
      */
     public static In in(final String propName, final double[] values) {
         return in(propName, primitiveArrayAsList(values));
@@ -4240,7 +4063,7 @@ public final class Filters {
      *            ({@code p IN ((subquery))}); use {@link #in(String, SubQuery)} for subquery membership
      * @return an {@link In} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
-     *                                  with more than one column; if {@code propName} is {@code null}, empty, or blank, if {@code values} is
+     *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code values} is
      *                                  {@code null}, empty, or contains {@code null}, or if any element is a {@link Condition} other than a
      *                                  {@link SqlExpression} containing a SQL token or a scalar {@link SubQuery} (predicates, clauses, JOIN/ON/USING connectors and
      *                                  {@link All}/{@link Any}/{@link Some} operands are all rejected); or if an element of {@code values}
@@ -4464,7 +4287,7 @@ public final class Filters {
      * @param values collection of non-{@code null} values
      * @return an {@link In} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
-     *                                  with more than one column; if {@code propName} is {@code null}, empty, or blank, if {@code values} is
+     *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code values} is
      *                                  {@code null}, empty, or contains {@code null}, or if any element is a {@link Condition} other than a
      *                                  {@link SqlExpression} containing a SQL token or a scalar {@link SubQuery} (predicates, clauses, JOIN/ON/USING connectors and
      *                                  {@link All}/{@link Any}/{@link Some} operands are all rejected); or if an element of {@code values}
@@ -4529,7 +4352,7 @@ public final class Filters {
      * @param propName the property/column name
      * @param subQuery the subquery to check against
      * @return an {@link InSubQuery} condition
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, if {@code subQuery} is {@code null},
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code subQuery} is {@code null},
      *                                  or if {@code subQuery} is a structured subquery whose known, non-wildcard projection
      *                                  selects a number of columns other than 1
      */
@@ -4571,7 +4394,7 @@ public final class Filters {
      * @param propName the property/column name
      * @param values array of boolean values to exclude
      * @return a {@link NotIn} condition
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code values} is {@code null} or empty
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code values} is {@code null} or empty
      */
     public static NotIn notIn(final String propName, final boolean[] values) {
         return notIn(propName, primitiveArrayAsList(values));
@@ -4589,7 +4412,7 @@ public final class Filters {
      * @param propName the property/column name
      * @param values array of char values to exclude
      * @return a {@link NotIn} condition
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code values} is {@code null} or empty
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code values} is {@code null} or empty
      */
     public static NotIn notIn(final String propName, final char[] values) {
         return notIn(propName, primitiveArrayAsList(values));
@@ -4607,7 +4430,7 @@ public final class Filters {
      * @param propName the property/column name
      * @param values array of byte values to exclude
      * @return a {@link NotIn} condition
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code values} is {@code null} or empty
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code values} is {@code null} or empty
      */
     public static NotIn notIn(final String propName, final byte[] values) {
         return notIn(propName, primitiveArrayAsList(values));
@@ -4625,7 +4448,7 @@ public final class Filters {
      * @param propName the property/column name
      * @param values array of short values to exclude
      * @return a {@link NotIn} condition
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code values} is {@code null} or empty
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code values} is {@code null} or empty
      */
     public static NotIn notIn(final String propName, final short[] values) {
         return notIn(propName, primitiveArrayAsList(values));
@@ -4643,7 +4466,7 @@ public final class Filters {
      * @param propName the property/column name
      * @param values array of integer values to exclude
      * @return a {@link NotIn} condition
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code values} is {@code null} or empty
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code values} is {@code null} or empty
      */
     public static NotIn notIn(final String propName, final int[] values) {
         return notIn(propName, primitiveArrayAsList(values));
@@ -4661,7 +4484,7 @@ public final class Filters {
      * @param propName the property/column name
      * @param values array of long values to exclude
      * @return a {@link NotIn} condition
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code values} is {@code null} or empty
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code values} is {@code null} or empty
      */
     public static NotIn notIn(final String propName, final long[] values) {
         return notIn(propName, primitiveArrayAsList(values));
@@ -4679,7 +4502,7 @@ public final class Filters {
      * @param propName the property/column name
      * @param values array of float values to exclude
      * @return a {@link NotIn} condition
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code values} is {@code null} or empty
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code values} is {@code null} or empty
      */
     public static NotIn notIn(final String propName, final float[] values) {
         return notIn(propName, primitiveArrayAsList(values));
@@ -4697,7 +4520,7 @@ public final class Filters {
      * @param propName the property/column name
      * @param values array of double values to exclude
      * @return a {@link NotIn} condition
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or if {@code values} is {@code null} or empty
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code values} is {@code null} or empty
      */
     public static NotIn notIn(final String propName, final double[] values) {
         return notIn(propName, primitiveArrayAsList(values));
@@ -4721,7 +4544,7 @@ public final class Filters {
      *            ({@code p NOT IN ((subquery))}); use {@link #notIn(String, SubQuery)} for subquery membership
      * @return a {@link NotIn} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
-     *                                  with more than one column; if {@code propName} is {@code null}, empty, or blank, if {@code values} is
+     *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code values} is
      *                                  {@code null}, empty, or contains {@code null}, or if any element is a {@link Condition} other than a
      *                                  {@link SqlExpression} containing a SQL token or a scalar {@link SubQuery} (predicates, clauses, JOIN/ON/USING connectors and
      *                                  {@link All}/{@link Any}/{@link Some} operands are all rejected); or if an element of {@code values}
@@ -4745,7 +4568,7 @@ public final class Filters {
      * @param values collection of non-{@code null} values to exclude
      * @return a {@link NotIn} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
-     *                                  with more than one column; if {@code propName} is {@code null}, empty, or blank, if {@code values} is
+     *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code values} is
      *                                  {@code null}, empty, or contains {@code null}, or if any element is a {@link Condition} other than a
      *                                  {@link SqlExpression} containing a SQL token or a scalar {@link SubQuery} (predicates, clauses, JOIN/ON/USING connectors and
      *                                  {@link All}/{@link Any}/{@link Some} operands are all rejected); or if an element of {@code values}
@@ -4810,7 +4633,7 @@ public final class Filters {
      * @param propName the property/column name
      * @param subQuery the subquery to check against
      * @return a {@link NotInSubQuery} condition
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, if {@code subQuery} is {@code null},
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code subQuery} is {@code null},
      *                                  or if {@code subQuery} is a structured subquery whose known, non-wildcard projection
      *                                  selects a number of columns other than 1
      */
@@ -5273,7 +5096,9 @@ public final class Filters {
      *
      * <p><b>Warning:</b> {@code sql} is included verbatim in the generated query. Do not build it
      * from untrusted input. This overload rejects parameter placeholders; use
-     * {@link #subQuery(String, Collection)} for positional JDBC bindings.</p>
+     * {@link #subQuery(String, Collection)} for positional JDBC bindings. When the subquery is used as a condition operand
+     * (for example in {@code in(...)} or {@code exists(...)}) by a query builder, its text must not contain an unquoted
+     * statement terminator ({@code ;}): the builder rejects such an operand with an {@link IllegalArgumentException}.</p>
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -5339,34 +5164,6 @@ public final class Filters {
     public static SubQuery subQuery(final String sql, final Collection<?> parameters) {
         return new SubQuery(sql, parameters);
     }
-
-    //    /**
-    //     * Finalizes and consumes a {@link SqlBuilder}, validates that its result is a complete, read-only
-    //     * SELECT, and captures it as a reusable subquery. The snapshot retains the rendered SQL, parameter
-    //     * values, SQL policy, and generated-placeholder metadata so an enclosing builder can preserve
-    //     * binding order and safely rename colliding named parameters without modifying the snapshot.
-    //     *
-    //     * <p>After the {@code null} check succeeds, finalization begins before SELECT validation. The source
-    //     * builder is therefore consumed whether snapshot creation succeeds or its built SQL is rejected.
-    //     * If the captured SQL contains generated placeholders, a parent builder must use the same SQL policy;
-    //     * that compatibility is checked when the snapshot is composed into the parent.</p>
-    //     *
-    //     * <p><b>Usage Example:</b></p>
-    //     * <pre>{@code
-    //     * SubQuery paidOrders = Filters.subQuery(
-    //     *     PSC.select("userId").from("orders").where(Filters.gt("total", 100)));
-    //     * }</pre>
-    //     *
-    //     * @param sqlBuilder the builder to finalize and capture; consumed once finalization begins
-    //     * @return a reusable builder-backed subquery snapshot
-    //     * @throws IllegalArgumentException if {@code sqlBuilder} is {@code null}, or its built statement is blank,
-    //     *                                  is not a complete SELECT, or is not read-only
-    //     * @throws IllegalStateException if the builder is incomplete or was already consumed
-    //     */
-    //    public static SubQuery subQuery(final SqlBuilder sqlBuilder) {
-    //        N.checkArgNotNull(sqlBuilder, cs.sqlBuilder);
-    //        return sqlBuilder.buildSubQuery();
-    //    }
 
     /**
      * Creates a {@link Limit} clause to restrict the number of rows returned.

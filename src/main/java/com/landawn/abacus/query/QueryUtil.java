@@ -13,6 +13,9 @@
  */
 package com.landawn.abacus.query;
 
+import java.lang.ref.Reference;
+import java.lang.ref.ReferenceQueue;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Collection;
@@ -23,6 +26,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
@@ -35,6 +39,7 @@ import com.landawn.abacus.annotation.Table;
 import com.landawn.abacus.parser.ParserUtil;
 import com.landawn.abacus.parser.ParserUtil.BeanInfo;
 import com.landawn.abacus.parser.ParserUtil.PropInfo;
+import com.landawn.abacus.query.condition.SqlExpression;
 import com.landawn.abacus.type.Type;
 import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.ImmutableMap;
@@ -72,6 +77,8 @@ public final class QueryUtil {
     // 3. selectPropNames(cls, true, excludedPropNames) matches exclusions by exact String equality, while selectPropNames(cls, false, ...),
     //    insertPropNames and updatePropNames use the set's own contains: a case-insensitive TreeSet holding "FIRSTNAME" excludes
     //    firstName only on the latter paths (Dsl and Selection inherit the difference when sub-entity properties are included).
+    // 4. BigQuery triple-quoted strings ('''...''' and """...""") may contain lone quotes, but no reading models them:
+    //    hasUnterminatedBlockComment("'''it's''' /* y '") is false and terminateLineComment("'''it's''' -- c '") adds no line feed.
     // See also the known issues listed under the AbstractQueryBuilder class declaration.
 
     /**
@@ -125,53 +132,61 @@ public final class QueryUtil {
     private static final int MAX_NESTED_PROP_DEPTH = Math.max(1, Integer.getInteger("abacus.query.maxNestedPropDepth", DEFAULT_MAX_NESTED_PROP_DEPTH));
 
     /**
-     * Cache of column-name-to-property-name maps per entity class, built by
-     * {@link #columnToPropNameMap(Class)}.
+     * The metadata this class caches for one entity class. Every slot starts empty, is filled on first use and, once
+     * published (by {@code compareAndSet}, or under the slot array's lock for {@link #propColumnInfoMaps}), is never
+     * replaced: the builders' reference-identity fast paths compare a stored value with {@code ==} against a fresh call.
+     * A build that fails publishes nothing, so a rejected class (a non-bean, a bean with invalid nested metadata) keeps
+     * empty slots and is rejected again on the next call.
      */
-    private static final Map<Class<?>, ImmutableMap<String, String>> column2PropNameMapPool = new ConcurrentHashMap<>();
+    private static final class ClassMetadata {
+        /** The map built by {@link QueryUtil#columnToPropNameMap(Class)}. */
+        final AtomicReference<ImmutableMap<String, String>> columnToPropNameMap = new AtomicReference<>();
+
+        /** The maps built by {@link QueryUtil#propToColumnNameMap(Class, NamingPolicy)}, one slot per {@code NamingPolicy.ordinal()}. */
+        final AtomicReferenceArray<ImmutableMap<String, String>> propColumnNameMaps = new AtomicReferenceArray<>(NamingPolicy.values().length);
+
+        /**
+         * The maps built by {@link QueryUtil#propToColumnInfoMap(Class, NamingPolicy)}, one slot per {@code NamingPolicy.ordinal()}:
+         * warm reads are a lock-free volatile element read (a synchronized EnumMap made every builder thread contend on one
+         * monitor per entity class); first builds still publish under this array's lock.
+         */
+        final AtomicReferenceArray<ImmutableMap<String, ColumnInfo>> propColumnInfoMaps = new AtomicReferenceArray<>(NamingPolicy.values().length);
+
+        /**
+         * The {@link PropInfo} objects of the class's ID property names (in {@link QueryUtil#idPropNames(Class)} order), so an
+         * insert-prop-name call does not repeat the reflective {@code BeanInfo.getPropInfo(name)} lookups. The array may
+         * contain {@code null} elements where an id name does not resolve to a {@link PropInfo}.
+         */
+        final AtomicReference<PropInfo[]> idPropInfos = new AtomicReference<>();
+
+        /**
+         * The immutable lists returned by the no-exclusion ({@code excludedPropNames} null/empty) paths of the
+         * {@code *PropNames} methods, indexed by the array slot of {@code SqlBuilder.loadPropNamesByClass(Class)}
+         * ({@code 0}: select incl. sub-entities, {@code 1}: select top-level only, {@code 2}: insert with id,
+         * {@code 3}: insert without id, {@code 4}: update). One stable instance per slot preserves the builders'
+         * reference-identity fast paths while still handing back an immutable list.
+         */
+        final AtomicReferenceArray<ImmutableList<String>> noExclusionPropNames = new AtomicReferenceArray<>(5);
+
+        /**
+         * The {@link PropInfo} of each name of the no-exclusion INSERT lists in {@link #noExclusionPropNames} (slots
+         * {@code 2} and {@code 3}, here {@code 0} and {@code 1}), in list order; see {@link QueryUtil#insertPropInfos(Class, Collection)}.
+         * Those lists are published once and never replaced, so an array built for a slot stays parallel to it.
+         */
+        final AtomicReferenceArray<PropInfo[]> noExclusionInsertPropInfos = new AtomicReferenceArray<>(2);
+    }
 
     /**
-     * Cache of property-name-to-column-name maps per entity class and naming policy, built by
-     * {@link #propToColumnNameMap(Class, NamingPolicy)}.
+     * The {@link ClassMetadata} of each class. A {@link ClassValue} attaches the holder to the class itself instead of
+     * keying a static map by the class: a static map kept every entity class (and its class loader) reachable forever,
+     * and needed one lookup per cache where a warm insert now resolves its one holder.
      */
-    // One slot per NamingPolicy.ordinal(), as for entityPropColumnInfoMap: warm reads are a lock-free volatile element read.
-    private static final Map<Class<?>, AtomicReferenceArray<ImmutableMap<String, String>>> entityTablePropColumnNameMap = new ConcurrentHashMap<>();
-
-    /**
-     * Cache of {@link ColumnInfo} maps per entity class and naming policy, built by
-     * {@link #propToColumnInfoMap(Class, NamingPolicy)}.
-     */
-    // One slot per NamingPolicy.ordinal(): warm reads are a lock-free volatile element read (a synchronized EnumMap made
-    // every builder thread contend on one monitor per entity class); first builds still publish under the slot array's lock.
-    private static final Map<Class<?>, AtomicReferenceArray<ImmutableMap<String, ColumnInfo>>> entityPropColumnInfoMap = new ConcurrentHashMap<>();
-
-    /**
-     * Caches, per entity class, the {@link PropInfo} objects resolved for that class's ID
-     * property names (in {@link #idPropNames(Class)} order). This avoids repeating the
-     * reflective {@code BeanInfo.getPropInfo(name)} lookups on every insert-prop-name call.
-     * A cached entry may contain {@code null} elements, mirroring the original per-call
-     * behavior when an id name does not resolve to a {@link PropInfo}.
-     */
-    private static final Map<Class<?>, PropInfo[]> idPropInfosPool = new ConcurrentHashMap<>();
-
-    /**
-     * Caches, per entity class, the immutable {@code ImmutableList} returned for the
-     * no-exclusion ({@code excludedPropNames} null/empty) paths of the {@code get*PropNames}
-     * methods. Indexed by the array slot of {@code SqlBuilder.loadPropNamesByClass(Class)}
-     * ({@code 0}: select incl. sub-entities, {@code 1}: select top-level only, {@code 2}: insert with id,
-     * {@code 3}: insert without id, {@code 4}: update). Returning a single stable instance per (class, slot) preserves the
-     * reference-identity fast paths in the builders (which compare the stored prop-name list with
-     * {@code ==} against a fresh no-exclusion call) while still handing back an immutable list.
-     */
-    private static final Map<Class<?>, AtomicReferenceArray<ImmutableList<String>>> noExclusionPropNamesPool = new ConcurrentHashMap<>();
-
-    /**
-     * Caches, per entity class, the {@link PropInfo} of each name of the no-exclusion INSERT property-name lists in
-     * {@link #noExclusionPropNamesPool} (slots {@code 2} and {@code 3}, same indexing), in list order; see
-     * {@link #insertPropInfos(Class, Collection)}. Those lists are published once per slot and never replaced, so an array
-     * built for a slot stays parallel to it.
-     */
-    private static final Map<Class<?>, AtomicReferenceArray<PropInfo[]>> noExclusionInsertPropInfosPool = new ConcurrentHashMap<>();
+    private static final ClassValue<ClassMetadata> CLASS_METADATA = new ClassValue<>() {
+        @Override
+        protected ClassMetadata computeValue(final Class<?> type) {
+            return new ClassMetadata();
+        }
+    };
 
     /**
      * Returns the cached immutable, no-exclusion property-name list for the given entity class and
@@ -179,6 +194,7 @@ public final class QueryUtil {
      * The cached list is a defensive immutable copy of the corresponding cached prop-name set, so a
      * single stable instance is returned for every no-exclusion call.
      *
+     * @param metadata the {@link #CLASS_METADATA} holder of {@code entityClass}
      * @param entityClass the entity class whose prop-name list is requested
      * @param slot the {@code loadPropNamesByClass} array index (0, 1, 2, 3, or 4)
      * @return the memoized immutable list for that (class, slot)
@@ -186,29 +202,18 @@ public final class QueryUtil {
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
      *         for a {@code LocalDate} or {@code LocalTime} property
      */
-    private static ImmutableList<String> getNoExclusionPropNames(final Class<?> entityClass, final int slot) {
-        AtomicReferenceArray<ImmutableList<String>> cache = noExclusionPropNamesPool.get(entityClass);
-
-        ImmutableList<String> result = cache == null ? null : cache.get(slot);
+    private static ImmutableList<String> getNoExclusionPropNames(final ClassMetadata metadata, final Class<?> entityClass, final int slot) {
+        final AtomicReferenceArray<ImmutableList<String>> cache = metadata.noExclusionPropNames;
+        ImmutableList<String> result = cache.get(slot);
 
         if (result == null) {
             final ImmutableList<String> candidate = ImmutableList.copyOf(SqlBuilder.loadPropNamesByClass(entityClass)[slot]);
-
-            if (cache == null) {
-                // Create the holder only after loadPropNamesByClass accepted the class: a rejected class (a non-bean,
-                // a Map subclass, an anonymous class without bean properties) must not stay a key that pins its class loader.
-                cache = noExclusionPropNamesPool.computeIfAbsent(entityClass, cls -> new AtomicReferenceArray<>(5));
-            }
 
             // Publish the first completed immutable snapshot atomically. A plain array element read
             // without synchronization has no happens-before edge and can expose a
             // stale/null reference; AtomicReferenceArray provides both safe publication and the
             // stable reference identity required by builder fast paths.
-            if (cache.compareAndSet(slot, null, candidate)) {
-                result = candidate;
-            } else {
-                result = cache.get(slot);
-            }
+            result = cache.compareAndSet(slot, null, candidate) ? candidate : cache.get(slot);
         }
 
         return result;
@@ -226,20 +231,20 @@ public final class QueryUtil {
      * @return the parallel {@code PropInfo} array (shared; must not be modified), or {@code null}
      */
     static PropInfo[] insertPropInfos(final Class<?> entityClass, final Collection<String> propNames) {
-        final AtomicReferenceArray<ImmutableList<String>> namesCache = noExclusionPropNamesPool.get(entityClass);
-
-        if (namesCache == null) {
+        if (propNames == null) {
             return null;
         }
 
+        final ClassMetadata metadata = CLASS_METADATA.get(entityClass);
+        final AtomicReferenceArray<ImmutableList<String>> namesCache = metadata.noExclusionPropNames;
         final int slot = namesCache.get(2) == propNames ? 0 : namesCache.get(3) == propNames ? 1 : -1;
 
         if (slot < 0) {
             return null; // an exclusion list or a list of another class
         }
 
-        AtomicReferenceArray<PropInfo[]> cache = noExclusionInsertPropInfosPool.get(entityClass);
-        PropInfo[] result = cache == null ? null : cache.get(slot);
+        final AtomicReferenceArray<PropInfo[]> cache = metadata.noExclusionInsertPropInfos;
+        PropInfo[] result = cache.get(slot);
 
         if (result == null) {
             final BeanInfo beanInfo = ParserUtil.getBeanInfo(entityClass);
@@ -254,10 +259,6 @@ public final class QueryUtil {
                 }
 
                 resolved[i++] = propInfo;
-            }
-
-            if (cache == null) {
-                cache = noExclusionInsertPropInfosPool.computeIfAbsent(entityClass, cls -> new AtomicReferenceArray<>(2));
             }
 
             result = cache.compareAndSet(slot, null, resolved) ? resolved : cache.get(slot);
@@ -323,26 +324,19 @@ public final class QueryUtil {
         }
 
         final NamingPolicy effectiveNamingPolicy = namingPolicy == null ? NamingPolicy.SNAKE_CASE : namingPolicy;
+        final int slot = effectiveNamingPolicy.ordinal();
+        final ClassMetadata metadata = CLASS_METADATA.get(entityClass);
+        final AtomicReferenceArray<ImmutableMap<String, ColumnInfo>> namingPropColumnInfoMap = metadata.propColumnInfoMaps;
+        ImmutableMap<String, ColumnInfo> result = namingPropColumnInfoMap.get(slot);
 
-        AtomicReferenceArray<ImmutableMap<String, ColumnInfo>> namingPropColumnInfoMap = entityPropColumnInfoMap.get(entityClass);
-        ImmutableMap<String, ColumnInfo> result = null;
+        if (result == null) {
+            final ImmutableMap<String, String> propToColumnNameMap = propToColumnNameMap(metadata, entityClass, effectiveNamingPolicy);
 
-        if (namingPropColumnInfoMap == null || (result = namingPropColumnInfoMap.get(effectiveNamingPolicy.ordinal())) == null) {
-            final ImmutableMap<String, String> propToColumnNameMap = propToColumnNameMap(entityClass, effectiveNamingPolicy);
-
-            if (namingPropColumnInfoMap == null) {
-                namingPropColumnInfoMap = entityPropColumnInfoMap.computeIfAbsent(entityClass, cls -> new AtomicReferenceArray<>(NamingPolicy.values().length));
-            }
-
-            // Resolved before the lock like propToColumnNameMap: after a beanInfoPool eviction ParserUtil rebuilds the BeanInfo
-            // under its own global monitor (possibly running user code), so calling it while holding this class's map
-            // would reintroduce the lock-order inversion the outside-the-lock resolution exists to prevent.
-            final BeanInfo entityBeanInfo = ParserUtil.getBeanInfo(entityClass);
-
-            // Lock only this class's policy map, and resolve recursive name metadata before taking it.
+            // Lock only this class's policy array, and resolve recursive name metadata before taking it: ParserUtil may
+            // run user code under its own global monitor, which must never be requested while holding this lock.
             // Publishing after an unguarded build would discard entire maps on concurrent first use.
             synchronized (namingPropColumnInfoMap) {
-                result = namingPropColumnInfoMap.get(effectiveNamingPolicy.ordinal());
+                result = namingPropColumnInfoMap.get(slot);
 
                 if (result == null) {
                     final Map<String, ColumnInfo> newPropColumnInfoMap = N.newHashMap(propToColumnNameMap.size() * 2);
@@ -357,10 +351,12 @@ public final class QueryUtil {
                     }
 
                     result = ImmutableMap.wrap(newPropColumnInfoMap);
+
                     if (!result.isEmpty()) {
-                        columnInfoMapToBeanInfo.put(new IdentityMapKey(result), entityBeanInfo);
+                        registerColumnInfoMapOwner(result, entityClass);
                     }
-                    namingPropColumnInfoMap.set(effectiveNamingPolicy.ordinal(), result);
+
+                    namingPropColumnInfoMap.set(slot, result);
                 }
             }
         }
@@ -368,7 +364,36 @@ public final class QueryUtil {
         return result;
     }
 
-    private static final Map<IdentityMapKey, BeanInfo> columnInfoMapToBeanInfo = new ConcurrentHashMap<>();
+    /**
+     * The entity class of each non-empty map published by {@link #propToColumnInfoMap(Class, NamingPolicy)}, keyed by
+     * map identity, for {@link #beanInfoForColumnInfoMap(Map)}. The class is held weakly: this map is a static root, and
+     * a strong reference (or one to the class's {@code BeanInfo}) would keep every entity class and its class loader
+     * reachable forever. An entry whose class has been unloaded is removed on a later registration.
+     */
+    private static final Map<IdentityMapKey, ColumnInfoMapOwner> columnInfoMapOwners = new ConcurrentHashMap<>();
+
+    /** Receives each {@link ColumnInfoMapOwner} whose class has been unloaded. */
+    private static final ReferenceQueue<Class<?>> unloadedColumnInfoMapOwners = new ReferenceQueue<>();
+
+    /** A weak reference to the entity class of a {@link ColumnInfo} map, which knows its own key for removal. */
+    private static final class ColumnInfoMapOwner extends WeakReference<Class<?>> {
+        final IdentityMapKey key;
+
+        ColumnInfoMapOwner(final Class<?> entityClass, final IdentityMapKey key) {
+            super(entityClass, unloadedColumnInfoMapOwners);
+            this.key = key;
+        }
+    }
+
+    private static void registerColumnInfoMapOwner(final ImmutableMap<String, ColumnInfo> columnInfoMap, final Class<?> entityClass) {
+        for (Reference<? extends Class<?>> unloaded; (unloaded = unloadedColumnInfoMapOwners.poll()) != null;) {
+            final ColumnInfoMapOwner owner = (ColumnInfoMapOwner) unloaded;
+            columnInfoMapOwners.remove(owner.key, owner);
+        }
+
+        final IdentityMapKey key = new IdentityMapKey(columnInfoMap);
+        columnInfoMapOwners.put(key, new ColumnInfoMapOwner(entityClass, key));
+    }
 
     private static final class IdentityMapKey {
         final Map<String, ColumnInfo> map;
@@ -388,8 +413,20 @@ public final class QueryUtil {
         }
     }
 
+    /**
+     * Returns the {@code BeanInfo} of the entity class whose {@link #propToColumnInfoMap(Class, NamingPolicy)} result is
+     * {@code columnInfoMap} (by identity), or {@code null} for an empty map or any other map.
+     */
     static BeanInfo beanInfoForColumnInfoMap(final Map<String, ColumnInfo> columnInfoMap) {
-        return columnInfoMap == null || columnInfoMap.isEmpty() ? null : columnInfoMapToBeanInfo.get(new IdentityMapKey(columnInfoMap));
+        if (columnInfoMap == null || columnInfoMap.isEmpty()) {
+            return null;
+        }
+
+        final ColumnInfoMapOwner owner = columnInfoMapOwners.get(new IdentityMapKey(columnInfoMap));
+        final Class<?> entityClass = owner == null ? null : owner.get();
+
+        // Looked up rather than retained: a BeanInfo kept here would outlive ParserUtil's own (evicting) pool.
+        return entityClass == null ? null : ParserUtil.getBeanInfo(entityClass);
     }
 
     /**
@@ -496,11 +533,8 @@ public final class QueryUtil {
 
         final boolean escapeString = index < text.length() && (text.charAt(index) == 'E' || text.charAt(index) == 'e');
 
+        // An 'E' glued to UESCAPE ("UESCAPEE'!'") cannot reach this point: it continues the keyword, which returned above.
         if (escapeString) {
-            if (index == escapeKeywordEnd) {
-                return -1;
-            }
-
             index++;
         }
 
@@ -862,12 +896,21 @@ public final class QueryUtil {
      * nested {@code /*} as another level (PostgreSQL, SQL Server and H2 nest block comments), or {@code -1} if the comment
      * never closes.
      *
-     * @param sql the SQL text containing the comment
-     * @param fromIndex the position immediately after the opening slash-star
+     * @param sql the SQL text containing the comment (must not be {@code null})
+     * @param fromIndex the position immediately after the opening slash-star; a position at or past the end of
+     *        {@code sql} leaves the comment unterminated
      * @return the index of the outer closing star, or {@code -1} for an unterminated comment
+     * @throws IllegalArgumentException if {@code sql} is {@code null}
+     * @throws IndexOutOfBoundsException if {@code fromIndex} is negative
      */
     @Internal
     public static int nestedBlockCommentEnd(final String sql, final int fromIndex) {
+        N.checkArgNotNull(sql, cs.sql);
+
+        if (fromIndex < 0) {
+            throw new IndexOutOfBoundsException("fromIndex must not be negative: " + fromIndex);
+        }
+
         int depth = 1;
 
         for (int i = fromIndex, len = sql.length(); i + 1 < len; i++) {
@@ -1003,8 +1046,9 @@ public final class QueryUtil {
      * }</pre>
      *
      * @param entityClass the entity class to analyze (must not be {@code null})
-     * @return an immutable map of column names (including upper- and lower-case variations) to property names
-     * @throws IllegalArgumentException if {@code entityClass} is {@code null} or is not a valid entity bean class
+     * @return an immutable map of column names (including upper- and lower-case variations) to property names, or an
+     *         empty immutable map if {@code entityClass} is a {@link Map} type
+     * @throws IllegalArgumentException if {@code entityClass} is {@code null}, or is neither a {@link Map} type nor a valid entity bean class
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
      *         for a {@code LocalDate} or {@code LocalTime} property
      */
@@ -1012,7 +1056,13 @@ public final class QueryUtil {
     public static ImmutableMap<String, String> columnToPropNameMap(final Class<?> entityClass) {
         N.checkArgNotNull(entityClass, cs.entityClass);
 
-        ImmutableMap<String, String> result = column2PropNameMapPool.get(entityClass);
+        // Map types have no entity metadata, as in propToColumnNameMap and propToColumnInfoMap.
+        if (Map.class.isAssignableFrom(entityClass)) {
+            return ImmutableMap.empty();
+        }
+
+        final AtomicReference<ImmutableMap<String, String>> cache = CLASS_METADATA.get(entityClass).columnToPropNameMap;
+        ImmutableMap<String, String> result = cache.get();
 
         if (result == null) {
             // ParserUtil may run user constructors or class initializers while holding its metadata lock. Build without
@@ -1048,7 +1098,7 @@ public final class QueryUtil {
             }
 
             final ImmutableMap<String, String> built = map.isEmpty() ? ImmutableMap.empty() : ImmutableMap.wrap(map);
-            final ImmutableMap<String, String> cached = column2PropNameMapPool.putIfAbsent(entityClass, built);
+            final ImmutableMap<String, String> cached = cache.compareAndExchange(null, built);
             result = cached == null ? built : cached;
         }
 
@@ -1066,7 +1116,11 @@ public final class QueryUtil {
      * {@code "address.street"} resolves to a value of the form {@code "<sub-table-alias-or-name>.<column>"}
      * (e.g. {@code "addr.street"} when the {@code Address} entity declares an alias {@code "addr"}). A bean-typed
      * property annotated with {@code @Column} (for example, a JSON column) is treated as a plain column: it maps to
-     * its own column name and is not expanded into nested paths.
+     * its own column name and is not expanded into nested paths. The sub-entity property itself (such as
+     * {@code "address"}) has no entry. A nested path that would revisit a class already being expanded (a cyclic
+     * reference, such as a {@code parent} property of the entity's own type) is left out, and a nested column mapping
+     * that is not a single unqualified identifier (an explicitly qualified {@code @Column("x.q")}, for one) is used as
+     * written, without the sub-table prefix.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -1082,118 +1136,63 @@ public final class QueryUtil {
      * String upperColumn = propToColumnUpper.get("firstName");   // "FIRST_NAME"
      * }</pre>
      *
-     * @param entityClass the entity class to analyze (may be {@code null})
+     * @param entityClass the entity class to analyze (must not be {@code null})
      * @param namingPolicy the naming policy to use for column name conversion. If {@code null}, defaults to {@code NamingPolicy.SNAKE_CASE}.
-     * @return an immutable map of property names to column names, or an empty immutable map if {@code entityClass} is {@code null} or is a {@link Map} type
-     * @throws IllegalArgumentException if {@code entityClass} is non-{@code null} and is neither a {@link Map} type nor a valid entity bean class
+     * @return an immutable map of property names to column names, or an empty immutable map if {@code entityClass} is a {@link Map} type
+     * @throws IllegalArgumentException if {@code entityClass} is {@code null}, or is neither a {@link Map} type nor a valid entity bean class
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
      *         for a {@code LocalDate} or {@code LocalTime} property
      */
     @Internal
     public static ImmutableMap<String, String> propToColumnNameMap(final Class<?> entityClass, final NamingPolicy namingPolicy) {
-        final NamingPolicy effectiveNamingPolicy = namingPolicy == null ? NamingPolicy.SNAKE_CASE : namingPolicy;
-        if (entityClass == null || Map.class.isAssignableFrom(entityClass)) {
+        N.checkArgNotNull(entityClass, cs.entityClass);
+
+        if (Map.class.isAssignableFrom(entityClass)) {
             return ImmutableMap.empty();
         }
 
-        final AtomicReferenceArray<ImmutableMap<String, String>> namingColumnNameMap = entityTablePropColumnNameMap.get(entityClass);
-        ImmutableMap<String, String> result = null;
-
-        if (namingColumnNameMap == null || (result = namingColumnNameMap.get(effectiveNamingPolicy.ordinal())) == null) {
-            result = registerEntityPropColumnNameMap(entityClass, effectiveNamingPolicy, null);
-        }
-
-        return result;
+        return propToColumnNameMap(CLASS_METADATA.get(entityClass), entityClass, namingPolicy == null ? NamingPolicy.SNAKE_CASE : namingPolicy);
     }
 
     /**
-     * Builds the property-name-to-column-name map for the given entity class, expanding nested bean
-     * properties up to the configured maximum depth ({@code abacus.query.maxNestedPropDepth}, default 2).
-     * When {@code registeringClasses} is {@code null} (a top-level call), the result is cached per
-     * (entity class, naming policy); a non-{@code null} set marks a recursive call and carries the
-     * classes already on the recursion stack so cyclic bean references terminate.
-     *
-     * @param entityClass the entity class to analyze (must not be {@code null})
-     * @param namingPolicy the naming policy used to derive column names for properties without an explicit column name;
-     *         must not be {@code null} for a top-level call
-     * @param registeringClasses a mutable set of classes already on the recursion stack, or {@code null} for a top-level call
-     * @return an immutable map of property names to column names
-     * @throws IllegalArgumentException if {@code entityClass} is {@code null}, if {@code namingPolicy} is {@code null}
-     *         for a top-level call, or if metadata inspection rejects {@code entityClass} as an entity bean class
-     * @throws UnsupportedOperationException if a non-null {@code registeringClasses} does not contain {@code entityClass}
-     *         and does not support adding it, or inspected bean metadata uses the {@code long} date format
-     *         for a {@code LocalDate} or {@code LocalTime} property
+     * Returns the cached {@link #propToColumnNameMap(Class, NamingPolicy)} result for a non-{@code Map} entity class and
+     * a non-{@code null} naming policy, building and publishing it on first use.
      */
-    static ImmutableMap<String, String> registerEntityPropColumnNameMap(final Class<?> entityClass, final NamingPolicy namingPolicy,
-            final Set<Class<?>> registeringClasses) {
-        N.checkArgNotNull(entityClass, cs.entityClass);
-
-        if (registeringClasses != null) {
-            return registerEntityPropColumnNameMap(entityClass, namingPolicy, registeringClasses, MAX_NESTED_PROP_DEPTH);
-        }
-
-        N.checkArgNotNull(namingPolicy, cs.namingPolicy);
+    private static ImmutableMap<String, String> propToColumnNameMap(final ClassMetadata metadata, final Class<?> entityClass, final NamingPolicy namingPolicy) {
         final int slot = namingPolicy.ordinal();
-        AtomicReferenceArray<ImmutableMap<String, String>> namingPropColumnMap = entityTablePropColumnNameMap.get(entityClass);
+        final AtomicReferenceArray<ImmutableMap<String, String>> cache = metadata.propColumnNameMaps;
+        final ImmutableMap<String, String> cached = cache.get(slot);
 
-        if (namingPropColumnMap != null) {
-            final ImmutableMap<String, String> cached = namingPropColumnMap.get(slot);
-
-            if (cached != null) {
-                return cached;
-            }
+        if (cached != null) {
+            return cached;
         }
 
         // ParserUtil may run user constructors or class initializers while holding its metadata lock.
         // Build without a query-cache lock so a callback into this method cannot reverse the lock order.
-        // Recursive calls keep their own ancestor/depth context and never publish a top-level result.
-        final ImmutableMap<String, String> result = registerEntityPropColumnNameMap(entityClass, namingPolicy, null, MAX_NESTED_PROP_DEPTH);
-
-        if (namingPropColumnMap == null) {
-            // Create the holder only after the full nested mapping succeeds; a failed build must not retain an empty one.
-            namingPropColumnMap = entityTablePropColumnNameMap.computeIfAbsent(entityClass, cls -> new AtomicReferenceArray<>(NamingPolicy.values().length));
-        }
+        // A failed build publishes nothing.
+        final ImmutableMap<String, String> result = buildPropColumnNameMap(entityClass, namingPolicy, null, MAX_NESTED_PROP_DEPTH);
 
         // Racing cold builds may duplicate work, but every caller receives the completed published winner.
-        return namingPropColumnMap.compareAndSet(slot, null, result) ? result : namingPropColumnMap.get(slot);
+        return cache.compareAndSet(slot, null, result) ? result : cache.get(slot);
     }
 
     /**
-     * Recursive implementation of {@link #registerEntityPropColumnNameMap(Class, NamingPolicy, Set)} that
-     * additionally tracks the remaining nesting budget: nested bean properties are expanded into
-     * dot-notation entries only while {@code remainingNestedPropDepth} is positive, and expansion stops
-     * entirely when a class already on the recursion stack is encountered again (a cyclic reference).
+     * Builds the property-name-to-column-name map of {@link #propToColumnNameMap(Class, NamingPolicy)}: nested bean
+     * properties are expanded into dot-notation entries only while {@code remainingNestedPropDepth} is positive, and
+     * never into a class already on the recursion stack (a cyclic reference).
      *
-     * @param entityClass the entity class to analyze (must not be {@code null})
-     * @param namingPolicy the naming policy used to derive column names for properties without an explicit column name;
-     *         must not be {@code null} for a top-level call
-     * @param registeringClasses a mutable set of classes already on the recursion stack, or {@code null} for a top-level call
+     * @param entityClass the entity class to analyze
+     * @param namingPolicy the naming policy used to derive column names for properties without an explicit column name
+     * @param registeringClasses the classes already on the recursion stack (the callers of this recursive call), or
+     *        {@code null} for a top-level call
      * @param remainingNestedPropDepth the number of further nested bean hops to expand
      * @return an immutable map of property names to column names
-     * @throws IllegalArgumentException if {@code entityClass} is {@code null}, if {@code namingPolicy} is {@code null}
-     *         for a top-level call, or if metadata inspection rejects {@code entityClass} as an entity bean class
-     * @throws UnsupportedOperationException if a non-null {@code registeringClasses} does not contain {@code entityClass}
-     *         and does not support adding it, or inspected bean metadata uses the {@code long} date format
+     * @throws IllegalArgumentException if metadata inspection rejects {@code entityClass} as an entity bean class
+     * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
      *         for a {@code LocalDate} or {@code LocalTime} property
      */
-    private static ImmutableMap<String, String> registerEntityPropColumnNameMap(final Class<?> entityClass, final NamingPolicy namingPolicy,
+    private static ImmutableMap<String, String> buildPropColumnNameMap(final Class<?> entityClass, final NamingPolicy namingPolicy,
             final Set<Class<?>> registeringClasses, final int remainingNestedPropDepth) {
-        N.checkArgNotNull(entityClass, cs.entityClass);
-
-        if (registeringClasses == null) {
-            N.checkArgNotNull(namingPolicy, cs.namingPolicy);
-        }
-
-        if (registeringClasses != null) {
-            if (registeringClasses.contains(entityClass)) {
-                // Stop expanding nested bean paths once a cycle is detected so
-                // self-referential entities remain queryable instead of failing fast.
-                return ImmutableMap.empty();
-            }
-
-            registeringClasses.add(entityClass);
-        }
-
         final Table tableAnno = entityClass.getAnnotation(Table.class);
         final Set<String> columnFields;
         final Set<String> nonColumnFields;
@@ -1227,9 +1226,8 @@ public final class QueryUtil {
                 // Use isSubEntity (not propType.isBean()): a bean-typed property marked @Column is a plain
                 // (e.g. JSON/serialized) column and must map to itself, not be expanded into nested paths.
                 if (propInfo.isSubEntity) {
-                    // Direct self-reference (propType.javaType() == entityClass) is skipped up front because
-                    // recursing after adding entityClass to newRegisteringClasses below would immediately hit
-                    // the cycle guard at the start of registerEntityPropColumnNameMap and return empty.
+                    // A cyclic path (a property of this class's own type, or of a class being expanded further up) is left
+                    // out, so self-referential entities remain queryable instead of failing fast.
                     if (remainingNestedPropDepth <= 0 || propType.javaType() == entityClass
                             || (registeringClasses != null && registeringClasses.contains(propType.javaType()))) {
                         continue;
@@ -1238,7 +1236,7 @@ public final class QueryUtil {
                     final Set<Class<?>> newRegisteringClasses = registeringClasses == null ? N.newLinkedHashSet() : new LinkedHashSet<>(registeringClasses);
                     newRegisteringClasses.add(entityClass);
 
-                    final Map<String, String> subPropColumnNameMap = registerEntityPropColumnNameMap(propType.javaType(), namingPolicy, newRegisteringClasses,
+                    final Map<String, String> subPropColumnNameMap = buildPropColumnNameMap(propType.javaType(), namingPolicy, newRegisteringClasses,
                             remainingNestedPropDepth - 1);
 
                     if (N.notEmpty(subPropColumnNameMap)) {
@@ -1307,12 +1305,13 @@ public final class QueryUtil {
         N.checkArgNotNull(entity, cs.entity);
 
         final Class<?> entityClass = entity.getClass();
+        final ClassMetadata metadata = CLASS_METADATA.get(entityClass);
 
         // Resolve the ID PropInfo array once per class (cached); on subsequent calls this
         // is just a value read instead of repeated reflective BeanInfo.getPropInfo lookups.
         // The array mirrors idPropNames(entityClass) order and may contain null
         // elements where an id name does not resolve, exactly as the original per-call code.
-        PropInfo[] idPropInfos = idPropInfosPool.get(entityClass);
+        PropInfo[] idPropInfos = metadata.idPropInfos.get();
 
         if (idPropInfos == null) {
             // Resolve outside any cache lock, then publish the winner: ParserUtil may run a user constructor holding its
@@ -1326,7 +1325,7 @@ public final class QueryUtil {
                 resolved[i++] = entityInfo.getPropInfo(idPropName);
             }
 
-            final PropInfo[] cached = idPropInfosPool.putIfAbsent(entityClass, resolved);
+            final PropInfo[] cached = metadata.idPropInfos.compareAndExchange(null, resolved);
             idPropInfos = cached == null ? resolved : cached;
         }
 
@@ -1361,7 +1360,7 @@ public final class QueryUtil {
 
         // Return the memoized immutable list for this (class, slot) so both paths return an
         // ImmutableList<String> while preserving reference identity for the builders' == fast paths.
-        return getNoExclusionPropNames(entityClass, baseSlot);
+        return getNoExclusionPropNames(metadata, entityClass, baseSlot);
     }
 
     /**
@@ -1399,7 +1398,7 @@ public final class QueryUtil {
         if (N.isEmpty(excludedPropNames)) {
             // Return the memoized immutable list (slot 2: insert with id) so both paths return an
             // ImmutableList<String> while preserving reference identity for the builders' == fast paths.
-            return getNoExclusionPropNames(entityClass, 2);
+            return getNoExclusionPropNames(CLASS_METADATA.get(entityClass), entityClass, 2);
         }
 
         final Collection<String>[] val = SqlBuilder.loadPropNamesByClass(entityClass);
@@ -1458,7 +1457,7 @@ public final class QueryUtil {
         if (N.isEmpty(excludedPropNames)) {
             // Return the memoized immutable list for this (class, slot) so both paths return an
             // ImmutableList<String> while preserving reference identity for the builders' == fast paths.
-            return getNoExclusionPropNames(entityClass, slot);
+            return getNoExclusionPropNames(CLASS_METADATA.get(entityClass), entityClass, slot);
         }
 
         final Set<String>[] val = SqlBuilder.loadPropNamesByClass(entityClass);
@@ -1618,7 +1617,7 @@ public final class QueryUtil {
         if (N.isEmpty(excludedPropNames)) {
             // Return the memoized immutable list (slot 4: update) so both paths return an
             // ImmutableList<String> while preserving reference identity for the builders' == fast paths.
-            return getNoExclusionPropNames(entityClass, 4);
+            return getNoExclusionPropNames(CLASS_METADATA.get(entityClass), entityClass, 4);
         }
 
         final Collection<String>[] val = SqlBuilder.loadPropNamesByClass(entityClass);
@@ -1850,6 +1849,13 @@ public final class QueryUtil {
      * structured conditions do not consult the keyword registry and convert such a name like any other
      * (a {@code SubQuery}'s select list does consult it and keeps the keyword, as the builders do).</p>
      *
+     * <p>The text must be an identifier: each segment is handed to the naming policy as a whole, so expression
+     * text is rewritten, not tokenized. Whitespace, operators, string literals and comments are converted with
+     * the words around them ({@code COUNT(DISTINCT userId)} becomes {@code count(distinct_user_id)} and
+     * {@code myJson->>'aB'} becomes {@code my_json_>>'a_b'} under {@code SNAKE_CASE}). A property name that may be an
+     * expression must go through {@link #convertPropName(String, NamingPolicy)} instead, which renders such text with
+     * the raw-expression token loop ({@link #appendRawExpression}), as {@code SqlExpression} and the builders do.</p>
+     *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
      * QueryUtil.convertIdentifier("firstName", NamingPolicy.SNAKE_CASE);            // "first_name"
@@ -1933,6 +1939,111 @@ public final class QueryUtil {
             start = end + 1;
             dot = identifier.indexOf('.', start);
         }
+    }
+
+    /**
+     * Converts the property name of a structured condition (such as {@code Binary}, {@code In} or {@code Between}) with
+     * the given naming policy. Such a name may be a plain, possibly qualified identifier or a SQL expression, such as
+     * {@code COUNT(DISTINCT userId)} in {@code Filters.gt("COUNT(DISTINCT userId)", 5)}.
+     *
+     * <p>A name that is shaped like an identifier goes through {@link #convertIdentifier(String, NamingPolicy)}: its
+     * dot-separated segments each consist of either a quoted identifier ({@code "..."}, {@code `...`}, {@code [...]},
+     * {@code U&"..."}) or a run of characters an unquoted identifier may contain other than {@code '-'} and Unicode
+     * spaces (letters, digits, {@code _}, {@code $}, {@code #}, {@code @} and other non-ASCII characters). Any other
+     * name is rendered exactly as {@code SqlExpression.of(propName).toSql(namingPolicy)} renders it: tokenized, with
+     * identifiers converted one by one while string literals, function names, recognized SQL keywords and markers are
+     * kept, and comments stripped. Converting such a name as one identifier would rewrite its operators, literals and
+     * whitespace ({@code convertIdentifier} turns {@code COUNT(DISTINCT userId)} into {@code count(distinct_user_id)}).
+     * A name that contains a SQL Server temporary-table reference ({@code #name} or {@code ##name} outside quoted text,
+     * such as {@code #temp.firstName} or {@code COUNT(#t.id)}), or any other {@code '#'} that the dialect-neutral
+     * tokenizer reads as a MySQL {@code #} comment, also goes through {@code convertIdentifier}: the tokenizer would
+     * drop the rest of the line, while in most dialects the {@code '#'} is no comment (a {@code '#'} inside a name, as
+     * in {@code COUNT(user#id)}, or PostgreSQL's XOR operator, as in {@code flags # 1}). A {@code '#'} the tokenizer
+     * keeps (in quoted text, a {@code #{name}} marker, or an operator such as {@code #>} or {@code #-}) does not change
+     * the path.</p>
+     *
+     * <p><b>Usage Examples:</b></p>
+     * <pre>{@code
+     * QueryUtil.convertPropName("firstName", NamingPolicy.SNAKE_CASE);                 // "first_name"
+     * QueryUtil.convertPropName("#temp.firstName", NamingPolicy.SNAKE_CASE);           // "#temp.first_name"
+     * QueryUtil.convertPropName("t.\"First Name\"", NamingPolicy.SNAKE_CASE);          // "t.\"First Name\""
+     * QueryUtil.convertPropName("COUNT(DISTINCT userId)", NamingPolicy.SNAKE_CASE);    // "COUNT(DISTINCT user_id)"
+     * QueryUtil.convertPropName("COALESCE(nickName, 'N/A')", NamingPolicy.SNAKE_CASE); // "COALESCE(nick_name, 'N/A')"
+     * QueryUtil.convertPropName("price-tax", NamingPolicy.SNAKE_CASE);                 // "price-tax" (a subtraction)
+     * QueryUtil.convertPropName("COUNT(user#id)", NamingPolicy.SNAKE_CASE);            // "count(user#id)" (as convertIdentifier)
+     * QueryUtil.convertPropName("COUNT(DISTINCT userId)", NamingPolicy.NO_CHANGE);     // "COUNT(DISTINCT userId)"
+     * }</pre>
+     *
+     * @param propName the property name or expression to convert; {@code null} and empty strings are returned as-is
+     * @param namingPolicy the naming policy to apply; {@code null} and {@link NamingPolicy#NO_CHANGE} return
+     *        {@code propName} as-is
+     * @return the converted property name
+     * @see #convertIdentifier(String, NamingPolicy)
+     */
+    @Internal
+    public static String convertPropName(final String propName, final NamingPolicy namingPolicy) {
+        // The dialect-neutral tokenizer reads a '#' in many places as a MySQL comment and drops the rest of its line
+        // (#temp.firstName, COUNT(#t.id), COUNT(user#id), flags # 1), which would truncate the rendered name; such a
+        // name, and any name with a temporary-table reference, keeps the identifier conversion, which copies every character.
+        if (Strings.isEmpty(propName) || namingPolicy == null || namingPolicy == NamingPolicy.NO_CHANGE || isIdentifierShaped(propName)
+                || containsTemporaryTableName(propName) || tokenizerDropsHash(propName)) {
+            return convertIdentifier(propName, namingPolicy);
+        }
+
+        return SqlExpression.of(propName).toSql(namingPolicy);
+    }
+
+    /**
+     * Whether {@code name} is a possibly qualified identifier, as {@link #convertPropName(String, NamingPolicy)} describes:
+     * every dot-separated segment is one quoted identifier or a run of unquoted identifier characters other than
+     * {@code '-'} and Unicode spaces. A quoted identifier that is never closed swallows the rest of the name, as
+     * {@link #indexOfQualifyingDot(String)} reads it.
+     */
+    private static boolean isIdentifierShaped(final String name) {
+        final int len = name.length();
+        boolean segmentStart = true;
+
+        for (int i = 0; i < len;) {
+            final char ch = name.charAt(i);
+
+            if (ch == SK._PERIOD) {
+                segmentStart = true;
+                i++;
+                continue;
+            }
+
+            if (segmentStart && (isUnicodeQuotedIdentifierStart(name, i) || ch == SK._DOUBLE_QUOTE || ch == SK._BACKTICK || ch == '[')) {
+                final boolean unicodeQuoted = ch != SK._DOUBLE_QUOTE && ch != SK._BACKTICK && ch != '[';
+                final int quoteStart = unicodeQuoted ? i + 2 : i;
+                final int close = skipQuotedIdentifier(name, quoteStart + 1, name.charAt(quoteStart) == '[' ? ']' : name.charAt(quoteStart));
+
+                if (close >= len) {
+                    return true; // never closed: the quoted identifier runs to the end
+                }
+
+                // A U&"..." identifier may carry a UESCAPE clause, whitespace included; a malformed one is no identifier.
+                final int end = unicodeQuoted ? unicodeQuotedIdentifierEnd(name, i) : close + 1;
+
+                if (end < 0 || (end < len && name.charAt(end) != SK._PERIOD)) {
+                    return false; // text glued after the closing delimiter: "T"x, [a](b)
+                }
+
+                segmentStart = false;
+                i = end;
+                continue;
+            }
+
+            final int codePoint = name.codePointAt(i);
+
+            if (codePoint == '-' || !isUnquotedIdentifierCodePoint(codePoint) || Character.isWhitespace(codePoint) || Character.isSpaceChar(codePoint)) {
+                return false;
+            }
+
+            segmentStart = false;
+            i += Character.charCount(codePoint);
+        }
+
+        return true;
     }
 
     private static boolean containsIdentifierQuote(final String identifier) {
@@ -2074,7 +2185,8 @@ public final class QueryUtil {
      * region, in which case it is copied as written. A column after a delimited qualifier (the
      * {@code firstName} in {@code "T".firstName}) is also converted. Whitespace and stripped comments collapse to
      * one space, except that a line break between two string literals ({@code 'a'} newline {@code 'b'}) is kept
-     * as {@code "\n"}: standard SQL and PostgreSQL concatenate adjacent literals only across a line break.
+     * as {@code "\n"}: standard SQL and PostgreSQL concatenate adjacent literals only across a line break. A comment
+     * that ends the expression is dropped together with the whitespace before it ({@code c -- d} renders as {@code c}).
      * A non-ASCII space glued inside a word (an IME's ideographic space U+3000, NBSP, ...), which the tokenizer
      * does not split at, is treated as a separator and emitted as one plain space, so the words around it are
      * rendered like separately written words; quoted text, markers, subscripts, tokens starting with {@code $}
@@ -2157,6 +2269,12 @@ public final class QueryUtil {
             }
         }
 
+        // The tokenizer leaves a space token where it strips a trailing comment ("c -- d" arrives as "c", " "). Rendered,
+        // that space would end the expression and then double the one the caller appends next ("WHERE (id = 1 ) AND").
+        if (verbatimFrom < 0 && endsWithStrippedComment(expr, words)) {
+            renderedTokenCount--;
+        }
+
         appendRawExpressionTokens(sb, expr, words, renderedTokenCount, tokenizer, wordConverter, qualifiedPartConverter, 0);
 
         if (verbatimFrom >= 0) {
@@ -2164,6 +2282,44 @@ public final class QueryUtil {
         }
 
         return verbatimFrom;
+    }
+
+    /**
+     * Whether the last of {@code tokens} is the whitespace token the tokenizer leaves for a comment it stripped at the end
+     * of {@code expr}: the text after the last non-blank token is not whitespace only, so it held a comment. Whitespace
+     * that ends {@code expr} without a comment after it is rendered as before, and so is any token that cannot be located.
+     */
+    private static boolean endsWithStrippedComment(final String expr, final List<String> tokens) {
+        final int size = tokens.size();
+
+        if (size == 0 || !tokens.get(size - 1).isBlank() || (expr.indexOf('#') < 0 && !expr.contains("--") && !expr.contains("/*"))) {
+            return false;
+        }
+
+        int gapStart = 0;
+
+        for (int i = size - 2; i >= 0; i--) {
+            if (!tokens.get(i).isBlank()) {
+                final int tokenStart = tokenSourceStart(expr, tokens, i);
+
+                if (tokenStart < 0) {
+                    return false;
+                }
+
+                gapStart = tokenStart + tokens.get(i).length();
+                break;
+            }
+        }
+
+        for (int i = gapStart, len = expr.length(); i < len; i++) {
+            final char ch = expr.charAt(i);
+
+            if (!Character.isWhitespace(ch) && !Character.isSpaceChar(ch)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -3426,10 +3582,67 @@ public final class QueryUtil {
             return false;
         }
 
-        // Same name-character rule as the SQL Server builders' temporary-identifier detection.
-        final char ch = text.charAt(nameStart);
+        return isTemporaryTableNameChar(text.charAt(nameStart));
+    }
 
+    /** The name-character rule of the SQL Server builders' temporary-identifier detection. */
+    private static boolean isTemporaryTableNameChar(final char ch) {
         return (ch >= 0x80 && !isControlOrSpaceChar(ch)) || ch == '_' || ch == '$' || ch == '#' || ch == '@' || Character.isLetterOrDigit(ch);
+    }
+
+    /**
+     * Whether {@code text} holds a SQL Server {@code #name}/{@code ##name} temporary-table reference outside its quoted
+     * regions: a {@code '#'} (or {@code "##"}) that does not continue a name and is directly followed by a name character.
+     */
+    private static boolean containsTemporaryTableName(final String text) {
+        for (int i = 0, len = text.length(); i < len; i++) {
+            final char ch = text.charAt(i);
+
+            if (ch == SK._SINGLE_QUOTE || ch == SK._DOUBLE_QUOTE || ch == SK._BACKTICK || ch == '[') {
+                i = skipQuotedIdentifier(text, i + 1, ch == '[' ? ']' : ch);
+            } else if (ch == '#' && (i == 0 || !isTemporaryTableNameChar(text.charAt(i - 1)))) {
+                final int nameStart = i + 1 < len && text.charAt(i + 1) == '#' ? i + 2 : i + 1;
+
+                if (nameStart < len && isTemporaryTableNameChar(text.charAt(nameStart))) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether the dialect-neutral tokenizer drops a {@code '#'} of {@code text} as the start of a hash comment: its tokens
+     * hold fewer {@code '#'} characters than the text. Asking the tokenizer itself keeps this exactly in step with what
+     * {@link SqlExpression#toSql(NamingPolicy)} renders; a {@code '#'} in quoted text, a {@code #{name}} marker or an
+     * operator such as {@code #>} survives tokenization. A {@code '#'} inside a dropped block or line comment, or inside
+     * a dollar-quoted string (which the tokenizer does not know), also counts as dropped, which is conservative.
+     */
+    private static boolean tokenizerDropsHash(final String text) {
+        final int hashCount = countHashes(text);
+
+        if (hashCount == 0) {
+            return false;
+        }
+
+        int keptHashCount = 0;
+
+        for (final String token : SqlParser.tokenize(text)) {
+            keptHashCount += countHashes(token);
+        }
+
+        return keptHashCount < hashCount;
+    }
+
+    private static int countHashes(final String text) {
+        int count = 0;
+
+        for (int i = text.indexOf('#'); i >= 0; i = text.indexOf('#', i + 1)) {
+            count++;
+        }
+
+        return count;
     }
 
     /**

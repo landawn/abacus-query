@@ -414,6 +414,20 @@ public class InTest extends TestBase {
         assertEquals(Arrays.asList("John", "Doe", "Max", "Coe", "Jane", "Roe", "Sam", "Poe"), condition.parameters());
     }
 
+    // R11-1: a NamedProperty element was rendered as a string literal ('b') and bound as an opaque object.
+    @Test
+    void testNamedPropertyElementIsRejected() {
+        final NamedProperty b = NamedProperty.of("b");
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new In("a", Arrays.asList(1, b)));
+        assertEquals("values[1] must not be a NamedProperty; for a column reference use Filters.expr(\"b\")", ex.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> new NotIn("a", Arrays.asList(b)));
+
+        ex = assertThrows(IllegalArgumentException.class, () -> new In(Arrays.asList("x", "y"), Arrays.asList(Arrays.asList(1, 2), Arrays.asList(3, b))));
+        assertEquals("valueRows[1][1] must not be a NamedProperty; for a column reference use Filters.expr(\"b\")", ex.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> new In(Arrays.asList("x", "y"), Arrays.asList(N.asMap("x", 1, "y", b))));
+    }
+
     @Test
     void testMultiColumn_Parameters_FlattensRowMajor() {
         In condition = new In(Arrays.asList("a", "b"), Arrays.asList(Arrays.asList(1, 2), Arrays.asList(3, 4)));
@@ -821,5 +835,19 @@ public class InTest extends TestBase {
                 this.child = child;
             }
         }
+    }
+
+    // R13-1: an expression property name was converted as one identifier ("lower(first_name)"); only its identifiers are
+    // converted now, in the single- and the multi-column form, while identifier names render as before.
+    @Test
+    void testExpressionPropNameConvertsOnlyItsIdentifiers() {
+        assertEquals("LOWER(first_name) IN ('a', 'b')", Filters.in("LOWER(firstName)", List.of("a", "b")).toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("#temp.first_name IN (1, 2)", Filters.in("#temp.firstName", List.of(1, 2)).toSql(NamingPolicy.SNAKE_CASE));
+
+        final Map<String, Object> row = new LinkedHashMap<>();
+        row.put("LOWER(firstName)", "a");
+        row.put("lastName", "b");
+        assertEquals("(LOWER(first_name), last_name) IN (('a', 'b'))",
+                Filters.in(List.of("LOWER(firstName)", "lastName"), List.of(row)).toSql(NamingPolicy.SNAKE_CASE));
     }
 }

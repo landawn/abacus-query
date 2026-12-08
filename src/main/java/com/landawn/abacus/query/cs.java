@@ -55,11 +55,6 @@ public final class cs { // NOSONAR
     }
 
     /**
-     * Parameter name for an additional SQL mapper file path to load beyond the first one.
-     */
-    public static final String additionalFilePath = "additionalFilePath";
-
-    /**
      * Parameter name for the array of additional SQL mapper file paths to load beyond the first one.
      */
     public static final String additionalFilePaths = "additionalFilePaths";
@@ -205,7 +200,7 @@ public final class cs { // NOSONAR
     public static final String instance = "instance";
 
     /**
-     * Parameter name for the collection of entity classes or names to join.
+     * Parameter name for the collection of table or entity names to join.
      */
     public static final String joinEntities = "joinEntities";
 
@@ -218,6 +213,11 @@ public final class cs { // NOSONAR
      * Parameter name for a LIMIT condition.
      */
     public static final String limit = "limit";
+
+    /**
+     * Parameter name for the raw SQL text of an expression.
+     */
+    public static final String literal = "literal";
 
     /**
      * Parameter name for the upper bound of a BETWEEN range.
@@ -333,6 +333,11 @@ public final class cs { // NOSONAR
      * Parameter name for a SQL query string.
      */
     public static final String query = "query";
+
+    /**
+     * Parameter name for raw SQL text, such as the SQL of a raw subquery.
+     */
+    public static final String rawSql = "rawSql";
 
     /**
      * Parameter name for the string builder that rendered SQL is appended to.

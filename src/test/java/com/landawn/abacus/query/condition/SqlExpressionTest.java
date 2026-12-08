@@ -139,8 +139,8 @@ public class SqlExpressionTest extends TestBase {
         @SuppressWarnings("deprecation")
         @Test
         void testVariadicHelpersTreatNullArrayAsNoOperands() {
-            assertEquals("", SqlExpression.and((String[]) null));
-            assertEquals("", SqlExpression.or((String[]) null));
+            assertEquals("", SqlExpression.allOf((String[]) null));
+            assertEquals("", SqlExpression.anyOf((String[]) null));
             assertEquals("", SqlExpression.plus((Object[]) null));
             assertEquals("", SqlExpression.subtract((Object[]) null));
             assertEquals("", SqlExpression.minus((Object[]) null));
@@ -193,9 +193,9 @@ public class SqlExpressionTest extends TestBase {
             assertEquals(expr + "\n = 1", SqlExpression.equal(expr, 1));
             assertEquals(expr + "\n IS NULL", SqlExpression.isNull(expr));
             assertEquals("(" + expr + "\n IS NULL OR " + expr + "\n = '')", SqlExpression.isNullOrEmpty(expr));
-            assertEquals("(" + expr + "\n IS NOT NULL AND " + expr + "\n <> '')", SqlExpression.isNotNullAndNotEmpty(expr));
+            assertEquals("(" + expr + "\n IS NOT NULL AND " + expr + "\n != '')", SqlExpression.isNotNullAndNotEmpty(expr));
             assertEquals("price BETWEEN " + expr + "\n AND 10", SqlExpression.between("price", SqlExpression.of(expr), 10));
-            assertEquals("(" + expr + "\n) AND (active = 1)", SqlExpression.and(expr, "active = 1"));
+            assertEquals("(" + expr + "\n) AND (active = 1)", SqlExpression.allOf(expr, "active = 1"));
             assertEquals(expr + "\n + 1", SqlExpression.plus(SqlExpression.of(expr), 1));
             assertEquals("COUNT(" + expr + "\n)", SqlExpression.count(expr));
             assertEquals("CONCAT(" + expr + "\n, 'x')", SqlExpression.concat(expr, "'x'"));
@@ -247,11 +247,11 @@ public class SqlExpressionTest extends TestBase {
             assertEquals("t.id = #{id}", Filters.expr("t.id = #{id}").toSql(NamingPolicy.NO_CHANGE));
             assertEquals("id IN (SELECT id FROM #tmp)", Filters.expr("id IN (SELECT id FROM #tmp)").toSql(NamingPolicy.NO_CHANGE));
 
-            // a bare '#' starts a line comment: it and the rest of the line are dropped (note the trailing space
-            // left by the comment removal), so PostgreSQL's '#' bitwise-XOR operator cannot be used here
-            assertEquals("x = 1 ", Filters.expr("x = 1 # c").toSql(NamingPolicy.NO_CHANGE));
-            assertEquals("flags ", Filters.expr("flags # 1 = 0").toSql(NamingPolicy.NO_CHANGE));
-            assertEquals("flags ", Filters.expr("flags # 1 = 0").toSql(NamingPolicy.SNAKE_CASE));
+            // a bare '#' starts a line comment: it and the rest of the line are dropped (with the whitespace before
+            // it, since R17-8), so PostgreSQL's '#' bitwise-XOR operator cannot be used here
+            assertEquals("x = 1", Filters.expr("x = 1 # c").toSql(NamingPolicy.NO_CHANGE));
+            assertEquals("flags", Filters.expr("flags # 1 = 0").toSql(NamingPolicy.NO_CHANGE));
+            assertEquals("flags", Filters.expr("flags # 1 = 0").toSql(NamingPolicy.SNAKE_CASE));
             assertEquals("", Filters.expr("#tmp.id = x.id").toSql(NamingPolicy.NO_CHANGE));
 
             assertDoesNotThrow(() -> new Where(Filters.expr("#tmp.id = x.id")));
@@ -414,8 +414,8 @@ public class SqlExpressionTest extends TestBase {
     class HelperValidation {
         @Test
         void testHelperValidationMessagesNameThePublicParameter() {
-            assertEquals("exprs[1] must not be null or blank", assertThrows(IllegalArgumentException.class, () -> SqlExpression.and("a", " ")).getMessage());
-            assertEquals("exprs[0] must not be null or blank", assertThrows(IllegalArgumentException.class, () -> SqlExpression.or(null, "b")).getMessage());
+            assertEquals("exprs[1] must not be null or blank", assertThrows(IllegalArgumentException.class, () -> SqlExpression.allOf("a", " ")).getMessage());
+            assertEquals("exprs[0] must not be null or blank", assertThrows(IllegalArgumentException.class, () -> SqlExpression.anyOf(null, "b")).getMessage());
             assertEquals("expr must not be null or blank", assertThrows(IllegalArgumentException.class, () -> SqlExpression.isNull(null)).getMessage());
             assertEquals("expr must not be null or blank", assertThrows(IllegalArgumentException.class, () -> SqlExpression.isNotNull(" ")).getMessage());
         }
@@ -432,7 +432,7 @@ public class SqlExpressionTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> SqlExpression.isNull("-- c"));
             assertThrows(IllegalArgumentException.class, () -> SqlExpression.equal("/* c */", 1));
             assertThrows(IllegalArgumentException.class, () -> SqlExpression.count("/* c */"));
-            assertThrows(IllegalArgumentException.class, () -> SqlExpression.and("-- c", "b = 1"));
+            assertThrows(IllegalArgumentException.class, () -> SqlExpression.allOf("-- c", "b = 1"));
             assertThrows(IllegalArgumentException.class, () -> SqlExpression.isNullOrEmpty("/* c */"));
             assertThrows(IllegalArgumentException.class, () -> SqlExpression.isNotNullAndNotEmpty("-- c"));
             assertEquals("expr must not be null or blank", assertThrows(IllegalArgumentException.class, () -> SqlExpression.isNullOrEmpty(" ")).getMessage());
@@ -443,6 +443,29 @@ public class SqlExpressionTest extends TestBase {
             assertEquals("a = #tmp", SqlExpression.equal("a", SqlExpression.of("#tmp")));
             assertEquals("price -- comment\n = 1", SqlExpression.equal("price -- comment\n", 1));
             assertEquals("COUNT(*)", SqlExpression.count("*"));
+        }
+
+        // V3-3: the String helpers rendered a NamedProperty operand as a quoted literal of its name ("a = 'b'",
+        // "a BETWEEN 'b' AND 5", "'b' + 1"), comparing against the text instead of the column; they now reject it like the
+        // condition constructors (Filters.eq("a", NamedProperty.of("b"))) do.
+        @Test
+        void testStaticHelpersRejectANamedPropertyOperand() {
+            final NamedProperty b = NamedProperty.of("b");
+            final String expected = "must not be a NamedProperty; for a column reference use Filters.expr(\"b\")";
+
+            assertEquals("value " + expected, assertThrows(IllegalArgumentException.class, () -> SqlExpression.eq("a", b)).getMessage());
+            assertEquals("value " + expected, assertThrows(IllegalArgumentException.class, () -> SqlExpression.ne("a", b)).getMessage());
+            assertEquals("value " + expected, assertThrows(IllegalArgumentException.class, () -> SqlExpression.gt("a", b)).getMessage());
+            assertEquals("value " + expected, assertThrows(IllegalArgumentException.class, () -> SqlExpression.lessThanOrEqual("a", b)).getMessage());
+            assertEquals("minValue " + expected, assertThrows(IllegalArgumentException.class, () -> SqlExpression.between("a", b, 5)).getMessage());
+            assertEquals("maxValue " + expected, assertThrows(IllegalArgumentException.class, () -> SqlExpression.notBetween("a", 1, b)).getMessage());
+            assertEquals("operands[1] " + expected, assertThrows(IllegalArgumentException.class, () -> SqlExpression.plus(1, b)).getMessage());
+            assertEquals("operands[0] " + expected, assertThrows(IllegalArgumentException.class, () -> SqlExpression.bitwiseXor(b)).getMessage());
+            assertEquals("propValue " + expected, assertThrows(IllegalArgumentException.class, () -> Filters.eq("a", b)).getMessage());
+
+            // The column itself, as an expression, is the supported operand.
+            assertEquals("a = b", SqlExpression.eq("a", Filters.expr("b")));
+            assertEquals("1 + b", SqlExpression.plus(1, SqlExpression.of("b")));
         }
 
         @Test
@@ -489,7 +512,7 @@ public class SqlExpressionTest extends TestBase {
             assertEquals("path = 'C:\\Temp\\\"x\"' AND created_at > 1", SqlExpression.of("path = 'C:\\Temp\\\"x\"' AND createdAt > 1").toSql(snake));
             // A value rendered by the library itself.
             assertEquals("(payload = '{\"name\":\"say \\\"hi\\\"\"}') AND (created_at > 1)",
-                    SqlExpression.of(SqlExpression.and(SqlExpression.eq("payload", "{\"name\":\"say \\\"hi\\\"\"}"), SqlExpression.gt("createdAt", 1)))
+                    SqlExpression.of(SqlExpression.allOf(SqlExpression.eq("payload", "{\"name\":\"say \\\"hi\\\"\"}"), SqlExpression.gt("createdAt", 1)))
                             .toSql(snake));
             // An E'...' string inside a subscript honors backslash escapes under both readings, like a top-level one.
             assertEquals("arr[E'a\\'b' || first_name] = 1", SqlExpression.of("arr[E'a\\'b' || firstName] = 1").toSql(snake));
@@ -670,14 +693,14 @@ public class SqlExpressionTest extends TestBase {
         // inside a later string was dropped as a comment (truncating the SQL even under NO_CHANGE).
         @Test
         void testEscapeDependentQuoteKeepsTheRestOfTheExpressionVerbatim() {
-            final String truncated = SqlExpression.and(SqlExpression.eq("path", "C:\\"), SqlExpression.eq("note", "-- n/a"));
+            final String truncated = SqlExpression.allOf(SqlExpression.eq("path", "C:\\"), SqlExpression.eq("note", "-- n/a"));
             assertEquals("(path = 'C:\\') AND (note = '-- n/a')", truncated);
             assertEquals("(path = 'C:\\') AND (note = '-- n/a')", SqlExpression.of(truncated).toSql(NamingPolicy.NO_CHANGE));
             assertEquals("(path = 'C:\\') AND (note = '-- n/a')", SqlExpression.of(truncated).toString());
             assertEquals("(path = 'C:\\') AND (note = '-- n/a')", SqlExpression.of(truncated).toSql(NamingPolicy.SNAKE_CASE));
 
             // Conversion stops at the escape-dependent literal; the string data after it is never rewritten.
-            final String like = SqlExpression.and(SqlExpression.like("fileName", "%\\"), SqlExpression.eq("ownerName", "John Smith"));
+            final String like = SqlExpression.allOf(SqlExpression.like("fileName", "%\\"), SqlExpression.eq("ownerName", "John Smith"));
             assertEquals("(file_name LIKE '%\\') AND (ownerName = 'John Smith')", SqlExpression.of(like).toSql(NamingPolicy.SNAKE_CASE));
             assertEquals("(FILE_NAME LIKE '%\\') AND (ownerName = 'John Smith')", SqlExpression.of(like).toSql(NamingPolicy.SCREAMING_SNAKE_CASE));
             assertEquals("file_name LIKE 'a\\_%' escape '\\' AND ownerName = 'John Smith'",
@@ -1471,12 +1494,12 @@ public class SqlExpressionTest extends TestBase {
         // Composable operators
         @Test
         void testAnd() {
-            assertEquals("(active = true) AND (age > 18)", SqlExpression.and("active = true", "age > 18"));
+            assertEquals("(active = true) AND (age > 18)", SqlExpression.allOf("active = true", "age > 18"));
         }
 
         @Test
         void testAndWithMultipleExpressions() {
-            assertEquals("(x > 0) AND (y > 0) AND (z > 0)", SqlExpression.and("x > 0", "y > 0", "z > 0"));
+            assertEquals("(x > 0) AND (y > 0) AND (z > 0)", SqlExpression.allOf("x > 0", "y > 0", "z > 0"));
         }
 
         @Test
@@ -1502,11 +1525,11 @@ public class SqlExpressionTest extends TestBase {
 
         @Test
         void testBooleanCombinatorsRejectNullOrBlankOperands() {
-            assertThrows(IllegalArgumentException.class, () -> SqlExpression.and("a = 1", null));
-            assertThrows(IllegalArgumentException.class, () -> SqlExpression.and("a = 1", ""));
-            assertThrows(IllegalArgumentException.class, () -> SqlExpression.or("a = 1", " \t"));
-            assertEquals("(a = 1)", SqlExpression.and("a = 1"));
-            assertEquals("", SqlExpression.or());
+            assertThrows(IllegalArgumentException.class, () -> SqlExpression.allOf("a = 1", null));
+            assertThrows(IllegalArgumentException.class, () -> SqlExpression.allOf("a = 1", ""));
+            assertThrows(IllegalArgumentException.class, () -> SqlExpression.anyOf("a = 1", " \t"));
+            assertEquals("(a = 1)", SqlExpression.allOf("a = 1"));
+            assertEquals("", SqlExpression.anyOf());
         }
 
         /**
@@ -1602,7 +1625,7 @@ public class SqlExpressionTest extends TestBase {
 
         @Test
         void testIsNotNullAndNotEmptyUsesExecutableSql() {
-            assertEquals("(name IS NOT NULL AND name <> '')", SqlExpression.isNotNullAndNotEmpty("name"));
+            assertEquals("(name IS NOT NULL AND name != '')", SqlExpression.isNotNullAndNotEmpty("name"));
 
             assertThrows(IllegalArgumentException.class, () -> SqlExpression.isNotNullAndNotEmpty(null));
             assertThrows(IllegalArgumentException.class, () -> SqlExpression.isNotNullAndNotEmpty(""));
@@ -1669,12 +1692,6 @@ public class SqlExpressionTest extends TestBase {
         }
 
         @Test
-        void testLink_SpaceAndCommaSeparators() {
-            assertEquals("a b", SqlExpression.link(" ", SqlExpression.of("a"), SqlExpression.of("b")));
-            assertEquals("a, b", SqlExpression.link(", ", SqlExpression.of("a"), SqlExpression.of("b")));
-        }
-
-        @Test
         void testLt() {
             String result = SqlExpression.lt("stock", 10);
 
@@ -1724,15 +1741,15 @@ public class SqlExpressionTest extends TestBase {
 
         @Test
         void testOr() {
-            assertEquals("(status = 'active') OR (status = 'pending')", SqlExpression.or("status = 'active'", "status = 'pending'"));
+            assertEquals("(status = 'active') OR (status = 'pending')", SqlExpression.anyOf("status = 'active'", "status = 'pending'"));
 
-            assertEquals("(a = 1 OR b = 2) AND (c = 3)", SqlExpression.and("a = 1 OR b = 2", "c = 3"));
-            assertEquals("(a = 1 AND b = 2) OR (c = 3)", SqlExpression.or("a = 1 AND b = 2", "c = 3"));
+            assertEquals("(a = 1 OR b = 2) AND (c = 3)", SqlExpression.allOf("a = 1 OR b = 2", "c = 3"));
+            assertEquals("(a = 1 AND b = 2) OR (c = 3)", SqlExpression.anyOf("a = 1 AND b = 2", "c = 3"));
         }
 
         @Test
         void testOrWithMultipleExpressions() {
-            assertEquals("(status = 'A') OR (status = 'B') OR (status = 'C')", SqlExpression.or("status = 'A'", "status = 'B'", "status = 'C'"));
+            assertEquals("(status = 'A') OR (status = 'B') OR (status = 'C')", SqlExpression.anyOf("status = 'A'", "status = 'B'", "status = 'C'"));
         }
     }
 
@@ -1823,13 +1840,32 @@ public class SqlExpressionTest extends TestBase {
 
     @Nested
     class ValueRendering {
+        // R17-7: a null value for a non-equality operator rendered a never-true comparison ("age > null",
+        // "name LIKE null", "age BETWEEN null AND 65"); it is now rejected like Filters/NamedProperty reject it.
         @Test
-        void testNullValueRendersAsLiteralNullForNonEqualityOperators() {
-            // Only EQUAL and NOT_EQUAL substitute the IS [NOT] NULL form for a null value;
-            // every other operator renders it via renderValue(null) as the literal "null".
-            assertEquals("name LIKE null", SqlExpression.like("name", null));
-            assertEquals("age > null", SqlExpression.greaterThan("age", null));
-            assertEquals("age BETWEEN null AND 65", SqlExpression.between("age", null, 65));
+        void testNullValueIsRejectedForNonEqualityOperators() {
+            assertEquals("value must not be null for LIKE; use an IS NULL/IS NOT NULL condition instead",
+                    assertThrows(IllegalArgumentException.class, () -> SqlExpression.like("name", null)).getMessage());
+            assertEquals("value must not be null for >; use an IS NULL/IS NOT NULL condition instead",
+                    assertThrows(IllegalArgumentException.class, () -> SqlExpression.greaterThan("age", null)).getMessage());
+
+            for (final java.util.function.Function<Object, String> helper : List.<java.util.function.Function<Object, String>> of(
+                    v -> SqlExpression.gt("age", v), v -> SqlExpression.ge("age", v), v -> SqlExpression.lt("age", v), v -> SqlExpression.le("age", v),
+                    v -> SqlExpression.greaterThanOrEqual("age", v), v -> SqlExpression.lessThan("age", v), v -> SqlExpression.lessThanOrEqual("age", v),
+                    v -> SqlExpression.notLike("name", (String) v))) {
+                assertThrows(IllegalArgumentException.class, () -> helper.apply(null));
+            }
+
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> SqlExpression.between("age", null, 65)).getMessage().contains("minValue"));
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> SqlExpression.between("age", 18, null)).getMessage().contains("maxValue"));
+            assertThrows(IllegalArgumentException.class, () -> SqlExpression.notBetween("age", null, 65));
+            assertThrows(IllegalArgumentException.class, () -> SqlExpression.notBetween("age", 18, null));
+
+            // Equality keeps its null-aware forms, and arithmetic helpers keep rendering a null operand as the literal null.
+            assertEquals("age IS NULL", SqlExpression.eq("age", null));
+            assertEquals("age IS NOT NULL", SqlExpression.ne("age", null));
+            assertEquals("age IS NOT NULL", SqlExpression.link(Operator.NOT_EQUAL_ANSI, "age", null));
+            assertEquals("null + 1", SqlExpression.plus(null, 1));
         }
 
         @Test
@@ -2060,7 +2096,6 @@ public class SqlExpressionTest extends TestBase {
         void testExpressionHelpersRequireAnOperatorWhenTheyRenderIt() {
             assertThrows(IllegalArgumentException.class, () -> SqlExpression.link((Operator) null, "age", 18));
             assertThrows(IllegalArgumentException.class, () -> SqlExpression.link(null, "age", 18, 65));
-            assertThrows(IllegalArgumentException.class, () -> SqlExpression.link2(null, "age", "NULL"));
             assertThrows(IllegalArgumentException.class, () -> SqlExpression.link2(null, new String[] { "age > 18", "active = 1" }));
             assertTrue(assertThrows(IllegalArgumentException.class, () -> SqlExpression.link((Operator) null, null, 18)).getMessage().contains("operator"));
         }
@@ -2113,16 +2148,17 @@ public class SqlExpressionTest extends TestBase {
     class UncoveredPaths {
         @Test
         void testFunctionRendersASqlExpressionAndRejectsACommentOnlyOne() throws Exception {
-            final java.lang.reflect.Method function = SqlExpression.class.getDeclaredMethod("function", String.class, Object[].class);
+            final java.lang.reflect.Method function = SqlExpression.class.getDeclaredMethod("function", String.class, String.class);
             function.setAccessible(true);
 
             final SqlExpression column = new SqlExpression("id");
-            assertEquals("COUNT(" + QueryUtil.terminateLineComment(N.stringOf(column)) + ")", function.invoke(null, "COUNT", new Object[] { column }));
+            assertEquals("COUNT(" + QueryUtil.terminateLineComment(N.stringOf(column)) + ")", function.invoke(null, "COUNT", N.stringOf(column)));
 
-            final SqlExpression comment = new SqlExpression("/* c */");
+            // The helpers take the argument text (fixed-arity String overloads); a comment-only text is rejected.
             final java.lang.reflect.InvocationTargetException wrapped = assertThrows(java.lang.reflect.InvocationTargetException.class,
-                    () -> function.invoke(null, "COUNT", new Object[] { comment }));
+                    () -> function.invoke(null, "COUNT", "/* c */"));
             assertEquals("Argument 1 of COUNT() must not be blank or consist only of SQL comments", wrapped.getCause().getMessage());
+            assertThrows(IllegalArgumentException.class, () -> SqlExpression.count("/* c */"));
         }
 
         @Test
@@ -2133,7 +2169,6 @@ public class SqlExpressionTest extends TestBase {
             assertEquals("a -- c\n", SqlExpression.plus(SqlExpression.of("a -- c")));
             assertEquals("a -- c\n + b -- d\n + c -- e\n",
                     SqlExpression.plus(SqlExpression.of("a -- c"), SqlExpression.of("b -- d"), SqlExpression.of("c -- e")));
-            assertEquals("a -- c\n, b -- d\n", SqlExpression.link(", ", SqlExpression.of("a -- c"), SqlExpression.of("b -- d")));
             assertEquals("flags & mask # m\n", SqlExpression.bitwiseAnd(SqlExpression.of("flags"), SqlExpression.of("mask # m")));
             // Fragments without a line comment are unchanged (no spurious newline).
             assertEquals("a + b", SqlExpression.plus(SqlExpression.of("a"), SqlExpression.of("b")));
@@ -2156,8 +2191,8 @@ public class SqlExpressionTest extends TestBase {
         void testStaticHelpersRejectControlSpacesAndUnterminatedComments() {
             for (final String bad : List.of("\u00A0", "\u0000", "/* comment */", "-- comment", "col /* unclosed")) {
                 assertThrows(IllegalArgumentException.class, () -> SqlExpression.equal(bad, 1), bad);
-                assertThrows(IllegalArgumentException.class, () -> SqlExpression.and(bad, "b = 1"), bad);
-                assertThrows(IllegalArgumentException.class, () -> SqlExpression.or("a = 1", bad), bad);
+                assertThrows(IllegalArgumentException.class, () -> SqlExpression.allOf(bad, "b = 1"), bad);
+                assertThrows(IllegalArgumentException.class, () -> SqlExpression.anyOf("a = 1", bad), bad);
                 assertThrows(IllegalArgumentException.class, () -> SqlExpression.plus(SqlExpression.of(bad), 1), bad);
                 assertThrows(IllegalArgumentException.class, () -> SqlExpression.count(bad), bad);
                 assertThrows(IllegalArgumentException.class, () -> SqlExpression.replace(bad, "x", "y"), bad);
@@ -2190,6 +2225,102 @@ public class SqlExpressionTest extends TestBase {
                 assertEquals("SELECT id FROM t WHERE EXTRACT(" + field + " FROM created_at) = 1",
                         com.landawn.abacus.query.Dsl.PSC.select("id").from("t").where(SqlExpression.of(expr)).build().query());
             }
+        }
+
+        // R17-1: the static String combinators were named and(String...)/or(String...), so Filters.expr("tenant_id = 1").and("deleted = 0")
+        // compiled to the static call and returned "(deleted = 0)", silently dropping the receiver predicate. They are now allOf/anyOf.
+        @Test
+        void testStaticStringCombinatorsAreNamedAllOfAndAnyOf() {
+            assertEquals("(active = true) AND (age > 18) AND (status = 'APPROVED')", SqlExpression.allOf("active = true", "age > 18", "status = 'APPROVED'"));
+            assertEquals("(status = 'active') OR (status = 'pending') OR (priority = 1)",
+                    SqlExpression.anyOf("status = 'active'", "status = 'pending'", "priority = 1"));
+            assertEquals("(a = 1 OR b = 2) AND (c = 3)", SqlExpression.allOf("a = 1 OR b = 2", "c = 3"));
+            assertEquals("(a = 1)", SqlExpression.anyOf("a = 1"));
+            assertEquals("", SqlExpression.allOf());
+
+            assertThrows(NoSuchMethodException.class, () -> SqlExpression.class.getMethod("and", String[].class));
+            assertThrows(NoSuchMethodException.class, () -> SqlExpression.class.getMethod("or", String[].class));
+
+            // An instance and/or now always resolves to the Condition overloads, which keep the receiver.
+            assertEquals("((tenant_id = 1) AND (deleted = 0))", Filters.expr("tenant_id = 1").and(Filters.expr("deleted = 0")).toString());
+        }
+
+        // R17-2: the comparison and range helpers left a trailing line comment in the final rendered value open, so SQL appended to the
+        // result was swallowed: equal("a", of("b -- c")) + " AND tenant_id = 1" lost the tenant predicate.
+        @Test
+        void testComparisonHelpersTerminateLineCommentInTheFinalValue() {
+            assertEquals("a = b -- c\n", SqlExpression.equal("a", SqlExpression.of("b -- c")));
+            assertEquals("a > b # c\n", SqlExpression.gt("a", SqlExpression.of("b # c")));
+            assertEquals("a BETWEEN 1 AND b -- c\n", SqlExpression.between("a", 1, SqlExpression.of("b -- c")));
+            assertEquals("a NOT BETWEEN b -- c\n AND d -- e\n", SqlExpression.notBetween("a", SqlExpression.of("b -- c"), SqlExpression.of("d -- e")));
+
+            final String sql = com.landawn.abacus.query.Dsl.PSC.select("id")
+                    .from("t")
+                    .where(Filters.expr(SqlExpression.equal("a", SqlExpression.of("b -- c")) + " AND tenant_id = 1"))
+                    .build()
+                    .query();
+            assertTrue(sql.endsWith("AND tenant_id = 1"), sql);
+
+            // Values without an open line comment are unchanged, including a SQL Server temp-table reference.
+            assertEquals("a = #tmp", SqlExpression.equal("a", SqlExpression.of("#tmp")));
+            assertEquals("a = '-- x'", SqlExpression.equal("a", "-- x"));
+            assertEquals("a BETWEEN 1 AND 2", SqlExpression.between("a", 1, 2));
+        }
+
+        // R17-5: the shared fragment check keeps every message byte-identical.
+        @Test
+        void testSharedFragmentValidationKeepsMessages() {
+            final String nbsp = String.valueOf((char) 0xA0);
+
+            assertEquals("expr must not be null or blank", assertThrows(IllegalArgumentException.class, () -> SqlExpression.isNull(nbsp)).getMessage());
+            assertEquals("expr must not contain an unterminated block comment: a /* x",
+                    assertThrows(IllegalArgumentException.class, () -> SqlExpression.isNull("a /* x")).getMessage());
+            assertEquals("exprs[1] must not consist only of SQL comments: -- c",
+                    assertThrows(IllegalArgumentException.class, () -> SqlExpression.allOf("a = 1", "-- c")).getMessage());
+            assertEquals("exprs[0] must not contain an unterminated block comment: a /* x",
+                    assertThrows(IllegalArgumentException.class, () -> SqlExpression.anyOf("a /* x")).getMessage());
+            assertEquals("Argument 1 of UPPER() must not be null or blank",
+                    assertThrows(IllegalArgumentException.class, () -> SqlExpression.upper(nbsp)).getMessage());
+            assertEquals("Argument 1 of UPPER() must not be blank or consist only of SQL comments",
+                    assertThrows(IllegalArgumentException.class, () -> SqlExpression.upper("-- c")).getMessage());
+            assertEquals("Argument 2 of CONCAT() must not contain an unterminated block comment: b /* x",
+                    assertThrows(IllegalArgumentException.class, () -> SqlExpression.concat("a", "b /* x")).getMessage());
+
+            assertEquals(0, AbstractCondition.sqlFragmentProblem("a = 1"));
+            assertEquals(0, AbstractCondition.sqlFragmentProblem("#tmp"));
+            assertEquals(AbstractCondition.BLANK_SQL_FRAGMENT, AbstractCondition.sqlFragmentProblem(null));
+            assertEquals(AbstractCondition.COMMENT_ONLY_SQL_FRAGMENT, AbstractCondition.sqlFragmentProblem("/* c */"));
+            assertEquals(AbstractCondition.UNTERMINATED_COMMENT_SQL_FRAGMENT, AbstractCondition.sqlFragmentProblem("a /* x"));
+        }
+
+        // R17-6: the null-literal check uses the shared argument check, which names the parameter.
+        @Test
+        void testNullLiteralIsRejectedWithTheParameterName() {
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> new SqlExpression(null)).getMessage().contains("literal"));
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> SqlExpression.of(null)).getMessage().contains("literal"));
+        }
+
+        // R17-9: isNotNullAndNotEmpty emitted "<>" while notEqual and Filters.isNotNullAndNotEmpty emit "!=".
+        @Test
+        void testIsNotNullAndNotEmptyUsesTheSameNotEqualTokenAsNotEqual() {
+            assertEquals("(email IS NOT NULL AND email != '')", SqlExpression.isNotNullAndNotEmpty("email"));
+            assertEquals("email != ''", SqlExpression.notEqual("email", ""));
+            assertTrue(Filters.isNotNullAndNotEmpty("email").toString().contains("email != ''"));
+        }
+
+        // R17-10: isSqlKeyword(null) threw NullPointerException from the immutable keyword set.
+        @Test
+        void testIsSqlKeywordReturnsFalseForNull() {
+            assertFalse(SqlExpression.isSqlKeyword(null));
+        }
+
+        // R17-11: only the first character of a registered keyword was checked, so SK.COUNT_ALL registered "count(*)"/"COUNT(*)".
+        @Test
+        void testKeywordRegistryHoldsOnlySimpleIdentifiers() {
+            assertFalse(SqlExpression.isSqlKeyword("COUNT(*)"));
+            assertFalse(SqlExpression.isSqlKeyword("count(*)"));
+            assertTrue(SqlExpression.isSqlKeyword("COUNT"));
+            assertTrue(SqlExpression.isSqlKeyword("CURRENT_TIMESTAMP"));
         }
     }
 

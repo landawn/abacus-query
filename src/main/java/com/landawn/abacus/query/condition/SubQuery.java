@@ -211,8 +211,9 @@ public class SubQuery extends AbstractCondition {
      * <p>This overload is only for SQL without parameter placeholders. Use
      * {@link #SubQuery(String, Collection)} when the text contains JDBC {@code ?} placeholders.</p>
      *
-     * @param sql complete raw query-expression text (must not be {@code null}, empty, blank, or contain a parameter placeholder)
-     * @throws IllegalArgumentException if {@code sql} is {@code null}, empty, or blank; contains malformed placeholder text
+     * @param sql complete raw query-expression text (must not be {@code null}, empty, blank, comment-only, or contain a parameter placeholder)
+     * @throws IllegalArgumentException if {@code sql} is {@code null}, empty, blank (including text of non-ASCII spaces or control
+     *         characters only), or consists only of SQL comments; contains malformed placeholder text
      *         such as an unclosed {@code #{...}} marker; contains a named ({@code :name}) or MyBatis {@code #{...}} placeholder
      *         (in text that does not start with a recognized query keyword, any such marker outside quoted text and comments);
      *         contains a positional placeholder without a corresponding binding (including a {@code ?} outside quoted text and
@@ -254,12 +255,13 @@ public class SubQuery extends AbstractCondition {
      * // parameters(): [100]
      * }</pre>
      *
-     * @param sql complete raw query-expression text (must not be {@code null}, empty, or blank)
+     * @param sql complete raw query-expression text (must not be {@code null}, empty, blank, or comment-only)
      * @param parameters positional binding values in placeholder encounter order (must not be {@code null});
      *                   individual binding values may be {@code null}; array/{@code Date}/{@code Calendar}
      *                   bindings are snapshotted, all others kept by reference; {@link SqlExpression} and raw
      *                   {@code SubQuery} bindings are inlined as described above
-     * @throws IllegalArgumentException if {@code sql} is {@code null}, empty, or blank; {@code parameters}
+     * @throws IllegalArgumentException if {@code sql} is {@code null}, empty, blank (including text of non-ASCII spaces or control
+     *         characters only), or consists only of SQL comments; {@code parameters}
      *         is {@code null}; the SQL contains malformed placeholder text such as an unclosed {@code #{...}} marker;
      *         the SQL contains a named ({@code :name}) or MyBatis {@code #{...}} placeholder (in text that does not start with
      *         a recognized query keyword, any such marker outside quoted text and comments); the number of positional
@@ -291,11 +293,13 @@ public class SubQuery extends AbstractCondition {
      *
      * @param entityName the entity/table name; may be {@code null} or empty, in which case it is
      *            stored as the empty string
-     * @param sql complete raw query-expression text (must not be {@code null}, empty, or blank)
-     * @throws IllegalArgumentException if {@code sql} is {@code null}, empty, or blank; contains malformed placeholder text
+     * @param sql complete raw query-expression text (must not be {@code null}, empty, blank, or comment-only)
+     * @throws IllegalArgumentException if {@code sql} is {@code null}, empty, blank (including text of non-ASCII spaces or control
+     *         characters only), or consists only of SQL comments; contains malformed placeholder text
      *         such as an unclosed {@code #{...}} marker; contains a named ({@code :name}) or MyBatis {@code #{...}} placeholder
      *         (in text that does not start with a recognized query keyword, any such marker outside quoted text and comments);
-     *         contains a positional placeholder without a corresponding binding; or contains an unterminated block comment
+     *         contains a positional placeholder without a corresponding binding (including a {@code ?} outside quoted text and
+     *         comments in text that does not start with a recognized query keyword); or contains an unterminated block comment
      * @deprecated the entity name is unused when rendering raw query-expression text; it is only exposed by
      *             {@link #entityName()} and participates in {@link #equals(Object)}/{@link #hashCode()}. Use
      *             {@link #SubQuery(String)} for raw text, or
@@ -331,14 +335,15 @@ public class SubQuery extends AbstractCondition {
      * @param sql the raw SQL text
      * @param parameters the positional bindings
      * @param validateBindings whether placeholders must match the bindings
-     * @throws IllegalArgumentException if {@code sql} is null, empty, or blank; {@code parameters} is null;
-     *         binding validation is enabled and the SQL has malformed, named, or mismatched placeholders, or a
+     * @throws IllegalArgumentException if {@code sql} is null, empty, or blank (control and space characters only);
+     *         {@code parameters} is null; binding validation is enabled and the SQL consists only of SQL comments, or has
+     *         malformed, named, or mismatched placeholders, or a
      *         {@link Condition} binding cannot be inlined (see {@link #inlineConditionBindings(String, List, List)}), or the
      *         (inlined) text contains an unterminated block comment; or a binding is a cyclic object array
      */
     private SubQuery(final String entityName, final String sql, final Collection<?> parameters, final boolean validateBindings) {
         super(Operator.EMPTY);
-        if (Strings.isBlank(sql)) {
+        if (isBlankOrControlOrSpace(sql)) {
             throw new IllegalArgumentException("SQL statement must not be null, empty, or blank");
         }
 
@@ -346,6 +351,11 @@ public class SubQuery extends AbstractCondition {
         String rawText = sql;
 
         if (validateBindings) {
+            // Comment-only text renders an empty subquery such as "a = (-- c\n)".
+            if (isEmptyLiteral(sql)) {
+                throw new IllegalArgumentException("Raw subquery text must not consist only of SQL comments: " + sql);
+            }
+
             validateRawBindings(sql, bindings);
 
             if (containsConditionBinding(bindings)) {
@@ -394,7 +404,7 @@ public class SubQuery extends AbstractCondition {
      * @param condition an optional trailing condition, clause, or {@link Criteria}. A predicate is wrapped in
      *             {@link Where}; {@code null}, a blank expression, or an empty {@code Criteria} adds no
      *             clause. An empty {@link Junction} is preserved as its true/false Boolean identity.
-     * @throws IllegalArgumentException if {@code entityName} or {@code propName} is {@code null}, empty, or blank,
+     * @throws IllegalArgumentException if {@code entityName} or {@code propName} is {@code null}, empty, blank, or comment-only, or contains an unterminated block comment,
      *         if {@code condition} uses an {@link Operator#ON ON}/{@link Operator#USING USING} operator, is not a
      *         complete predicate (for example a standalone {@link SubQuery} or quantified operand), or is a
      *         {@link Criteria} that carries a SELECT modifier (e.g. {@code DISTINCT}) — none of which are valid here
@@ -433,8 +443,8 @@ public class SubQuery extends AbstractCondition {
      * @param condition an optional trailing condition, clause, or {@link Criteria}. A predicate is wrapped in
      *             {@link Where}; {@code null}, a blank expression, or an empty {@code Criteria} adds no
      *             clause. An empty {@link Junction} is preserved as its true/false Boolean identity.
-     * @throws IllegalArgumentException if {@code entityName} is {@code null}, empty, or blank, if {@code propNames} is
-     *             {@code null} or empty, if {@code propNames} contains {@code null}, empty, or blank names, if {@code condition}
+     * @throws IllegalArgumentException if {@code entityName} is {@code null}, empty, blank, or comment-only, or contains an unterminated block comment, if {@code propNames} is
+     *             {@code null} or empty, if {@code propNames} contains a {@code null}, empty, blank, or comment-only name or one with an unterminated block comment, if {@code condition}
      *             uses an {@link Operator#ON ON}/{@link Operator#USING USING} operator, is not a complete predicate
      *             (for example a standalone {@link SubQuery} or quantified operand), or is a {@link Criteria} that
      *             carries a SELECT modifier (e.g. {@code DISTINCT}) — none of which are valid here
@@ -442,9 +452,7 @@ public class SubQuery extends AbstractCondition {
     public SubQuery(final String entityName, final Collection<String> propNames, final Condition condition) {
         super(Operator.EMPTY);
 
-        if (Strings.isBlank(entityName)) {
-            throw new IllegalArgumentException("Entity name must not be null, empty, or blank");
-        }
+        checkStructuredName(entityName, "Entity name");
 
         final List<String> validatedPropNames = copyAndValidatePropNames(propNames);
         final Condition validatedCondition = normalizeCondition(condition);
@@ -468,7 +476,7 @@ public class SubQuery extends AbstractCondition {
      *             {@link Where}; {@code null}, a blank expression, or an empty {@code Criteria} adds no
      *             clause. An empty {@link Junction} is preserved as its true/false Boolean identity.
      * @throws IllegalArgumentException if {@code entityClass} is {@code null}, if {@code propName} is
-     *         {@code null}, empty, or blank, if {@code condition} uses an
+     *         {@code null}, empty, blank, or comment-only, or contains an unterminated block comment, if {@code condition} uses an
      *         {@link Operator#ON ON}/{@link Operator#USING USING} operator, is not a complete predicate
      *         (for example a standalone {@link SubQuery} or quantified operand), or is a {@link Criteria} that
      *         carries a SELECT modifier (e.g. {@code DISTINCT}) — none of which are valid here
@@ -514,7 +522,7 @@ public class SubQuery extends AbstractCondition {
      *             {@link Where}; {@code null}, a blank expression, or an empty {@code Criteria} adds no
      *             clause. An empty {@link Junction} is preserved as its true/false Boolean identity.
      * @throws IllegalArgumentException if {@code entityClass} is {@code null}, if {@code propNames} is {@code null}
-     *             or empty, if {@code propNames} contains {@code null}, empty, or blank names, if {@code condition} uses an
+     *             or empty, if {@code propNames} contains a {@code null}, empty, blank, or comment-only name or one with an unterminated block comment, if {@code condition} uses an
      *             {@link Operator#ON ON}/{@link Operator#USING USING} operator, is not a complete predicate
      *             (for example a standalone {@link SubQuery} or quantified operand), or is a {@link Criteria} that
      *             carries a SELECT modifier (e.g. {@code DISTINCT}) — none of which are valid here
@@ -665,7 +673,7 @@ public class SubQuery extends AbstractCondition {
      * @param propNames the projection names to copy
      * @return the validated projection snapshot
      * @throws IllegalArgumentException if {@code propNames} is null, empty, yields no elements, or
-     *         contains a null, empty, or blank name
+     *         contains a null, empty, blank, or comment-only name, or one with an unterminated block comment
      */
     private static List<String> copyAndValidatePropNames(final Collection<String> propNames) {
         if (propNames == null) {
@@ -679,9 +687,7 @@ public class SubQuery extends AbstractCondition {
         final List<String> result = new ArrayList<>(propNames.size());
 
         for (final String propName : propNames) {
-            if (Strings.isBlank(propName)) {
-                throw new IllegalArgumentException("Property name in propNames must not be null, empty, or blank");
-            }
+            checkStructuredName(propName, "Property name in propNames");
 
             result.add(propName);
         }
@@ -696,6 +702,31 @@ public class SubQuery extends AbstractCondition {
     }
 
     /**
+     * Validates the entity name or one select item of a structured subquery the way {@link #checkPropName(String)} validates
+     * a property name. {@link #toSql(NamingPolicy)} writes both as written, so a comment-only name would leave an empty
+     * slot, and an unclosed {@code /*} would comment out the {@code FROM}/{@code WHERE} text that follows it. A trailing
+     * line comment ({@code "id -- note"}) is accepted: rendering terminates it with a line break.
+     *
+     * @param name the entity name or select item
+     * @param what the description used in an exception message
+     * @throws IllegalArgumentException if {@code name} is {@code null}, empty, blank, comment-only, or contains an
+     *         unterminated block comment
+     */
+    private static void checkStructuredName(final String name, final String what) {
+        if (isBlankOrControlOrSpace(name)) {
+            throw new IllegalArgumentException(what + " must not be null, empty, or blank");
+        }
+
+        if (isEmptyLiteral(name)) {
+            throw new IllegalArgumentException(what + " must not consist only of SQL comments: \"" + name + "\"");
+        }
+
+        if (QueryUtil.hasUnterminatedBlockComment(name)) {
+            throw new IllegalArgumentException(what + " must not contain an unterminated block comment: \"" + name + "\"");
+        }
+    }
+
+    /**
      * Renders one structured select item for {@link #toSql(NamingPolicy)} the way a query builder renders the
      * same item, minus the builder's table-alias prefix. The item is first split into the projected expression
      * and an optional alias, which is re-appended as written: {@code expr AS alias}, or {@code name alias} when
@@ -705,9 +736,11 @@ public class SubQuery extends AbstractCondition {
      * <ul>
      * <li>a bare name ({@link #isBareName(String)}) is resolved by {@link #renderName};</li>
      * <li>an expression with a comment token outside quoted regions ({@link #containsCommentToken(String)})
-     * goes through {@link QueryUtil#convertIdentifier(String, NamingPolicy)} as one identifier, which keeps the
-     * comment intact only under {@code NO_CHANGE} (a builder rejects such an item); a trailing line comment is
-     * ended with a newline before the alias;</li>
+     * goes through {@link QueryUtil#convertPropName(String, NamingPolicy)}, which keeps the comment intact
+     * under {@code NO_CHANGE} and otherwise renders the expression like {@link SqlExpression#toSql(NamingPolicy)},
+     * comment stripped (a builder rejects such an item) — except that text with a {@code #} the tokenizer would
+     * drop as a comment (or a {@code #temp} name) is converted segment by segment and keeps its text; a trailing
+     * line comment is ended with a newline before the alias;</li>
      * <li>anything else (a function call, an operator expression, a string literal, a parameter marker, a
      * delimited identifier) is rendered by {@link #renderExpression}.</li>
      * </ul>
@@ -764,7 +797,7 @@ public class SubQuery extends AbstractCondition {
         } else if (containsCommentToken(expression)) {
             // The tokenizer path would strip the comment. Stripping the expression also dropped the line break that
             // ended a line comment before the alias ("firstName -- c\nAS x"), so restore one before " AS x".
-            rendered = QueryUtil.terminateLineComment(QueryUtil.convertIdentifier(expression, namingPolicy));
+            rendered = QueryUtil.terminateLineComment(QueryUtil.convertPropName(expression, namingPolicy));
         } else {
             rendered = renderExpression(expression, tableAlias, columnInfoMap, namingPolicy);
         }
@@ -1625,9 +1658,9 @@ public class SubQuery extends AbstractCondition {
             return criteria.conditions().isEmpty() ? null : criteria;
         }
 
-        // Blank raw text carries no predicate. Empty junctions are different: they have explicit
-        // Boolean identities and must survive as WHERE 1 = 1 / WHERE 1 = 0.
-        if (cond instanceof SqlExpression && Strings.isBlank(((SqlExpression) cond).literal())) {
+        // Blank raw text (non-ASCII spaces and control characters included) carries no predicate. Empty junctions are
+        // different: they have explicit Boolean identities and must survive as WHERE 1 = 1 / WHERE 1 = 0.
+        if (cond instanceof SqlExpression && isBlankOrControlOrSpace(((SqlExpression) cond).literal())) {
             return null;
         }
 
@@ -1635,7 +1668,11 @@ public class SubQuery extends AbstractCondition {
             throw new IllegalArgumentException("ON/USING conditions are not valid subquery filters");
         }
 
-        return Filters.where(validateComposableOperand(cond, "subquery filter"));
+        if (containsNonPredicateComponent(cond)) {
+            throw new IllegalArgumentException("A subquery filter must be a complete predicate, a clause, or a Criteria: " + describeForMessage(cond));
+        }
+
+        return Filters.where(cond);
     }
 
     /**
@@ -1668,9 +1705,10 @@ public class SubQuery extends AbstractCondition {
      * Returns this subquery's parameter values. Structured subqueries collect them from their condition;
      * raw subqueries return their captured positional bindings, and builder-backed snapshots retain
      * the values captured from their source builder.
-     * For a structured subquery the list is built afresh on every call (it is not memoized here), so
-     * mutable parameter values such as arrays or {@code Date}s come from the condition's own per-call
-     * defensive copies and are never shared between callers. Raw and builder-backed bindings were snapshotted at construction
+     * For a structured subquery the condition's own {@code parameters()} list is returned (this class neither
+     * memoizes nor copies it): a condition without mutable values may hand out the same memoized list on every call
+     * (a simple comparison does), while mutable parameter values such as arrays or {@code Date}s come from the
+     * condition's own per-call defensive copies and are never shared between callers. Raw and builder-backed bindings were snapshotted at construction
      * (see {@link #SubQuery(String, java.util.Collection)} and {@link SqlBuilder#toSubQuery()}); when any of them is an array, {@code Date}, or
      * {@code Calendar}, a fresh list holding fresh defensive copies of those bindings is built on every call,
      * so mutating a returned element never affects this subquery or a later call. Builder-backed snapshots also

@@ -13,7 +13,9 @@
  */
 package com.landawn.abacus.query;
 
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 
 import com.landawn.abacus.logging.Logger;
@@ -78,6 +80,10 @@ public final class DynamicQuery {
     // 5. A placeholder prefix is appended right after the previous fragment, so a trailing '/' plus a leading '*' opens a block
     //    comment: where().append("x = 1 /").appendPlaceholders(1, "* ", "") swallows the placeholder. (A '-' plus '-' line
     //    comment is caught by the cross-fragment check: "WHERE x = 1 -- \n? AND tenant = 1".)
+    // 6. A line feed that ends an exposed line comment is added only after the fragment or clause that exposes it; when the
+    //    exposing fragment is followed by more fragments of the same clause (or by more raw append(...) parts), those are still
+    //    swallowed: orderBy().append("xE' #").append(", zz_id") hides ", zz_id". The CockroachDB b'...' byte-string reading of
+    //    AbstractQueryBuilder known issue 15 also applies here.
     // See also the known issues listed under the AbstractQueryBuilder class declaration.
 
     /** Internal logger; emits a debug message with the length of the built SQL when {@link Builder#build()} completes and debug logging is enabled. */
@@ -227,7 +233,9 @@ public final class DynamicQuery {
      * <p>An earlier fragment can leave a quote or block comment open that a later one closes, exposing a comment token
      * the later fragment seemed to quote ({@code "x = 'a"} then {@code "' -- trailing"}). {@code state} records whether
      * that is possible, so the whole buffer is rescanned only while it is: otherwise each fragment is checked with just
-     * the character before it (which can complete a {@code --}), and a wide clause builds in linear time.</p>
+     * the character before it (which can complete a {@code --}), and a wide clause builds in linear time. A fragment that
+     * directly abuts earlier text (a placeholder prefix) can also continue that text's last token or quoted region, so
+     * it is checked against the whole buffer as well.</p>
      *
      * @param sb the buffer to append to
      * @param state the lexical state of {@code sb}, updated here
@@ -238,29 +246,127 @@ public final class DynamicQuery {
         final int fragmentStart = sb.length();
         sb.append(fragment);
 
-        // The text this fragment continues from a state outside every quoted region and comment: the fragment, plus the
-        // character before it when the two may join into "--" (or "/*", which can open a block comment the same way).
+        // The text this fragment continues from a state outside every quoted region and comment is the fragment itself,
+        // or, when the character before it may join it into "--" (or "/*", which can open a block comment the same way),
+        // that character plus the fragment. Whether they join is unknown: the '/' may close an earlier "*/" (then
+        // "/* note */" + "* -- c" is no "/*" opener and the "--" starts a comment), so both readings are checked.
         final char before = fragmentStart > 0 ? sb.charAt(fragmentStart - 1) : 0;
-        final String local = !fragment.isEmpty() && ((before == '-' && fragment.charAt(0) == '-') || (before == '/' && fragment.charAt(0) == '*'))
+        final String joined = !fragment.isEmpty() && ((before == '-' && fragment.charAt(0) == '-') || (before == '/' && fragment.charAt(0) == '*'))
                 ? before + fragment
-                : fragment;
+                : null;
 
-        boolean endsInLineComment = mayEndInsideLineComment(local);
+        boolean endsInLineComment = mayEndInsideLineComment(fragment) || (joined != null && mayEndInsideLineComment(joined));
 
         if (state.mayEndInsideOpenRegion) {
+            String text = null;
+
             if (!endsInLineComment && mayExposeLineComment(fragment)) {
-                endsInLineComment = mayEndInsideLineComment(sb.toString());
+                text = sb.toString();
+                endsInLineComment = mayEndInsideLineComment(text);
             }
 
-            // The buffer can leave its open region only through a fragment that holds a region terminator.
-            if (holdsRegionTerminator(fragment)) {
-                state.mayEndInsideOpenRegion = mayEndInsideOpenRegion(sb.toString());
+            // The buffer can leave its open region only through a fragment that holds a region terminator. Some readings
+            // never close again (after an ESCAPE '\', a MySQL 'O\'Brien' or a [Customer's Name] the standard reading keeps
+            // a quote open), so the rescan waits until the buffer has doubled since the last one: the state may then stay
+            // open longer than needed, which only costs checks, and the rescans stay linear in total instead of
+            // re-reading the whole buffer for every quoted fragment.
+            if (holdsRegionTerminator(fragment) && sb.length() >= state.nextOpenRegionRescan) {
+                state.mayEndInsideOpenRegion = mayEndInsideOpenRegion(text != null ? text : sb.toString());
+                state.nextOpenRegionRescan = sb.length() > Integer.MAX_VALUE / 2 ? Integer.MAX_VALUE : 2 * sb.length();
             }
         } else {
-            state.mayEndInsideOpenRegion = mayEndInsideOpenRegion(local);
+            state.mayEndInsideOpenRegion = mayEndInsideOpenRegion(fragment) || (joined != null && mayEndInsideOpenRegion(joined));
+            state.nextOpenRegionRescan = 0;
+
+            // A fragment glued to the text before it (a placeholder prefix) can continue that text's last token or quoted
+            // region: "[a]" + "]'] -- c'" is SQL Server's identifier [a]]'] and a comment, "x = $a" + "$ ' $a$ -- c '" a
+            // dollar-quoted string and a comment. Neither part shows it on its own, so such a fragment gets the
+            // whole-buffer checks of an open state.
+            if (mayContinuePrecedingToken(sb, fragmentStart, fragment)) {
+                String text = null;
+
+                if (!endsInLineComment && mayExposeLineComment(fragment)) {
+                    text = sb.toString();
+                    endsInLineComment = mayEndInsideLineComment(text);
+                }
+
+                if (!state.mayEndInsideOpenRegion && holdsRegionTerminator(fragment)) {
+                    state.mayEndInsideOpenRegion = mayEndInsideOpenRegion(text != null ? text : sb.toString());
+                }
+            }
         }
 
         return endsInLineComment ? sb.append('\n') : sb;
+    }
+
+    /**
+     * Whether {@code fragment}, appended to {@code sb} at {@code fragmentStart} with no separator, may continue the token
+     * or quoted region the text before it ends with, so that the joined text reads differently from the fragment on its
+     * own: a {@code ]]} escape continuing a SQL Server bracket identifier, a doubled quote continuing a quoted region
+     * (possibly an {@code E'...'} or {@code b'...'} string with backslash escapes), an {@code E} or {@code b} prefix that
+     * gluing makes or keeps from being standalone (only a standalone one starts such a string), a {@code $tag$}
+     * dollar-quote opener split across the two (or a {@code $} the preceding name character keeps from opening one), and
+     * a leading {@code #} or {@code [} whose reading depends on the character before it. These are the readings' only rules that look back past the
+     * fragment's first character; a joined {@code --} or {@code /*} is read by the caller. Other glued text, such as the
+     * common {@code "name LIKE"} + {@code "'%' || "} or {@code "id IN"} + {@code "("}, reads the same joined or not:
+     * answering {@code true} for it too would rescan the whole buffer for every such placeholder prefix, and a clause of
+     * many of them would build in quadratic time.
+     */
+    static boolean mayContinuePrecedingToken(final StringBuilder sb, final int fragmentStart, final String fragment) {
+        if (fragmentStart == 0 || fragment.isEmpty()) {
+            return false;
+        }
+
+        final char before = sb.charAt(fragmentStart - 1);
+        final char first = fragment.charAt(0);
+
+        // A placeholder postfix follows a '?', a complete token.
+        if (before <= ' ' || first <= ' ' || before == '?') {
+            return false;
+        }
+
+        if (first == before && (first == ']' || first == '\'' || first == '"' || first == '`')) {
+            return true;
+        }
+
+        if (first == '#' || first == '[') {
+            return true;
+        }
+
+        // Only a standalone E, one not glued to a name or a '$', prefixes an E-string (the rule of the readings), so
+        // gluing can add one ("x = E" + "'\' -- c'") or remove one ("x" + "E'\' -- c'"); "LIKE'%'" holds none either way.
+        // CockroachDB's b'...' byte string honors backslash escapes the same way.
+        if (first == '\'' && isEscapingStringPrefix(before)) {
+            return fragmentStart < 2 || !(isNameChar(sb.charAt(fragmentStart - 2)) || sb.charAt(fragmentStart - 2) == '$');
+        }
+
+        if (isEscapingStringPrefix(first) && fragment.length() > 1 && fragment.charAt(1) == '\'' && (before == '$' || isNameChar(before))) {
+            return true;
+        }
+
+        if (before == '$' || isNameChar(before)) {
+            // The fragment may complete a "$tag$" opener the text before it started ("$a" + "$"), or its own leading
+            // '$' may be glued to a name ("a" + "$x$"), which keeps it from opening a dollar quote.
+            int i = 0;
+
+            while (i < fragment.length() && isNameChar(fragment.charAt(i))) {
+                i++;
+            }
+
+            return i < fragment.length() && fragment.charAt(i) == '$';
+        }
+
+        return false;
+    }
+
+    /** Whether {@code ch} prefixes a backslash-escaping string when standalone: PostgreSQL {@code E'...'}, CockroachDB {@code b'...'}. */
+    private static boolean isEscapingStringPrefix(final char ch) {
+        return ch == 'E' || ch == 'e' || ch == 'B' || ch == 'b';
+    }
+
+    /** Whether {@code ch} can continue a name (or a dollar-quote tag): an ASCII letter or digit, {@code _}, or any non-ASCII character. */
+    private static boolean isNameChar(final char ch) {
+        return ch >= 0x80 || ch == '_' || ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9';
     }
 
     /**
@@ -268,7 +374,7 @@ public final class DynamicQuery {
      * {@link AbstractQueryBuilder#endsInsideLineCommentUnderAnyReading(String)} tries is dialect-neutral and never takes
      * "//" for a comment (only an H2 builder does), so it can answer true only for a region opened by "--" or "#": skip
      * the multi-reading scan for text that contains neither. Test for "--", not a single '-': subtraction and negative
-     * literals ("a - b", "<> -1") are common. Likewise a MyBatis "#{x}" binding marker opens no comment, while an unclosed
+     * literals ({@code "a - b"}, {@code "<> -1"}) are common. Likewise a MyBatis "#{x}" binding marker opens no comment, while an unclosed
      * "#{" or a blank "#{}" does under MySQL's reading (see {@link AbstractQueryBuilder#mayOpenHashComment(String)}).
      */
     private static boolean mayEndInsideLineComment(final String text) {
@@ -297,27 +403,20 @@ public final class DynamicQuery {
     }
 
     /**
-     * Conservatively reports whether {@code text}, read from outside every quoted region and comment, may end inside a
-     * quoted string or identifier, a bracket-quoted identifier, a dollar-quoted string or a block comment under some
-     * plausible reading; {@code false} means it ends outside all of them under every reading. For each quote character
-     * it holds, {@code text + "\n" + quote + " --"} ends inside a line comment under a reading exactly when {@code text}
-     * left that quote open there: the probe's quote then closes the region instead of opening one that hides the
-     * {@code --}. A line comment {@code text} ends in is closed by the probe's line feed, as by the line feed
+     * Reports whether {@code text}, read from outside every quoted region and comment, may end inside a quoted string or
+     * identifier, a bracket-quoted identifier, a dollar-quoted string or a block comment under some plausible reading;
+     * {@code false} means it ends outside all of them under every reading. The answer fails closed: text holding a
+     * dollar-quote opener ({@code $$} or {@code $tag$}) that {@link #mayEndInsideDollarQuote(String)} cannot show to be
+     * closed, or a doubled {@code ]]}, counts as possibly open, and a
+     * {@code true} only costs further checks. For each quote character it holds, {@code text + "\n" + quote + " --"}
+     * ends inside a line comment under a reading exactly when {@code text} left that quote open there: the probe's
+     * quote then closes the region instead of opening one that hides the {@code --}. A line comment {@code text} ends
+     * in is closed by the probe's line feed, as by the line feed
      * {@link #appendFragment(StringBuilder, FragmentState, String)} appends.
      */
     static boolean mayEndInsideOpenRegion(final String text) {
-        if (text.indexOf('$') >= 0 && SqlParser.containsDollarQuoteOpener(text, false)) {
-            for (int i = text.indexOf('$'); i >= 0; i = text.indexOf('$', i + 1)) {
-                final int end = QueryUtil.dollarQuoteEnd(text, i);
-
-                if (end < 0) {
-                    return true;
-                }
-
-                if (end > 0) {
-                    i = end - 1;
-                }
-            }
+        if (text.indexOf('$') >= 0 && SqlParser.containsDollarQuoteOpener(text, false) && mayEndInsideDollarQuote(text)) {
+            return true;
         }
 
         if (text.indexOf('[') >= 0) {
@@ -357,6 +456,152 @@ public final class DynamicQuery {
         return false;
     }
 
+    /**
+     * Whether {@code text}, read from outside every quoted region and comment, may end inside a dollar-quoted string under
+     * a reading that honors dollar quotes. Each opener ({@link SqlParser#dollarQuoteEnd(String, int, boolean)}, as the
+     * dollar-quote readings of {@link AbstractQueryBuilder#endsInsideLineCommentUnderAnyReading(String)} read it) must
+     * find its closing tag outside quoted strings and identifiers and comments: pairing the tags alone is not enough, as
+     * one can sit inside a quoted string ({@code '$a$' $a$ x} leaves a dollar-quoted string open although its tags pair
+     * up). Where the readings disagree on the extent of such a region, and so on which tags it hides, the answer fails
+     * closed: a {@code '...'} string that ends elsewhere once a backslash escapes the next character, a {@code [...]}
+     * region (a quoted identifier or a subscript) or the rest of a {@code #} line (a comment or not) holding anything that
+     * opens a region, a {@code --} comment ended by a lone {@code '\r'} (CockroachDB ends it only at {@code '\n'}), a
+     * nested or unterminated block comment, or an unterminated quote. Linear in the length of {@code text}.
+     */
+    private static boolean mayEndInsideDollarQuote(final String text) {
+        final int len = text.length();
+
+        for (int i = 0; i < len; i++) {
+            final char ch = text.charAt(i);
+            int next = i + 1;
+
+            if (ch == '\'' || ch == '"' || ch == '`') {
+                next = quotedRegionEnd(text, i, false);
+
+                if (next < 0 || ch == '\'' && next != quotedRegionEnd(text, i, true)) {
+                    return true;
+                }
+            } else if (ch == '$') {
+                final int end = SqlParser.dollarQuoteEnd(text, i, false);
+
+                if (end < 0) {
+                    return true;
+                }
+
+                next = Math.max(end, next);
+            } else if (ch == '-' && next < len && text.charAt(next) == '-') {
+                next = lineEnd(text, next + 1);
+
+                if (next < len && text.charAt(next) == '\r' && (next + 1 == len || text.charAt(next + 1) != '\n')) {
+                    return true;
+                }
+            } else if (ch == '/' && next < len && text.charAt(next) == '*') {
+                final int close = text.indexOf("*/", next + 1);
+
+                if (close < 0 || regionOpenerIndex(text, next + 1, close, true) >= 0) {
+                    return true;
+                }
+
+                next = close + 2;
+            } else if (ch == '#' && !(next < len && text.charAt(next) == '{')) {
+                // No reading takes "#{" for a comment. Any other '#' may start one; the readings agree when the rest of the
+                // line is plain text, which then needs no scan either.
+                final int end = lineEnd(text, next);
+
+                if (regionOpenerIndex(text, next, end, false) >= 0) {
+                    return true;
+                }
+
+                next = end;
+            } else if (ch == '[') {
+                final int end = bracketRegionEnd(text, next);
+
+                if (end < 0 || regionOpenerIndex(text, next, end - 1, false) >= 0) {
+                    return true;
+                }
+
+                next = end;
+            }
+
+            i = next - 1;
+        }
+
+        return false;
+    }
+
+    /**
+     * Returns the index just past the {@code '...'}, {@code "..."} or {@code `...`} region opened at {@code start}, a
+     * doubled quote character escaping one, or {@code -1} if it is not closed. With {@code backslashEscapes}, a
+     * backslash also escapes the character after it.
+     */
+    private static int quotedRegionEnd(final String text, final int start, final boolean backslashEscapes) {
+        final char quote = text.charAt(start);
+
+        for (int i = start + 1, len = text.length(); i < len; i++) {
+            final char ch = text.charAt(i);
+
+            if (ch == quote) {
+                if (i + 1 < len && text.charAt(i + 1) == quote) {
+                    i++;
+                } else {
+                    return i + 1;
+                }
+            } else if (backslashEscapes && ch == '\\') {
+                i++;
+            }
+        }
+
+        return -1;
+    }
+
+    /**
+     * Returns the index just past the {@code ']'} that closes a bracket region whose content starts at {@code from}
+     * ({@code "]]"} escaping one), or {@code -1}.
+     */
+    private static int bracketRegionEnd(final String text, final int from) {
+        for (int i = from, len = text.length(); i < len; i++) {
+            if (text.charAt(i) == ']') {
+                if (i + 1 < len && text.charAt(i + 1) == ']') {
+                    i++;
+                } else {
+                    return i + 1;
+                }
+            }
+        }
+
+        return -1;
+    }
+
+    /** Returns the index of the first {@code '\n'} or {@code '\r'} at or after {@code from}, or the length of {@code text}. */
+    private static int lineEnd(final String text, final int from) {
+        int i = from;
+
+        while (i < text.length() && text.charAt(i) != '\n' && text.charAt(i) != '\r') {
+            i++;
+        }
+
+        return i;
+    }
+
+    /**
+     * Returns the index of the first character in {@code [from, to)} that can open a region some reading skips (a quote,
+     * {@code $}, {@code [}, {@code #}, {@code --} or a block-comment opener), or {@code -1}. With {@code blockCommentOnly},
+     * only a block-comment opener counts (inside a block comment, where only a nested one matters).
+     */
+    private static int regionOpenerIndex(final String text, final int from, final int to, final boolean blockCommentOnly) {
+        for (int i = from; i < to; i++) {
+            final char ch = text.charAt(i);
+            final boolean twoCharOpener = i + 1 < to && (ch == '/' && text.charAt(i + 1) == '*' || ch == '-' && text.charAt(i + 1) == '-');
+
+            if (blockCommentOnly ? ch == '/' && twoCharOpener
+                    : twoCharOpener || ch == '\'' || ch == '"' || ch == '`' || ch == '$' || ch == '[' || ch == '#') {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
     private static final char[] QUOTE_CHARS = { '\'', '"', '`' };
 
     /**
@@ -366,6 +611,12 @@ public final class DynamicQuery {
      */
     static final class FragmentState {
         boolean mayEndInsideOpenRegion;
+
+        /**
+         * While {@link #mayEndInsideOpenRegion} is set, the buffer length from which a fragment holding a region
+         * terminator rescans the buffer to see whether the region closed; {@code 0} rescans at the next such fragment.
+         */
+        int nextOpenRegionRescan;
     }
 
     /**
@@ -434,17 +685,18 @@ public final class DynamicQuery {
         /** The {@link OrderByClause} for this builder. */
         private OrderByClause orderByClause;
 
-        /** Set operations rendered before the final ORDER BY and pagination clauses. */
-        private StringBuilder setOperations = null;
+        // Set operations and raw trailing parts are kept as the caller's strings and only merged by build(): each part's
+        // line-comment check must see the whole statement before it, as a part can close a quote that an earlier clause
+        // left open (where().append("x = 'a") then append("' -- c")), exposing a comment that swallows the next part.
 
-        /** Lexical state of {@link #setOperations}. */
-        private final FragmentState setOperationsState = new FragmentState();
+        /**
+         * Set operations rendered before the final ORDER BY and pagination clauses: alternating operator keywords
+         * ({@code " UNION "}, ...) and their verbatim queries, in invocation order.
+         */
+        private List<String> setOperations = null;
 
-        /** The {@link StringBuilder} for additional SQL parts. */
-        private StringBuilder moreParts = null;
-
-        /** Lexical state of {@link #moreParts}. */
-        private final FragmentState morePartsState = new FragmentState();
+        /** Raw trailing fragments ({@link #append(String)} and its variants), in invocation order. */
+        private List<String> moreParts = null;
 
         /** Mutually exclusive SQL pagination families supported by the typed methods. */
         private enum PaginationSyntax {
@@ -466,7 +718,7 @@ public final class DynamicQuery {
         /** SQL:2008 {@code FETCH} row count; {@code -1} until a fetch method is called. */
         private int fetchCount = -1;
 
-        /** {@code true} renders {@code FETCH FIRST}, {@code false} renders {@code FETCH NEXT}; meaningful only when {@code fetchCount != null}. */
+        /** {@code true} renders {@code FETCH FIRST}, {@code false} renders {@code FETCH NEXT}; meaningful only when {@code fetchCount >= 0}. */
         private boolean fetchFirst;
 
         /**
@@ -839,7 +1091,7 @@ public final class DynamicQuery {
             checkNotBuilt();
             checkSqlFragmentNotBlank(query, "query");
 
-            appendFragment(getStringBuilderForSetOperations().append(" UNION "), setOperationsState, query);
+            addSetOperation(" UNION ", query);
 
             return this;
         }
@@ -870,7 +1122,7 @@ public final class DynamicQuery {
             checkNotBuilt();
             checkSqlFragmentNotBlank(query, "query");
 
-            appendFragment(getStringBuilderForSetOperations().append(" UNION ALL "), setOperationsState, query);
+            addSetOperation(" UNION ALL ", query);
 
             return this;
         }
@@ -901,7 +1153,7 @@ public final class DynamicQuery {
             checkNotBuilt();
             checkSqlFragmentNotBlank(query, "query");
 
-            appendFragment(getStringBuilderForSetOperations().append(" INTERSECT "), setOperationsState, query);
+            addSetOperation(" INTERSECT ", query);
 
             return this;
         }
@@ -932,7 +1184,7 @@ public final class DynamicQuery {
             checkNotBuilt();
             checkSqlFragmentNotBlank(query, "query");
 
-            appendFragment(getStringBuilderForSetOperations().append(" EXCEPT "), setOperationsState, query);
+            addSetOperation(" EXCEPT ", query);
 
             return this;
         }
@@ -963,7 +1215,7 @@ public final class DynamicQuery {
             checkNotBuilt();
             checkSqlFragmentNotBlank(query, "query");
 
-            appendFragment(getStringBuilderForSetOperations().append(" MINUS "), setOperationsState, query);
+            addSetOperation(" MINUS ", query);
 
             return this;
         }
@@ -1014,7 +1266,7 @@ public final class DynamicQuery {
             checkNotBuilt();
             checkSqlFragmentNotBlank(textToAppend, "textToAppend");
 
-            appendRawWithSpace(textToAppend);
+            addRawPart(textToAppend);
 
             return this;
         }
@@ -1046,7 +1298,7 @@ public final class DynamicQuery {
             if (b) {
                 checkSqlFragmentNotBlank(textToAppend, "textToAppend");
 
-                appendRawWithSpace(textToAppend);
+                addRawPart(textToAppend);
             }
 
             return this;
@@ -1077,7 +1329,7 @@ public final class DynamicQuery {
             checkSqlFragmentNotBlank(textToAppendWhenTrue, "textToAppendWhenTrue");
             checkSqlFragmentNotBlank(textToAppendWhenFalse, "textToAppendWhenFalse");
 
-            appendRawWithSpace(b ? textToAppendWhenTrue : textToAppendWhenFalse);
+            addRawPart(b ? textToAppendWhenTrue : textToAppendWhenFalse);
 
             return this;
         }
@@ -1100,8 +1352,8 @@ public final class DynamicQuery {
         /**
          * Rejects duplicate typed pagination components before any pagination value is recorded.
          *
-         * @throws IllegalStateException if {@code currentValue} is non-{@code null}, that is, the pagination
-         *         component named by {@code partName} was already specified
+         * @throws IllegalStateException if {@code currentValue} is non-negative (unset components hold {@code -1}), that is,
+         *         the pagination component named by {@code partName} was already specified
          */
         private static void checkPaginationPartUnset(final int currentValue, final String partName) {
             if (currentValue >= 0) {
@@ -1144,61 +1396,140 @@ public final class DynamicQuery {
         }
 
         /**
-         * Appends {@code rawClause} verbatim (a trailing line comment terminated) to the trailing "more parts" buffer, inserting a single
-         * separating space only when the buffer does not already end with a space and {@code rawClause}
-         * does not already begin with one. An empty buffer is treated as needing a leading space, since
-         * its content is concatenated directly after the preceding clause, which normally does not end
-         * with a space (a caller-supplied fragment such as {@code from().append("t ")} can, in which case
-         * the merged SQL contains a doubled space).
+         * Carries the lexical state across a clause buffer {@link #build()} has just appended to {@code merged}. Each
+         * clause buffer is checked on its own as it is filled, but an earlier clause can leave a quote open that this one
+         * closes, exposing a line comment that would swallow the clauses and pagination appended after it
+         * ({@code where().append("x = 'a")} then {@code orderBy().append("' -- c")}): the merged text then gets the
+         * terminating line feed here.
+         *
+         * @param merged the statement merged so far, ending with {@code clause}
+         * @param mayBeOpen whether {@code merged} may have ended inside an open region before {@code clause} was appended
+         * @param clause the clause text just appended
+         * @param clauseState the lexical state of {@code clause} read on its own
+         * @return whether {@code merged} may now end inside an open region
+         */
+        private static boolean afterClauseMerged(final StringBuilder merged, final boolean mayBeOpen, final CharSequence clause,
+                final FragmentState clauseState) {
+            if (!mayBeOpen) {
+                // The clause starts after a separator, outside every region: its own state is the merged one.
+                return clauseState.mayEndInsideOpenRegion;
+            }
+
+            final String clauseText = clause.toString();
+            String text = null;
+
+            if (mayExposeLineComment(clauseText)) {
+                text = merged.toString();
+
+                if (mayEndInsideLineComment(text)) {
+                    merged.append('\n');
+                }
+            }
+
+            return !holdsRegionTerminator(clauseText) || mayEndInsideOpenRegion(text != null ? text : merged.toString());
+        }
+
+        /**
+         * Records a raw trailing fragment appended by an {@link #append(String)}-style method, which {@link #build()}
+         * renders after typed pagination, in relative invocation order (see {@link #mergeRawParts}).
          *
          * @param rawClause the non-blank text to append verbatim
          * @throws IllegalStateException if this builder has already been closed by a prior call to {@link #build()}
          */
-        private void appendRawWithSpace(final String rawClause) {
-            final StringBuilder sb = getStringBuilderForMoreParts();
-
-            if ((sb.isEmpty() || sb.charAt(sb.length() - 1) != ' ') && rawClause.charAt(0) != ' ') {
-                sb.append(' ');
-            }
-
-            appendFragment(sb, morePartsState, rawClause);
-        }
-
-        /**
-         * Returns the trailing "more parts" buffer, creating it on first use.
-         * Holds only raw fragments appended by {@link #append(String)}-style methods, in relative invocation
-         * order. Typed pagination is stored as structured state and rendered before this buffer.
-         *
-         * @return the trailing buffer for raw fragments
-         * @throws IllegalStateException if this builder has already been closed by a prior call to {@link #build()}
-         */
-        private StringBuilder getStringBuilderForMoreParts() {
+        private void addRawPart(final String rawClause) {
             checkNotBuilt();
 
             if (moreParts == null) {
-                moreParts = new StringBuilder(64);
+                moreParts = new ArrayList<>(4);
             }
 
-            return moreParts;
+            moreParts.add(rawClause);
         }
 
         /**
-         * Returns the set-operations buffer, creating it on first use.
-         * Holds the {@code UNION}/{@code UNION ALL}/{@code INTERSECT}/{@code EXCEPT}/{@code MINUS}
-         * fragments, which {@link #build()} renders before the final {@code ORDER BY} and pagination
-         * clauses regardless of invocation order.
+         * Records a {@code UNION}/{@code UNION ALL}/{@code INTERSECT}/{@code EXCEPT}/{@code MINUS} operation, which
+         * {@link #build()} renders before the final {@code ORDER BY} and pagination clauses regardless of invocation order
+         * (see {@link #mergeSetOperations}).
          *
-         * @return the buffer for set-operation fragments
+         * @param keyword the operator keyword with a leading and a trailing space, e.g. {@code " UNION "}
+         * @param query the non-blank query to append verbatim
          * @throws IllegalStateException if this builder has already been closed by a prior call to {@link #build()}
          */
-        private StringBuilder getStringBuilderForSetOperations() {
+        private void addSetOperation(final String keyword, final String query) {
             checkNotBuilt();
 
             if (setOperations == null) {
-                setOperations = new StringBuilder(64);
+                setOperations = new ArrayList<>(4);
             }
 
-            return setOperations;
+            setOperations.add(keyword);
+            setOperations.add(query);
+        }
+
+        /**
+         * Appends the recorded set operations to {@code merged}, each query verbatim through
+         * {@link #appendFragment(StringBuilder, FragmentState, String)} with the lexical state of the statement before it,
+         * so that a query closing a quote an earlier clause or set operation left open gets its exposed line comment
+         * terminated before the next set operation. An empty statement drops the first operator's leading space.
+         *
+         * @param merged the statement merged so far
+         * @param mayBeOpen whether {@code merged} may end inside an open region
+         * @return whether {@code merged} may now end inside an open region
+         */
+        private boolean mergeSetOperations(final StringBuilder merged, final boolean mayBeOpen) {
+            final FragmentState state = new FragmentState();
+            state.mayEndInsideOpenRegion = mayBeOpen;
+
+            for (int i = 0, size = setOperations.size(); i < size; i += 2) {
+                final String keyword = setOperations.get(i);
+                merged.append(keyword, merged.isEmpty() ? 1 : 0, keyword.length());
+                appendFragment(merged, state, setOperations.get(i + 1));
+            }
+
+            return state.mayEndInsideOpenRegion;
+        }
+
+        /**
+         * Appends the recorded raw trailing fragments to {@code merged}, each verbatim through
+         * {@link #appendFragment(StringBuilder, FragmentState, String)} with the lexical state of the statement before it
+         * (see {@link #mergeSetOperations}). A single separating space is inserted before a fragment only when it does not
+         * already begin with one and, for a later fragment, the text before it does not already end with one. The first
+         * fragment always gets one in a non-empty statement, since it normally follows a clause that does not end with a
+         * space (a caller-supplied fragment such as {@code from().append("t ")} can, in which case the merged SQL contains
+         * a doubled space); in an empty statement it gets none, and its own leading space is dropped.
+         *
+         * @param merged the statement merged so far
+         * @param mayBeOpen whether {@code merged} may end inside an open region
+         */
+        private void mergeRawParts(final StringBuilder merged, final boolean mayBeOpen) {
+            final FragmentState state = new FragmentState();
+            state.mayEndInsideOpenRegion = mayBeOpen;
+
+            for (int i = 0, size = moreParts.size(); i < size; i++) {
+                String rawClause = moreParts.get(i);
+
+                if (rawClause.charAt(0) != ' ') {
+                    if (i == 0 ? !merged.isEmpty() : merged.charAt(merged.length() - 1) != ' ') {
+                        merged.append(' ');
+                    }
+                } else if (merged.isEmpty()) {
+                    rawClause = rawClause.substring(1);
+                }
+
+                appendFragment(merged, state, rawClause);
+            }
+        }
+
+        private static long totalLength(final List<String> parts) {
+            long length = 0;
+
+            if (parts != null) {
+                for (final String part : parts) {
+                    length += part.length() + 1; // the part and a separating space or terminating line feed
+                }
+            }
+
+            return length;
         }
 
         /**
@@ -1226,8 +1557,8 @@ public final class DynamicQuery {
             length += mergedClauseLength(groupByClause);
             length += mergedClauseLength(havingClause);
             length += mergedClauseLength(orderByClause);
-            length += setOperations == null ? 0 : setOperations.length();
-            length += moreParts == null ? 0 : moreParts.length();
+            length += totalLength(setOperations);
+            length += totalLength(moreParts);
 
             if (limitCount >= 0) {
                 length += 7 + decimalLength(limitCount); // " LIMIT " + digits
@@ -1270,6 +1601,10 @@ public final class DynamicQuery {
          *
          * <p>The method combines the primary clauses, set operations, the final {@code ORDER BY},
          * typed pagination, and raw trailing fragments in SQL grammar order and returns the complete statement.
+         * A clause that ends inside a line comment once read together with the clauses before it (its quote closes one an
+         * earlier clause left open, as in {@code where().append("x = 'a")} with {@code orderBy().append("' -- c")}) is
+         * followed by a line feed, like a single fragment; so is each set-operation query and raw trailing fragment, before
+         * the next one is appended.
          * Internal {@link StringBuilder} objects are released so that retained clause handles do not
          * pin them.</p>
          *
@@ -1292,12 +1627,17 @@ public final class DynamicQuery {
                 checkNotBuilt();
                 reserveBuildCapacity();
 
+                // Whether the merged text may end inside a quote or block comment an earlier clause left open, which a
+                // later clause can close to expose a line comment (see afterClauseMerged).
+                boolean open = selectClause.fragmentState.mayEndInsideOpenRegion;
+
                 if (fromClause != null && !fromClause.sb.isEmpty()) {
                     if (!selectClause.sb.isEmpty()) {
                         selectClause.sb.append(' ');
                     }
 
                     selectClause.sb.append(fromClause.sb);
+                    open = afterClauseMerged(selectClause.sb, open, fromClause.sb, fromClause.fragmentState);
                 }
 
                 if (whereClause != null && !whereClause.sb.isEmpty()) {
@@ -1306,6 +1646,7 @@ public final class DynamicQuery {
                     }
 
                     selectClause.sb.append(whereClause.sb);
+                    open = afterClauseMerged(selectClause.sb, open, whereClause.sb, whereClause.fragmentState);
                 }
 
                 if (groupByClause != null && !groupByClause.sb.isEmpty()) {
@@ -1314,6 +1655,7 @@ public final class DynamicQuery {
                     }
 
                     selectClause.sb.append(groupByClause.sb);
+                    open = afterClauseMerged(selectClause.sb, open, groupByClause.sb, groupByClause.fragmentState);
                 }
 
                 if (havingClause != null && !havingClause.sb.isEmpty()) {
@@ -1322,14 +1664,11 @@ public final class DynamicQuery {
                     }
 
                     selectClause.sb.append(havingClause.sb);
+                    open = afterClauseMerged(selectClause.sb, open, havingClause.sb, havingClause.fragmentState);
                 }
 
                 if (setOperations != null) {
-                    if (selectClause.sb.isEmpty() && !setOperations.isEmpty() && setOperations.charAt(0) == ' ') {
-                        selectClause.sb.append(setOperations, 1, setOperations.length());
-                    } else {
-                        selectClause.sb.append(setOperations);
-                    }
+                    open = mergeSetOperations(selectClause.sb, open);
                 }
 
                 if (orderByClause != null && !orderByClause.sb.isEmpty()) {
@@ -1338,16 +1677,14 @@ public final class DynamicQuery {
                     }
 
                     selectClause.sb.append(orderByClause.sb);
+                    open = afterClauseMerged(selectClause.sb, open, orderByClause.sb, orderByClause.fragmentState);
                 }
 
+                // Typed pagination holds no quote or comment delimiter, so the state carries over to the raw parts.
                 appendPagination(selectClause.sb);
 
                 if (moreParts != null) {
-                    if (selectClause.sb.isEmpty() && !moreParts.isEmpty() && moreParts.charAt(0) == ' ') {
-                        selectClause.sb.append(moreParts, 1, moreParts.length());
-                    } else {
-                        selectClause.sb.append(moreParts);
-                    }
+                    mergeRawParts(selectClause.sb, open);
                 }
 
                 final String sql = selectClause.sb.toString();
@@ -1789,6 +2126,11 @@ public final class DynamicQuery {
      *     .innerJoin("products p", "o.product_id = p.id");
      * }</pre>
      *
+     * <p>A table, alias or join fragment that opens a {@code /*} block comment without closing it is rejected with
+     * {@link IllegalArgumentException}, as is one whose quotes pair with a quote an earlier fragment left open so that
+     * the composed clause would end inside a block comment ({@code append("t 'a")} then {@code join("u 'b /*'", "1 = 1")});
+     * a rejected call leaves the clause unchanged.</p>
+     *
      * <p>Once the owning {@link Builder#build()} completes, this clause is closed: its internal buffer is
      * released and any subsequent operation on it throws {@link IllegalStateException}.</p>
      */
@@ -2209,10 +2551,14 @@ public final class DynamicQuery {
          * across adjacent fragments exposes a {@code /*} opener that neither fragment left unclosed on its own.
          */
         private void checkComposedNoUnterminatedBlockComment(final int mark) {
-            if (sb.indexOf("/*") >= 0 && QueryUtil.hasUnterminatedBlockComment(sb.toString())) {
+            // Every fragment was checked on its own, so the composed clause can end inside a block comment only when the
+            // recorded state says it may end inside an open region (which covers block comments): skip rescanning the
+            // whole clause otherwise, so a FROM holding a "/*" comment does not re-read the buffer on every join.
+            if (fragmentState.mayEndInsideOpenRegion && sb.indexOf("/*") >= 0 && QueryUtil.hasUnterminatedBlockComment(sb.toString())) {
                 sb.setLength(mark);
                 // The rolled-back fragments may have changed the recorded state: derive it again from what remains.
                 fragmentState.mayEndInsideOpenRegion = mayEndInsideOpenRegion(sb.toString());
+                fragmentState.nextOpenRegionRescan = 0;
                 throw new IllegalArgumentException("FROM clause must not contain an unterminated block comment");
             }
         }

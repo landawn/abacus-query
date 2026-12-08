@@ -175,7 +175,7 @@ public enum Operator {
      * NOT BETWEEN operator.
      * Checks if value is outside a range.
      */
-    NOT_BETWEEN(NOT + " " + SK.BETWEEN),
+    NOT_BETWEEN(SK.NOT + " " + SK.BETWEEN),
 
     /**
      * IS operator.

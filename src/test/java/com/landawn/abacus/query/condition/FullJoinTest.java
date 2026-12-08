@@ -108,7 +108,7 @@ public class FullJoinTest extends TestBase {
     @Test
     @SuppressWarnings("deprecation")
     void testDeprecatedSingleArgConstructorAlwaysThrows() {
-        final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new FullJoin("orders"));
+        final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new FullJoin("orders", (Condition) null));
         assertTrue(ex.getMessage().contains("FULL JOIN requires a non-null ON/USING predicate"), ex.getMessage());
 
         // The advertised alternatives work.
@@ -122,7 +122,7 @@ public class FullJoinTest extends TestBase {
         // A null/blank entity is reported as such, not as a missing join predicate.
         final String entityMessage = "must not be null, empty, or blank";
 
-        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new FullJoin((String) null));
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new FullJoin((String) null, (Condition) null));
         assertTrue(ex.getMessage().contains(entityMessage), ex.getMessage());
         assertFalse(ex.getMessage().contains("requires a non-null ON/USING predicate"), ex.getMessage());
 
@@ -193,7 +193,7 @@ public class FullJoinTest extends TestBase {
     @SuppressWarnings("deprecation")
     void testGetCondition_Null() {
         // A FULL JOIN can no longer be condition-less: the single-argument form always throws.
-        final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new FullJoin("departments"));
+        final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new FullJoin("departments", (Condition) null));
         assertTrue(ex.getMessage().contains("FULL JOIN requires a non-null ON/USING predicate"), ex.getMessage());
         assertThrows(IllegalArgumentException.class, () -> new FullJoin("departments", null));
         assertThrows(IllegalArgumentException.class, () -> new FullJoin(Arrays.asList("departments", "teams"), null));
@@ -339,7 +339,7 @@ public class FullJoinTest extends TestBase {
         assertEquals("joinEntity in joinEntities must not contain an unterminated block comment: t /* x",
                 assertThrows(IllegalArgumentException.class, () -> new FullJoin(List.of("a", "t /* x"), ON_AB)).getMessage());
         assertEquals("joinEntity must not contain an unterminated block comment: t /* x",
-                assertThrows(IllegalArgumentException.class, () -> new FullJoin("t /* x")).getMessage());
+                assertThrows(IllegalArgumentException.class, () -> new FullJoin("t /* x", (Condition) null)).getMessage());
         assertEquals("FULL JOIN t /* x */ ON a.id = b.id", new FullJoin("t /* x */", ON_AB).toString());
     }
 }

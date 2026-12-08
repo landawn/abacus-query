@@ -9160,6 +9160,43 @@ public class DslTest extends TestBase {
             assertEquals("DELETE FROM \"t/*x\"", PSC.deleteFrom("\"t/*x\"").build().query());
             assertEquals("DELETE FROM t", PSC.deleteFrom("t", com.landawn.abacus.query.entity.Account.class).build().query());
         }
+
+        // R16-5: update(String, Class), deleteFrom(String, Class) and renderCondition(Condition, Class) reject a non-bean entity
+        // class (they silently ignored it) with the message of every other Class-taking factory, before allocating a builder.
+        @Test
+        void testTableNameAndConditionFactoriesRejectNonBeanEntityClass() {
+            final int before = AbstractQueryBuilder.activeStringBuilderCounter.get();
+
+            for (final Class<?> nonBean : List.<Class<?>> of(String.class, Map.class, Integer.class)) {
+                final String expected = assertThrows(IllegalArgumentException.class, () -> PSC.update(nonBean)).getMessage();
+                assertTrue(expected.startsWith("Not a bean class: " + nonBean.getName()), expected);
+
+                assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> PSC.update("t", nonBean)).getMessage());
+                assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> PSC.deleteFrom("t", nonBean)).getMessage());
+                assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> PSC.renderCondition(Filters.eq("a", 1), nonBean)).getMessage());
+            }
+
+            assertEquals(before, AbstractQueryBuilder.activeStringBuilderCounter.get());
+            // A null entity class still means "no property mapping" for renderCondition.
+            assertEquals("a = ?", PSC.renderCondition(Filters.eq("a", 1), null).build().query());
+        }
+
+        // V2-4: update(String) and deleteFrom(String) (and their entity-class overloads) emitted the table name with its
+        // padding, keeping a no-break space glued to it ("UPDATE " + U+00A0 + "t" + U+00A0 + " SET").
+        @Test
+        void testUpdateAndDeleteStripTableNamePadding() {
+            final String nbsp = String.valueOf((char) 0xA0);
+            final Class<?> account = com.landawn.abacus.query.entity.Account.class;
+
+            assertEquals("UPDATE t SET a = ?", PSC.update(nbsp + "t" + nbsp).set("a").build().query());
+            assertEquals("UPDATE t SET a = ?", PSC.update(" t ").set("a").build().query());
+            assertEquals("UPDATE t SET first_name = ?", PSC.update("t" + nbsp, account).set("firstName").build().query());
+            assertEquals("DELETE FROM t", PSC.deleteFrom(nbsp + "t" + nbsp).build().query());
+            assertEquals("DELETE FROM t WHERE first_name = ?", PSC.deleteFrom(" t" + nbsp, account).where(Filters.eq("firstName", 1)).build().query());
+
+            // A trailing line comment is still terminated after the padding is gone.
+            assertEquals("DELETE FROM t -- c\n WHERE a = ?", PSC.deleteFrom("t -- c" + nbsp).where(Filters.eq("a", 1)).build().query());
+        }
     }
 
     @Nested
@@ -9311,9 +9348,10 @@ public class DslTest extends TestBase {
                         PSC.select("id").from("t").innerJoin(PlainSubChild.class, alias).on("t.id = x.id").build().query(), alias);
             }
 
-            // A Selection alias qualifies its columns verbatim, so its FROM reference keeps it verbatim as well (consistent).
-            assertEquals("SELECT x\u00A0.id AS \"id\", x\u00A0.label AS \"label\" FROM plain_sub_child x\u00A0",
-                    PSC.selectFrom(Selection.builder(PlainSubChild.class).tableAlias("x\u00A0").build()).build().query());
+            // R16-4: a Selection alias is stripped like the explicit aliases above (it was emitted verbatim, which left the
+            // WHERE column unqualified), so the select list, the FROM reference and the WHERE qualifier all use "x".
+            assertEquals("SELECT x.id AS \"id\", x.label AS \"label\" FROM plain_sub_child x WHERE x.label = ?",
+                    PSC.selectFrom(Selection.builder(PlainSubChild.class).tableAlias("x\u00A0").build()).where(Filters.eq("label", 1)).build().query());
         }
 
         @Test
@@ -9519,6 +9557,61 @@ public class DslTest extends TestBase {
 
             assertEquals("INSERT INTO account (first_name) VALUES (?)", PSC.insert("firstName").into("account").build().query());
             assertEquals("SELECT COUNT(*) FROM account", PSC.select("COUNT(*)").from("account").build().query());
+        }
+
+        // R16-2: insert(entity) takes the default-ID rule from QueryUtil.insertPropNames alone: a composite ID with an assigned
+        // component keeps every component (a default-valued one included), an all-default composite ID omits them all, and a
+        // single ID is kept only once assigned.
+        @Test
+        void testInsertBeanKeepsEveryIdComponentUnlessTheWholeIdIsDefault() {
+            final AbstractQueryBuilderTest.CompositeIdEntity partialId = new AbstractQueryBuilderTest.CompositeIdEntity().setTenantId(5)
+                    .setLocalId(0)
+                    .setName("n");
+            assertSql("INSERT INTO composite_id_tbl (tenant_id, local_id, name) VALUES (?, ?, ?)", List.of(5L, 0L, "n"),
+                    PSC.insert(partialId).into("composite_id_tbl").build());
+            // With exclusions each value is read by name instead of through the cached PropInfo array.
+            assertSql("INSERT INTO composite_id_tbl (tenant_id, local_id) VALUES (?, ?)", List.of(5L, 0L),
+                    PSC.insert(partialId, Set.of("name")).into("composite_id_tbl").build());
+
+            final AbstractQueryBuilderTest.CompositeIdEntity defaultId = new AbstractQueryBuilderTest.CompositeIdEntity().setName("n");
+            assertSql("INSERT INTO composite_id_tbl (name) VALUES (?)", List.of("n"), PSC.insert(defaultId).into("composite_id_tbl").build());
+
+            final SparseInsertBean assigned = new SparseInsertBean();
+            assigned.setId(5);
+            assigned.setLabel("x");
+            assertSql("INSERT INTO sparse_insert_bean (id, label) VALUES (?, ?)", List.of(5L, "x"), PSC.insert(assigned).into("sparse_insert_bean").build());
+        }
+
+        // R16-4: Selection table and class aliases lose their control/space padding, as selectFrom(Class, String) strips its
+        // alias. Emitted verbatim, " a " rendered "SELECT  a .id ... FROM account  a WHERE a.first_name = ?", and an
+        // NBSP-padded alias left the WHERE column unqualified.
+        @Test
+        void testSelectionAliasPaddingIsStrippedLikeAnExplicitFromAlias() {
+            final String nbsp = String.valueOf((char) 0xA0);
+            final String control = String.valueOf((char) 0x01);
+            final List<String> props = List.of("id", "firstName");
+            final String expected = "SELECT a.id AS \"acct.id\", a.first_name AS \"acct.firstName\" FROM account a WHERE a.first_name = ?";
+            final Selection plain = Selection.builder(com.landawn.abacus.query.entity.Account.class)
+                    .tableAlias("a")
+                    .classAlias("acct")
+                    .includedPropNames(props)
+                    .build();
+
+            assertEquals(expected, PSC.selectFrom(plain).where(Filters.eq("firstName", "x")).build().query());
+
+            for (final List<String> aliases : List.of(List.of(" a ", " acct "), List.of(nbsp + "a", "acct" + nbsp), List.of(control + "a" + nbsp, " acct"))) {
+                final Selection padded = Selection.builder(com.landawn.abacus.query.entity.Account.class)
+                        .tableAlias(aliases.get(0))
+                        .classAlias(aliases.get(1))
+                        .includedPropNames(props)
+                        .build();
+
+                assertEquals(expected, PSC.selectFrom(padded).where(Filters.eq("firstName", "x")).build().query(), aliases.toString());
+                assertEquals(expected, PSC.select(List.of(padded)).from("account a").where(Filters.eq("firstName", "x")).build().query(),
+                        aliases.toString());
+                // The caller's descriptor is not modified.
+                assertEquals(aliases.get(0), padded.tableAlias());
+            }
         }
     }
 

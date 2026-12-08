@@ -58,7 +58,7 @@ public class JoinTest extends TestBase {
     @Test
     @SuppressWarnings("deprecation")
     void testConstructorRejectsBlankJoinEntitiesAndBlankExpressionCondition() {
-        assertThrows(IllegalArgumentException.class, () -> new Join("   "));
+        assertThrows(IllegalArgumentException.class, () -> new Join("   ", (Condition) null));
         assertThrows(IllegalArgumentException.class, () -> new Join("orders", Filters.expr("   ")));
         assertThrows(IllegalArgumentException.class, () -> new Join(Arrays.asList("orders", "   "), Filters.eq("a", "b")));
     }
@@ -145,8 +145,8 @@ public class JoinTest extends TestBase {
     @Test
     @SuppressWarnings("deprecation")
     void testConstructorWithInvalidJoinEntity() {
-        assertThrows(IllegalArgumentException.class, () -> new Join((String) null));
-        assertThrows(IllegalArgumentException.class, () -> new Join(""));
+        assertThrows(IllegalArgumentException.class, () -> new Join((String) null, (Condition) null));
+        assertThrows(IllegalArgumentException.class, () -> new Join("", (Condition) null));
         assertThrows(IllegalArgumentException.class, () -> new Join((String) null, Filters.eq("a", "b")));
         assertThrows(IllegalArgumentException.class, () -> new Join("", Filters.eq("a", "b")));
     }
@@ -230,7 +230,7 @@ public class JoinTest extends TestBase {
     @SuppressWarnings("deprecation")
     void testDeprecatedSingleArgConstructorAlwaysThrowsPredicateMessage() {
         // The single-argument qualified-join constructor cannot succeed: a plain JOIN needs an ON/USING predicate.
-        final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new Join("orders"));
+        final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new Join("orders", (Condition) null));
         assertTrue(ex.getMessage().contains("JOIN requires a non-null ON/USING predicate"), ex.getMessage());
         assertTrue(ex.getMessage().contains("use CROSS JOIN for an unconditional join"), ex.getMessage());
 
@@ -248,16 +248,16 @@ public class JoinTest extends TestBase {
     void testDeprecatedSingleArgumentCtorsReportUnterminatedBlockCommentFirst() {
         // Documented: an invalid entity "is reported first", before the always-thrown missing-predicate rejection.
         final String expected = "joinEntity must not contain an unterminated block comment: t /* x";
-        assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> new Join("t /* x")).getMessage());
-        assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> new InnerJoin("t /* x")).getMessage());
-        assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> new LeftJoin("t /* x")).getMessage());
-        assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> new RightJoin("t /* x")).getMessage());
-        assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> new FullJoin("t /* x")).getMessage());
-        assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.leftJoin("t /* x")).getMessage());
+        assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> new Join("t /* x", (Condition) null)).getMessage());
+        assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> new InnerJoin("t /* x", (Condition) null)).getMessage());
+        assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> new LeftJoin("t /* x", (Condition) null)).getMessage());
+        assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> new RightJoin("t /* x", (Condition) null)).getMessage());
+        assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> new FullJoin("t /* x", (Condition) null)).getMessage());
+        assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.leftJoin("t /* x", (Condition) null)).getMessage());
 
         // A valid entity still gets the missing-predicate rejection.
         assertEquals("JOIN requires a non-null ON/USING predicate; use CROSS JOIN for an unconditional join",
-                assertThrows(IllegalArgumentException.class, () -> new Join("t")).getMessage());
+                assertThrows(IllegalArgumentException.class, () -> new Join("t", (Condition) null)).getMessage());
     }
 
     @Test
@@ -268,11 +268,11 @@ public class JoinTest extends TestBase {
         final String entityMessage = "must not be null, empty, or blank";
         final String predicateMessage = "requires a non-null ON/USING predicate";
 
-        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new Join((String) null));
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new Join((String) null, (Condition) null));
         assertTrue(ex.getMessage().contains(entityMessage), ex.getMessage());
         assertFalse(ex.getMessage().contains(predicateMessage), ex.getMessage());
 
-        ex = assertThrows(IllegalArgumentException.class, () -> new Join("   "));
+        ex = assertThrows(IllegalArgumentException.class, () -> new Join("   ", (Condition) null));
         assertTrue(ex.getMessage().contains(entityMessage), ex.getMessage());
         assertFalse(ex.getMessage().contains(predicateMessage), ex.getMessage());
 
@@ -821,6 +821,66 @@ public class JoinTest extends TestBase {
             prefix = (prefix * 31) + Operator.EQUAL.hashCode();
             return new Equal(propName, target - (prefix * 31));
         }
+    }
+
+    // R21-1: NBSP-only, control-only and comment-only join entities were accepted ("LEFT JOIN /* x */ ON a = b").
+    @Test
+    void testNonAsciiBlankAndCommentOnlyJoinEntitiesAreRejected() {
+        final String nbsp = String.valueOf((char) 0xA0);
+        final On on = new On("a", "b");
+
+        assertEquals("joinEntity must not be null, empty, or blank", assertThrows(IllegalArgumentException.class, () -> new LeftJoin(nbsp, on)).getMessage());
+        assertThrows(IllegalArgumentException.class, () -> new Join(String.valueOf((char) 0x01), on));
+        assertEquals("joinEntity must not consist only of SQL comments: /* x */",
+                assertThrows(IllegalArgumentException.class, () -> new LeftJoin("/* x */", on)).getMessage());
+        assertEquals("joinEntity in joinEntities must not consist only of SQL comments: -- c",
+                assertThrows(IllegalArgumentException.class, () -> new InnerJoin(List.of("orders", "-- c"), on)).getMessage());
+        assertEquals("joinEntity in joinEntities must not be null, empty, or blank",
+                assertThrows(IllegalArgumentException.class, () -> new Join(List.of(nbsp), on)).getMessage());
+
+        // A SQL Server #temp name is not a hash comment.
+        assertEquals(List.of("#temp t"), new LeftJoin("#temp t", on).joinEntities());
+    }
+
+    // R21-3: an entity carrying its own top-level ON/USING rendered a second connector ("LEFT JOIN orders o ON a = b ON x = y").
+    @Test
+    void testJoinEntityWithTopLevelConnectorIsRejected() {
+        final String nbsp = String.valueOf((char) 0xA0);
+        final On on = new On("a", "b");
+
+        final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new LeftJoin("orders o ON a = b", Filters.expr("x = y")));
+        assertEquals("joinEntity must not contain a top-level ON or USING connector; pass the join predicate as the join condition"
+                + " (a nested join must be parenthesized): orders o ON a = b", ex.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> new Join("orders o using (id)", on));
+        assertThrows(IllegalArgumentException.class, () -> new RightJoin("orders o" + nbsp + "ON a = b", on));
+        assertThrows(IllegalArgumentException.class, () -> new FullJoin("orders o JOIN items i ON o.id = i.oid", on));
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> new InnerJoin(List.of("a", "orders o ON(a=b)"), on)).getMessage()
+                .startsWith("joinEntity in joinEntities must not contain a top-level ON or USING connector"));
+
+        // A qualified join without a predicate still reports the missing predicate first.
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> new TestJoin(Operator.LEFT_JOIN, "orders ON a = b")).getMessage()
+                .contains("requires a non-null ON/USING predicate"));
+
+        // Not top-level, quoted, commented, or merely similar words: accepted.
+        assertEquals("LEFT JOIN (orders o JOIN items i ON o.id = i.oid) ON a = b", new LeftJoin("(orders o JOIN items i ON o.id = i.oid)", on).toString());
+        assertEquals("JOIN orders on_time ON a = b", new Join("orders on_time", on).toString());
+        assertEquals("JOIN [ON] o ON a = b", new Join("[ON] o", on).toString());
+        assertEquals("JOIN orders o USE INDEX (i) ON a = b", new Join("orders o USE INDEX (i)", on).toString());
+    }
+
+    // R21-6: only an On/Using built by its own constructor skips the re-walk; a subclass that overrides condition() is still validated.
+    @Test
+    void testOnSubclassOverridingConditionIsStillValidated() {
+        final On overriding = new On(Filters.expr("a = b")) {
+            @Override
+            public Condition condition() {
+                return new Where(Filters.eq("x", 1));
+            }
+        };
+
+        assertThrows(IllegalArgumentException.class, () -> new Join("orders", overriding));
+        assertEquals("JOIN orders ON a = b", new Join("orders", new On(Filters.expr("a = b"))).toString());
+        assertEquals("JOIN orders USING (id)", new Join("orders", new Using("id")).toString());
     }
 
     private static final class TestComposableWrapper extends ComposableCell {

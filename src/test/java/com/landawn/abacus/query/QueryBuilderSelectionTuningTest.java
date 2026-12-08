@@ -251,8 +251,8 @@ class QueryBuilderSelectionTuningTest {
     }
 
     private static Map<?, ?> listedRoots(final BeanInfo info, final Collection<String> selections, final NamingPolicy policy) throws Exception {
-        return (Map<?, ?>) method("listedSubEntityProps", Class.class, BeanInfo.class, Collection.class, Collection.class, NamingPolicy.class).invoke(null,
-                WideRoot.class, info, info.subEntityPropNameList, selections, policy);
+        return (Map<?, ?>) method("listedSubEntityProps", Class.class, BeanInfo.class, Collection.class, Collection.class, NamingPolicy.class, String.class).invoke(null,
+                WideRoot.class, info, info.subEntityPropNameList, selections, policy, null);
     }
 
     private static String fromClause(final String item) {

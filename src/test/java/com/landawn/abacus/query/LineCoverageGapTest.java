@@ -182,18 +182,22 @@ public class LineCoverageGapTest extends TestBase {
 
     @Test
     void testFlatBeanContributesNoSubEntityTable() {
-        assertTrue(AbstractQueryBuilder.buildFromTableRefs(FlatRow.class, null, null, NamingPolicy.SNAKE_CASE).isEmpty());
+        // R01-9/R02-5: the removed static buildFromTableRefs returned an empty list here (dropping the primary table);
+        // the builder-bound helper lists the primary table alone.
+        assertEquals(List.of("flat_row"),
+                PSC.select("id").buildValidatedSubEntityFromTableRefs(FlatRow.class, null, QueryUtil.selectPropNames(FlatRow.class, true, null)));
     }
 
     @Test
     void testFromRejectsControlOnlyTableName() {
         // U+0001 is not blank (Character.isWhitespace is false) but String.trim() drops it, so the
         // FROM list is empty after normalization and must be rejected.
+        // R01-8: reported by the control-or-space check, like a Unicode-space-only name.
         final IllegalArgumentException single = assertThrows(IllegalArgumentException.class, () -> PSC.select("id").from("\u0001"));
-        assertEquals("'expr' cannot be null or empty", single.getMessage());
+        assertEquals("expr must not consist only of control or space characters", single.getMessage());
 
         final IllegalArgumentException indexed = assertThrows(IllegalArgumentException.class, () -> PSC.select("id").from(List.of("account", "\u0001")));
-        assertTrue(indexed.getMessage().contains("tableNames[1]"), indexed.getMessage());
+        assertEquals("tableNames[1] must not consist only of control or space characters", indexed.getMessage());
     }
 
     @Test

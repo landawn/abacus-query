@@ -352,8 +352,9 @@ public class SqlDialect {
          * {@code 0}, so {@code "8.0"} equals {@code "8.0.0"} and is less than {@code "8.1"}.</p>
          *
          * <p>Returns {@code false} (not comparable) when either this {@link #version()} or {@code minVersion}
-         * is {@code null}, blank, does not begin with an integer component, or has an empty or unparseable
-         * component (for example {@code "8."} or {@code "8..0"}). This makes the method safe for
+         * is {@code null}, blank, does not begin with an integer component (leading space and control characters
+         * are skipped), has an empty or non-numeric component after a dot (for example {@code "8."}, {@code "8..0"}
+         * or {@code "8.x"}), or has a component that overflows {@code long}. This makes the method safe for
          * feature-gating: an unknown or unparseable version simply fails the check.</p>
          *
          * <p><b>Usage Examples:</b></p>
@@ -380,8 +381,9 @@ public class SqlDialect {
          * {@link #isVersionAtLeast(String)} for the parsing and padding rules.</p>
          *
          * <p>Returns {@code false} (not comparable) when either this {@link #version()} or {@code maxVersion}
-         * is {@code null}, blank, does not begin with an integer component, or has an empty or unparseable
-         * component (for example {@code "8."} or {@code "8..0"}).</p>
+         * is {@code null}, blank, does not begin with an integer component (leading space and control characters
+         * are skipped), has an empty or non-numeric component after a dot (for example {@code "8."}, {@code "8..0"}
+         * or {@code "8.x"}), or has a component that overflows {@code long}.</p>
          *
          * @param maxVersion the maximum version to compare against, such as {@code "8.0"} or {@code "19"}
          * @return {@code true} if this product's version parses and is less than or equal to {@code maxVersion};

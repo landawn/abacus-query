@@ -14,7 +14,6 @@
 
 package com.landawn.abacus.query.condition;
 
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
@@ -78,7 +77,7 @@ public abstract class AbstractInSubQuery extends ComposableCondition {
      *             {@code null} or reports a {@code null} operator, or if the subquery has an explicit structured projection with a number of columns other than 1
      */
     protected AbstractInSubQuery(final String propName, final Operator operator, final SubQuery subQuery) {
-        super(validateOperator(operator));
+        super(validateMembershipOperator(operator));
 
         checkPropName(propName);
         N.checkArgNotNull(subQuery, cs.subQuery);
@@ -105,31 +104,14 @@ public abstract class AbstractInSubQuery extends ComposableCondition {
      *             structured projection whose number of selected columns does not match {@code propNames.size()}
      */
     protected AbstractInSubQuery(final Collection<String> propNames, final Operator operator, final SubQuery subQuery) {
-        super(validateOperator(operator));
+        super(validateMembershipOperator(operator));
 
-        final ImmutableList<String> validatedPropNames = copyAndValidatePropNames(propNames);
+        final ImmutableList<String> validatedPropNames = copyAndValidateMembershipPropNames(propNames);
         N.checkArgNotNull(subQuery, cs.subQuery);
         validateSubQuerySelectArity(validatedPropNames.size(), subQuery);
 
         this.propNames = validatedPropNames;
         this.subQuery = subQuery;
-    }
-
-    /**
-     * Validates that the given operator is a subquery-membership operator.
-     *
-     * @param operator the operator to validate
-     * @return {@code operator}, unchanged
-     * @throws IllegalArgumentException if {@code operator} is {@code null} or is neither {@link Operator#IN} nor {@link Operator#NOT_IN}
-     */
-    private static Operator validateOperator(final Operator operator) {
-        N.checkArgNotNull(operator, cs.operator);
-
-        if (operator != Operator.IN && operator != Operator.NOT_IN) {
-            throw new IllegalArgumentException("Only IN and NOT_IN are supported: " + operator);
-        }
-
-        return operator;
     }
 
     /**
@@ -163,28 +145,6 @@ public abstract class AbstractInSubQuery extends ComposableCondition {
      */
     public ImmutableList<String> propNames() {
         return propNames;
-    }
-
-    /**
-     * Defensively copies the given property names and validates that the collection is non-{@code null}
-     * and non-empty and that every element is non-{@code null}, non-empty, and non-blank.
-     *
-     * @param propNames the property names to copy and validate
-     * @return an immutable copy of {@code propNames}, in iteration order
-     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or if any element is
-     *         {@code null}, empty, or blank
-     */
-    private static ImmutableList<String> copyAndValidatePropNames(final Collection<String> propNames) {
-        N.checkArgNotNull(propNames, cs.propNames);
-
-        final List<String> copy = new ArrayList<>(propNames);
-        N.checkArgNotEmpty(copy, cs.propNames);
-
-        for (final String propName : copy) {
-            checkPropName(propName);
-        }
-
-        return ImmutableList.wrap(copy);
     }
 
     /**
@@ -337,7 +297,8 @@ public abstract class AbstractInSubQuery extends ComposableCondition {
      * // "(firstName, lastName) IN (SELECT firstName, lastName FROM employees)"
      * }</pre>
      *
-     * @param namingPolicy the naming policy to apply to property names;
+     * @param namingPolicy the naming policy to apply to property names (an expression property name is converted as
+     *                     {@link QueryUtil#convertPropName(String, NamingPolicy)} describes);
      *                     if {@code null}, {@link com.landawn.abacus.util.NamingPolicy#NO_CHANGE} is used
      * @return the SQL representation of the condition
      * @throws IllegalArgumentException if the subquery cannot be rendered, as documented for
@@ -359,7 +320,7 @@ public abstract class AbstractInSubQuery extends ComposableCondition {
             if (size == 1) {
                 final String singleProp = propNames.get(0);
 
-                return QueryUtil.terminateLineComment(QueryUtil.convertIdentifier(singleProp, effectiveNamingPolicy)) + SK._SPACE + opStr
+                return QueryUtil.terminateLineComment(QueryUtil.convertPropName(singleProp, effectiveNamingPolicy)) + SK._SPACE + opStr
                         + SK.SPACE_PARENTHESIS_L + subQueryString + SK.PARENTHESIS_R;
             }
 
@@ -372,7 +333,7 @@ public abstract class AbstractInSubQuery extends ComposableCondition {
                     sb.append(SK.COMMA_SPACE);
                 }
 
-                sb.append(QueryUtil.terminateLineComment(QueryUtil.convertIdentifier(propName, effectiveNamingPolicy)));
+                sb.append(QueryUtil.terminateLineComment(QueryUtil.convertPropName(propName, effectiveNamingPolicy)));
             }
 
             sb.append(SK._PARENTHESIS_R).append(SK._SPACE).append(opStr).append(SK.SPACE_PARENTHESIS_L).append(subQueryString).append(SK.PARENTHESIS_R);

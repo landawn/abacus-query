@@ -3,6 +3,7 @@ package com.landawn.abacus.query.condition;
 import static com.landawn.abacus.query.Dsl.PSC;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
@@ -286,6 +287,46 @@ public class BinaryTest extends TestBase {
 
             ex = assertThrows(IllegalArgumentException.class, () -> new Binary("id", Operator.IN, new Object[] { 1, 2, SqlExpression.of("  ") }));
             assertEquals("propValue[2] must not be a blank SqlExpression", ex.getMessage());
+        }
+
+        // R11-1: a NamedProperty value was rendered as the string literal 'b' (and bound as an opaque object) instead of the column.
+        @Test
+        void testNamedPropertyValueIsRejected() {
+            final NamedProperty b = Filters.namedProperty("b");
+
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.eq("a", b));
+            assertEquals("propValue must not be a NamedProperty; for a column reference use Filters.expr(\"b\")", ex.getMessage());
+            assertThrows(IllegalArgumentException.class, () -> new GreaterThan("a", b));
+            assertThrows(IllegalArgumentException.class, () -> new Binary("a", Operator.LIKE, b));
+
+            ex = assertThrows(IllegalArgumentException.class, () -> new Binary("a", Operator.IN, Arrays.asList(1, b)));
+            assertEquals("propValue[1] must not be a NamedProperty; for a column reference use Filters.expr(\"b\")", ex.getMessage());
+            ex = assertThrows(IllegalArgumentException.class, () -> new Binary("a", Operator.NOT_IN, new Object[] { b }));
+            assertEquals("propValue[0] must not be a NamedProperty; for a column reference use Filters.expr(\"b\")", ex.getMessage());
+
+            // The suggested replacement renders the column reference.
+            assertEquals("a = b", Filters.eq("a", Filters.expr("b")).toString());
+        }
+
+        // R20-2: the operator is validated before the property name, as in In/InSubQuery/Between.
+        @Test
+        void testOperatorIsValidatedBeforePropName() {
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new Binary(null, Operator.AND, 1));
+            assertTrue(ex.getMessage().startsWith("Binary condition operator must be a comparison operator"), ex.getMessage());
+
+            ex = assertThrows(IllegalArgumentException.class, () -> new Binary(null, null, 1));
+            assertTrue(ex.getMessage().contains("operator"), ex.getMessage());
+            assertFalse(ex.getMessage().contains("Property name"), ex.getMessage());
+        }
+
+        // R20-4: an empty IN array reported "propValue must not be empty", unlike the empty-collection message.
+        @Test
+        void testEmptyMembershipArrayAndCollectionReportTheSameMessage() {
+            final String collectionMessage = assertThrows(IllegalArgumentException.class, () -> new Binary("id", Operator.IN, List.of())).getMessage();
+
+            assertEquals(collectionMessage, assertThrows(IllegalArgumentException.class, () -> new Binary("id", Operator.IN, new Object[0])).getMessage());
+            assertEquals(collectionMessage, assertThrows(IllegalArgumentException.class, () -> new Binary("id", Operator.NOT_IN, new int[0])).getMessage());
+            assertTrue(collectionMessage.contains("propValue"), collectionMessage);
         }
     }
 
@@ -1499,5 +1540,26 @@ public class BinaryTest extends TestBase {
             assertEquals(left, right);
             assertEquals(left.hashCode(), right.hashCode());
         }
+    }
+
+    // R13-1: an expression property name was converted as one identifier ("count(distinct_user_id) > 5"); only its
+    // identifiers are converted now, as the builders and SqlExpression do, while identifier names render as before.
+    @Test
+    void testExpressionPropNameConvertsOnlyItsIdentifiers() {
+        assertEquals("COUNT(DISTINCT user_id) > 5", Filters.gt("COUNT(DISTINCT userId)", 5).toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("COALESCE(nick_name, 'N/A') = 'x'", Filters.eq("COALESCE(nickName, 'N/A')", "x").toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("my_json->>'aB' = 'v'", Filters.eq("myJson->>'aB'", "v").toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("#temp.first_name = 5", Filters.eq("#temp.firstName", 5).toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("t.first_name IS NULL", Filters.eq("t.firstName", null).toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("COUNT(DISTINCT userId) > 5", Filters.gt("COUNT(DISTINCT userId)", 5).toSql(NamingPolicy.NO_CHANGE));
+    }
+
+    // V3-2: a '#' inside an expression property name was read as a comment and truncated the rendering ("COUNT(user > 5",
+    // unbalanced; "a > 5"); the name keeps every character now, and the line comment it may open is ended before the operator.
+    @Test
+    void testExpressionPropNameWithAHashKeepsItsText() {
+        assertEquals("count(user#id)\n > 5", Filters.gt("COUNT(user#id)", 5).toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("a#b_+_c\n > 5", Filters.gt("a#b + c", 5).toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("my_data #> '{a}' = 'x'", Filters.eq("myData #> '{a}'", "x").toSql(NamingPolicy.SNAKE_CASE));
     }
 }

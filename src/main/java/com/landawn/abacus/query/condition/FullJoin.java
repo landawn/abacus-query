@@ -88,38 +88,6 @@ public class FullJoin extends Join {
     }
 
     /**
-     * Creates a FULL JOIN clause for the specified table or entity without a join condition.
-     *
-     * <p>This constructor <b>always throws</b>: a FULL JOIN requires a non-{@code null}
-     * {@code ON}/{@code USING} predicate, so there is no way for it to succeed. It is retained only
-     * for source compatibility.
-     *
-     * <p><b>Usage Examples:</b></p>
-     * <pre>{@code
-     * // Full join with an ON predicate
-     * FullJoin join = new FullJoin("employee_departments ed", Filters.on("employees.id", "ed.employee_id"));
-     * // SQL: FULL JOIN employee_departments ed ON employees.id = ed.employee_id
-     *
-     * // Unconditional join
-     * Join cross = new CrossJoin("departments");
-     * // SQL: CROSS JOIN departments
-     *
-     * // Edge: the single-argument form cannot succeed
-     * new FullJoin("departments");   // throws IllegalArgumentException
-     * }</pre>
-     *
-     * @param joinEntity the table or entity to join with. Can include alias (e.g., "orders o").
-     * @throws IllegalArgumentException always: if {@code joinEntity} is {@code null}, empty, or blank, or contains an unterminated block comment, that is reported first;
-     *                                  otherwise it is thrown because a FULL JOIN requires a non-{@code null} {@code ON}/{@code USING} predicate
-     * @deprecated always throws {@link IllegalArgumentException} because a qualified join requires an {@code ON}/{@code USING}
-     *             predicate; use {@link #FullJoin(String, Condition)} instead, or {@link CrossJoin} for an unconditional join
-     */
-    @Deprecated
-    public FullJoin(final String joinEntity) {
-        super(Operator.FULL_JOIN, joinEntity);
-    }
-
-    /**
      * Creates a FULL JOIN clause with a join condition.
      * This is the most common form of FULL JOIN, specifying both the table to join
      * and the condition for matching rows. All rows from both tables are preserved,
@@ -155,7 +123,7 @@ public class FullJoin extends Join {
      * @param joinEntity the table or entity to join with. Can include alias.
      * @param joinCondition the join condition; must not be {@code null}. A plain predicate is automatically prefixed with
      *            {@code ON}; an explicit {@link On} (or {@code @Beta} {@link Using}) renders its own keyword.
-     * @throws IllegalArgumentException if {@code joinEntity} is {@code null}, empty, or blank, or contains an unterminated block comment; if {@code joinCondition} is {@code null};
+     * @throws IllegalArgumentException if {@code joinEntity} is {@code null}, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level {@code ON}/{@code USING} connector; if {@code joinCondition} is {@code null};
      *                                  or if {@code joinCondition} is or contains a
      *                                  {@link Criteria}, a null operator, a SQL clause, an {@link SqlExpression} whose text begins with
      *                                  {@code ON} or {@code USING},
@@ -190,7 +158,7 @@ public class FullJoin extends Join {
      * @param joinEntities the collection of tables or entities to join with.
      * @param joinCondition the join condition; must not be {@code null}. A plain predicate is automatically prefixed with
      *            {@code ON}; an explicit {@link On} (or {@code @Beta} {@link Using}) renders its own keyword.
-     * @throws IllegalArgumentException if {@code joinEntities} is {@code null} or empty, or contains {@code null}, empty, or blank elements or an element containing an unterminated block comment;
+     * @throws IllegalArgumentException if {@code joinEntities} is {@code null} or empty, or contains {@code null}, empty, blank, or comment-only elements, an element containing an unterminated block comment, or an element containing a top-level {@code ON}/{@code USING} connector;
      *                                  if {@code joinCondition} is {@code null};
      *                                  or if {@code joinCondition} is or contains a {@link Criteria}, a null operator, a SQL clause,
      *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING},

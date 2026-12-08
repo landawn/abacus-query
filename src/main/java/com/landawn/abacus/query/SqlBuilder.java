@@ -24,8 +24,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 
-import com.landawn.abacus.logging.Logger;
-import com.landawn.abacus.logging.LoggerFactory;
 import com.landawn.abacus.query.SqlDialect.SqlPolicy;
 import com.landawn.abacus.query.condition.AbstractBetween;
 import com.landawn.abacus.query.condition.AbstractIn;
@@ -137,9 +135,6 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
     //    new SubQuery("t", List.of("a"), new CrossJoin("u")), although Filters.subQuery documents such text as appended verbatim.
     //    Note: rendering it naively would let LIMIT/ORDER BY text leak into a set operation that uses the subquery as an operand.
     // See also the known issues listed under the AbstractQueryBuilder class declaration.
-
-    /** Logger for this builder; shadows the inherited logger so SqlBuilder-level diagnostics are logged under this class. */
-    protected static final Logger logger = LoggerFactory.getLogger(SqlBuilder.class);
 
     /**
      * Constructs a new SqlBuilder with the specified SqlDialect.

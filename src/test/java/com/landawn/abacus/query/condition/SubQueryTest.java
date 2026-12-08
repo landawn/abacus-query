@@ -497,6 +497,76 @@ public class SubQueryTest extends TestBase {
             assertEquals(raw.rawSql(), raw.rawSql());
             assertTrue(SubQuery.class.getConstructor(String.class, String.class).isAnnotationPresent(Deprecated.class));
         }
+
+        // R18-1: comment-only, NBSP-only and control-only raw text rendered an empty subquery such as "a = (-- c\n)".
+        @Test
+        @SuppressWarnings("deprecation")
+        void testRawTextMustNotBeCommentOnlyOrNonAsciiBlank() {
+            final String nbsp = String.valueOf((char) 0xA0);
+            final String control = String.valueOf((char) 0x01);
+
+            for (final String blank : List.of(nbsp, nbsp + " " + nbsp, control, String.valueOf((char) 0x2003))) {
+                assertEquals("SQL statement must not be null, empty, or blank", assertThrows(IllegalArgumentException.class, () -> new SubQuery(blank)).getMessage());
+                assertThrows(IllegalArgumentException.class, () -> new SubQuery(blank, List.of()));
+                assertThrows(IllegalArgumentException.class, () -> new SubQuery("users", blank));
+            }
+
+            for (final String commentOnly : List.of("-- c", "/* c */", "-- c\n/* d */ ", "/* ? */")) {
+                final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new SubQuery(commentOnly, List.of()));
+                assertEquals("Raw subquery text must not consist only of SQL comments: " + commentOnly, ex.getMessage());
+                assertThrows(IllegalArgumentException.class, () -> new SubQuery(commentOnly));
+                assertThrows(IllegalArgumentException.class, () -> new SubQuery("users", commentOnly));
+                assertThrows(IllegalArgumentException.class, () -> Filters.eq("a", new SubQuery(commentOnly)));
+            }
+
+            // Text after the comments is still a subquery; a leading #temp name is not a hash comment.
+            assertEquals("SELECT id FROM t -- c", new SubQuery("SELECT id FROM t -- c").rawSql());
+            assertEquals("/* c */ SELECT 1", new SubQuery("/* c */ SELECT 1", List.of()).rawSql());
+            assertEquals("#temp", new SubQuery("#temp").rawSql());
+            assertTrue(new SubQuery("-- Keep comments\n/* ? */ FROM t SELECT id", List.of()).parameters().isEmpty());
+        }
+
+        // R18-3: a comment-only or unclosed-comment entity name or select item swallowed FROM/WHERE when rendered.
+        @Test
+        void testStructuredNamesMustNotBeCommentOnlyOrOpenAComment() {
+            final String nbsp = String.valueOf((char) 0xA0);
+
+            assertEquals("Property name in propNames must not contain an unterminated block comment: \"id /* c\"",
+                    assertThrows(IllegalArgumentException.class, () -> new SubQuery("t", List.of("id /* c"), null)).getMessage());
+            assertEquals("Property name in propNames must not consist only of SQL comments: \"/* c */\"",
+                    assertThrows(IllegalArgumentException.class, () -> new SubQuery("t", List.of("/* c */"), null)).getMessage());
+            assertThrows(IllegalArgumentException.class, () -> new SubQuery("t", List.of("id", "-- c"), Filters.eq("a", 1)));
+            assertThrows(IllegalArgumentException.class, () -> new SubQuery(SinglePropEntity.class, List.of("id /* c"), null));
+            assertEquals("Property name in propNames must not be null, empty, or blank",
+                    assertThrows(IllegalArgumentException.class, () -> new SubQuery("t", List.of(nbsp), null)).getMessage());
+
+            assertEquals("Entity name must not contain an unterminated block comment: \"t /* c\"",
+                    assertThrows(IllegalArgumentException.class, () -> new SubQuery("t /* c", List.of("id"), null)).getMessage());
+            assertEquals("Entity name must not consist only of SQL comments: \"-- t\"",
+                    assertThrows(IllegalArgumentException.class, () -> new SubQuery("-- t", List.of("id"), null)).getMessage());
+            assertEquals("Entity name must not be null, empty, or blank",
+                    assertThrows(IllegalArgumentException.class, () -> new SubQuery(nbsp, "id", null)).getMessage());
+
+            // Still accepted: trailing line comments, wildcards, expressions with aliases, dollar-quoted text and #temp names.
+            assertEquals("SELECT id -- trailing comment\n FROM users", new SubQuery("users", "id -- trailing comment", null).toString());
+            assertEquals("#temp", new SubQuery("#temp", "*", null).entityName());
+            assertEquals(List.of("COUNT(*) AS cnt", "$$text$$", "id /* c */", "#t.id"),
+                    new SubQuery("t", List.of("COUNT(*) AS cnt", "$$text$$", "id /* c */", "#t.id"), null).selectPropNames());
+        }
+
+        // R18-2: an NBSP- or control-only SqlExpression filter is absent, like a blank one; a non-predicate filter names the problem.
+        @Test
+        void testNonAsciiBlankFilterIsAbsentAndNonPredicateFilterMessage() {
+            final String nbsp = String.valueOf((char) 0xA0);
+
+            assertEquals("SELECT id FROM users", new SubQuery("users", "id", Filters.expr(nbsp)).toString());
+            assertEquals("SELECT id FROM users", new SubQuery("users", List.of("id"), Filters.expr(nbsp + String.valueOf((char) 0x01))).toString());
+            assertNull(new SubQuery("users", "id", Filters.expr(nbsp)).condition());
+
+            final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                    () -> new SubQuery("users", "id", Filters.expr("/* only a comment */")));
+            assertTrue(ex.getMessage().startsWith("A subquery filter must be a complete predicate, a clause, or a Criteria: SqlExpression"), ex.getMessage());
+        }
     }
 
     @Nested
@@ -676,18 +746,23 @@ public class SubQueryTest extends TestBase {
             assertEquals("SELECT 'abc AS x FROM t", new SubQuery("t", List.of("'abc AS x"), null).toSql(NamingPolicy.SNAKE_CASE));
             assertEquals("SELECT [abc AS x FROM t", new SubQuery("t", List.of("[abc AS x"), null).toSql(NamingPolicy.SNAKE_CASE));
 
-            // An unterminated quote is scanned like unquoted text, so its '#' counts and the item stays one identifier.
-            assertEquals("SELECT 'unterminated_#_first_name FROM t",
+            // An unterminated quote is scanned like unquoted text, so its '#' counts and the item takes the comment path, which
+            // renders it like SqlExpression.toSql: the unterminated literal is copied as written.
+            assertEquals("SELECT 'unterminated # firstName FROM t",
                     new SubQuery("t", List.of("'unterminated # firstName"), null).toSql(NamingPolicy.SNAKE_CASE));
 
             // Malformed items render without an exception under every policy, KEBAB_CASE included.
-            for (final String item : List.of("'abc AS x", "\"abc AS x", "[abc AS x", "/* c AS x", " AS x", "x AS ", "#{a--b} AS x", "'C:\\' || firstName AS p",
+            for (final String item : List.of("'abc AS x", "\"abc AS x", "[abc AS x", " AS x", "x AS ", "#{a--b} AS x", "'C:\\' || firstName AS p",
                     "E'abc\\' AS x", "e'\\", "ids[1 x", "a\"b x", "t.[c d x", "[a]b c", "$$ x")) {
                 for (final NamingPolicy policy : NamingPolicy.values()) {
                     assertNotNull(new SubQuery("t", List.of(item), null).toSql(policy), item + " / " + policy);
                     assertNotNull(new SubQuery(PersonEntity.class, List.of(item), null).toSql(policy), item + " / " + policy);
                 }
             }
+
+            // An unclosed block comment would swallow FROM and every later clause, so it is rejected at construction (R18-3).
+            assertThrows(IllegalArgumentException.class, () -> new SubQuery("t", List.of("/* c AS x"), null));
+            assertThrows(IllegalArgumentException.class, () -> new SubQuery(PersonEntity.class, List.of("/* c AS x"), null));
         }
 
         // Regression: the alias scans did not know dollar-quoted strings, so "$$foo  as  bar$$" was split at the "as" inside the
@@ -750,9 +825,10 @@ public class SubQueryTest extends TestBase {
 
         @Test
         void testToSqlSelectItemWithManyUnclosedBracketsIsLinear() {
-            // An unclosed '[' is scanned like unquoted text, so a later comment token still counts (the identifier path), and
-            // without one the item takes the expression path.
-            assertEquals("SELECT first_name_[_last_name_[_#_x FROM t",
+            // An unclosed '[' is scanned like unquoted text, so a later comment token still counts (the comment path, rendered
+            // like SqlExpression.toSql: the unclosed bracket is copied as written), and without one the item takes the
+            // expression path.
+            assertEquals("SELECT first_name [ lastName [ # x FROM t",
                     new SubQuery("t", List.of("firstName [ lastName [ # x"), null).toSql(NamingPolicy.SNAKE_CASE));
             assertEquals("SELECT first_name [ lastName [ x FROM t",
                     new SubQuery("t", List.of("firstName [ lastName [ x"), null).toSql(NamingPolicy.SNAKE_CASE));
@@ -1858,5 +1934,30 @@ public class SubQueryTest extends TestBase {
 
         final String sql = new SubQuery("t", List.of("firstName -- c\rAS x"), (Condition) null).toSql(NamingPolicy.NO_CHANGE);
         assertEquals("SELECT firstName -- c\n AS x FROM t", sql);
+    }
+
+    // R13-1: a select item with a comment was converted as one identifier, which turned the comment into part of a column
+    // name ("first_name_c", "count(*)_/*_n_*/"); it is rendered like SqlExpression.toSql now (comment stripped), and kept
+    // as written under NO_CHANGE.
+    @Test
+    void testCommentedSelectItemConvertsOnlyItsIdentifiers() {
+        final List<String> items = List.of("firstName -- c", "lastName /* d */ AS ln");
+
+        assertEquals("SELECT first_name, last_name AS ln FROM account WHERE id = 1",
+                Filters.subQuery("account", items, Filters.eq("id", 1)).toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("SELECT COUNT(*) AS cnt FROM account WHERE id = 1",
+                Filters.subQuery("account", List.of("COUNT(*) /* n */ AS cnt"), Filters.eq("id", 1)).toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("SELECT firstName -- c\n, lastName /* d */ AS ln FROM account WHERE id = 1",
+                Filters.subQuery("account", items, Filters.eq("id", 1)).toSql(NamingPolicy.NO_CHANGE));
+
+        // A set-operation operand whose rendered item reveals SELECT ... INTO is still rejected by the builders (fail closed),
+        // and a temporary-table item keeps the identifier conversion.
+        for (final String item : List.of("a /* x */ into evil", "a -- x\n into evil", "##g.a into evil")) {
+            final SubQuery operand = new SubQuery("user_account", List.of(item), null);
+            assertThrows(IllegalArgumentException.class, () -> Dsl.PSC.select("id").from("t").append(Filters.union(operand)), item);
+        }
+
+        assertEquals("SELECT ##g.a_into_evil FROM user_account",
+                new SubQuery("user_account", List.of("##g.a into evil"), null).toSql(NamingPolicy.SNAKE_CASE));
     }
 }

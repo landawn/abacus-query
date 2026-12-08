@@ -421,4 +421,15 @@ public class GroupByTest extends TestBase {
         };
         assertEquals("groupings must not be empty", assertThrows(IllegalArgumentException.class, () -> new GroupBy(emptyOnIterate)).getMessage());
     }
+
+    // R22-1: a keyword-named grouping column is accepted in every position, like the query builders accept it.
+    @Test
+    public void testKeywordNamedGroupingColumnAcceptedInAnyPosition() {
+        assertEquals("GROUP BY minus, b", new GroupBy("minus", "b").toString());
+        assertEquals("GROUP BY limit DESC", new GroupBy("limit", SortDirection.DESC).toString());
+        final Map<String, SortDirection> groupings = new LinkedHashMap<>();
+        groupings.put("offset", SortDirection.ASC);
+        assertEquals("GROUP BY offset ASC", new GroupBy(groupings).toString());
+        assertEquals("GROUP BY where", Filters.groupBy("where").toString());
+    }
 }

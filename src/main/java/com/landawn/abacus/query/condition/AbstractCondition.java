@@ -20,6 +20,7 @@ import static com.landawn.abacus.util.SK.SPACE;
 import java.lang.reflect.Modifier;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Collection;
 import java.util.Date;
@@ -33,10 +34,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
 
+import com.landawn.abacus.annotation.Internal;
 import com.landawn.abacus.query.QueryUtil;
 import com.landawn.abacus.query.SortDirection;
 import com.landawn.abacus.query.SqlParser;
 import com.landawn.abacus.query.cs;
+import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.N;
 import com.landawn.abacus.util.NamingPolicy;
 import com.landawn.abacus.util.SK;
@@ -630,7 +633,7 @@ public abstract class AbstractCondition implements Condition {
     }
 
     /** Returns {@code true} when {@code text} contains any non-ASCII whitespace or Unicode space separator. */
-    private static boolean containsNonAsciiSpace(final String text) {
+    static boolean containsNonAsciiSpace(final String text) {
         for (int i = 0, len = text.length(); i < len; i++) {
             final char ch = text.charAt(i);
 
@@ -647,7 +650,7 @@ public abstract class AbstractCondition implements Condition {
      * PostgreSQL dollar-quoted strings) with ASCII spaces, matching how {@link SqlExpression#toSql(NamingPolicy)} splits
      * words around non-ASCII spaces while keeping quoted text untouched.
      */
-    private static String replaceUnquotedNonAsciiSpaces(final String text) {
+    static String replaceUnquotedNonAsciiSpaces(final String text) {
         final int len = text.length();
         final StringBuilder sb = new StringBuilder(len);
 
@@ -820,23 +823,35 @@ public abstract class AbstractCondition implements Condition {
      * compared properties; those APIs require one selected column per property. {@link Exists} and
      * {@link NotExists} test row existence and do not require a single-column projection.</p>
      *
-     * <p>Every rejection here applies to a {@link Condition} operand only; any other value (including
-     * {@code null}) is returned unchanged. The IN/NOT IN and row-value list validators rely on this to skip
-     * non-condition elements without building their positional names (see {@code isRejectableValueOperand}),
-     * so that predicate must be widened if a check on a non-condition value is ever added here.</p>
+     * <p>A {@link NamedProperty} is rejected too: it names a column, but in a value position it would be
+     * rendered as a quoted string literal or bound as an opaque object; a column reference on the right-hand
+     * side is written as a {@link SqlExpression} such as {@code Filters.expr("b")}.</p>
+     *
+     * <p>Every rejection here applies to a {@link Condition} or {@link NamedProperty} operand only; any other value
+     * (including {@code null}) is returned unchanged. The IN/NOT IN and row-value list validators rely on this to skip
+     * other elements without building their positional names (see {@code isRejectableValueOperand}),
+     * so that predicate must be widened if a check on another kind of value is ever added here.</p>
      *
      * @param <T> the operand type
      * @param operand the value-position operand to validate; may be {@code null} or a non-condition value
      * @param argumentName the argument name used in an exception message
      * @return {@code operand}, unchanged
-     * @throws IllegalArgumentException if a condition operand is not a supported scalar SQL expression, or is a blank or comment-only
-     *                                  {@link SqlExpression}, or a structured subquery has a known projection arity other than one
+     * @throws IllegalArgumentException if {@code operand} is a {@link NamedProperty}, if a condition operand is not a supported
+     *                                  scalar SQL expression, or is a blank or comment-only {@link SqlExpression}, or a structured
+     *                                  subquery has a known projection arity other than one
      */
     protected static <T> T validateValueOperand(final T operand, final String argumentName) {
         return validateValueOperand(operand, argumentName, true);
     }
 
     private static <T> T validateValueOperand(final T operand, final String argumentName, final boolean quantifiedAllowed) {
+        if (operand instanceof final NamedProperty namedProperty) {
+            // A NamedProperty names a column, but in a value position it would be rendered as a quoted string literal
+            // (a = 'b') or bound as an opaque object, silently comparing against its text instead of the column.
+            throw new IllegalArgumentException(argumentName + " must not be a NamedProperty; for a column reference use Filters.expr(\""
+                    + namedProperty.propName() + "\")");
+        }
+
         if (operand instanceof Condition && !(operand instanceof SqlExpression) && !(operand instanceof SubQuery)
                 && !isQuantifiedSubQueryOperand((Condition) operand)) {
             final Condition condition = (Condition) operand;
@@ -849,7 +864,7 @@ public abstract class AbstractCondition implements Condition {
         if (operand instanceof SqlExpression) {
             final String literal = ((SqlExpression) operand).literal();
 
-            if (Strings.isBlank(literal) || isBlankOrControlOrSpace(literal)) {
+            if (isBlankOrControlOrSpace(literal)) {
                 throw new IllegalArgumentException(argumentName + " must not be a blank SqlExpression");
             }
 
@@ -866,6 +881,24 @@ public abstract class AbstractCondition implements Condition {
     }
 
     /**
+     * Checks that a subquery operand is present and initialized.
+     *
+     * @param subQuery the subquery to check
+     * @return {@code subQuery}, unchanged
+     * @throws IllegalArgumentException if {@code subQuery} is {@code null} or has a {@code null} operator (an
+     *         uninitialized serialization-framework instance)
+     */
+    static SubQuery checkSubQuery(final SubQuery subQuery) {
+        N.checkArgNotNull(subQuery, cs.subQuery);
+
+        if (subQuery.operator() == null) {
+            throw new IllegalArgumentException("subQuery operator must not be null");
+        }
+
+        return subQuery;
+    }
+
+    /**
      * Validates the arity of a structured subquery when its projection is known. Raw SQL and
      * wildcard projections are deliberately left unchecked because their result shape cannot be
      * determined reliably here. Scalar value operands and quantified {@code ALL}/{@code ANY}/{@code SOME}
@@ -878,19 +911,10 @@ public abstract class AbstractCondition implements Condition {
      * list ({@code "id, name"}, which the query builders render as written) counts one column per list element.</p>
      *
      * @param expectedArity the number of columns required by the enclosing SQL construct
-     * @param subQuery the non-null subquery whose explicit structured projection is inspected
-     * @throws IllegalArgumentException if {@code subQuery} is {@code null}, or if a known projection has a different number of columns
+     * @param subQuery the subquery whose explicit structured projection is inspected
+     * @throws IllegalArgumentException if {@code subQuery} is {@code null} or has a {@code null} operator, or if a known
+     *         projection has a different number of columns
      */
-    static SubQuery checkSubQuery(final SubQuery subQuery) {
-        N.checkArgNotNull(subQuery, cs.subQuery);
-
-        if (subQuery.operator() == null) {
-            throw new IllegalArgumentException("subQuery operator must not be null");
-        }
-
-        return subQuery;
-    }
-
     static void validateSubQuerySelectArity(final int expectedArity, final SubQuery subQuery) {
         checkSubQuery(subQuery);
 
@@ -913,7 +937,8 @@ public abstract class AbstractCondition implements Condition {
      *
      * @param selectPropNames the selected property names, none of which is a wildcard
      * @return the column count, or {@code -1} if it cannot be determined (a list containing {@code $}, which may be a
-     *         dollar-quoted string that the tokenizer does not read as one literal)
+     *         dollar-quoted string that the tokenizer does not read as one literal, or a backslash before a quote, whose
+     *         escape reading depends on the database)
      */
     private static int projectionWidth(final Collection<String> selectPropNames) {
         int width = 0;
@@ -1124,14 +1149,14 @@ public abstract class AbstractCondition implements Condition {
      * or IN/NOT IN value lists.
      *
      * <p>As in {@link #validateValueOperand(Object, String)}, every rejection here applies to a
-     * {@link Condition} operand only: the list validators skip non-condition elements (see
-     * {@code isRejectableValueOperand}), which must be widened if a non-condition check is ever added.</p>
+     * {@link Condition} or {@link NamedProperty} operand only: the list validators skip every other element (see
+     * {@code isRejectableValueOperand}), which must be widened if a check on another kind of value is ever added.</p>
      *
      * @param <T> the operand type
      * @param operand the operand to validate
      * @param argumentName the argument name used in an exception message
      * @return {@code operand}, unchanged
-     * @throws IllegalArgumentException if {@code operand} is a condition other than a {@link SqlExpression} or
+     * @throws IllegalArgumentException if {@code operand} is a {@link NamedProperty}, or a condition other than a {@link SqlExpression} or
      *                                  {@link SubQuery} (including an {@code ALL}/{@code ANY}/{@code SOME} quantified
      *                                  operand), is a blank or comment-only {@link SqlExpression}, or is a structured subquery whose
      *                                  known projection arity is not one
@@ -1158,7 +1183,7 @@ public abstract class AbstractCondition implements Condition {
      * @param values the value-position operands to validate; must not be {@code null}, though individual
      *               elements may be {@code null}
      * @param argumentName the argument name used as the prefix in an exception message
-     * @throws IllegalArgumentException if {@code values} is {@code null}, or if any element is a condition other than a {@link SqlExpression} or
+     * @throws IllegalArgumentException if {@code values} is {@code null}, or if any element is a {@link NamedProperty} or a condition other than a {@link SqlExpression} or
      *                                  {@link SubQuery} (including an {@code ALL}/{@code ANY}/{@code SOME} quantified
      *                                  operand), is a blank or comment-only {@link SqlExpression}, or is a structured subquery whose
      *                                  known projection arity is not one
@@ -1229,13 +1254,13 @@ public abstract class AbstractCondition implements Condition {
 
     /**
      * Returns whether {@link #validateNonQuantifiedValueOperand(Object, String)} can reject the operand at all.
-     * Every rejection there applies to a {@link Condition} operand only, so the list validators build their
+     * Every rejection there applies to a {@link Condition} or {@link NamedProperty} operand only, so the list validators build their
      * positional {@code name[index]} message just for such elements instead of once per element of a
      * (possibly huge) IN membership list or per row-value tuple. Must be widened if either validator ever
      * gains a rejection for a non-condition value; otherwise the list validators would silently skip it.
      */
     private static boolean isRejectableValueOperand(final Object operand) {
-        return operand instanceof Condition;
+        return operand instanceof Condition || operand instanceof NamedProperty;
     }
 
     /**
@@ -2072,7 +2097,36 @@ public abstract class AbstractCondition implements Condition {
         return ch <= ' ' || ch == '\u007F' || Character.isWhitespace(ch) || Character.isSpaceChar(ch);
     }
 
-    /** Mirrors the query builders' SQL Server temporary-identifier name characters (including non-ASCII text, excluding control/space chars). */
+    /** {@link #sqlFragmentProblem(String)}: the fragment is {@code null}, empty, or only whitespace/control characters. */
+    static final int BLANK_SQL_FRAGMENT = 1;
+
+    /** {@link #sqlFragmentProblem(String)}: the fragment consists only of SQL comments (see {@link #isEmptyLiteral(String)}). */
+    static final int COMMENT_ONLY_SQL_FRAGMENT = 2;
+
+    /** {@link #sqlFragmentProblem(String)}: the fragment contains an unterminated block comment. */
+    static final int UNTERMINATED_COMMENT_SQL_FRAGMENT = 3;
+
+    /**
+     * Classifies a raw SQL fragment that is emitted verbatim (an expression, a function argument), running the
+     * blank, comment-only and unterminated-block-comment checks in that order. Callers build their own message from the
+     * result, so nothing is allocated for a valid fragment.
+     *
+     * @param fragment the fragment to check; may be {@code null}
+     * @return {@code 0} if the fragment is valid, otherwise {@link #BLANK_SQL_FRAGMENT}, {@link #COMMENT_ONLY_SQL_FRAGMENT},
+     *         or {@link #UNTERMINATED_COMMENT_SQL_FRAGMENT}
+     */
+    static int sqlFragmentProblem(final String fragment) {
+        if (isBlankOrControlOrSpace(fragment)) {
+            return BLANK_SQL_FRAGMENT;
+        }
+
+        if (isEmptyLiteral(fragment)) {
+            return COMMENT_ONLY_SQL_FRAGMENT;
+        }
+
+        return QueryUtil.hasUnterminatedBlockComment(fragment) ? UNTERMINATED_COMMENT_SQL_FRAGMENT : 0;
+    }
+
     /**
      * Validates that the given condition is a valid operand for composable operations (AND, OR, NOT, XOR).
      * Conditions that are or recursively contain a {@link Criteria}, a standalone {@link SubQuery}, a SQL clause (WHERE, ORDER BY, etc.), an
@@ -2120,7 +2174,9 @@ public abstract class AbstractCondition implements Condition {
      * @return a short description such as {@code Equal with operator '='}, {@code SubQuery}, or {@code SqlExpression "..."}
      */
     static String describeForMessage(final Condition cond) {
-        final String type = cond.getClass().getSimpleName();
+        final String simpleName = cond.getClass().getSimpleName();
+        // Anonymous classes have an empty simple name; fall back to the binary name so the message still names a type.
+        final String type = simpleName.isEmpty() ? cond.getClass().getName() : simpleName;
 
         if (cond instanceof final SqlExpression expr) {
             return type + " \"" + expr.literal() + "\"";
@@ -2139,14 +2195,19 @@ public abstract class AbstractCondition implements Condition {
      * Validates that the given property name is non-{@code null}, non-empty, not blank or control/space-only,
      * does not consist solely of SQL comments (while preserving a leading SQL Server {@code #name}/{@code ##name}
      * temporary-table reference), and does not contain an unterminated {@code /*} block comment. Used by subclass
-     * constructors and sort/grouping helpers to reject invalid property/column names consistently.
+     * constructors, sort/grouping helpers and the {@code Filters} factories to reject invalid property/column names
+     * consistently, with the same messages.
+     *
+     * <p>This method is for library-internal use only; it is public solely so that the {@code Filters} factories in
+     * another package can share it. It is not part of the supported API and may change without notice.</p>
      *
      * @param propName the property name to validate
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an
      *         unterminated block comment
      */
-    protected static void checkPropName(final String propName) {
-        if (Strings.isBlank(propName) || isBlankOrControlOrSpace(propName)) {
+    @Internal
+    public static void checkPropName(final String propName) {
+        if (isBlankOrControlOrSpace(propName)) {
             throw new IllegalArgumentException("Property name must not be null, empty, or blank");
         }
 
@@ -2157,6 +2218,47 @@ public abstract class AbstractCondition implements Condition {
         if (QueryUtil.hasUnterminatedBlockComment(propName)) {
             throw new IllegalArgumentException("Property name must not contain an unterminated block comment: \"" + propName + "\"");
         }
+    }
+
+    /**
+     * Validates the operator of a value-list or subquery membership condition ({@link AbstractIn},
+     * {@link AbstractInSubQuery}).
+     *
+     * @param operator the membership operator to validate
+     * @return {@code operator}, unchanged
+     * @throws IllegalArgumentException if {@code operator} is {@code null} or is neither {@link Operator#IN} nor {@link Operator#NOT_IN}
+     */
+    static Operator validateMembershipOperator(final Operator operator) {
+        N.checkArgNotNull(operator, cs.operator);
+
+        if (operator != Operator.IN && operator != Operator.NOT_IN) {
+            throw new IllegalArgumentException("Only IN and NOT_IN are supported: " + operator);
+        }
+
+        return operator;
+    }
+
+    /**
+     * Defensively copies the compared property names of a membership condition ({@link AbstractIn},
+     * {@link AbstractInSubQuery}) and validates that the collection is non-{@code null} and non-empty and that
+     * every element passes {@link #checkPropName(String)}.
+     *
+     * @param propNames the property names to copy and validate
+     * @return an immutable copy of {@code propNames}, in iteration order
+     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or if any element is
+     *         {@code null}, empty, blank, comment-only, or contains an unterminated block comment
+     */
+    static ImmutableList<String> copyAndValidateMembershipPropNames(final Collection<String> propNames) {
+        N.checkArgNotNull(propNames, cs.propNames);
+
+        final List<String> copy = new ArrayList<>(propNames);
+        N.checkArgNotEmpty(copy, cs.propNames);
+
+        for (final String propName : copy) {
+            checkPropName(propName);
+        }
+
+        return ImmutableList.wrap(copy);
     }
 
     /**

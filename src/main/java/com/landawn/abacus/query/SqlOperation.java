@@ -160,18 +160,31 @@ public enum SqlOperation {
     /** Case-insensitive lookup table keyed by SQL token and enum constant name, in both upper and lower case. */
     private static final Map<String, SqlOperation> operationMap;
 
+    /** Length of the shortest SQL token or enum constant name; {@link #of(String)} rejects shorter input up front. */
+    private static final int MIN_NAME_LENGTH;
+
+    /** Length of the longest SQL token or enum constant name; {@link #of(String)} rejects longer input up front. */
+    private static final int MAX_NAME_LENGTH;
+
     static {
         final SqlOperation[] values = SqlOperation.values();
         final Map<String, SqlOperation> tempMap = HashMap.newHashMap(values.length * 4);
+        int minLength = Integer.MAX_VALUE;
+        int maxLength = 0;
 
         for (final SqlOperation value : values) {
             tempMap.put(value.sqlToken, value);
             tempMap.put(value.sqlToken.toLowerCase(Locale.ROOT), value);
             tempMap.put(value.name(), value);
             tempMap.put(value.name().toLowerCase(Locale.ROOT), value);
+
+            minLength = Math.min(minLength, Math.min(value.sqlToken.length(), value.name().length()));
+            maxLength = Math.max(maxLength, Math.max(value.sqlToken.length(), value.name().length()));
         }
 
         operationMap = Map.copyOf(tempMap);
+        MIN_NAME_LENGTH = minLength;
+        MAX_NAME_LENGTH = maxLength;
     }
 
     /**
@@ -210,7 +223,7 @@ public enum SqlOperation {
 
         final int len = name.length();
 
-        if (len < 3 || len > 17) {
+        if (len < MIN_NAME_LENGTH || len > MAX_NAME_LENGTH) {
             return null;
         }
 

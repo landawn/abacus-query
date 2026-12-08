@@ -108,7 +108,7 @@ public class InnerJoinTest extends TestBase {
     @Test
     @SuppressWarnings("deprecation")
     void testDeprecatedSingleArgConstructorAlwaysThrows() {
-        final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new InnerJoin("orders"));
+        final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new InnerJoin("orders", (Condition) null));
         assertTrue(ex.getMessage().contains("INNER JOIN requires a non-null ON/USING predicate"), ex.getMessage());
 
         // The advertised alternatives work.
@@ -122,7 +122,7 @@ public class InnerJoinTest extends TestBase {
         // A null/blank entity is reported as such, not as a missing join predicate.
         final String entityMessage = "must not be null, empty, or blank";
 
-        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new InnerJoin((String) null));
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new InnerJoin((String) null, (Condition) null));
         assertTrue(ex.getMessage().contains(entityMessage), ex.getMessage());
         assertFalse(ex.getMessage().contains("requires a non-null ON/USING predicate"), ex.getMessage());
 
@@ -184,7 +184,7 @@ public class InnerJoinTest extends TestBase {
     @SuppressWarnings("deprecation")
     void testGetCondition_Null() {
         // An INNER JOIN can no longer be condition-less: the single-argument form always throws.
-        final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new InnerJoin("orders"));
+        final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new InnerJoin("orders", (Condition) null));
         assertTrue(ex.getMessage().contains("INNER JOIN requires a non-null ON/USING predicate"), ex.getMessage());
         assertThrows(IllegalArgumentException.class, () -> new InnerJoin("orders", null));
         assertThrows(IllegalArgumentException.class, () -> new InnerJoin(Arrays.asList("orders", "items"), null));
@@ -336,7 +336,7 @@ public class InnerJoinTest extends TestBase {
         assertEquals("joinEntity in joinEntities must not contain an unterminated block comment: t /* x",
                 assertThrows(IllegalArgumentException.class, () -> new InnerJoin(List.of("t /* x"), ON_AB)).getMessage());
         assertEquals("joinEntity must not contain an unterminated block comment: t /* x",
-                assertThrows(IllegalArgumentException.class, () -> new InnerJoin("t /* x")).getMessage());
+                assertThrows(IllegalArgumentException.class, () -> new InnerJoin("t /* x", (Condition) null)).getMessage());
         assertEquals("INNER JOIN t /* x */ ON a.id = b.id", new InnerJoin("t /* x */", ON_AB).toString());
     }
 

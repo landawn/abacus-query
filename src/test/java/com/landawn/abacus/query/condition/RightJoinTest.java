@@ -114,7 +114,7 @@ public class RightJoinTest extends TestBase {
     @Test
     @SuppressWarnings("deprecation")
     void testDeprecatedSingleArgConstructorAlwaysThrows() {
-        final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new RightJoin("orders"));
+        final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new RightJoin("orders", (Condition) null));
         assertTrue(ex.getMessage().contains("RIGHT JOIN requires a non-null ON/USING predicate"), ex.getMessage());
 
         // The advertised alternatives work.
@@ -128,7 +128,7 @@ public class RightJoinTest extends TestBase {
         // A null/blank entity is reported as such, not as a missing join predicate.
         final String entityMessage = "must not be null, empty, or blank";
 
-        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new RightJoin((String) null));
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new RightJoin((String) null, (Condition) null));
         assertTrue(ex.getMessage().contains(entityMessage), ex.getMessage());
         assertFalse(ex.getMessage().contains("requires a non-null ON/USING predicate"), ex.getMessage());
 
@@ -198,7 +198,7 @@ public class RightJoinTest extends TestBase {
     @SuppressWarnings("deprecation")
     void testGetCondition_Null() {
         // A RIGHT JOIN can no longer be condition-less: the single-argument form always throws.
-        final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new RightJoin("customers"));
+        final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new RightJoin("customers", (Condition) null));
         assertTrue(ex.getMessage().contains("RIGHT JOIN requires a non-null ON/USING predicate"), ex.getMessage());
         assertThrows(IllegalArgumentException.class, () -> new RightJoin("customers", null));
         assertThrows(IllegalArgumentException.class, () -> new RightJoin(Arrays.asList("customers", "orders"), null));
@@ -355,7 +355,7 @@ public class RightJoinTest extends TestBase {
         assertEquals("joinEntity must not contain an unterminated block comment: t /* x",
                 assertThrows(IllegalArgumentException.class, () -> new RightJoin("t /* x", ON_AB)).getMessage());
         assertEquals("joinEntity must not contain an unterminated block comment: t /* x",
-                assertThrows(IllegalArgumentException.class, () -> new RightJoin("t /* x")).getMessage());
+                assertThrows(IllegalArgumentException.class, () -> new RightJoin("t /* x", (Condition) null)).getMessage());
         assertEquals("RIGHT JOIN t /* x */ ON a.id = b.id", new RightJoin("t /* x */", ON_AB).toString());
     }
 }

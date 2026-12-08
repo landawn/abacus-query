@@ -467,4 +467,16 @@ public class InSubQueryTest extends TestBase {
         assertNotNull(condition.subQuery());
         assertTrue(condition.toSql(NamingPolicy.NO_CHANGE).contains("customer_id"));
     }
+
+    // R13-1: an expression property name was converted as one identifier ("lower(first_name)"); only its identifiers are
+    // converted now, in the single- and the multi-column form, while identifier names render as before.
+    @Test
+    void testExpressionPropNameConvertsOnlyItsIdentifiers() {
+        final SubQuery subQuery = Filters.subQuery("SELECT x FROM t");
+
+        assertEquals("LOWER(first_name) IN (SELECT x FROM t)", Filters.in("LOWER(firstName)", subQuery).toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("#temp.first_name IN (SELECT x FROM t)", Filters.in("#temp.firstName", subQuery).toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("(LOWER(first_name), last_name) IN (SELECT x, y FROM t)",
+                Filters.in(List.of("LOWER(firstName)", "lastName"), Filters.subQuery("SELECT x, y FROM t")).toSql(NamingPolicy.SNAKE_CASE));
+    }
 }

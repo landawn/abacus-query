@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -229,134 +230,45 @@ public class ParsedSqlTest extends TestBase {
             assertEquals("SELECT * FROM shared_cache_t WHERE id = ? AND k = 0 AND x IN (?)", expected[0].parameterizedSql());
         }
 
-        // Once the cache is closed (JVM shutdown), its front keeps serving the entries already mirrored, while new SQL is parsed uncached and not mirrored.
+        // The cache is keyed by value: an equal but distinct String (padded or not) finds the cached instance.
         @Test
-        void testParse_cacheFrontAfterCacheClosedServesExistingEntriesOnly() {
+        void testParse_cacheLookupByEqualString() {
             final KeyedObjectPool<String, PoolableAdapter<ParsedSql>> cache = PoolFactory.createKeyedObjectPool(16, 60_000);
-            final java.util.concurrent.ConcurrentMap<String, ParsedSql> front = new java.util.concurrent.ConcurrentHashMap<>();
-            final String cachedSql = "SELECT * FROM front_closed_t WHERE id = :id";
-            final ParsedSql cached;
 
             try {
-                cached = ParsedSql.parse(cachedSql, cache, front);
-                assertSame(cached, front.get(cachedSql));
-            } finally {
-                cache.close();
-            }
-
-            assertTrue(cache.isClosed());
-            assertSame(cached, ParsedSql.parse(cachedSql, cache, front));
-
-            final String newSql = "SELECT * FROM front_closed_t WHERE name = :name";
-            final ParsedSql first = ParsedSql.parse(newSql, cache, front);
-            assertEquals(List.of("name"), first.namedParameters());
-            assertNotSame(first, ParsedSql.parse(newSql, cache, front));
-            assertEquals(first, ParsedSql.parse(newSql, cache, front));
-            assertNull(front.get(newSql));
-            assertEquals(1, front.size());
-        }
-
-        // The lock-free mirror only holds instances the pool admitted and is bounded by the pool's capacity (cleared wholesale when full).
-        @Test
-        void testParse_cacheFrontNeverExceedsPoolCapacity() throws Exception {
-            final int capacity = 32;
-            final KeyedObjectPool<String, PoolableAdapter<ParsedSql>> cache = PoolFactory.createKeyedObjectPool(capacity, 60_000);
-            final java.util.concurrent.ConcurrentMap<String, ParsedSql> front = new java.util.concurrent.ConcurrentHashMap<>();
-
-            try {
-                assertEquals(capacity, cache.capacity());
-
-                // Mirrored after a successful pool insertion, and again after a pool hit once the mirror was dropped.
-                final String sql = "SELECT * FROM front_t WHERE id = :id";
-                final ParsedSql first = ParsedSql.parse(sql, cache, front);
-                assertSame(first, front.get(sql));
-                assertSame(first, ParsedSql.parse(sql, cache, front));
-                front.clear();
-                assertSame(first, ParsedSql.parse(sql, cache, front));
-                assertSame(first, front.get(sql));
-
-                // Oversized SQL is neither pooled nor mirrored.
-                final String oversized = "SELECT * FROM front_t WHERE name = '" + Strings.repeat('x', ParsedSql.MAX_CACHEABLE_SQL_LENGTH) + "'";
-                assertNotSame(ParsedSql.parse(oversized, cache, front), ParsedSql.parse(oversized, cache, front));
-                assertNull(front.get(oversized));
-                assertEquals(1, cache.size());
-
-                int maxSize = 0;
-
-                for (int i = 0; i < capacity + 500; i++) {
-                    final String distinct = "SELECT * FROM front_t WHERE id = ? AND k = " + i;
-                    final ParsedSql parsed = ParsedSql.parse(distinct, cache, front);
-                    assertSame(parsed, front.get(distinct));
-                    assertSame(parsed, ParsedSql.parse(distinct, cache, front));
-                    maxSize = Math.max(maxSize, front.size());
-                    assertTrue(front.size() <= capacity, "front size " + front.size() + " after statement " + i);
-                    assertTrue(cache.size() <= capacity, "pool size " + cache.size() + " after statement " + i);
-                }
-
-                assertEquals(capacity, maxSize, "the mirror fills up to the pool capacity before being dropped");
-            } finally {
-                cache.close();
-            }
-        }
-
-        // The front is keyed by the pool's own key instance (the entry's originalSql()) rather than retaining an equal copy passed by the caller.
-        @Test
-        void testParse_cacheFrontReusesPooledKeyInstance() {
-            final KeyedObjectPool<String, PoolableAdapter<ParsedSql>> cache = PoolFactory.createKeyedObjectPool(16, 60_000);
-            final java.util.concurrent.ConcurrentMap<String, ParsedSql> front = new java.util.concurrent.ConcurrentHashMap<>();
-
-            try {
-                final String sql = "SELECT * FROM front_key_t WHERE id = :id";
+                final String sql = "SELECT * FROM key_t WHERE id = :id";
                 final String inserted = new String(sql.toCharArray());
-                final ParsedSql first = ParsedSql.parse(inserted, cache, front);
+                final ParsedSql first = ParsedSql.parse(inserted, cache);
                 assertSame(inserted, first.originalSql());
-                assertSame(inserted, front.keySet().iterator().next());
+                assertSame(first, ParsedSql.parse(new String(sql.toCharArray()), cache));
 
-                // Refilled from a pool hit with a fresh, equal String: keyed by the pooled instance, not by the lookup copy.
-                front.clear();
-                final String lookup = new String(sql.toCharArray());
-                assertSame(first, ParsedSql.parse(lookup, cache, front));
-                assertEquals(1, front.size());
-                final String key = front.keySet().iterator().next();
-                assertSame(first.originalSql(), key);
-                assertNotSame(lookup, key);
-                assertSame(first, ParsedSql.parse(new String(sql.toCharArray()), cache, front));
-
-                // A padded variant's originalSql() is trimmed, so its entry keeps the padded String it is looked up by.
                 final String padded = "  " + sql + " ";
-                final ParsedSql paddedParsed = ParsedSql.parse(padded, cache, front);
-                front.clear();
-                final String paddedLookup = new String(padded.toCharArray());
-                assertSame(paddedParsed, ParsedSql.parse(paddedLookup, cache, front));
-                assertSame(paddedLookup, front.keySet().iterator().next());
-                assertSame(paddedParsed, ParsedSql.parse(new String(padded.toCharArray()), cache, front));
+                final ParsedSql paddedParsed = ParsedSql.parse(padded, cache);
+                assertSame(paddedParsed, ParsedSql.parse(new String(padded.toCharArray()), cache));
+                assertEquals(2, cache.size());
             } finally {
                 cache.close();
             }
         }
 
-        // A put the pool rejects (full, auto-balancing off, so put returns false) leaves the statement uncached, and therefore unmirrored.
+        // A put the pool rejects (full, auto-balancing off, so put returns false) leaves the statement uncached.
         @Test
-        void testParse_cacheFrontSkipsStatementsThePoolRejects() {
+        void testParse_statementThePoolRejectsStaysUncached() {
             final KeyedObjectPool<String, PoolableAdapter<ParsedSql>> cache = PoolFactory.createKeyedObjectPool(1, 60_000, null, false, 0.2f);
-            final java.util.concurrent.ConcurrentMap<String, ParsedSql> front = new java.util.concurrent.ConcurrentHashMap<>();
 
             try {
-                final String admittedSql = "SELECT * FROM front_reject_t WHERE id = :id";
-                final ParsedSql admitted = ParsedSql.parse(admittedSql, cache, front);
-                assertSame(admitted, front.get(admittedSql));
+                final String admittedSql = "SELECT * FROM reject_t WHERE id = :id";
+                final ParsedSql admitted = ParsedSql.parse(admittedSql, cache);
+                assertSame(admitted, ParsedSql.parse(admittedSql, cache));
                 assertEquals(1, cache.size());
 
-                final String rejectedSql = "SELECT * FROM front_reject_t WHERE name = :name";
-                final ParsedSql rejected = ParsedSql.parse(rejectedSql, cache, front);
+                final String rejectedSql = "SELECT * FROM reject_t WHERE name = :name";
+                final ParsedSql rejected = ParsedSql.parse(rejectedSql, cache);
                 assertEquals(List.of("name"), rejected.namedParameters());
                 assertNull(cache.get(rejectedSql));
-                assertNull(front.get(rejectedSql));
-                assertNotSame(rejected, ParsedSql.parse(rejectedSql, cache, front));
-                assertEquals(rejected, ParsedSql.parse(rejectedSql, cache, front));
-                assertNull(front.get(rejectedSql));
-                assertEquals(1, front.size());
-                assertSame(admitted, ParsedSql.parse(admittedSql, cache, front));
+                assertNotSame(rejected, ParsedSql.parse(rejectedSql, cache));
+                assertEquals(rejected, ParsedSql.parse(rejectedSql, cache));
+                assertSame(admitted, ParsedSql.parse(admittedSql, cache));
             } finally {
                 cache.close();
             }
@@ -463,6 +375,8 @@ public class ParsedSqlTest extends TestBase {
             final ParsedSql afterClose = ParsedSql.parse(sql, cache);
             assertEquals("SELECT * FROM t WHERE id = ?", afterClose.parameterizedSql());
             assertEquals(List.of("id"), afterClose.namedParameters());
+            assertNotSame(afterClose, ParsedSql.parse(sql, cache));
+            assertEquals(afterClose, ParsedSql.parse(sql, cache));
             assertEquals("SELECT * FROM u WHERE a = ?", ParsedSql.parse("SELECT * FROM u WHERE a = #{a}", cache).parameterizedSql());
 
             // Parse errors still propagate.
@@ -828,6 +742,23 @@ public class ParsedSqlTest extends TestBase {
 
     @Nested
     class JdbcCalls {
+        // R09-4: an unpaired surrogate right after the ':' of a call's return slot was no slot, so the whole call passed through
+        // unparsed (":p" kept), while the same marker elsewhere ("SELECT :<U+D800>") is rejected; it is rejected here too.
+        @Test
+        void testCallReturnSlotWithUnpairedSurrogateIsRejected() {
+            for (final char surrogate : new char[] { (char) 0xD800, (char) 0xDC00 }) {
+                for (final String sql : List.of("{:" + surrogate + " = call f(:p)}", "{ :" + surrogate + " = call f(:p)}")) {
+                    final IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse(sql));
+                    assertTrue(error.getMessage().contains("unpaired"), error.getMessage());
+                }
+            }
+
+            // A paired code point that cannot start a name is still no return slot.
+            final String emoji = "{:" + (char) 0xD83D + (char) 0xDE00 + " = call f(:p)}";
+            assertFalse(ParsedSql.parse(emoji).isDataOperation());
+            assertEquals(emoji, ParsedSql.parse(emoji).parameterizedSql());
+        }
+
         // Regression: the return slot of a JDBC call escape ended at the first '}' of its MyBatis binding, even one inside a
         // quoted map key or label. "{#{map['}']} = call p(#{a})}" was then not read as a call and kept both bindings unparsed,
         // and a quoted '}' label passed the text through unparsed instead of being rejected like any other quoted label.
@@ -1254,6 +1185,25 @@ public class ParsedSqlTest extends TestBase {
 
     @Nested
     class MybatisParameters {
+        // R09-3: an invisible identifier-ignorable character in a MyBatis property name made it bind "id<U+200B>", which no
+        // caller-supplied "id" matches; it is now rejected. The zero-width (non-)joiners U+200C/U+200D are allowed.
+        @Test
+        void testInvisibleCharacterInIbatisNameIsRejected() {
+            for (final char invisible : new char[] { (char) 0x200B, (char) 0xFEFF, (char) 0x00AD, (char) 0x0001, (char) 0x009F }) {
+                for (final String sql : List.of("SELECT * FROM t WHERE id = #{id" + invisible + "} AND x = 1", "SELECT * FROM t WHERE id = #{ id" + invisible + " }",
+                        "SELECT * FROM t WHERE id = #{i" + invisible + "d, jdbcType=INTEGER}")) {
+                    final IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse(sql), sql);
+                    assertTrue(error.getMessage().startsWith(String.format("Malformed named parameter: invisible character U+%04X after \"", (int) invisible)),
+                            error.getMessage());
+                    assertTrue(error.getMessage().endsWith(" in: " + sql), error.getMessage());
+                }
+            }
+
+            for (final char joiner : new char[] { (char) 0x200C, (char) 0x200D }) {
+                assertEquals(List.of("a" + joiner + "b"), ParsedSql.parse("SELECT * FROM t WHERE id = #{a" + joiner + "b}").namedParameters());
+            }
+        }
+
         @Test
         void testParse_AdjacentIbatisTokenAfterValid_doesNotInfiniteLoop() {
             // Make sure the empty / literal "#{}" doesn't cause an infinite loop after a valid one.
@@ -1459,7 +1409,7 @@ public class ParsedSqlTest extends TestBase {
         @Test
         void testParse_IbatisMetadataRangesPreserveWhitespaceAndBlankBodyRules() {
             final String[][] bindings = { { "#{\u2003id\u2003}", "id" }, { "#{\u2003id\u2003,jdbcType=VARCHAR}", "id\u2003" },
-                    { "#{\u0000id\u0000,jdbcType=VARCHAR}", "id" }, { "#{\u0000id\u0000}", "\u0000id\u0000" } };
+                    { "#{\u0000id\u0000,jdbcType=VARCHAR}", "id" } };
             for (final String[] binding : bindings) {
                 final ParsedSql whole = ParsedSql.parse("SELECT " + binding[0], null);
                 assertEquals("SELECT ?", whole.parameterizedSql());
@@ -1475,7 +1425,8 @@ public class ParsedSqlTest extends TestBase {
                 assertEquals("SELECT " + blank + "?", parsed.parameterizedSql());
                 assertEquals(List.of("id"), parsed.namedParameters());
             }
-            for (final String malformed : List.of("#{\u2003:VARCHAR}", "#{\u0000,jdbcType=VARCHAR}")) {
+            // R09-3: a NUL left in an undelimited name (only a delimited name is trimmed of it) is an invisible character: rejected.
+            for (final String malformed : List.of("#{\u2003:VARCHAR}", "#{\u0000,jdbcType=VARCHAR}", "#{\u0000id\u0000}")) {
                 assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("SELECT " + malformed, null));
             }
         }
@@ -1892,6 +1843,54 @@ public class ParsedSqlTest extends TestBase {
 
     @Nested
     class NamedParameters {
+        // R09-3: Character.isUnicodeIdentifierPart accepts invisible identifier-ignorable characters, so ":id<U+200B>" bound the
+        // name "id<U+200B>", which no caller-supplied "id" matches; it is now rejected. U+200C/U+200D stay name characters.
+        @Test
+        void testInvisibleCharacterInNamedParameterIsRejected() {
+            for (final char invisible : new char[] { (char) 0x200B, (char) 0xFEFF, (char) 0x00AD, (char) 0x0001, (char) 0x009F }) {
+                for (final String sql : List.of("SELECT * FROM t WHERE id = :id" + invisible + " AND x = 1", "SELECT * FROM t WHERE id IN (:id" + invisible + ")",
+                        "UPDATE t SET a = :a.b" + invisible + "c")) {
+                    final IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse(sql), sql);
+                    assertTrue(error.getMessage().startsWith(String.format("Malformed named parameter: invisible character U+%04X after \"", (int) invisible)),
+                            error.getMessage());
+                    assertTrue(error.getMessage().endsWith(" in: " + sql), error.getMessage());
+                }
+            }
+
+            final String midName = "SELECT :i" + (char) 0x200B + "d FROM t";
+            assertEquals("Malformed named parameter: invisible character U+200B after \"i\" in: " + midName,
+                    assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse(midName)).getMessage());
+
+            for (final char joiner : new char[] { (char) 0x200C, (char) 0x200D }) {
+                final ParsedSql parsed = ParsedSql.parse("SELECT * FROM t WHERE id = :id" + joiner + "x");
+                assertEquals(List.of("id" + joiner + "x"), parsed.namedParameters());
+                assertEquals("SELECT * FROM t WHERE id = ?", parsed.parameterizedSql());
+            }
+        }
+
+        // R10-4: a malformed-marker message named an internal "token index" and not the SQL, and the positional "[?<surrogate>"
+        // form was reported as a malformed named parameter. Every such message now names the SQL.
+        @Test
+        void testMalformedMarkerMessageNamesTheSql() {
+            final String named = "SELECT x:" + (char) 0xD83D + " FROM t";
+            assertEquals("Malformed parameter marker: unpaired high surrogate in: " + named,
+                    assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse(named)).getMessage());
+
+            final String lowInName = "SELECT * FROM t WHERE a = :valid" + (char) 0xDC00;
+            assertEquals("Malformed parameter marker: unpaired low surrogate in: " + lowInName,
+                    assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("  " + lowInName + " ")).getMessage());
+
+            final String boundary = "SELECT " + (char) 0xDE00 + ":x FROM t";
+            assertEquals("Malformed parameter marker: unpaired low surrogate before the marker in: " + boundary,
+                    assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse(boundary)).getMessage());
+
+            final String positional = "SELECT [?" + (char) 0xD83D + "] FROM t";
+            assertEquals("Malformed parameter marker: unpaired high surrogate in: " + positional,
+                    assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse(positional)).getMessage());
+            assertEquals("Malformed parameter marker: unpaired high surrogate in: " + positional,
+                    assertThrows(IllegalArgumentException.class, () -> ParsedSql.subscriptOpeningOffsets(positional)).getMessage());
+        }
+
         @Test
         void testCastTokensSkipTheMarkerScanButKeepSurrogateValidation() {
             // Cast-only tokens take the precheck that skips the marker collection; output must be the untouched text.
@@ -2228,7 +2227,7 @@ public class ParsedSqlTest extends TestBase {
                 for (final String suffix : List.of("", "[':x']", "['\\'']", "[E'\\'':x]", "[e'\\'':x]")) {
                     final String sql = "SELECT * FROM t WHERE a = :" + name + suffix + " AND b = :id AND c = #{name}";
                     final IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse(sql, null), sql);
-                    assertTrue(error.getMessage().startsWith("Malformed named parameter: unpaired "), sql);
+                    assertTrue(error.getMessage().startsWith("Malformed parameter marker: unpaired "), sql);
                 }
             }
         }
@@ -2892,6 +2891,28 @@ public class ParsedSqlTest extends TestBase {
 
     @Nested
     class QuestionMarkOperators {
+        // R10-2: a VALUES-named column right after DISTINCT ON (...) starts the select list, so "values ? 'k'" is a JSON
+        // existence test there, as after SELECT; it was counted as a placeholder (and rejected next to a named marker).
+        @Test
+        void testValuesColumnRightAfterDistinctOnIsJsonOperand() {
+            assertEquals(0, ParsedSql.parse("SELECT DISTINCT ON (id) values ? 'k' FROM t").parameterCount());
+
+            final ParsedSql named = ParsedSql.parse("SELECT DISTINCT ON (id) values ? 'k' FROM t WHERE x = :x");
+            assertEquals(List.of("x"), named.namedParameters());
+            assertEquals("SELECT DISTINCT ON (id) values ? 'k' FROM t WHERE x = ?", named.parameterizedSql());
+        }
+
+        // R10-5: in the ambiguous "SELECT skip ? x", a dollar-quoted key reads the '?' as a JSON operator, as 'k', E'k', N'k' and
+        // U&'k' do; it was counted as the Firebird row-skip binding. A positional $1 is no dollar quote.
+        @Test
+        void testSelectSkipBeforeDollarQuotedKeyIsJsonOperator() {
+            assertEquals(0, ParsedSql.parse("SELECT skip ? $$k$$ FROM t").parameterCount());
+            assertEquals(0, ParsedSql.parse("SELECT skip ? $tag$k$tag$ FROM t").parameterCount());
+            assertEquals(0, ParsedSql.parse("SELECT skip ? $_t1$k$_t1$ FROM t").parameterCount());
+            assertEquals(1, ParsedSql.parse("SELECT skip ? $1 FROM t").parameterCount());
+            assertEquals(1, ParsedSql.parse("SELECT SKIP ? id FROM t").parameterCount());
+        }
+
         // Regression: a '$'-leading operand (dollar-quoted literal, PostgreSQL $n parameter) was accepted on the left of a JSON
         // existence operator but not on its right, so "doc ? $$k$$" counted the operator as a placeholder.
         @Test
@@ -3234,6 +3255,23 @@ public class ParsedSqlTest extends TestBase {
 
     @Nested
     class SqlJsonExpressions {
+        // R10-3: the search for a later VALUE/':' separator in a JSON_OBJECT entry jumps over nested groups instead of walking
+        // them, so each nested entry's search no longer rescans the entries inside it (quadratic in the nesting depth).
+        @Test
+        void testJsonObjectEntrySeparatorSearchSkipsNestedGroups() {
+            assertEquals(0, ParsedSql.parse("SELECT JSON_OBJECT(KEY value ? f(a, b) VALUE 1) FROM t").parameterCount());
+            assertEquals(0, ParsedSql.parse("SELECT JSON_OBJECT(KEY value ? (a) VALUE 1) FROM t").parameterCount());
+            assertEquals(0, ParsedSql.parse("SELECT JSON_OBJECT(KEY value ? JSON_OBJECT(KEY value ? 'x' VALUE 1) VALUE 1) FROM t").parameterCount());
+            // A separator inside a nested group is not this entry's: without one of its own, the marker stays a placeholder.
+            assertEquals(1, ParsedSql.parse("SELECT JSON_OBJECT(KEY value ? f(a VALUE b)) FROM t").parameterCount());
+            assertEquals(1, ParsedSql.parse("SELECT JSON_OBJECT(KEY value ? f(a, b)) FROM t").parameterCount());
+
+            // Depth 6400 took ~4 s when every entry rescanned the rest of the statement; linear, it takes well under 100 ms.
+            final int depth = 6400;
+            final String nested = "SELECT " + "JSON_OBJECT(KEY value ? ".repeat(depth) + "'x'" + " VALUE 1)".repeat(depth);
+            assertTimeoutPreemptively(java.time.Duration.ofSeconds(2), () -> assertEquals(0, ParsedSql.parse(nested, null).parameterCount()));
+        }
+
         @Test
         void testNestedJsonConstructorsRetainPlaceholderAndOperatorScopes() {
             final String sql = "SELECT " + "JSON_OBJECT(KEY ? VALUE JSON_ARRAY(".repeat(9) + "doc ? 'key', ?" + "))".repeat(9) + " FROM records";
@@ -4165,6 +4203,66 @@ public class ParsedSqlTest extends TestBase {
 
     @Nested
     class StatementRecognition {
+        // R09-1: leading comments and parentheses before the statement word are skipped exactly as the tokenizer skips them,
+        // so the no-tokenization path for other statements classifies them as before, and data operations still reach the scan.
+        @Test
+        void testLeadingCommentsAndParenthesesBeforeStatementWord() {
+            for (final String sql : List.of("-- c\nCREATE TABLE t (a int) -- :x", "/* c */ SET x = 1", "((SET x = 1))", "-- c\r\n/* x */ (( SET x = :x",
+                    "/* unclosed SET x = :x", "-- only a comment", "-- c\n" + (char) 0x00AD + "SELECT :a")) {
+                final ParsedSql parsed = ParsedSql.parse(sql);
+                assertFalse(parsed.isDataOperation(), sql);
+                assertEquals(sql, parsed.parameterizedSql(), sql);
+                assertTrue(parsed.namedParameters().isEmpty(), sql);
+                assertEquals(0, parsed.parameterCount(), sql);
+            }
+
+            assertCall("-- c\nSELECT :a", "SELECT ?", List.of("a"));
+            assertCall("/* c */(SELECT :a)", "(SELECT ?)", List.of("a"));
+            assertCall("-- c\r(/*x*/WITH q AS (SELECT 1) SELECT :a FROM q)", "( WITH q AS (SELECT 1) SELECT ? FROM q)", List.of("a"));
+            // "/*/" opens a comment rather than closing one: the comment ends at the later "*/".
+            assertCall("/*/ */ DELETE FROM t WHERE id = :id", "DELETE FROM t WHERE id = ?", List.of("id"));
+            // A statement word glued to a quoted name, and a '#' comment, are left to the tokenizer.
+            assertCall("/* c */SELECT\"a\" FROM t WHERE id = :id", "SELECT\"a\" FROM t WHERE id = ?", List.of("id"));
+            assertCall("# c\nSELECT :a", "SELECT ?", List.of("a"));
+        }
+
+        // R09-1: a large DDL statement behind a leading comment or parenthesis is no longer tokenized just to learn it is not a
+        // data operation. Allocated bytes are deterministic where wall-clock time is not: tokenizing this ~83 KB statement
+        // allocated ~1 MB; skipping the prefix and reading the first word allocates (almost) nothing.
+        @Test
+        void testLeadingCommentBeforeLargeDdlSkipsTokenization() {
+            final java.lang.management.ThreadMXBean threadBean = java.lang.management.ManagementFactory.getThreadMXBean();
+            assumeTrue(threadBean instanceof com.sun.management.ThreadMXBean, "per-thread allocation counter unavailable");
+            final com.sun.management.ThreadMXBean allocationBean = (com.sun.management.ThreadMXBean) threadBean;
+            assumeTrue(allocationBean.isThreadAllocatedMemorySupported() && allocationBean.isThreadAllocatedMemoryEnabled(),
+                    "per-thread allocation counter unsupported or disabled");
+
+            final StringBuilder columns = new StringBuilder();
+
+            for (int i = 0; i < 6000; i++) {
+                columns.append("col_").append(i).append(" int, ");
+            }
+
+            final String ddl = "CREATE TABLE t (" + columns + "z int)";
+
+            for (final String prefix : List.of("-- c\n", "/* c */ ", "(", "-- c\r\n/* x */ (( ")) {
+                final String sql = prefix + ddl;
+                // Longer than the cache limit, so every call parses; the first one also warms up the classes involved.
+                assertFalse(ParsedSql.parse(sql).isDataOperation());
+                long fewestBytes = Long.MAX_VALUE;
+
+                for (int i = 0; i < 5; i++) {
+                    final long before = allocationBean.getCurrentThreadAllocatedBytes();
+                    final ParsedSql parsed = ParsedSql.parse(sql);
+                    fewestBytes = Math.min(fewestBytes, allocationBean.getCurrentThreadAllocatedBytes() - before);
+                    assertFalse(parsed.isDataOperation());
+                }
+
+                final long bytes = fewestBytes;
+                assertTrue(bytes < 100_000, () -> "parsing a " + sql.length() + "-char DDL after " + prefix.trim() + " allocated " + bytes + " bytes");
+            }
+        }
+
         @Test
         void testIncompleteStatementPrefixesRemainUnclassified() {
             for (final String sql : List.of("(", "((", "{", "{#{result")) {
@@ -4471,6 +4569,19 @@ public class ParsedSqlTest extends TestBase {
 
     @Nested
     class Subscripts {
+        // R10-1: the first word inside a bracket group was classified with no predecessor instead of after "[", so a
+        // VALUES-named column there ("ARRAY[values ? 'k']") made its JSON operator a placeholder (mixed styles next to :id).
+        @Test
+        void testFirstWordInsideBracketGroupFollowsOpeningBracket() {
+            assertEquals(0, ParsedSql.parse("SELECT ARRAY[values ? 'k'] FROM t").parameterCount());
+            assertEquals(1, ParsedSql.parse("SELECT ARRAY[values ? 'k', ?] FROM t").parameterCount());
+            assertEquals(1, ParsedSql.parse("SELECT ARRAY[? + 1] FROM t").parameterCount());
+
+            final ParsedSql named = ParsedSql.parse("SELECT ARRAY[values ? 'k'] FROM t WHERE id = :id");
+            assertEquals(List.of("id"), named.namedParameters());
+            assertEquals("SELECT ARRAY[values ? 'k'] FROM t WHERE id = ?", named.parameterizedSql());
+        }
+
         @Test
         void testChainedAndMarkerLedSubscriptCommentsPreserveBindingRoles() {
             for (final String sql : List.of("SELECT x[1][1 /* ] :ghost */ , :id]", "SELECT x[1] /* gap */ [1 -- ] :ghost\n, :id]",

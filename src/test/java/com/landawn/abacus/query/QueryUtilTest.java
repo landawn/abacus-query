@@ -16,6 +16,8 @@ import java.io.File;
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadInfo;
 import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import java.lang.reflect.ParameterizedType;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -43,6 +45,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -60,6 +63,7 @@ import com.landawn.abacus.annotation.Table;
 import com.landawn.abacus.parser.ParserUtil;
 import com.landawn.abacus.parser.ParserUtil.BeanInfo;
 import com.landawn.abacus.parser.ParserUtil.PropInfo;
+import com.landawn.abacus.query.condition.SqlExpression;
 import com.landawn.abacus.query.entity.Account;
 import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.ImmutableMap;
@@ -323,20 +327,29 @@ public class QueryUtilTest extends TestBase {
             assertNotNull(map);
         }
 
+        // R13-3: a null entityClass is rejected like in the sibling methods, not answered with an empty map.
         @Test
-        void testPropertyToColumnMap_NullEntityClassAndNullPolicyReturnsEmpty() {
-            // Both null: still returns empty map.
-            ImmutableMap<String, String> result = QueryUtil.propToColumnNameMap(null, null);
-            assertNotNull(result);
-            assertTrue(result.isEmpty());
+        void testPropertyToColumnMap_NullEntityClassAndNullPolicyThrows() {
+            final IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> QueryUtil.propToColumnNameMap(null, null));
+            assertTrue(error.getMessage().contains(cs.entityClass));
         }
 
+        // R13-3: a null entityClass is rejected like in the sibling methods, not answered with an empty map.
         @Test
-        void testPropertyToColumnMap_NullEntityClassReturnsEmpty() {
-            // Documented contract: null entityClass returns an empty map (does not throw).
-            ImmutableMap<String, String> result = QueryUtil.propToColumnNameMap(null, NamingPolicy.SNAKE_CASE);
-            assertNotNull(result);
-            assertTrue(result.isEmpty());
+        void testPropertyToColumnMap_NullEntityClassThrows() {
+            assertThrows(IllegalArgumentException.class, () -> QueryUtil.propToColumnNameMap(null, NamingPolicy.SNAKE_CASE));
+            assertThrows(IllegalArgumentException.class, () -> QueryUtil.propToColumnInfoMap(null, NamingPolicy.SNAKE_CASE));
+            assertThrows(IllegalArgumentException.class, () -> QueryUtil.columnToPropNameMap(null));
+        }
+
+        // R13-3: a Map class has no entity metadata in any of the three mapping methods (columnToPropNameMap threw "Not a bean class").
+        @Test
+        void testColumnToPropNameMap_MapEntityClassReturnsEmpty() {
+            for (final Class<?> mapClass : List.of(HashMap.class, Map.class, UnmappedMap.class)) {
+                assertSame(ImmutableMap.empty(), QueryUtil.columnToPropNameMap(mapClass), mapClass.getName());
+                assertSame(ImmutableMap.empty(), QueryUtil.propToColumnNameMap(mapClass, NamingPolicy.SNAKE_CASE), mapClass.getName());
+                assertSame(ImmutableMap.empty(), QueryUtil.propToColumnInfoMap(mapClass, NamingPolicy.SNAKE_CASE), mapClass.getName());
+            }
         }
 
         @Test
@@ -494,14 +507,12 @@ public class QueryUtilTest extends TestBase {
         }
 
         @Test
-        void testRegisterEntityPropColumnNameMap() {
+        void testPropToColumnNameMapStopsAtCyclicReference() {
             // Direct cycle detection should stop recursive expansion instead of failing the entire lookup.
-            Set<Class<?>> registeringClasses = new HashSet<>();
-            registeringClasses.add(TestUser.class);
+            final ImmutableMap<String, String> result = QueryUtil.propToColumnNameMap(SelfReferentialEntity.class, NamingPolicy.SNAKE_CASE);
 
-            ImmutableMap<String, String> result = QueryUtil.registerEntityPropColumnNameMap(TestUser.class, NamingPolicy.SNAKE_CASE, registeringClasses);
-
-            assertTrue(result.isEmpty());
+            assertEquals("id", result.get("id"));
+            assertTrue(result.keySet().stream().noneMatch(key -> key.startsWith("parent")), result.toString());
         }
 
         @Test
@@ -765,6 +776,47 @@ public class QueryUtilTest extends TestBase {
 
             assertThrows(IllegalArgumentException.class, () -> QueryUtil.dollarQuoteEnd(null, 0));
             assertThrows(IndexOutOfBoundsException.class, () -> QueryUtil.dollarQuoteEnd("$$", 2));
+        }
+
+        // R13-4: nestedBlockCommentEnd validates like dollarQuoteEnd (null sql threw a raw NPE; a negative fromIndex threw only
+        // when the text was long enough to read at it).
+        @Test
+        void testNestedBlockCommentEndValidation() {
+            assertEquals(5, QueryUtil.nestedBlockCommentEnd("/* a */", 2));
+            assertEquals(13, QueryUtil.nestedBlockCommentEnd("/* a /* b */ */ c", 2));
+            assertEquals(-1, QueryUtil.nestedBlockCommentEnd("/* a /* b */", 2));
+            assertEquals(-1, QueryUtil.nestedBlockCommentEnd("ab", 5));
+
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> QueryUtil.nestedBlockCommentEnd(null, 0)).getMessage().contains(cs.sql));
+            assertThrows(IndexOutOfBoundsException.class, () -> QueryUtil.nestedBlockCommentEnd("", -1));
+            assertThrows(IndexOutOfBoundsException.class, () -> QueryUtil.nestedBlockCommentEnd("/* a */", -1));
+        }
+
+        // R17-8: the space token the tokenizer leaves for a stripped trailing comment is not rendered ("c -- d" rendered as "c ",
+        // which reached real SQL as "WHERE (id = 1 ) AND ..."); plain trailing whitespace and an inner comment render as before.
+        @Test
+        void testTrailingStrippedCommentLeavesNoTrailingSpace() {
+            final int[] verbatimFrom = { 0 };
+
+            assertEquals("c", renderRaw("c -- d", false, verbatimFrom));
+            assertEquals(-1, verbatimFrom[0]);
+            assertEquals("c", renderRaw("c /* d */", false, verbatimFrom));
+            assertEquals("c", renderRaw("c /* a */ /* b */", false, verbatimFrom));
+            assertEquals("c", renderRaw("c # d", false, verbatimFrom));
+            assertEquals("c", renderRaw("c -- d\n  ", false, verbatimFrom));
+            assertEquals("first_name = 'x'", renderRaw("firstName = 'x' -- note", false, verbatimFrom));
+            assertEquals("a = #{a}", renderRaw("a = #{a} -- x", false, verbatimFrom));
+            assertEquals("", renderRaw("-- only a comment", false, verbatimFrom));
+
+            // Unchanged: an inner comment collapses to one space, and whitespace without a comment after it is kept.
+            assertEquals("c e", renderRaw("c -- d\n e", false, verbatimFrom));
+            assertEquals("c ", renderRaw("c ", false, verbatimFrom));
+            assertEquals("c ", renderRaw("c   ", false, verbatimFrom));
+
+            assertEquals("id = 1", SqlExpression.of("id = 1 -- c").toSql(NamingPolicy.NO_CHANGE));
+            assertEquals("c", SqlExpression.of("c /* d */").toSql(NamingPolicy.NO_CHANGE));
+            assertEquals("SELECT id FROM account WHERE (id = 1) AND (name = ?)",
+                    PSC.select("id").from("account").where(Filters.and(Filters.expr("id = 1 -- c"), Filters.eq("name", "x"))).build().query());
         }
 
         // Regression: PostgreSQL and H2 read a dollar-quoted string as text, so in "$$'$$ /* x '" the quote is data and the comment
@@ -1601,7 +1653,14 @@ public class QueryUtilTest extends TestBase {
             // After a beanInfoPool eviction getBeanInfo takes ParserUtil's global pool monitor (and may run user code there),
             // so the lookup must not hold the class map lock while it waits for that monitor.
             final Class<?> entityClass = ColumnInfoLockOrderEntity.class;
-            QueryUtil.propToColumnNameMap(entityClass, NamingPolicy.SNAKE_CASE); // warm the name map: its cache hit needs no BeanInfo
+
+            // V3-6: a warm name map lets the column-info build finish without any BeanInfo, which left this test checking
+            // nothing. Drop the class's metadata holder so the build starts cold and must resolve BeanInfo (for the name map).
+            final Field holderField = QueryUtil.class.getDeclaredField("CLASS_METADATA");
+            holderField.setAccessible(true);
+            ((ClassValue<?>) holderField.get(null)).remove(entityClass);
+            final Object classMapLock = metadataSlot(entityClass, "propColumnInfoMaps");
+            assertTrue(isUnpublished(classMapLock));
 
             final Field poolField = ParserUtil.class.getDeclaredField("beanInfoPool");
             poolField.setAccessible(true);
@@ -1625,14 +1684,25 @@ public class QueryUtilTest extends TestBase {
                     Thread.onSpinWait();
                 }
 
-                assertEquals(Thread.State.BLOCKED, lookup.getState(), "lookup should wait for ParserUtil's pool monitor");
-                final java.lang.management.ThreadInfo info = java.lang.management.ManagementFactory.getThreadMXBean()
-                        .getThreadInfo(new long[] { lookup.getId() }, true, false)[0];
+                // The cold build waits for ParserUtil's pool monitor ...
+                assertEquals(Thread.State.BLOCKED, lookup.getState(), "a cold column-info build must resolve BeanInfo");
+                final ThreadInfo info = ManagementFactory.getThreadMXBean().getThreadInfo(new long[] { lookup.getId() }, true, false)[0];
+                assertEquals(System.identityHashCode(beanInfoPool), info.getLockInfo().getIdentityHashCode(), String.valueOf(info));
 
+                // ... without holding this class's column-info slot lock meanwhile, so another thread can still take it.
                 for (final java.lang.management.MonitorInfo monitor : info.getLockedMonitors()) {
-                    assertNotEquals(java.util.concurrent.atomic.AtomicReferenceArray.class.getName(), monitor.getClassName(),
+                    assertNotEquals(System.identityHashCode(classMapLock), monitor.getIdentityHashCode(),
                             "propToColumnInfoMap must not hold the class map lock while resolving BeanInfo");
                 }
+
+                final Thread lockProbe = new Thread(() -> {
+                    synchronized (classMapLock) {
+                        classMapLock.hashCode();
+                    }
+                });
+                lockProbe.start();
+                lockProbe.join(TimeUnit.SECONDS.toMillis(20));
+                assertFalse(lockProbe.isAlive(), "the class map lock was held while resolving BeanInfo");
             }
 
             lookup.join(TimeUnit.SECONDS.toMillis(20));
@@ -1679,41 +1749,57 @@ public class QueryUtilTest extends TestBase {
 
         @Test
         void testFailedNestedMetadataDoesNotPublishCacheHolders() throws Exception {
-            final Map<?, ?> names = metadataCache("entityTablePropColumnNameMap");
-            final Map<?, ?> infos = metadataCache("entityPropColumnInfoMap");
+            final Object names = metadataSlot(FailedNestedRoot.class, "propColumnNameMaps");
+            final Object infos = metadataSlot(FailedNestedRoot.class, "propColumnInfoMaps");
             ParserUtil.getBeanInfo(FailedNestedRoot.class); // Root metadata is valid; only the nested bean fails.
-            assertFalse(names.containsKey(FailedNestedRoot.class));
-            assertFalse(infos.containsKey(FailedNestedRoot.class));
+            assertTrue(isUnpublished(names));
+            assertTrue(isUnpublished(infos));
 
-            try {
-                for (int attempt = 0; attempt < 2; attempt++) {
-                    final UnsupportedOperationException error = assertThrows(UnsupportedOperationException.class,
-                            () -> QueryUtil.propToColumnNameMap(FailedNestedRoot.class, NamingPolicy.SNAKE_CASE));
-                    assertEquals("Date format cannot be 'long' for type java.time.LocalTime/LocalDate", error.getMessage());
-                    assertFalse(names.containsKey(FailedNestedRoot.class), "A failed nested build must not leave an empty class holder");
-                    assertThrows(UnsupportedOperationException.class, () -> QueryUtil.propToColumnInfoMap(FailedNestedRoot.class, NamingPolicy.SNAKE_CASE));
-                    assertFalse(names.containsKey(FailedNestedRoot.class));
-                    assertFalse(infos.containsKey(FailedNestedRoot.class));
-                }
-            } finally {
-                names.remove(FailedNestedRoot.class);
-                infos.remove(FailedNestedRoot.class);
+            for (int attempt = 0; attempt < 2; attempt++) {
+                final UnsupportedOperationException error = assertThrows(UnsupportedOperationException.class,
+                        () -> QueryUtil.propToColumnNameMap(FailedNestedRoot.class, NamingPolicy.SNAKE_CASE));
+                assertEquals("Date format cannot be 'long' for type java.time.LocalTime/LocalDate", error.getMessage());
+                assertTrue(isUnpublished(names), "A failed nested build must not publish a map");
+                assertThrows(UnsupportedOperationException.class, () -> QueryUtil.propToColumnInfoMap(FailedNestedRoot.class, NamingPolicy.SNAKE_CASE));
+                assertTrue(isUnpublished(names));
+                assertTrue(isUnpublished(infos));
             }
         }
 
         @Test
         void testMapClassesDoNotBecomeColumnInfoCacheKeys() throws Exception {
-            final Field field = QueryUtil.class.getDeclaredField("entityPropColumnInfoMap");
-            field.setAccessible(true);
-            final Map<?, ?> cache = (Map<?, ?>) field.get(null);
-
-            assertFalse(cache.containsKey(UnmappedMap.class));
             for (final NamingPolicy policy : NamingPolicy.values()) {
                 assertSame(ImmutableMap.empty(), QueryUtil.propToColumnInfoMap(UnmappedMap.class, policy));
             }
             assertSame(ImmutableMap.empty(), QueryUtil.propToColumnInfoMap(UnmappedMap.class, null));
-            assertFalse(cache.containsKey(UnmappedMap.class), "An empty mapping must not pin an otherwise unused Map class");
+            assertTrue(isUnpublished(metadataSlot(UnmappedMap.class, "propColumnInfoMaps")), "A Map class has no mapping to cache");
             assertThrows(IllegalArgumentException.class, () -> QueryUtil.propToColumnInfoMap(null, null));
+        }
+
+        // R13-5: the per-class metadata lives in a ClassValue holder attached to the class itself. No static map keyed by Class
+        // keeps an entity class (and its class loader) reachable any more, nor the first BeanInfo built for it, while each slot
+        // still publishes one stable instance for the builders' identity fast paths.
+        @Test
+        void testPerClassMetadataIsNotHeldInStaticClassKeyedMaps() throws Exception {
+            for (final Field field : QueryUtil.class.getDeclaredFields()) {
+                if (Modifier.isStatic(field.getModifiers()) && Map.class.isAssignableFrom(field.getType())
+                        && field.getGenericType() instanceof final ParameterizedType mapType) {
+                    final java.lang.reflect.Type keyType = mapType.getActualTypeArguments()[0];
+                    assertFalse(keyType == Class.class || keyType instanceof final ParameterizedType key && key.getRawType() == Class.class,
+                            "A static map keyed by Class pins its classes: " + field.getName());
+                    assertFalse(mapType.getActualTypeArguments()[1] == BeanInfo.class, "A static map retaining BeanInfos: " + field.getName());
+                }
+            }
+
+            final ImmutableMap<String, QueryUtil.ColumnInfo> infos = QueryUtil.propToColumnInfoMap(Account.class, NamingPolicy.SNAKE_CASE);
+            assertSame(infos, ((AtomicReferenceArray<?>) metadataSlot(Account.class, "propColumnInfoMaps")).get(NamingPolicy.SNAKE_CASE.ordinal()));
+            assertSame(infos, QueryUtil.propToColumnInfoMap(Account.class, NamingPolicy.SNAKE_CASE));
+            assertSame(Account.class, QueryUtil.beanInfoForColumnInfoMap(infos).clazz);
+            assertNull(QueryUtil.beanInfoForColumnInfoMap(new HashMap<>(infos)), "Only the published map (by identity) has an owner");
+
+            final ImmutableMap<String, String> columns = QueryUtil.columnToPropNameMap(Account.class);
+            assertSame(columns, ((AtomicReference<?>) metadataSlot(Account.class, "columnToPropNameMap")).get());
+            assertSame(columns, QueryUtil.columnToPropNameMap(Account.class));
         }
 
         // The per-policy caches are lock-free slot arrays: each policy keeps its own published map, warm calls return it,
@@ -1766,8 +1852,8 @@ public class QueryUtilTest extends TestBase {
             final ImmutableMap<String, String> parent = QueryUtil.propToColumnNameMap(MappingParent.class, NamingPolicy.SNAKE_CASE);
             assertTrue(parent.containsKey("child.code"));
             assertFalse(parent.containsKey("child.parent.label"));
-            assertSame(parent, QueryUtil.registerEntityPropColumnNameMap(MappingParent.class, NamingPolicy.SNAKE_CASE, null));
-            assertTrue(QueryUtil.registerEntityPropColumnNameMap(MappingParent.class, NamingPolicy.SNAKE_CASE, Set.of(MappingParent.class)).isEmpty());
+            assertSame(parent, QueryUtil.propToColumnNameMap(MappingParent.class, NamingPolicy.SNAKE_CASE));
+            assertSame(child, QueryUtil.propToColumnNameMap(MappingChild.class, null)); // a null policy reads the SNAKE_CASE slot
         }
 
         @Test
@@ -1793,7 +1879,6 @@ public class QueryUtilTest extends TestBase {
 
         @Test
         void testRejectedClassesDoNotBecomePropNameCacheKeys() throws Exception {
-            final Map<?, ?> cache = metadataCache("noExclusionPropNamesPool");
             final Class<?> anonymousMap = new HashMap<String, Object>() {
             }.getClass();
 
@@ -1801,12 +1886,12 @@ public class QueryUtilTest extends TestBase {
                 assertThrows(IllegalArgumentException.class, () -> QueryUtil.selectPropNames(rejected, false, null));
                 assertThrows(IllegalArgumentException.class, () -> QueryUtil.insertPropNames(rejected, null));
                 assertThrows(IllegalArgumentException.class, () -> QueryUtil.updatePropNames(rejected, null));
-                assertFalse(cache.containsKey(rejected), "A rejected class must not pin its class loader: " + rejected.getName());
+                assertTrue(isUnpublished(metadataSlot(rejected, "noExclusionPropNames")), "A rejected class must not cache a list: " + rejected.getName());
             }
 
             // An accepted class is cached, and every no-exclusion call returns its one stable list.
             final ImmutableList<String> names = QueryUtil.selectPropNames(ExclusionLeaf.class, false, null);
-            assertTrue(cache.containsKey(ExclusionLeaf.class));
+            assertSame(names, ((AtomicReferenceArray<?>) metadataSlot(ExclusionLeaf.class, "noExclusionPropNames")).get(1));
             assertSame(names, QueryUtil.selectPropNames(ExclusionLeaf.class, false, Collections.emptySet()));
         }
 
@@ -1928,6 +2013,92 @@ public class QueryUtilTest extends TestBase {
             final String mixed = new String("p.\"final.name\"");
             assertSame(mixed, QueryUtil.convertIdentifier(mixed, NamingPolicy.SNAKE_CASE));
         }
+
+        // R13-1: a condition's property name may be an expression; converting it as one identifier rewrote its operators,
+        // literals and whitespace ("COUNT(DISTINCT userId)" became "count(distinct_user_id)"). convertPropName renders such a
+        // name like SqlExpression.toSql does, and keeps convertIdentifier for identifier-shaped names.
+        @Test
+        void testConvertPropNameRendersExpressionsLikeSqlExpression() {
+            final NamingPolicy snake = NamingPolicy.SNAKE_CASE;
+
+            assertEquals("COUNT(DISTINCT user_id)", QueryUtil.convertPropName("COUNT(DISTINCT userId)", snake));
+            assertEquals("SUM(unit_price * qty)", QueryUtil.convertPropName("SUM(unitPrice * qty)", snake));
+            assertEquals("COALESCE(nick_name, 'N/A')", QueryUtil.convertPropName("COALESCE(nickName, 'N/A')", snake));
+            assertEquals("my_json->>'aB'", QueryUtil.convertPropName("myJson->>'aB'", snake));
+            assertEquals("price-tax", QueryUtil.convertPropName("price-tax", snake));
+            assertEquals("first_name", QueryUtil.convertPropName("firstName -- note", snake));
+
+            for (final String expr : List.of("COUNT(DISTINCT userId)", "SUM(unitPrice * qty)", "COALESCE(nickName, 'N/A')", "myJson->>'aB'", "a b",
+                    "scores[idx + 1]", "CAST(unitPrice AS numeric(10, 2))")) {
+                for (final NamingPolicy policy : NamingPolicy.values()) {
+                    final String expected = policy == NamingPolicy.NO_CHANGE ? expr : SqlExpression.of(expr).toSql(policy);
+                    assertEquals(expected, QueryUtil.convertPropName(expr, policy), policy + ": " + expr);
+                }
+            }
+        }
+
+        // R13-1: identifier-shaped names keep exactly the convertIdentifier rendering; the token loop would drop "#temp..." as a
+        // hash comment and would treat quoted segments and qualifiers differently.
+        @Test
+        void testConvertPropNameKeepsIdentifierConversion() {
+            final NamingPolicy snake = NamingPolicy.SNAKE_CASE;
+
+            assertEquals("first_name", QueryUtil.convertPropName("firstName", snake));
+            assertEquals("#temp.first_name", QueryUtil.convertPropName("#temp.firstName", snake));
+            assertEquals("##tmp_table.x", QueryUtil.convertPropName("##tmpTable.x", snake));
+            assertEquals("t.\"First Name\"", QueryUtil.convertPropName("t.\"First Name\"", snake));
+            assertEquals("t.[a b].c_d", QueryUtil.convertPropName("t.[a b].cD", snake));
+            assertEquals("`aB`", QueryUtil.convertPropName("`aB`", snake));
+            assertEquals("U&\"a b\" UESCAPE '!'", QueryUtil.convertPropName("U&\"a b\" UESCAPE '!'", snake));
+            assertEquals("first_name.\"unterminated.LastName", QueryUtil.convertPropName("firstName.\"unterminated.LastName", snake));
+
+            for (final String name : List.of("firstName", "_firstName", "t.__v", "acc.Id", "myAcc.Id", "#temp.firstName", "@var", "$x", "t.\"X\".y",
+                    "\"Exact.Name\"", "[a]]b]", "a..b", ".a", "a.", "TRUE", String.valueOf((char) 0x540D) + (char) 0x524D + ".firstName")) {
+                for (final NamingPolicy policy : NamingPolicy.values()) {
+                    assertEquals(QueryUtil.convertIdentifier(name, policy), QueryUtil.convertPropName(name, policy), policy + ": " + name);
+                }
+            }
+
+            // An expression with a temporary-table reference, or with any '#' the token loop would drop as a comment, also keeps
+            // convertIdentifier; any other '#' (a JSON operator, a marker, quoted text) does not.
+            for (final String name : List.of("COUNT(#t.id)", "#t.a + 1", "##g.a into evil", "x = #temp.firstName", "firstName # note")) {
+                assertEquals(QueryUtil.convertIdentifier(name, snake), QueryUtil.convertPropName(name, snake), name);
+            }
+
+            assertEquals("my_data #> '{a}'", QueryUtil.convertPropName("myData #> '{a}'", snake));
+            assertEquals("my_data #- '{a}'", QueryUtil.convertPropName("myData #- '{a}'", snake));
+            assertEquals("a_b + #{cD}", QueryUtil.convertPropName("aB + #{cD}", snake));
+            assertEquals("COALESCE(nick_name, '#N/A')", QueryUtil.convertPropName("COALESCE(nickName, '#N/A')", snake));
+
+            assertNull(QueryUtil.convertPropName(null, snake));
+            assertEquals("", QueryUtil.convertPropName("", snake));
+            assertEquals("COUNT(DISTINCT userId)", QueryUtil.convertPropName("COUNT(DISTINCT userId)", NamingPolicy.NO_CHANGE));
+            assertEquals("COUNT(DISTINCT userId)", QueryUtil.convertPropName("COUNT(DISTINCT userId)", null));
+        }
+
+        // V3-2: only a '#' that starts a temporary-table name kept convertIdentifier; any other '#' the tokenizer reads as a
+        // comment truncated the name ("COUNT(user#id)" -> "COUNT(user", unbalanced; "flags # 1" -> "flags", where '#' is
+        // PostgreSQL's XOR). Such a name keeps every character, as convertIdentifier renders it.
+        @Test
+        void testConvertPropNameKeepsTextAfterACommentLikeHash() {
+            final NamingPolicy snake = NamingPolicy.SNAKE_CASE;
+
+            assertEquals("count(user#id)", QueryUtil.convertPropName("COUNT(user#id)", snake));
+            assertEquals("a#b_+_c", QueryUtil.convertPropName("a#b + c", snake));
+            assertEquals("flags_#_1", QueryUtil.convertPropName("flags # 1", snake));
+
+            for (final String name : List.of("COUNT(user#id)", "a#b + c", "flags # 1", "sum(aB) # x", "x /* # */ + yZ")) {
+                for (final NamingPolicy policy : NamingPolicy.values()) {
+                    assertEquals(QueryUtil.convertIdentifier(name, policy), QueryUtil.convertPropName(name, policy), policy + ": " + name);
+                }
+            }
+
+            assertEquals("count(user#id)\n > 5", Filters.gt("COUNT(user#id)", 5).toSql(snake));
+            assertEquals("flags_#_1\n > 5", Filters.gt("flags # 1", 5).toSql(snake));
+
+            // A '#' the tokenizer keeps still renders through the token loop.
+            assertEquals("COALESCE(nick_name, '#N/A') > 5", Filters.gt("COALESCE(nickName, '#N/A')", 5).toSql(snake));
+        }
     }
 
     @Nested
@@ -1940,20 +2111,21 @@ public class QueryUtilTest extends TestBase {
         }
 
         @Test
-        void testRecursiveMetadataRegistrationAndPublicDefaultsStillAcceptNullPolicy() {
-            assertTrue(QueryUtil.registerEntityPropColumnNameMap(Person.class, null, new HashSet<>()).containsKey("firstName"));
-            assertTrue(QueryUtil.registerEntityPropColumnNameMap(Person.class, null, Collections.singleton(Person.class)).isEmpty());
-            assertEquals(QueryUtil.propToColumnNameMap(Person.class, NamingPolicy.SNAKE_CASE), QueryUtil.propToColumnNameMap(Person.class, null));
-            assertTrue(QueryUtil.propToColumnNameMap(null, null).isEmpty());
+        void testPublicMetadataDefaultsAcceptNullPolicy() {
+            assertTrue(QueryUtil.propToColumnNameMap(Person.class, null).containsKey("firstName"));
+            assertSame(QueryUtil.propToColumnNameMap(Person.class, NamingPolicy.SNAKE_CASE), QueryUtil.propToColumnNameMap(Person.class, null));
+            assertSame(QueryUtil.propToColumnInfoMap(Person.class, NamingPolicy.SNAKE_CASE), QueryUtil.propToColumnInfoMap(Person.class, null));
         }
 
+        // R13-3: every mapping method rejects a null class (propToColumnNameMap returned an empty map) and a non-bean class.
         @Test
-        void testTopLevelMetadataRegistrationRejectsNullPolicyBeforeInspectingTheClass() {
-            assertTrue(assertThrows(IllegalArgumentException.class, () -> QueryUtil.registerEntityPropColumnNameMap(null, null, null)).getMessage()
-                    .contains(cs.entityClass));
-            assertTrue(assertThrows(IllegalArgumentException.class, () -> QueryUtil.registerEntityPropColumnNameMap(String.class, null, null)).getMessage()
-                    .contains(cs.namingPolicy));
-            assertThrows(IllegalArgumentException.class, () -> QueryUtil.registerEntityPropColumnNameMap(Person.class, null, null));
+        void testMetadataMappingRejectsNullAndNonBeanClasses() {
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> QueryUtil.propToColumnNameMap(null, null)).getMessage().contains(cs.entityClass));
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> QueryUtil.propToColumnInfoMap(null, null)).getMessage().contains(cs.entityClass));
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> QueryUtil.columnToPropNameMap(null)).getMessage().contains(cs.entityClass));
+            assertThrows(IllegalArgumentException.class, () -> QueryUtil.propToColumnNameMap(String.class, null));
+            assertThrows(IllegalArgumentException.class, () -> QueryUtil.propToColumnInfoMap(String.class, null));
+            assertThrows(IllegalArgumentException.class, () -> QueryUtil.columnToPropNameMap(String.class));
         }
 
         public static class Person {
@@ -2132,10 +2304,31 @@ public class QueryUtilTest extends TestBase {
         return exclusions;
     }
 
-    private static Map<?, ?> metadataCache(final String name) throws Exception {
-        final Field field = QueryUtil.class.getDeclaredField(name);
-        field.setAccessible(true);
-        return (Map<?, ?>) field.get(null);
+    /** The value of the per-class metadata slot {@code slotName} that QueryUtil keeps for {@code type}, read reflectively. */
+    private static Object metadataSlot(final Class<?> type, final String slotName) throws Exception {
+        final Field holderField = QueryUtil.class.getDeclaredField("CLASS_METADATA");
+        holderField.setAccessible(true);
+        final Object metadata = ((ClassValue<?>) holderField.get(null)).get(type);
+        final Field slotField = metadata.getClass().getDeclaredField(slotName);
+        slotField.setAccessible(true);
+        return slotField.get(metadata);
+    }
+
+    /** Whether nothing has been published to a metadata slot (an {@code AtomicReference} or an {@code AtomicReferenceArray}). */
+    private static boolean isUnpublished(final Object slot) {
+        if (slot instanceof final AtomicReference<?> reference) {
+            return reference.get() == null;
+        }
+
+        final AtomicReferenceArray<?> slots = (AtomicReferenceArray<?>) slot;
+
+        for (int i = 0; i < slots.length(); i++) {
+            if (slots.get(i) != null) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static String metadataProbeClasspath() throws Exception {

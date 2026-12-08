@@ -128,8 +128,10 @@ public class Binary extends ComposableCondition {
     /**
      * Whether {@link #parameters()} must rebuild its result on every call instead of memoizing it: {@code true}
      * when {@link #propValue} is (or, for {@code IN}/{@code NOT IN}, contains) an array, {@code Date},
-     * {@code Calendar} or a nested {@link Condition} such as a {@link SubQuery}, a quantified
-     * {@link All}/{@link Any}/{@link Some} operand or a {@link SqlExpression}. Computed once at construction
+     * {@code Calendar} or a nested {@link Condition} such as a {@link SubQuery} or a quantified
+     * {@link All}/{@link Any}/{@link Some} operand. Every condition element of a membership list counts, a
+     * {@link SqlExpression} included, but a direct right-hand operand whose class is exactly {@link SqlExpression}
+     * (for example the {@code IS NULL}/{@code IS TRUE} keywords) does not: it never has parameters. Computed once at construction
      * because the operand reference and normalized membership entries remain fixed. A nested condition counts as mutable because its own
      * {@code parameters()} may hand out fresh defensive copies that a memoized outer list would otherwise
      * share across calls.
@@ -194,8 +196,10 @@ public class Binary extends ComposableCondition {
      *                  {@code FALSE} (the same literals {@code Filters.isTrue}/{@code Filters.isFalse} use), so it
      *                  is always rendered inline ({@code x IS TRUE}) and never bound as a parameter; consequently
      *                  {@code new Is("x", true)} equals {@code Filters.isTrue("x")}.
-     * @throws IllegalArgumentException if {@code operator} is {@code null}; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment; if {@code operator}
-     *                                  is not one of the operators listed above; or if, for an {@code IN}/{@code NOT_IN}
+     * @throws IllegalArgumentException if {@code operator} is {@code null} or is not one of the operators listed above (checked
+     *                                  first); if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated
+     *                                  block comment; if {@code propValue}, or an element of an {@code IN}/{@code NOT IN} membership list,
+     *                                  is a {@link NamedProperty} (use {@code Filters.expr("col")} for a column reference); or if, for an {@code IN}/{@code NOT_IN}
      *                                  operator, {@code propValue} is not a non-empty {@link Collection}, a non-empty
      *                                  array, a {@link SqlExpression}, or a {@link SubQuery}; if {@code propValue} is
      *                                  {@code null} for an operator other than {@code =}, {@code !=}, {@code <>}, {@code IS},
@@ -209,20 +213,33 @@ public class Binary extends ComposableCondition {
      *                                  list, is a cyclic object array
      */
     public Binary(final String propName, final Operator operator, final Object propValue) {
-        super(operator);
+        super(validateOperator(operator));
 
         checkPropName(propName);
-
-        if (!COMPARISON_OPERATORS.contains(operator)) {
-            throw new IllegalArgumentException(
-                    "Binary condition operator must be a comparison operator (one of " + COMPARISON_OPERATORS + "), but was: " + operator);
-        }
 
         final Object validatedPropValue = normalizePropValue(operator, propValue);
 
         this.propName = propName;
         this.propValue = validatedPropValue;
         this.rebuildParametersPerCall = requiresPerCallParameters(this.propValue, isCollectionOperator(operator));
+    }
+
+    /**
+     * Validates the operator of a binary condition.
+     *
+     * @param operator the operator to validate
+     * @return {@code operator}, unchanged
+     * @throws IllegalArgumentException if {@code operator} is {@code null} or is not one of {@link #COMPARISON_OPERATORS}
+     */
+    private static Operator validateOperator(final Operator operator) {
+        N.checkArgNotNull(operator, cs.operator);
+
+        if (!COMPARISON_OPERATORS.contains(operator)) {
+            throw new IllegalArgumentException(
+                    "Binary condition operator must be a comparison operator (one of " + COMPARISON_OPERATORS + "), but was: " + operator);
+        }
+
+        return operator;
     }
 
     /**
@@ -332,7 +349,8 @@ public class Binary extends ComposableCondition {
      * }</pre>
      *
      * <p>The result is memoized only when every operand is a plain scalar (neither an array, {@code Date},
-     * {@code Calendar} nor a nested {@link Condition}); otherwise a fresh list, holding fresh defensive copies of
+     * {@code Calendar} nor a nested {@link Condition}) or the operand is exactly a {@link SqlExpression}, which
+     * has no parameters; otherwise a fresh list, holding fresh defensive copies of
      * any array/{@code Date}/{@code Calendar} values (including those spliced in from a nested condition), is
      * built on every call. Mutating one of these defensive array/date/calendar copies does not affect
      * this condition or a later call. Other mutable scalar values, including collections used outside
@@ -478,9 +496,14 @@ public class Binary extends ComposableCondition {
      * // Subquery values are parenthesized; a null naming policy uses NO_CHANGE
      * Binary sub = new Equal("userId", Filters.subQuery("SELECT id FROM users"));
      * String s5 = sub.toSql(null);   // "userId = (SELECT id FROM users)"
+     *
+     * // An expression property name has only its identifiers converted (see QueryUtil.convertPropName)
+     * Binary agg = new GreaterThan("COUNT(DISTINCT userId)", 5);
+     * String s6 = agg.toSql(NamingPolicy.SNAKE_CASE);   // "COUNT(DISTINCT user_id) > 5"
      * }</pre>
      *
-     * @param namingPolicy the naming policy to apply to the property name;
+     * @param namingPolicy the naming policy to apply to the property name (an expression property name is converted as
+     *                     {@link QueryUtil#convertPropName(String, NamingPolicy)} describes);
      *                     if {@code null}, {@link com.landawn.abacus.util.NamingPolicy#NO_CHANGE} is used
      * @return a SQL representation of this condition
      * @throws IllegalArgumentException if the value (or a value in an {@code IN}/{@code NOT IN} collection)
@@ -496,7 +519,7 @@ public class Binary extends ComposableCondition {
     public String toSql(final NamingPolicy namingPolicy) {
         final NamingPolicy effectiveNamingPolicy = namingPolicy == null ? NamingPolicy.NO_CHANGE : namingPolicy;
         final Operator op = operator();
-        final String renderedPropName = QueryUtil.terminateLineComment(String.valueOf(QueryUtil.convertIdentifier(propName, effectiveNamingPolicy)));
+        final String renderedPropName = QueryUtil.terminateLineComment(String.valueOf(QueryUtil.convertPropName(propName, effectiveNamingPolicy)));
 
         if (propValue == null) {
             if (op == Operator.EQUAL || op == Operator.IS) {
@@ -568,11 +591,6 @@ public class Binary extends ComposableCondition {
 
         if (propValue != null && propValue.getClass().isArray()) {
             final int len = Array.getLength(propValue);
-
-            if (len == 0) {
-                throw new IllegalArgumentException("propValue must not be empty");
-            }
-
             final List<Object> values = new ArrayList<>(len);
 
             for (int i = 0; i < len; i++) {
@@ -585,6 +603,7 @@ public class Binary extends ComposableCondition {
                 values.add(snapshotMutableValue(validateNonQuantifiedValueOperand(value, cs.propValue, i)));
             }
 
+            N.checkArgNotEmpty(values, cs.propValue);
             return ImmutableList.wrap(values);
         }
 

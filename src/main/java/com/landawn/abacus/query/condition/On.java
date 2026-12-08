@@ -21,7 +21,6 @@ import java.util.Map;
 import com.landawn.abacus.query.QueryUtil;
 import com.landawn.abacus.query.cs;
 import com.landawn.abacus.util.N;
-import com.landawn.abacus.util.Strings;
 
 /**
  * Represents an ON clause used in SQL JOIN operations.
@@ -199,7 +198,11 @@ public class On extends Cell {
      *
      * @param leftPropName the column name from the first table (can include table name/alias)
      * @param rightPropName the column name from the second table (can include table name/alias). Treated as a
-     *            column expression rather than a string literal.
+     *            column expression rather than a string literal. A SQL Server {@code #temp} column reference
+     *            (such as {@code #temp.id}) is accepted here but renders only through a SQL Server query builder:
+     *            the dialect-neutral {@link #toString()} reads it as a {@code #} line comment and drops it
+     *            ({@code new On("a.id", "#temp.id").toString()} returns {@code "ON a.id = "}), and the other
+     *            query builders reject it. On the left side, {@code toString()} keeps the reference as written.
      * @throws IllegalArgumentException if {@code leftPropName} or {@code rightPropName} is {@code null}, empty, or blank,
      *                                  consists only of SQL comments, or contains an unterminated block comment
      */
@@ -271,11 +274,11 @@ public class On extends Cell {
      *                                  consists only of SQL comments, or contains an unterminated block comment
      */
     static Condition createOnCondition(final String leftPropName, final String rightPropName) {
-        if (Strings.isBlank(leftPropName)) {
+        if (isBlankOrControlOrSpace(leftPropName)) {
             throw new IllegalArgumentException("leftPropName must not be null, empty, or blank");
         }
 
-        if (Strings.isBlank(rightPropName)) {
+        if (isBlankOrControlOrSpace(rightPropName)) {
             throw new IllegalArgumentException("rightPropName must not be null, empty, or blank");
         }
 

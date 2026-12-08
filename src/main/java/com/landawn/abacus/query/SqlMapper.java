@@ -87,6 +87,17 @@ import com.landawn.abacus.util.XmlUtil;
  *   <li>{@code timeout} - query timeout in seconds</li>
  * </ul>
  *
+ * <p>The root element must be {@code <sqlMapper>}, and its only child elements may be {@code <sql>} elements. A
+ * {@code <sql>} element may hold only character data (CDATA sections are allowed; comments and processing instructions
+ * are dropped without inserting whitespace, so a comment placed between two SQL tokens joins them). Any other child
+ * element of the root, any non-whitespace text (or CDATA) placed directly under the root outside every {@code <sql>}, or
+ * any element nested inside a {@code <sql>}, is rejected with a {@link ParsingException}, as is a DOCTYPE declaration;
+ * whitespace, comments, and processing instructions between the {@code <sql>} elements are ignored. Each SQL body is
+ * parsed with {@link ParsedSql#parse(String)}, which strips its surrounding whitespace. Because the {@code saveTo}
+ * methods write XML 1.0, a document declaring another XML version (such as 1.1) must not use attribute names or
+ * characters (for example {@code &#1;}) that XML 1.0 cannot represent; such a definition is rejected with an
+ * {@link IllegalArgumentException} when it is loaded.</p>
+ *
  * <p>Instances are mutable and are not thread-safe. Complete configuration before sharing a mapper,
  * or provide external synchronization when reads and writes may occur concurrently.</p>
  * 
@@ -231,18 +242,22 @@ public final class SqlMapper {
      *
      * @param filePaths one or more file paths separated by ',' or ';' (must not be {@code null} or empty).
      *        Each path is resolved against the literal location first; when no file exists there, the common
-     *        configuration directories are searched as a fallback
+     *        configuration directories and the working directory are searched recursively (case-insensitively) as a
+     *        fallback, see {@link PropertiesUtil#findFile(String)}
      * @return a new SqlMapper instance loaded with SQL definitions from the specified files
      * @throws IllegalArgumentException if {@code filePaths} is {@code null}, empty, or resolves to no non-empty paths
      *         after splitting, if no file can be found for one of the paths, or if a loaded {@code <sql>} element has
      *         an invalid id (missing, empty, containing whitespace, exceeding {@link #MAX_ID_LENGTH} characters, or duplicated),
      *         a SQL body that {@link ParsedSql#parse(String)} rejects (blank, mixed parameter styles, or a malformed
-     *         {@code #{...}} marker), or a {@code <sql>} attribute whose name is not a valid non-namespace XML name
-     *         or whose value is {@code null}
+     *         {@code #{...}} marker), a {@code <sql>} attribute whose name is not a valid non-namespace XML name
+     *         or whose value is {@code null}, or (in a document whose XML version is not 1.0) an id, SQL body, or
+     *         attribute value containing a character that XML 1.0 cannot represent; the message names the offending
+     *         definition and file
      * @throws SecurityException if access to a mapper file or a searched configuration directory is denied
      * @throws UncheckedIOException if a mapper file cannot be opened, read, or closed
      * @throws UncheckedException if the XML parser cannot be configured to load or validate a mapper document
-     * @throws ParsingException if the XML content is invalid, or if any loaded document does not have {@code <sqlMapper>} as its root element
+     * @throws ParsingException if the XML content is invalid, or if any loaded document does not have {@code <sqlMapper>} as its root element,
+     *         has a child element other than {@code <sql>} or non-whitespace text under the root, or has an element nested inside a {@code <sql>}
      */
     public static SqlMapper loadFrom(final String filePaths) {
         N.checkArgNotEmpty(filePaths, cs.filePaths);
@@ -260,14 +275,7 @@ public final class SqlMapper {
         final SqlMapper sqlMapper = new SqlMapper();
 
         for (final String subFilePath : parsedFilePaths) {
-            final File foundFile = PropertiesUtil.findFile(subFilePath);
-
-            // findFile returns null when the path exists neither literally nor in the common
-            // configuration directories; without this check formatPath would throw a bare NPE.
-            // It can also resolve to a directory, which is not a loadable file.
-            N.checkArgument(foundFile != null && foundFile.isFile(), "No file found for path: %s", subFilePath);
-
-            loadFile(sqlMapper, PropertiesUtil.formatPath(foundFile));
+            loadPath(sqlMapper, subFilePath);
         }
 
         return sqlMapper;
@@ -277,33 +285,40 @@ public final class SqlMapper {
      * Creates a SqlMapper by loading separately supplied file paths.
      * Unlike {@link #loadFrom(String)}, each path is used as given and is not split on ',' or ';'. Each path is
      * resolved against the literal location first; when no file exists there, the common configuration
-     * directories are searched as a fallback. Duplicate ids across files are rejected.
+     * directories and the working directory are searched recursively (case-insensitively) as a fallback, see
+     * {@link PropertiesUtil#findFile(String)}. Duplicate ids across files are rejected.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
      * SqlMapper mapper = SqlMapper.loadFrom("sql/users.xml", "sql/orders.xml");
      * }</pre>
      *
-     * @param firstFilePath the first XML mapper path; must not be {@code null} or empty
-     * @param additionalFilePaths additional XML mapper paths; no element may be {@code null} or empty
+     * @param firstFilePath the first XML mapper path; must not be {@code null}, empty, or blank
+     * @param additionalFilePaths additional XML mapper paths; no element may be {@code null}, empty, or blank
      * @return a new mapper containing definitions from every supplied path
-     * @throws IllegalArgumentException if {@code firstFilePath} is {@code null} or empty, if {@code additionalFilePaths}
-     *         is {@code null} or contains a {@code null} or empty element, if no file can be found for one of the paths,
-     *         or if a loaded {@code <sql>} element has an invalid id (missing, empty, containing whitespace, exceeding
+     * @throws IllegalArgumentException if {@code firstFilePath} is {@code null}, empty, or blank, if {@code additionalFilePaths}
+     *         is {@code null} or contains a {@code null}, empty, or blank element, if no file can be found for one of the
+     *         paths, or if a loaded {@code <sql>} element has an invalid id (missing, empty, containing whitespace, exceeding
      *         {@link #MAX_ID_LENGTH} characters, or duplicated), a SQL body that {@link ParsedSql#parse(String)} rejects
-     *         (blank, mixed parameter styles, or a malformed {@code #{...}} marker), or a {@code <sql>} attribute whose
-     *         name is not a valid non-namespace XML name or whose value is {@code null}
+     *         (blank, mixed parameter styles, or a malformed {@code #{...}} marker), a {@code <sql>} attribute whose
+     *         name is not a valid non-namespace XML name or whose value is {@code null}, or (in a document whose XML
+     *         version is not 1.0) an id, SQL body, or attribute value containing a character that XML 1.0 cannot
+     *         represent; the message names the offending definition and file
      * @throws SecurityException if access to a mapper file or a searched configuration directory is denied
      * @throws UncheckedIOException if a mapper file cannot be opened, read, or closed
      * @throws UncheckedException if the XML parser cannot be configured to load or validate a mapper document
-     * @throws ParsingException if any XML document is invalid or does not have {@code <sqlMapper>} as its root element
+     * @throws ParsingException if any XML document is invalid, does not have {@code <sqlMapper>} as its root element, has a
+     *         child element other than {@code <sql>} or non-whitespace text under the root, or has an element nested
+     *         inside a {@code <sql>}
      */
     public static SqlMapper loadFrom(final String firstFilePath, final String... additionalFilePaths) {
-        N.checkArgNotEmpty(firstFilePath, cs.firstFilePath);
+        N.checkArgNotBlank(firstFilePath, cs.firstFilePath);
         N.checkArgNotNull(additionalFilePaths, cs.additionalFilePaths);
 
-        for (final String filePath : additionalFilePaths) {
-            N.checkArgNotEmpty(filePath, cs.additionalFilePath);
+        for (int i = 0; i < additionalFilePaths.length; i++) {
+            if (Strings.isBlank(additionalFilePaths[i])) {
+                throw new IllegalArgumentException("additionalFilePaths[" + i + "] must not be null, empty, or blank");
+            }
         }
 
         final SqlMapper sqlMapper = new SqlMapper();
@@ -324,8 +339,9 @@ public final class SqlMapper {
      * @param filePath the XML mapper path to resolve and load
      * @throws IllegalArgumentException if no file can be found for {@code filePath}, or if a loaded
      *         {@code <sql>} has a missing, whitespace-containing, overlong, or duplicate id; a blank SQL body,
-     *         mixed parameter styles, or malformed parameter text; or an invalid or namespace-qualified XML
-     *         attribute name or a null attribute value
+     *         mixed parameter styles, or malformed parameter text; an invalid or namespace-qualified XML
+     *         attribute name or a null attribute value; or (in a non-1.0 XML document) a character that XML 1.0
+     *         cannot represent
      * @throws SecurityException if access to {@code filePath} or a searched configuration directory is denied
      * @throws UncheckedIOException if the resolved mapper file cannot be opened, read, or closed
      * @throws UncheckedException if the XML parser cannot be configured to load or validate the mapper document
@@ -334,6 +350,9 @@ public final class SqlMapper {
     private static void loadPath(final SqlMapper sqlMapper, final String filePath) {
         final File foundFile = PropertiesUtil.findFile(filePath);
 
+        // findFile returns null when the path exists neither literally nor in the common
+        // configuration directories; without this check formatPath would throw a bare NPE.
+        // It can also resolve to a directory, which is not a loadable file.
         N.checkArgument(foundFile != null && foundFile.isFile(), "No file found for path: %s", filePath);
 
         loadFile(sqlMapper, PropertiesUtil.formatPath(foundFile));
@@ -355,20 +374,25 @@ public final class SqlMapper {
      *         {@code null}, or if a loaded {@code <sql>} element has an invalid id (missing, empty, containing whitespace,
      *         exceeding {@link #MAX_ID_LENGTH} characters, or duplicated), a SQL body that
      *         {@link ParsedSql#parse(String)} rejects (blank, mixed parameter styles, or a malformed
-     *         {@code #{...}} marker), or an attribute whose name is not a valid non-namespace XML name
-     *         or whose value is {@code null}
+     *         {@code #{...}} marker), an attribute whose name is not a valid non-namespace XML name
+     *         or whose value is {@code null}, or (in a document whose XML version is not 1.0) an id, SQL body, or
+     *         attribute value containing a character that XML 1.0 cannot represent; the message names the offending
+     *         definition and file
      * @throws SecurityException if access to a supplied mapper file is denied
      * @throws UncheckedIOException if a file does not exist, is not a regular file, or cannot be opened, read, or
      *         closed (unlike {@link #loadFrom(String)}, a missing file is not an
      *         {@code IllegalArgumentException} here)
      * @throws UncheckedException if the XML parser cannot be configured to load or validate a mapper document
-     * @throws ParsingException if the XML content is invalid, or if any loaded document does not have {@code <sqlMapper>} as its root element
+     * @throws ParsingException if the XML content is invalid, or if any loaded document does not have {@code <sqlMapper>} as its root element,
+     *         has a child element other than {@code <sql>} or non-whitespace text under the root, or has an element nested inside a {@code <sql>}
      */
     public static SqlMapper loadFrom(final File... files) {
         N.checkArgNotEmpty(files, cs.files);
 
-        for (final File file : files) {
-            N.checkArgNotNull(file, cs.file);
+        for (int i = 0; i < files.length; i++) {
+            if (files[i] == null) {
+                throw new IllegalArgumentException("files[" + i + "] must not be null");
+            }
         }
 
         final SqlMapper sqlMapper = new SqlMapper();
@@ -400,10 +424,14 @@ public final class SqlMapper {
      * @throws IllegalArgumentException if {@code inputStream} is {@code null}, or if a loaded {@code <sql>} element has an invalid
      *         id (missing, empty, containing whitespace, exceeding {@link #MAX_ID_LENGTH} characters, or duplicated), a SQL body that
      *         {@link ParsedSql#parse(String)} rejects (blank, mixed parameter styles, or a malformed {@code #{...}} marker),
-     *         or an attribute whose name is not a valid non-namespace XML name or whose value is {@code null}
+     *         an attribute whose name is not a valid non-namespace XML name or whose value is {@code null}, or (in a
+     *         document whose XML version is not 1.0) an id, SQL body, or attribute value containing a character that
+     *         XML 1.0 cannot represent; the message names the offending definition
      * @throws UncheckedException if the XML parser cannot be configured to load or validate the mapper document
      * @throws UncheckedIOException if the XML parser cannot read {@code inputStream}
-     * @throws ParsingException if the XML content is invalid, or does not have {@code <sqlMapper>} as its root element
+     * @throws ParsingException if the XML content is invalid, does not have {@code <sqlMapper>} as its root element, has a
+     *         child element other than {@code <sql>} or non-whitespace text under the root, or has an element nested
+     *         inside a {@code <sql>}
      */
     public static SqlMapper loadFrom(final InputStream inputStream) {
         N.checkArgNotNull(inputStream, cs.inputStream);
@@ -424,8 +452,9 @@ public final class SqlMapper {
      * @throws UncheckedException if the XML parser cannot be configured to load or validate the mapper document
      * @throws ParsingException if the XML content is invalid or does not have {@code <sqlMapper>} as its root element
      * @throws IllegalArgumentException if a loaded {@code <sql>} has a missing, whitespace-containing, overlong,
-     *         or duplicate id; a blank SQL body, mixed parameter styles, or malformed parameter text; or an
-     *         invalid or namespace-qualified XML attribute name or a null attribute value
+     *         or duplicate id; a blank SQL body, mixed parameter styles, or malformed parameter text; an
+     *         invalid or namespace-qualified XML attribute name or a null attribute value; or (in a non-1.0 XML
+     *         document) a character that XML 1.0 cannot represent
      */
     private static void loadFile(final SqlMapper sqlMapper, final File file) {
         if (logger.isInfoEnabled()) {
@@ -448,13 +477,17 @@ public final class SqlMapper {
      * @param inputStream the input stream to read
      * @param sourceLabel a human-readable label identifying the source, used in log and error messages
      *        (an {@code IllegalArgumentException} raised by an invalid {@code <sql>} definition is
-     *        rethrown with this label prepended to its message)
+     *        rethrown with the definition's id, or its 1-based position when the id is missing or empty,
+     *        and this label prepended to its message)
      * @throws UncheckedException if the XML parser cannot be configured to load or validate the mapper document
      * @throws UncheckedIOException if the XML parser cannot read {@code inputStream}
-     * @throws ParsingException if the XML content is invalid or does not have {@code <sqlMapper>} as its root element
+     * @throws ParsingException if the XML content is invalid, does not have {@code <sqlMapper>} as its root element,
+     *         has a child element other than {@code <sql>} or non-whitespace text under the root, or has an element
+     *         nested inside a {@code <sql>}
      * @throws IllegalArgumentException if a loaded {@code <sql>} has a missing, whitespace-containing, overlong,
-     *         or duplicate id; a blank SQL body, mixed parameter styles, or malformed parameter text; or an
-     *         invalid or namespace-qualified XML attribute name or a null attribute value
+     *         or duplicate id; a blank SQL body, mixed parameter styles, or malformed parameter text; an
+     *         invalid or namespace-qualified XML attribute name or a null attribute value; or (in a non-1.0 XML
+     *         document) a character that XML 1.0 cannot represent
      */
     private static void loadStream(final SqlMapper sqlMapper, final InputStream inputStream, final String sourceLabel) {
         try {
@@ -469,16 +502,24 @@ public final class SqlMapper {
                 throw new ParsingException("Root element must be '" + SqlMapper.SQL_MAPPER + "' in: " + sourceLabel);
             }
 
-            // Names read out of an XML 1.0 document are already valid XML 1.0 Names, so only the cheap checks apply. XML 1.1
-            // Names are wider than what saveTo(...), an XML 1.0 serializer, accepts, so any other version is still validated.
+            // Names and text read out of an XML 1.0 document are already valid XML 1.0, so only the cheap checks apply. XML 1.1
+            // Names and characters (such as &#1;) are wider than what saveTo(...), an XML 1.0 serializer, accepts, so any
+            // other version is still validated: names by add(...), characters by checkLoadedXmlCharacters(...).
             final boolean validateNames = !"1.0".equals(doc.getXmlVersion());
             final NodeList children = sqlMapperElement.getChildNodes();
             int loadedCount = 0;
 
             for (int idx = 0, childCount = children.getLength(); idx < childCount; idx++) {
                 final Node child = children.item(idx);
+                final short nodeType = child.getNodeType();
 
-                if (child.getNodeType() != Node.ELEMENT_NODE) {
+                if (nodeType != Node.ELEMENT_NODE) {
+                    // Whitespace, comments and processing instructions between the <sql> elements are layout, but other text
+                    // directly under the root is most likely a misplaced SQL body, which must not be dropped silently.
+                    if ((nodeType == Node.TEXT_NODE || nodeType == Node.CDATA_SECTION_NODE) && Strings.isNotBlank(child.getNodeValue())) {
+                        throw new ParsingException("Unexpected text under '<" + SQL_MAPPER + ">' in: " + sourceLabel);
+                    }
+
                     continue;
                 }
 
@@ -517,12 +558,20 @@ public final class SqlMapper {
                 }
 
                 try {
-                    sqlMapper.add(id, XmlUtil.getTextContent(sqlElement), attrMap, validateNames);
+                    final String body = XmlUtil.getTextContent(sqlElement);
+
+                    if (validateNames) {
+                        checkLoadedXmlCharacters(id, body, attrMap);
+                    }
+
+                    sqlMapper.add(id, body, attrMap, validateNames);
                     loadedCount++;
                 } catch (final IllegalArgumentException e) {
-                    // Name the offending source so a failure while loading multiple files/streams
-                    // is diagnosable (the id/body validation in add(...) knows nothing about it).
-                    throw new IllegalArgumentException("Invalid <sql> definition in " + sourceLabel + ": " + e.getMessage(), e);
+                    // Name the offending definition and source so a failure while loading multiple files/streams is
+                    // diagnosable (the id/body validation in add(...) knows nothing about either). A failure ends the
+                    // load, so every earlier <sql> loaded and loadedCount + 1 is this element's 1-based position.
+                    final String definition = Strings.isEmpty(id) ? "#" + (loadedCount + 1) : "'" + id + "'";
+                    throw new IllegalArgumentException("Invalid <sql> definition " + definition + " in " + sourceLabel + ": " + e.getMessage(), e);
                 }
             }
 
@@ -626,10 +675,10 @@ public final class SqlMapper {
     /**
      * Retrieves the attributes associated with the specified SQL identifier.
      * Attributes may include batchSize, fetchSize, resultSetType, timeout, etc.
-     *
-     * <p>If a caller supplied an {@code "id"} entry in the attributes map to
-     * {@link #add(String, ParsedSql, Map)} or {@link #add(String, String, Map)}, it is present in the returned map; it is informational
-     * only and is ignored by the {@code saveTo} methods, which always write the canonical identifier.</p>
+     * For a definition added programmatically, the map iterates in the iteration order of the supplied map; for one
+     * loaded from XML, it iterates in the order the XML parser reports the attributes (the JDK's built-in parser sorts
+     * them by name), which is not necessarily their document order. The map never contains an {@code "id"} entry:
+     * the identifier is the lookup key, not an attribute.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -712,13 +761,11 @@ public final class SqlMapper {
      * @param sql the parsed SQL to associate with the identifier (must not be {@code null})
      * @param attributes additional XML attributes for the SQL (e.g., batchSize, fetchSize, resultSetType, timeout);
      *              may be null or empty, but keys must be valid non-namespace XML attribute names and values must be non-null.
-     *              The key {@code "id"} ({@link #ID}) is reserved: a caller-supplied {@code "id"} entry is stored and
-     *              returned by {@link #attributes(String)}, but is ignored by the {@code saveTo} methods, which always
-     *              write the canonical identifier
+     *              The key {@code "id"} ({@link #ID}) is reserved for the identifier and must not be supplied
      * @throws IllegalArgumentException if {@code id} is {@code null}/empty, contains whitespace, exceeds
      *                                  {@link #MAX_ID_LENGTH} characters, or already exists; if {@code sql} is {@code null};
      *                                  or if {@code attributes} contains a {@code null}/empty/invalid or namespace-qualified
-     *                                  XML attribute name, or a {@code null} value
+     *                                  XML attribute name, the reserved name {@code "id"}, or a {@code null} value
      * @throws UncheckedException if {@code attributes} contains a name requiring DOM fallback validation and the XML
      *         parser cannot be configured
      */
@@ -777,14 +824,13 @@ public final class SqlMapper {
      * @param sql the SQL string to parse and store (must not be {@code null} or blank)
      * @param attributes additional XML attributes for the SQL (e.g., batchSize, fetchSize, resultSetType, timeout);
      *              may be null or empty, but keys must be valid non-namespace XML attribute names and values must be non-null.
-     *              The key {@code "id"} ({@link #ID}) is reserved: a caller-supplied {@code "id"} entry is stored and
-     *              returned by {@link #attributes(String)}, but is ignored by the {@code saveTo} methods, which always
-     *              write the canonical identifier
+     *              The key {@code "id"} ({@link #ID}) is reserved for the identifier and must not be supplied
      * @throws IllegalArgumentException if {@code id} is {@code null}/empty, contains whitespace, exceeds
      *                                  {@link #MAX_ID_LENGTH} characters, or already exists; if {@code sql} is {@code null}
      *                                  or is rejected by {@link ParsedSql#parse(String)} (blank SQL, mixed parameter styles,
      *                                  or malformed parameters); or if {@code attributes} contains a {@code null}/empty/invalid
-     *                                  or namespace-qualified XML attribute name, or a {@code null} value
+     *                                  or namespace-qualified XML attribute name, the reserved name {@code "id"}, or a
+     *                                  {@code null} value
      * @throws UncheckedException if {@code attributes} contains a name requiring DOM fallback validation and the XML
      *         parser cannot be configured
      */
@@ -836,8 +882,9 @@ public final class SqlMapper {
 
     /**
      * Validates and copies the supplied XML attribute map into an immutable map. Each attribute name
-     * must be non-empty and a valid non-namespace XML attribute name ({@code xmlns} and names
-     * containing {@code ':'} are rejected), and each value must be non-{@code null}.
+     * must be non-empty, must not be the reserved {@code "id"} ({@link #ID}), and must be a valid non-namespace
+     * XML attribute name ({@code xmlns} and names containing {@code ':'} are rejected), and each value must be
+     * non-{@code null}.
      *
      * @param attrs the attributes to copy (may be {@code null} or empty)
      * @param validateNames whether to check each name against the XML Name grammar; {@code false} only for
@@ -845,7 +892,7 @@ public final class SqlMapper {
      * @return an immutable copy of {@code attrs}, or an empty immutable map if {@code attrs} is {@code null} or empty
      * @throws UncheckedException if {@code validateNames} is {@code true}, an attribute name is not a plain ASCII XML Name
      *         (so it needs the DOM fallback validation), and the XML parser cannot be configured
-     * @throws IllegalArgumentException if an attribute name is {@code null}, empty, namespace-qualified,
+     * @throws IllegalArgumentException if an attribute name is {@code null}, empty, {@code "id"}, namespace-qualified,
      *         or (when {@code validateNames}) not a valid XML attribute name, or if an attribute value is {@code null}
      */
     private static ImmutableMap<String, String> copyAttributes(final Map<String, String> attrs, final boolean validateNames) {
@@ -857,14 +904,24 @@ public final class SqlMapper {
         final ImmutableMap<String, String> copy = ImmutableMap.copyOf(attrs);
 
         for (final Map.Entry<String, String> entry : copy.entrySet()) {
-            N.checkArgNotEmpty(entry.getKey(), "XML attribute name must not be null or empty");
-            N.checkArgNotNull(entry.getValue(), "XML attribute value for '" + entry.getKey() + "' must not be null");
+            final String name = entry.getKey();
 
-            N.checkArgument(entry.getKey().indexOf(':') < 0 && !"xmlns".equals(entry.getKey()), "Namespace-qualified XML attributes are not supported: %s",
-                    entry.getKey());
+            N.checkArgNotEmpty(name, "XML attribute name must not be null or empty");
+
+            // saveTo(...) writes the identifier as the "id" attribute, so a second "id" could not be saved: accepting it
+            // would make attributes(...) report a value that a save/load round trip silently loses.
+            if (ID.equals(name)) {
+                throw new IllegalArgumentException("'" + ID + "' is reserved and cannot be supplied as an attribute");
+            }
+
+            if (entry.getValue() == null) {
+                throw new IllegalArgumentException("XML attribute value for '" + name + "' must not be null");
+            }
+
+            N.checkArgument(name.indexOf(':') < 0 && !"xmlns".equals(name), "Namespace-qualified XML attributes are not supported: %s", name);
 
             if (validateNames) {
-                checkXmlAttributeName(entry.getKey());
+                checkXmlAttributeName(name);
             }
         }
 
@@ -997,9 +1054,8 @@ public final class SqlMapper {
      * The output format matches the expected input format for {@link #loadFrom(String)}.
      * If the file already exists, it will be overwritten.
      *
-     * <p>The canonical SQL identifier (the registered map key) is always written as the
-     * {@code id} attribute and is protected from being overridden: any stray {@code id}
-     * entry in a SQL's attributes map is ignored when emitting attributes.</p>
+     * <p>Each SQL identifier is written as the {@code id} attribute of its {@code <sql>} element,
+     * together with the attributes returned by {@link #attributes(String)}.</p>
      *
      * <p>Structure of the output (the actual output adds no indentation or line breaks between elements, so it is a
      * single line unless a SQL body contains line breaks; it is prefixed by an XML declaration, with attributes in
@@ -1075,9 +1131,8 @@ public final class SqlMapper {
      * The stream is flushed but <i>not</i> closed by this method; the caller retains ownership
      * and is responsible for closing it.
      *
-     * <p>The canonical SQL identifier (the registered map key) is always written as the
-     * {@code id} attribute and is protected from being overridden: any stray {@code id}
-     * entry in a SQL's attributes map is ignored when emitting attributes.</p>
+     * <p>Each SQL identifier is written as the {@code id} attribute of its {@code <sql>} element,
+     * together with the attributes returned by {@link #attributes(String)}.</p>
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -1114,16 +1169,10 @@ public final class SqlMapper {
 
                 if (!N.isEmpty(attrs)) {
                     for (final Map.Entry<String, String> entry : attrs.entrySet()) {
-                        // Skip any stray "id" attribute in the attrs map so it cannot
-                        // overwrite the canonical id we are about to set below.
-                        if (ID.equals(entry.getKey())) {
-                            continue;
-                        }
                         sqlNode.setAttribute(entry.getKey(), entry.getValue());
                     }
                 }
 
-                // Set the id last to guarantee the entry key wins regardless of attrs contents.
                 sqlNode.setAttribute(ID, sqlEntry.getKey());
 
                 final Text sqlToken = doc.createTextNode(sqlEntry.getValue().originalSql());
@@ -1183,11 +1232,7 @@ public final class SqlMapper {
 
             if (attrs != null) {
                 for (final Map.Entry<String, String> attribute : attrs.entrySet()) {
-                    final String attrName = attribute.getKey();
-
-                    if (!ID.equals(attrName)) {
-                        checkXmlCharacters(attribute.getValue(), id, attrName);
-                    }
+                    checkXmlCharacters(attribute.getValue(), id, attribute.getKey());
                 }
             }
         }
@@ -1195,7 +1240,6 @@ public final class SqlMapper {
 
     /**
      * Validates XML 1.0 text without depending on a serializer's handling of malformed UTF-16.
-     * Diagnostic descriptions are built lazily only when an invalid character is encountered.
      *
      * @param value the stored non-null value to inspect
      * @param sqlId the owning SQL identifier, or {@code null} when checking the identifier itself
@@ -1203,6 +1247,59 @@ public final class SqlMapper {
      * @throws IllegalStateException if {@code value} contains a character that XML 1.0 cannot represent
      */
     private static void checkXmlCharacters(final String value, final String sqlId, final String attrName) {
+        final String error = describeInvalidXmlCharacter(value, sqlId, attrName);
+
+        if (error != null) {
+            throw new IllegalStateException(error);
+        }
+    }
+
+    /**
+     * Rejects a definition read out of a document whose XML version is not 1.0 (such as XML 1.1, which allows
+     * {@code &#1;}) when it holds a character that XML 1.0 cannot represent: it would otherwise load, and only a later
+     * {@code saveTo(...)}, which writes XML 1.0, would fail.
+     *
+     * @param id the loaded identifier, or {@code null} if the element has none ({@code add(...)} reports that)
+     * @param body the loaded SQL body, or {@code null}
+     * @param attrs the loaded attributes other than {@code id}, or {@code null}
+     * @throws IllegalArgumentException if {@code id}, {@code body}, or an attribute value contains such a character
+     */
+    private static void checkLoadedXmlCharacters(final String id, final String body, final Map<String, String> attrs) {
+        if (id == null) {
+            return;
+        }
+
+        String error = describeInvalidXmlCharacter(id, null, null);
+
+        if (error == null && body != null) {
+            error = describeInvalidXmlCharacter(body, id, null);
+        }
+
+        if (error == null && attrs != null) {
+            for (final Map.Entry<String, String> attribute : attrs.entrySet()) {
+                error = describeInvalidXmlCharacter(attribute.getValue(), id, attribute.getKey());
+
+                if (error != null) {
+                    break;
+                }
+            }
+        }
+
+        if (error != null) {
+            throw new IllegalArgumentException(error);
+        }
+    }
+
+    /**
+     * Describes the first character of {@code value} that the XML 1.0 {@code Char} production excludes (including an
+     * unpaired surrogate). The description is built lazily, only when such a character is found.
+     *
+     * @param value the non-null value to inspect
+     * @param sqlId the owning SQL identifier, or {@code null} when checking the identifier itself
+     * @param attrName the attribute name, or {@code null} when checking the identifier or SQL body
+     * @return a description of the first invalid character, or {@code null} if {@code value} is valid XML 1.0 text
+     */
+    private static String describeInvalidXmlCharacter(final String value, final String sqlId, final String attrName) {
         for (int index = 0; index < value.length();) {
             final int codePoint = value.codePointAt(index);
 
@@ -1210,12 +1307,14 @@ public final class SqlMapper {
                     || codePoint >= 0xE000 && codePoint <= 0xFFFD || codePoint >= 0x10000)) {
                 final String description = attrName != null ? "Attribute '" + attrName + "' for '" + sqlId + "'"
                         : sqlId != null ? "SQL body for '" + sqlId + "'" : "SQL identifier";
-                throw new IllegalStateException(description + " contains an invalid XML 1.0 character at index " + index + ": U+"
-                        + Integer.toHexString(codePoint).toUpperCase(Locale.ROOT));
+                return description + " contains an invalid XML 1.0 character at index " + index + ": U+"
+                        + Integer.toHexString(codePoint).toUpperCase(Locale.ROOT);
             }
 
             index += Character.charCount(codePoint);
         }
+
+        return null;
     }
 
     /**

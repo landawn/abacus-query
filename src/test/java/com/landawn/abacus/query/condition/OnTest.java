@@ -26,7 +26,7 @@ public class OnTest extends TestBase {
     @Test
     void testCommentCounterExamplesOnBothSides() {
         // A terminated comment on the right side is stripped by the SqlExpression rendering.
-        assertEquals("ON a.id = b.id ", new On("a.id", "b.id /* c */").toString());
+        assertEquals("ON a.id = b.id", new On("a.id", "b.id /* c */").toString());
 
         // Quoted identifiers, a #temp reference and optimizer hints are not unterminated comments.
         assertEquals("ON \"a/*\" = b.id", new On("\"a/*\"", "b.id").toString());
@@ -131,6 +131,20 @@ public class OnTest extends TestBase {
     void testConstructorRejectsBlankPropertyNames() {
         assertThrows(IllegalArgumentException.class, () -> Filters.on("   ", "orders.user_id"));
         assertThrows(IllegalArgumentException.class, () -> Filters.on("users.id", "   "));
+    }
+
+    // R21-1: an NBSP- or control-only column was rejected with the misleading "must not consist only of SQL comments" message.
+    @Test
+    void testNonAsciiBlankPropertyNamesReportTheBlankMessage() {
+        final String nbsp = String.valueOf((char) 0xA0);
+        final String control = String.valueOf((char) 0x01);
+
+        assertEquals("leftPropName must not be null, empty, or blank", assertThrows(IllegalArgumentException.class, () -> new On(nbsp, "b")).getMessage());
+        assertEquals("leftPropName must not be null, empty, or blank", assertThrows(IllegalArgumentException.class, () -> new On(control, "b")).getMessage());
+        assertEquals("rightPropName must not be null, empty, or blank",
+                assertThrows(IllegalArgumentException.class, () -> new On("a", nbsp + " " + nbsp)).getMessage());
+        assertEquals("rightPropName must not be null, empty, or blank",
+                assertThrows(IllegalArgumentException.class, () -> new On(java.util.Map.of("a", nbsp))).getMessage());
     }
 
     @Test

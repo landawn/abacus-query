@@ -280,7 +280,7 @@ public class SqlMapperTest extends TestBase {
 
             String prefixed = "<sqlMapper><sql id=\"q\" p:timeout=\"5\" xmlns:p=\"urn:p\">select 1</sql></sqlMapper>";
             e = assertThrows(IllegalArgumentException.class, () -> SqlMapper.loadFrom(new ByteArrayInputStream(prefixed.getBytes(StandardCharsets.UTF_8))));
-            assertEquals("Invalid <sql> definition in input stream: Namespace-qualified XML attributes are not supported: p:timeout", e.getMessage());
+            assertEquals("Invalid <sql> definition 'q' in input stream: Namespace-qualified XML attributes are not supported: p:timeout", e.getMessage());
 
             // saveTo -> loadFrom round trip of programmatic attributes.
             ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -882,7 +882,7 @@ public class SqlMapperTest extends TestBase {
                 String xml11 = "<?xml version=\"1.1\"?><sqlMapper><sql id=\"q\" " + name + "=\"1\">select 1</sql></sqlMapper>";
                 IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
                         () -> SqlMapper.loadFrom(new ByteArrayInputStream(xml11.getBytes(StandardCharsets.UTF_8))));
-                assertEquals("Invalid <sql> definition in input stream: Invalid XML attribute name: " + name, e.getMessage());
+                assertEquals("Invalid <sql> definition 'q' in input stream: Invalid XML attribute name: " + name, e.getMessage());
 
                 e = assertThrows(IllegalArgumentException.class, () -> new SqlMapper().add("q", "select 1", Map.of(name, "1")));
                 assertEquals("Invalid XML attribute name: " + name, e.getMessage());
@@ -900,6 +900,91 @@ public class SqlMapperTest extends TestBase {
                 assertEquals(loaded, reloaded, version);
                 assertEquals(loaded.attributes("q"), reloaded.attributes("q"), version);
             }
+        }
+
+        // R19-1: non-blank text or CDATA directly under <sqlMapper> (most likely a misplaced SQL body) used to be dropped
+        // silently; it is now rejected like an unexpected child element. Whitespace, comments and PIs are still layout.
+        @Test
+        void testTextDirectlyUnderRootIsRejected() {
+            for (String xml : Arrays.asList("<sqlMapper>garbage<sql id=\"q\">select 1</sql></sqlMapper>",
+                    "<sqlMapper><sql id=\"q\">select 1</sql>select 2</sqlMapper>", "<sqlMapper><![CDATA[select 2]]><sql id=\"q\">select 1</sql></sqlMapper>")) {
+                com.landawn.abacus.exception.ParsingException e = assertThrows(com.landawn.abacus.exception.ParsingException.class,
+                        () -> SqlMapper.loadFrom(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8))), xml);
+                assertEquals("Unexpected text under '<sqlMapper>' in: input stream", e.getMessage());
+            }
+
+            String layout = "<?xml version=\"1.0\"?>\n<sqlMapper>\n\t<!-- queries -->\n\t<?pi data?>\n\t<sql id=\"q\">select 1</sql>\r\n  <![CDATA[ \n ]]>\n</sqlMapper>\n";
+            SqlMapper loaded = SqlMapper.loadFrom(new ByteArrayInputStream(layout.getBytes(StandardCharsets.UTF_8)));
+            assertEquals(1, loaded.size());
+            assertEquals("select 1", loaded.get("q").originalSql());
+        }
+
+        // R19-2: a non-1.0 document can carry characters XML 1.0 cannot represent (XML 1.1 allows &#1;); they used to load
+        // and only a later saveTo failed with an IllegalStateException. The id, the body and every attribute value are
+        // now checked on load, and the failure is reported like any other invalid definition.
+        @Test
+        void testXml11CharactersThatXml10CannotRepresentAreRejectedOnLoad() {
+            String both = "<?xml version=\"1.1\"?><sqlMapper><sql id=\"q\" t=\"&#1;\">select '&#2;'</sql></sqlMapper>";
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> SqlMapper.loadFrom(new ByteArrayInputStream(both.getBytes(StandardCharsets.UTF_8))));
+            assertEquals("Invalid <sql> definition 'q' in input stream: SQL body for 'q' contains an invalid XML 1.0 character at index 8: U+2", e.getMessage());
+
+            String attr = "<?xml version=\"1.1\"?><sqlMapper><sql id=\"q\" t=\"a&#1;\">select 1</sql></sqlMapper>";
+            e = assertThrows(IllegalArgumentException.class, () -> SqlMapper.loadFrom(new ByteArrayInputStream(attr.getBytes(StandardCharsets.UTF_8))));
+            assertEquals("Invalid <sql> definition 'q' in input stream: Attribute 't' for 'q' contains an invalid XML 1.0 character at index 1: U+1",
+                    e.getMessage());
+
+            String id = "<?xml version=\"1.1\"?><sqlMapper><sql id=\"q&#1;\">select 1</sql></sqlMapper>";
+            e = assertThrows(IllegalArgumentException.class, () -> SqlMapper.loadFrom(new ByteArrayInputStream(id.getBytes(StandardCharsets.UTF_8))));
+            assertTrue(e.getMessage().endsWith("SQL identifier contains an invalid XML 1.0 character at index 1: U+1"), e.getMessage());
+
+            // Characters that XML 1.0 can represent still load from an XML 1.1 document and round-trip through saveTo.
+            String valid = "<?xml version=\"1.1\"?><sqlMapper><sql id=\"q\" t=\"a&#xE9;b\">select '&#x7F;'</sql></sqlMapper>";
+            SqlMapper loaded = SqlMapper.loadFrom(new ByteArrayInputStream(valid.getBytes(StandardCharsets.UTF_8)));
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            loaded.saveTo(out);
+            assertEquals(loaded, SqlMapper.loadFrom(new ByteArrayInputStream(out.toByteArray())));
+        }
+
+        // R19-3: a load error used to name only the source; it now also names the definition, by id or, when the id is
+        // missing or empty, by its 1-based position among the <sql> elements.
+        @Test
+        void testLoadErrorNamesTheOffendingDefinition() {
+            String blankBody = "<sqlMapper><sql id=\"ok\">select 1</sql><sql id=\"q\">   </sql></sqlMapper>";
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> SqlMapper.loadFrom(new ByteArrayInputStream(blankBody.getBytes(StandardCharsets.UTF_8))));
+            assertTrue(e.getMessage().startsWith("Invalid <sql> definition 'q' in input stream: "), e.getMessage());
+
+            String missingId = "<sqlMapper><sql id=\"ok\">select 1</sql><!-- c --><sql>select 2</sql></sqlMapper>";
+            e = assertThrows(IllegalArgumentException.class, () -> SqlMapper.loadFrom(new ByteArrayInputStream(missingId.getBytes(StandardCharsets.UTF_8))));
+            assertTrue(e.getMessage().startsWith("Invalid <sql> definition #2 in input stream: "), e.getMessage());
+
+            String emptyId = "<sqlMapper><sql id=\"\">select 1</sql></sqlMapper>";
+            e = assertThrows(IllegalArgumentException.class, () -> SqlMapper.loadFrom(new ByteArrayInputStream(emptyId.getBytes(StandardCharsets.UTF_8))));
+            assertTrue(e.getMessage().startsWith("Invalid <sql> definition #1 in input stream: "), e.getMessage());
+        }
+
+        // R19-4 / R19-13: a blank path used to reach PropertiesUtil.findFile (a recursive directory walk) before failing
+        // with "No file found"; it is now rejected up front, and a bad array element is reported by its index.
+        @Test
+        void testBlankOrNullPathElementsAreRejectedUpFront() throws IOException {
+            File f1 = new File(tempDir, "valid-for-path-checks.xml");
+            try (FileWriter w = new FileWriter(f1)) {
+                w.write("<sqlMapper><sql id=\"q\">SELECT 1</sql></sqlMapper>");
+            }
+
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> SqlMapper.loadFrom("   ", new String[0]));
+            assertTrue(e.getMessage().contains("firstFilePath"), e.getMessage());
+
+            e = assertThrows(IllegalArgumentException.class, () -> SqlMapper.loadFrom(f1.getAbsolutePath(), f1.getAbsolutePath(), " \t"));
+            assertEquals("additionalFilePaths[1] must not be null, empty, or blank", e.getMessage());
+            e = assertThrows(IllegalArgumentException.class, () -> SqlMapper.loadFrom(f1.getAbsolutePath(), (String) null));
+            assertEquals("additionalFilePaths[0] must not be null, empty, or blank", e.getMessage());
+
+            e = assertThrows(IllegalArgumentException.class, () -> SqlMapper.loadFrom(f1, f1, null));
+            assertEquals("files[2] must not be null", e.getMessage());
+
+            assertEquals(1, SqlMapper.loadFrom(f1.getAbsolutePath(), new String[0]).size());
         }
     }
 
@@ -1358,24 +1443,31 @@ public class SqlMapperTest extends TestBase {
             assertEquals("50", loadedAttrs.get("fetchSize"));
         }
 
+        // R19-6: an "id" attribute used to be stored and returned by attributes(...) but dropped by saveTo, so a save/load
+        // round trip was not equal; the reserved name is now rejected up front, by both add overloads, without mutation.
         @Test
         void testSaveTo_AttrsIdEntryDoesNotOverrideCanonicalId() throws IOException {
-            // Bug fix: a stray "id" entry in the attrs map must never overwrite
-            // the canonical mapping id during XML serialization.
             SqlMapper mapper = new SqlMapper();
             Map<String, String> attrs = new HashMap<>();
             attrs.put("id", "evil"); // pretend the user passed a conflicting id
             attrs.put("batchSize", "50");
+
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> mapper.add("realId", "SELECT 1", attrs));
+            assertEquals("'id' is reserved and cannot be supplied as an attribute", e.getMessage());
+            e = assertThrows(IllegalArgumentException.class, () -> mapper.add("realId", ParsedSql.parse("SELECT 1"), Map.of(SqlMapper.ID, "other")));
+            assertEquals("'id' is reserved and cannot be supplied as an attribute", e.getMessage());
+            assertTrue(mapper.isEmpty());
+
+            attrs.remove("id");
             mapper.add("realId", "SELECT 1", attrs);
-            assertEquals("evil", mapper.attributes("realId").get("id"), "Programmatic attributes retain their pre-existing API-visible value");
 
             File output = new File(tempDir, "attrs-id-roundtrip.xml");
             mapper.saveTo(output);
 
             SqlMapper reloaded = SqlMapper.loadFrom(output.getAbsolutePath());
-            assertNotNull(reloaded.get("realId"));
+            assertEquals(mapper, reloaded);
             assertNull(reloaded.get("evil"));
-            assertEquals("50", reloaded.attributes("realId").get("batchSize"));
+            assertEquals(Map.of("batchSize", "50"), reloaded.attributes("realId"));
         }
 
         @Test
@@ -1390,7 +1482,7 @@ public class SqlMapperTest extends TestBase {
 
             for (char accepted : new char[] { '\t', '\n', '\r', '\u007F', '\u0080', '\u0085', '\u009F', '\uFDD0' }) {
                 SqlMapper mapper = new SqlMapper();
-                mapper.add("q", "SELECT '" + accepted + "'", Map.of("note", "a" + accepted + "b", "id", "ignored\uD800"));
+                mapper.add("q", "SELECT '" + accepted + "'", Map.of("note", "a" + accepted + "b"));
                 ByteArrayOutputStream bos = new ByteArrayOutputStream();
                 mapper.saveTo(bos);
 

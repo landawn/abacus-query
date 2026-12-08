@@ -2045,7 +2045,7 @@ public class FiltersTest extends TestBase {
         @SuppressWarnings("deprecation")
         void testFilters_fullJoin() {
             // an ON clause embedded in the entity string no longer bypasses the predicate requirement
-            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.fullJoin("orders ON users.id = orders.user_id"));
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.fullJoin("orders ON users.id = orders.user_id", (Condition) null));
             assertTrue(ex.getMessage().contains("FULL JOIN requires a non-null ON/USING predicate"));
 
             FullJoin fullJoin = Filters.fullJoin("orders", Filters.on("users.id", "orders.user_id"));
@@ -2056,7 +2056,7 @@ public class FiltersTest extends TestBase {
         @SuppressWarnings("deprecation")
         void testFilters_innerJoin() {
             // an ON clause embedded in the entity string no longer bypasses the predicate requirement
-            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.innerJoin("orders ON users.id = orders.user_id"));
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.innerJoin("orders ON users.id = orders.user_id", (Condition) null));
             assertTrue(ex.getMessage().contains("INNER JOIN requires a non-null ON/USING predicate"));
 
             InnerJoin innerJoin = Filters.innerJoin("orders", Filters.on("users.id", "orders.user_id"));
@@ -2067,7 +2067,7 @@ public class FiltersTest extends TestBase {
         @SuppressWarnings("deprecation")
         void testFilters_join() {
             // an ON clause embedded in the entity string no longer bypasses the predicate requirement
-            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.join("orders ON users.id = orders.user_id"));
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.join("orders ON users.id = orders.user_id", (Condition) null));
             assertTrue(ex.getMessage().contains("JOIN requires a non-null ON/USING predicate"));
 
             Join join = Filters.join("orders", Filters.on("users.id", "orders.user_id"));
@@ -2078,7 +2078,7 @@ public class FiltersTest extends TestBase {
         @SuppressWarnings("deprecation")
         void testFilters_leftJoin() {
             // an ON clause embedded in the entity string no longer bypasses the predicate requirement
-            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.leftJoin("orders ON users.id = orders.user_id"));
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.leftJoin("orders ON users.id = orders.user_id", (Condition) null));
             assertTrue(ex.getMessage().contains("LEFT JOIN requires a non-null ON/USING predicate"));
 
             LeftJoin leftJoin = Filters.leftJoin("orders", Filters.on("users.id", "orders.user_id"));
@@ -2095,7 +2095,7 @@ public class FiltersTest extends TestBase {
         @SuppressWarnings("deprecation")
         void testFilters_rightJoin() {
             // an ON clause embedded in the entity string no longer bypasses the predicate requirement
-            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.rightJoin("orders ON users.id = orders.user_id"));
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.rightJoin("orders ON users.id = orders.user_id", (Condition) null));
             assertTrue(ex.getMessage().contains("RIGHT JOIN requires a non-null ON/USING predicate"));
 
             RightJoin rightJoin = Filters.rightJoin("orders", Filters.on("users.id", "orders.user_id"));
@@ -2106,7 +2106,7 @@ public class FiltersTest extends TestBase {
         @SuppressWarnings("deprecation")
         void testFullJoin() {
             // Entity name only: a qualified FULL JOIN requires an ON/USING predicate
-            assertThrows(IllegalArgumentException.class, () -> Filters.fullJoin("employees"));
+            assertThrows(IllegalArgumentException.class, () -> Filters.fullJoin("employees", (Condition) null));
             assertThrows(IllegalArgumentException.class, () -> Filters.fullJoin("employees", (Condition) null));
 
             // Test with entity name and condition
@@ -2131,7 +2131,7 @@ public class FiltersTest extends TestBase {
         @SuppressWarnings("deprecation")
         void testFullJoinEntity() {
             // a qualified FULL JOIN needs an ON/USING predicate: the single-arg factory always throws
-            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.fullJoin("orders"));
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.fullJoin("orders", (Condition) null));
             assertTrue(ex.getMessage().contains("FULL JOIN requires a non-null ON/USING predicate"));
 
             // the two-arg form is the supported way to build it
@@ -2150,7 +2150,7 @@ public class FiltersTest extends TestBase {
         @SuppressWarnings("deprecation")
         void testInnerJoin() {
             // Entity name only: a qualified INNER JOIN requires an ON/USING predicate
-            assertThrows(IllegalArgumentException.class, () -> Filters.innerJoin("roles"));
+            assertThrows(IllegalArgumentException.class, () -> Filters.innerJoin("roles", (Condition) null));
             assertThrows(IllegalArgumentException.class, () -> Filters.innerJoin("roles", (Condition) null));
 
             // Test with entity name and condition
@@ -2175,7 +2175,7 @@ public class FiltersTest extends TestBase {
         @SuppressWarnings("deprecation")
         void testInnerJoinEntity() {
             // a qualified INNER JOIN needs an ON/USING predicate: the single-arg factory always throws
-            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.innerJoin("orders"));
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.innerJoin("orders", (Condition) null));
             assertTrue(ex.getMessage().contains("INNER JOIN requires a non-null ON/USING predicate"));
 
             // the two-arg form is the supported way to build it
@@ -2194,7 +2194,7 @@ public class FiltersTest extends TestBase {
         @SuppressWarnings("deprecation")
         void testJoin() {
             // Entity name only: a qualified JOIN requires an ON/USING predicate
-            assertThrows(IllegalArgumentException.class, () -> Filters.join("users"));
+            assertThrows(IllegalArgumentException.class, () -> Filters.join("users", (Condition) null));
             assertThrows(IllegalArgumentException.class, () -> Filters.join("users", (Condition) null));
 
             // Test with entity name and condition
@@ -2219,7 +2219,7 @@ public class FiltersTest extends TestBase {
         @SuppressWarnings("deprecation")
         void testJoinEntity() {
             // a qualified JOIN needs an ON/USING predicate: the single-arg factory always throws
-            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.join("orders"));
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.join("orders", (Condition) null));
             assertTrue(ex.getMessage().contains("JOIN requires a non-null ON/USING predicate"));
 
             // the two-arg form is the supported way to build it
@@ -2238,7 +2238,7 @@ public class FiltersTest extends TestBase {
         @SuppressWarnings("deprecation")
         void testLeftJoin() {
             // Entity name only: a qualified LEFT JOIN requires an ON/USING predicate
-            assertThrows(IllegalArgumentException.class, () -> Filters.leftJoin("orders"));
+            assertThrows(IllegalArgumentException.class, () -> Filters.leftJoin("orders", (Condition) null));
             assertThrows(IllegalArgumentException.class, () -> Filters.leftJoin("orders", (Condition) null));
 
             // Test with entity name and condition
@@ -2263,7 +2263,7 @@ public class FiltersTest extends TestBase {
         @SuppressWarnings("deprecation")
         void testLeftJoinEntity() {
             // a qualified LEFT JOIN needs an ON/USING predicate: the single-arg factory always throws
-            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.leftJoin("orders"));
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.leftJoin("orders", (Condition) null));
             assertTrue(ex.getMessage().contains("LEFT JOIN requires a non-null ON/USING predicate"));
 
             // the two-arg form is the supported way to build it
@@ -2387,7 +2387,7 @@ public class FiltersTest extends TestBase {
         @SuppressWarnings("deprecation")
         void testRightJoin() {
             // Entity name only: a qualified RIGHT JOIN requires an ON/USING predicate
-            assertThrows(IllegalArgumentException.class, () -> Filters.rightJoin("departments"));
+            assertThrows(IllegalArgumentException.class, () -> Filters.rightJoin("departments", (Condition) null));
             assertThrows(IllegalArgumentException.class, () -> Filters.rightJoin("departments", (Condition) null));
 
             // Test with entity name and condition
@@ -2412,7 +2412,7 @@ public class FiltersTest extends TestBase {
         @SuppressWarnings("deprecation")
         void testRightJoinEntity() {
             // a qualified RIGHT JOIN needs an ON/USING predicate: the single-arg factory always throws
-            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.rightJoin("orders"));
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.rightJoin("orders", (Condition) null));
             assertTrue(ex.getMessage().contains("RIGHT JOIN requires a non-null ON/USING predicate"));
 
             // the two-arg form is the supported way to build it
@@ -2430,17 +2430,17 @@ public class FiltersTest extends TestBase {
         @Test
         @SuppressWarnings("deprecation")
         void testSingleArgQualifiedJoinFactoriesAlwaysThrow() {
-            // D-E: the deprecated single-arg factories cannot succeed; CROSS/NATURAL joins remain condition-less
+            // D-E: a qualified join needs an ON/USING predicate (the single-argument factories were removed); CROSS/NATURAL joins remain condition-less
             for (final String entity : new String[] { "orders", "orders o", "orders ON a.id = o.id" }) {
-                assertTrue(assertThrows(IllegalArgumentException.class, () -> Filters.join(entity)).getMessage()
+                assertTrue(assertThrows(IllegalArgumentException.class, () -> Filters.join(entity, (Condition) null)).getMessage()
                         .contains("JOIN requires a non-null ON/USING predicate"));
-                assertTrue(assertThrows(IllegalArgumentException.class, () -> Filters.innerJoin(entity)).getMessage()
+                assertTrue(assertThrows(IllegalArgumentException.class, () -> Filters.innerJoin(entity, (Condition) null)).getMessage()
                         .contains("INNER JOIN requires a non-null ON/USING predicate"));
-                assertTrue(assertThrows(IllegalArgumentException.class, () -> Filters.leftJoin(entity)).getMessage()
+                assertTrue(assertThrows(IllegalArgumentException.class, () -> Filters.leftJoin(entity, (Condition) null)).getMessage()
                         .contains("LEFT JOIN requires a non-null ON/USING predicate"));
-                assertTrue(assertThrows(IllegalArgumentException.class, () -> Filters.rightJoin(entity)).getMessage()
+                assertTrue(assertThrows(IllegalArgumentException.class, () -> Filters.rightJoin(entity, (Condition) null)).getMessage()
                         .contains("RIGHT JOIN requires a non-null ON/USING predicate"));
-                assertTrue(assertThrows(IllegalArgumentException.class, () -> Filters.fullJoin(entity)).getMessage()
+                assertTrue(assertThrows(IllegalArgumentException.class, () -> Filters.fullJoin(entity, (Condition) null)).getMessage()
                         .contains("FULL JOIN requires a non-null ON/USING predicate"));
             }
 
@@ -3576,6 +3576,93 @@ public class FiltersTest extends TestBase {
                     .contains("SortDirection for 'first'"));
             assertTrue(
                     assertThrows(IllegalArgumentException.class, () -> Filters.anyOfAllEqual(Collections.emptyList(), null)).getMessage().contains("entities"));
+        }
+
+        // R11-2/R11-3: the contains/startsWith/endsWith family reports an invalid name with the same message as the Like/NotLike constructors.
+        @Test
+        void testPatternHelpersRejectInvalidNamesLikeTheConstructors() {
+            for (final String bad : List.of("/* c */", "a /*", " ")) {
+                final String expected = assertThrows(IllegalArgumentException.class, () -> Filters.like(bad, "%x%")).getMessage();
+                final String expectedNot = assertThrows(IllegalArgumentException.class, () -> Filters.notLike(bad, "%x%")).getMessage();
+                assertEquals(expected, expectedNot, bad);
+
+                assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.contains(bad, "x")).getMessage(), bad);
+                assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.notContains(bad, "x")).getMessage(), bad);
+                assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.startsWith(bad, "x")).getMessage(), bad);
+                assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.notStartsWith(bad, "x")).getMessage(), bad);
+                assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.endsWith(bad, "x")).getMessage(), bad);
+                assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.notEndsWith(bad, "x")).getMessage(), bad);
+
+                // The name is still reported before a null value.
+                assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.contains(bad, null)).getMessage(), bad);
+                assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.notEndsWith(bad, null)).getMessage(), bad);
+            }
+
+            assertEquals("Property name must not consist only of SQL comments: \"/* c */\"",
+                    assertThrows(IllegalArgumentException.class, () -> Filters.contains("/* c */", "x")).getMessage());
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> Filters.contains("a", null)).getMessage().contains("propValue"));
+            assertEquals("name LIKE '%x%'", Filters.contains("name", "x").toString());
+        }
+
+        // R11-2/R12-2: the pair overloads report an invalid name or direction with the same message as the map overloads.
+        @Test
+        void testSortPairOverloadsRejectInvalidNamesLikeTheMapOverloads() {
+            for (final String bad : List.of("/* x */", "a /*", " ")) {
+                final Map<String, SortDirection> map = new LinkedHashMap<>();
+                map.put("ok", SortDirection.ASC);
+                map.put(bad, SortDirection.DESC);
+
+                final String expectedOrderBy = assertThrows(IllegalArgumentException.class, () -> Filters.orderBy(map)).getMessage();
+                assertEquals(expectedOrderBy,
+                        assertThrows(IllegalArgumentException.class, () -> Filters.orderBy("ok", SortDirection.ASC, bad, SortDirection.DESC)).getMessage(), bad);
+                assertEquals(expectedOrderBy, assertThrows(IllegalArgumentException.class,
+                        () -> Filters.orderBy("ok", SortDirection.ASC, bad, SortDirection.DESC, "z", SortDirection.ASC)).getMessage(), bad);
+
+                final String expectedGroupBy = assertThrows(IllegalArgumentException.class, () -> Filters.groupBy(map)).getMessage();
+                assertEquals(expectedGroupBy,
+                        assertThrows(IllegalArgumentException.class, () -> Filters.groupBy("ok", SortDirection.ASC, bad, SortDirection.DESC)).getMessage(), bad);
+                assertEquals(expectedGroupBy, assertThrows(IllegalArgumentException.class,
+                        () -> Filters.groupBy("ok", SortDirection.ASC, bad, SortDirection.DESC, "z", SortDirection.ASC)).getMessage(), bad);
+            }
+
+            assertEquals("Property name must not contain an unterminated block comment: \"a /*\"",
+                    assertThrows(IllegalArgumentException.class, () -> Filters.orderBy("a /*", SortDirection.ASC, "b", SortDirection.DESC)).getMessage());
+
+            // Null names reach the map constructor, which reports them as invalid names.
+            assertEquals("Property name must not be null, empty, or blank",
+                    assertThrows(IllegalArgumentException.class, () -> Filters.orderBy(null, SortDirection.ASC, "a", SortDirection.ASC)).getMessage());
+            assertEquals("Property name must not be null, empty, or blank", assertThrows(IllegalArgumentException.class,
+                    () -> Filters.groupBy("a", SortDirection.ASC, null, SortDirection.DESC, null, SortDirection.ASC)).getMessage());
+
+            // With a repeated name, an invalid pair is still reported first, in signature order.
+            assertEquals("Property name must not be null, empty, or blank", assertThrows(IllegalArgumentException.class,
+                    () -> Filters.orderBy("a", SortDirection.ASC, " ", SortDirection.ASC, "a", SortDirection.DESC)).getMessage());
+            assertEquals("SortDirection for 'b' must not be null", assertThrows(IllegalArgumentException.class,
+                    () -> Filters.groupBy("a", SortDirection.ASC, "b", null, "a", SortDirection.DESC)).getMessage());
+            assertEquals("SortDirection for 'a' must not be null",
+                    assertThrows(IllegalArgumentException.class, () -> Filters.orderBy("a", SortDirection.ASC, "a", null)).getMessage());
+            assertEquals("Duplicate property name: b", assertThrows(IllegalArgumentException.class,
+                    () -> Filters.orderBy("x", SortDirection.ASC, "b", SortDirection.ASC, "b", SortDirection.DESC)).getMessage());
+            assertEquals("Duplicate property name: x", assertThrows(IllegalArgumentException.class,
+                    () -> Filters.groupBy("x", SortDirection.ASC, "b", SortDirection.ASC, "x", SortDirection.DESC)).getMessage());
+
+            // Names are compared exactly, so case variants are distinct.
+            assertEquals("ORDER BY a ASC, A DESC", Filters.orderBy("a", SortDirection.ASC, "A", SortDirection.DESC).toString());
+        }
+
+        // R11-5: mixing entities and property maps names the actual rule rather than a nonexistent map overload.
+        @Test
+        void testAnyOfAllEqualMixedEntitiesAndMapsMessage() {
+            final Account account = new Account().setId(9L);
+            final Map<String, Object> props = Map.of("id", 1);
+
+            final String mixed = assertThrows(IllegalArgumentException.class, () -> Filters.anyOfAllEqual(Arrays.asList(account, props))).getMessage();
+            assertTrue(mixed.contains("cannot be mixed"), mixed);
+            assertTrue(mixed.contains("when the first non-null element is an entity"), mixed);
+
+            final String withPropNames = assertThrows(IllegalArgumentException.class,
+                    () -> Filters.anyOfAllEqual(Arrays.asList(account, props), Arrays.asList("id"))).getMessage();
+            assertTrue(withPropNames.contains("anyOfAllEqual(Collection)"), withPropNames);
         }
 
         @Test

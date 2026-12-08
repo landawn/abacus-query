@@ -108,7 +108,7 @@ public class LeftJoinTest extends TestBase {
     @Test
     @SuppressWarnings("deprecation")
     void testDeprecatedSingleArgConstructorAlwaysThrows() {
-        final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new LeftJoin("orders"));
+        final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new LeftJoin("orders", (Condition) null));
         assertTrue(ex.getMessage().contains("LEFT JOIN requires a non-null ON/USING predicate"), ex.getMessage());
 
         // The advertised alternatives work.
@@ -122,7 +122,7 @@ public class LeftJoinTest extends TestBase {
         // A null/blank entity is reported as such, not as a missing join predicate.
         final String entityMessage = "must not be null, empty, or blank";
 
-        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new LeftJoin((String) null));
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new LeftJoin((String) null, (Condition) null));
         assertTrue(ex.getMessage().contains(entityMessage), ex.getMessage());
         assertFalse(ex.getMessage().contains("requires a non-null ON/USING predicate"), ex.getMessage());
 
@@ -191,7 +191,7 @@ public class LeftJoinTest extends TestBase {
     @SuppressWarnings("deprecation")
     void testGetCondition_Null() {
         // A LEFT JOIN can no longer be condition-less: the single-argument form always throws.
-        final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new LeftJoin("departments"));
+        final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new LeftJoin("departments", (Condition) null));
         assertTrue(ex.getMessage().contains("LEFT JOIN requires a non-null ON/USING predicate"), ex.getMessage());
         assertThrows(IllegalArgumentException.class, () -> new LeftJoin("departments", null));
         assertThrows(IllegalArgumentException.class, () -> new LeftJoin(Arrays.asList("departments", "teams"), null));
@@ -332,7 +332,7 @@ public class LeftJoinTest extends TestBase {
         assertEquals("joinEntity in joinEntities must not contain an unterminated block comment: t /* x",
                 assertThrows(IllegalArgumentException.class, () -> new LeftJoin(List.of("a", "t /* x"), ON_AB)).getMessage());
         assertEquals("joinEntity must not contain an unterminated block comment: t /* x",
-                assertThrows(IllegalArgumentException.class, () -> new LeftJoin("t /* x")).getMessage());
+                assertThrows(IllegalArgumentException.class, () -> new LeftJoin("t /* x", (Condition) null)).getMessage());
         assertEquals("LEFT JOIN t /* x */ ON a.id = b.id", new LeftJoin("t /* x */", ON_AB).toString());
     }
 

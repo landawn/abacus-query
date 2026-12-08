@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -372,8 +371,7 @@ public class NamedPropertyTest extends TestBase {
     @Nested
     class FactoriesAndCaching {
         @Test
-        void testCacheKeysCaseSensitive() {
-            // Cache MUST treat property names case-sensitively (avoid wrong matching).
+        void testEqualityIsCaseSensitive() {
             NamedProperty lower = NamedProperty.of("CaseTest_zzz");
             NamedProperty upper = NamedProperty.of("casetest_zzz");
             // They should be distinct instances and not equal.
@@ -382,8 +380,8 @@ public class NamedPropertyTest extends TestBase {
         }
 
         @Test
-        void testCacheKeysWhitespaceSensitive() {
-            // " foo" vs "foo" must NOT match in the cache.
+        void testEqualityIsWhitespaceSensitive() {
+            // " foo" vs "foo" must not be equal.
             NamedProperty noSpace = NamedProperty.of("zzz_uniq");
             NamedProperty leadSpace = NamedProperty.of(" zzz_uniq");
             assertNotSame(noSpace, leadSpace);
@@ -391,12 +389,10 @@ public class NamedPropertyTest extends TestBase {
         }
 
         @Test
-        void testConstructorBypassesCache_butEqualityHolds() {
-            // public constructor bypasses cache; pool only used through of().
+        void testConstructorAndOfAreEqual() {
             NamedProperty viaCtor = new NamedProperty("uncached_prop_xyz");
             NamedProperty viaOf = NamedProperty.of("uncached_prop_xyz");
-            // Not necessarily same instance (one constructed directly)
-            // But should still be equal (value-equality).
+            // Value equality.
             assertEquals(viaCtor, viaOf);
             assertEquals(viaCtor.hashCode(), viaOf.hashCode());
         }
@@ -409,16 +405,24 @@ public class NamedPropertyTest extends TestBase {
             assertEquals("username", np.propName());
         }
 
+        // R17-3: of() cached every distinct name forever in an unbounded static pool; it now returns a new, equal instance.
         @Test
-        void testOfMethodCaching() {
+        void testOfMethodReturnsNewEqualInstancesWithoutAPool() {
             NamedProperty np1 = NamedProperty.of("age");
             NamedProperty np2 = NamedProperty.of("age");
 
-            assertSame(np1, np2, "Should return cached instance");
+            assertNotSame(np1, np2);
+            assertEquals(np1, np2);
+            assertEquals(np1.hashCode(), np2.hashCode());
+
+            for (final java.lang.reflect.Field field : NamedProperty.class.getDeclaredFields()) {
+                assertFalse(java.lang.reflect.Modifier.isStatic(field.getModifiers()) && java.util.Map.class.isAssignableFrom(field.getType()),
+                        "NamedProperty must not retain names in a static map: " + field);
+            }
         }
 
         @Test
-        void testOfMethodCachingIsAtomicDuringConcurrentFirstAccess() throws Exception {
+        void testOfMethodIsSafeForConcurrentCallers() throws Exception {
             final int threadCount = 8;
             final int roundCount = 64;
             final String prefix = "concurrentProperty_" + UUID.randomUUID() + "_";
@@ -438,7 +442,6 @@ public class NamedPropertyTest extends TestBase {
                         final NamedProperty[] properties = new NamedProperty[roundCount];
 
                         for (int round = 0; round < roundCount; round++) {
-                            // Each round races on a new key; cached hits from an earlier round cannot mask a first-access bug.
                             start.await(10, TimeUnit.SECONDS);
                             properties[round] = NamedProperty.of(propNames[round]);
                         }
@@ -453,13 +456,13 @@ public class NamedPropertyTest extends TestBase {
                     final NamedProperty[] actual = future.get(10, TimeUnit.SECONDS);
 
                     for (int round = 0; round < roundCount; round++) {
-                        assertSame(expected[round], actual[round], "Racing callers must agree in round " + round);
+                        assertEquals(expected[round], actual[round], "Racing callers must agree in round " + round);
                     }
                 }
 
                 for (int round = 0; round < roundCount; round++) {
                     assertEquals(propNames[round], expected[round].propName());
-                    assertSame(expected[round], NamedProperty.of(propNames[round]), "Racing callers must receive the instance retained in the cache");
+                    assertEquals(expected[round], NamedProperty.of(propNames[round]));
                 }
             } finally {
                 executor.shutdownNow();

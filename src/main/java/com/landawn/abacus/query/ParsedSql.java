@@ -23,7 +23,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
@@ -286,7 +285,8 @@ public final class ParsedSql {
      *         made up only of control characters); or if a recognized data-operation
      *         statement mixes parameter styles,
      *         contains an iBatis/MyBatis marker without a closing brace or with an empty property name
-     *         ({@code #{:id}}), or contains an unpaired UTF-16
+     *         ({@code #{:id}}), an invisible identifier-ignorable character inside a parameter name (see
+     *         {@link #parse(String)}), or an unpaired UTF-16
      *         surrogate in a prospective colon-style name, its preceding boundary, the character right after the name,
      *         or immediately after a positional marker opening a standalone bracket group
      */
@@ -362,7 +362,8 @@ public final class ParsedSql {
         final boolean mayHoldHashOperator = (sqlFeatures & FEATURE_HASH) != 0;
         boolean lineHoldsDialectLineComment = false;
         // Source offset of every token, aligned lazily, once, when a collapsed gap may have to keep its line break and
-        // the SQL contains a line break somewhere, or when a '/' may be followed by a block comment (see below).
+        // the SQL contains a line break somewhere, when a '/' may be followed by a block comment, or when a blank MyBatis
+        // marker was joined across tokens (see below).
         int[] tokenSourceOffsets = null;
         // The end of the source text emitted as written after such a '/', so the tail rule below never emits it twice.
         int sourceKeptThrough = 0;
@@ -1038,7 +1039,9 @@ public final class ParsedSql {
      *         characters that {@link String#trim()} removes, such as control characters); or if parameter detection
      *         in a recognized data-operation statement finds mixed styles ({@code ?}, {@code :propName},
      *         {@code #{propName}}), an iBatis/MyBatis parameter missing its closing brace or with an empty property
-     *         name before its {@code ':'} or {@code ','} ({@code #{:id}}), an unpaired UTF-16
+     *         name before its {@code ':'} or {@code ','} ({@code #{:id}}), an invisible identifier-ignorable
+     *         character (such as {@code U+200B} or a control character; {@code U+200C}/{@code U+200D} are allowed)
+     *         inside a colon-style or iBatis/MyBatis parameter name, an unpaired UTF-16
      *         surrogate in, immediately before, or immediately after a prospective colon-style name, or an unpaired
      *         surrogate directly after a {@code '?'} opening the content of a standalone bracket group
      */
@@ -1072,38 +1075,10 @@ public final class ParsedSql {
 
     /**
      * Returns the instance cached in {@code cache} for a non-null SQL string, parsing and caching it on a
-     * miss, without a lock-free mirror in front of the cache. Equivalent to
-     * {@link #parse(String, KeyedObjectPool, ConcurrentMap) parse(inputSql, cache, null)}; {@link #parse(String)}
-     * delegates here with the class's own cache.
-     *
-     * @param inputSql the SQL (not {@code null}); its surrounding whitespace is kept in the cache key
-     * @param cache the cache to consult and fill, or {@code null} to parse without caching
-     * @return the cached instance, or a newly parsed one
-     * @throws IllegalArgumentException if the SQL is empty or blank after {@link String#trim()} or is rejected by parameter
-     *         detection (see {@link #parse(String)})
-     */
-    static ParsedSql parse(final String inputSql, final KeyedObjectPool<String, PoolableAdapter<ParsedSql>> cache) {
-        return parse(inputSql, cache, null);
-    }
-
-    /**
-     * Returns the instance cached in {@code cache} for a non-null SQL string, parsing and caching it on a
-     * miss. SQL longer than {@link #MAX_CACHEABLE_SQL_LENGTH} characters as given (surrounding whitespace included, so
-     * that no cached key exceeds the limit) is neither looked up nor stored: it is parsed and returned directly. The SQL
-     * is cached exactly as given, so variants of one statement that differ only in surrounding whitespace are separate
-     * (equal-valued) entries.
-     *
-     * <p>{@code front}, when given, is a lock-free mirror of the entries of {@code cache} ({@link #parse(String)} gives
-     * none; only tests supply one): it is consulted first, and
-     * refreshed from every cache hit and every successful cache insertion (see
-     * {@link #mirror(String, ParsedSql, KeyedObjectPool, ConcurrentMap)}). It keeps serving instances the cache has
-     * since evicted or, at JVM shutdown, closed, which is harmless because {@code ParsedSql} is immutable and
-     * value-equal. Hits served by {@code front} never reach {@code cache} and so do not refresh its last-access times:
-     * under churn the cache may evict the most used statements first, and an entry may stay in {@code front} past the
-     * cache's idle expiry until the next wholesale reset of {@code front}. The cost is bounded: {@code front} holds at
-     * most the cache's capacity plus one entry per concurrent caller (see
-     * {@link #mirror(String, ParsedSql, KeyedObjectPool, ConcurrentMap)}), and after each reset a statement the cache
-     * evicted meanwhile is parsed (and cached) again at most once.</p>
+     * miss; {@link #parse(String)} delegates here with the class's own cache. SQL longer than
+     * {@link #MAX_CACHEABLE_SQL_LENGTH} characters as given (surrounding whitespace included, so that no cached key
+     * exceeds the limit) is neither looked up nor stored: it is parsed and returned directly. The SQL is cached exactly as
+     * given, so variants of one statement that differ only in surrounding whitespace are separate (equal-valued) entries.
      *
      * <p>A closed cache is a permanent miss rather than an error. The pool registers its own JVM shutdown hook
      * that closes it, after which its {@code get}/{@code put} throw {@code IllegalStateException}; shutdown hooks
@@ -1114,28 +1089,18 @@ public final class ParsedSql {
      *
      * @param inputSql the SQL (not {@code null}); its surrounding whitespace is kept in the cache key
      * @param cache the cache to consult and fill, or {@code null} to parse without caching
-     * @param front the lock-free mirror of {@code cache} to consult first and keep filled, or {@code null} for none
      * @return the cached instance, or a newly parsed one
      * @throws IllegalArgumentException if the SQL is empty or blank after {@link String#trim()} or is rejected by parameter
      *         detection (see {@link #parse(String)})
      */
-    static ParsedSql parse(final String inputSql, final KeyedObjectPool<String, PoolableAdapter<ParsedSql>> cache,
-            final ConcurrentMap<String, ParsedSql> front) {
+    static ParsedSql parse(final String inputSql, final KeyedObjectPool<String, PoolableAdapter<ParsedSql>> cache) {
         if (cache == null || inputSql.length() > MAX_CACHEABLE_SQL_LENGTH) {
-            return new ParsedSql(inputSql);
+            return newInstance(inputSql);
         }
 
-        ParsedSql result = front == null ? null : front.get(inputSql);
+        ParsedSql result = cachedValue(inputSql, cache);
 
         if (result != null) {
-            return result;
-        }
-
-        result = cachedValue(inputSql, cache);
-
-        if (result != null) {
-            mirror(inputSql, result, cache, front);
-
             return result;
         }
 
@@ -1143,7 +1108,7 @@ public final class ParsedSql {
         // first-touch parses of unrelated SQL strings. ParsedSql is immutable and value-equal, so a
         // racing thread may build a duplicate; the pooled winner is returned in that case and the
         // loser's instance is simply discarded. Its own exceptions propagate: only cache access is guarded.
-        final ParsedSql parsed = new ParsedSql(inputSql);
+        final ParsedSql parsed = newInstance(inputSql);
 
         if (cache.isClosed()) {
             return parsed;
@@ -1152,53 +1117,51 @@ public final class ParsedSql {
         synchronized (cache) {
             result = cachedValue(inputSql, cache);
 
-            if (result == null) {
-                try {
-                    if (!cache.put(inputSql, Poolable.wrap(parsed, LIVE_TIME, MAX_IDLE_TIME))) {
-                        return parsed; // Rejected by the pool (full and not balanceable): uncached, so not mirrored either.
-                    }
-                } catch (final IllegalStateException e) {
-                    return parsed; // Closed concurrently (JVM shutdown): return the parsed instance uncached.
-                }
-
-                result = parsed;
+            if (result != null) {
+                return result;
             }
+
+            try {
+                // A put the pool rejects (returns false: full and not balanceable) leaves the statement uncached.
+                cache.put(inputSql, Poolable.wrap(parsed, LIVE_TIME, MAX_IDLE_TIME));
+            } catch (final IllegalStateException e) {
+                return parsed; // Closed concurrently (JVM shutdown): return the parsed instance uncached.
+            }
+
+            return parsed;
         }
-
-        mirror(inputSql, result, cache, front);
-
-        return result;
     }
 
     /**
-     * Records an entry that {@code cache} holds in its lock-free mirror {@code front} (no-op when there is none). The
-     * mirror is bounded by the cache's capacity: once full it is cleared as a whole rather than evicted entry by entry,
-     * which keeps every hit a single map read; the next lookups refill it from the cache, re-parsing (once) any entry
-     * the cache has evicted meanwhile. Concurrent callers may overshoot the bound by at most one entry each.
+     * Parses {@code inputSql} with the constructor, adding the SQL to the message of a malformed marker that one of
+     * its token-level helpers reports.
+     *
+     * @param inputSql the SQL (not {@code null})
+     * @return a new instance
+     * @throws IllegalArgumentException if the constructor rejects the SQL
      */
-    private static void mirror(final String inputSql, final ParsedSql value, final KeyedObjectPool<String, PoolableAdapter<ParsedSql>> cache,
-            final ConcurrentMap<String, ParsedSql> front) {
-        if (front == null) {
-            return;
+    private static ParsedSql newInstance(final String inputSql) {
+        try {
+            return new ParsedSql(inputSql);
+        } catch (final MalformedMarkerException e) {
+            throw withSql(e, inputSql.trim());
         }
-
-        if (front.size() >= cache.capacity()) {
-            front.clear();
-        }
-
-        // Reuse the pooled key instance rather than pinning the caller's copy: an equal length means nothing was trimmed,
-        // so originalSql() equals inputSql and is the very String the cache holds as this entry's key.
-        front.put(value.originalSql().length() == inputSql.length() ? value.originalSql() : inputSql, value);
     }
 
-    /** Returns the live cached instance, or {@code null} on a miss, including a cache closed at JVM shutdown. */
-    private static ParsedSql cachedValue(final String normalizedSql, final KeyedObjectPool<String, PoolableAdapter<ParsedSql>> cache) {
+    /**
+     * Returns the live cached instance, or {@code null} on a miss, including a cache closed at JVM shutdown.
+     *
+     * @param inputSql the SQL exactly as given to {@link #parse(String, KeyedObjectPool)} (the raw cache key)
+     * @param cache the cache to consult
+     * @return the cached instance, or {@code null}
+     */
+    private static ParsedSql cachedValue(final String inputSql, final KeyedObjectPool<String, PoolableAdapter<ParsedSql>> cache) {
         if (cache.isClosed()) {
             return null;
         }
 
         try {
-            final PoolableAdapter<ParsedSql> w = cache.get(normalizedSql);
+            final PoolableAdapter<ParsedSql> w = cache.get(inputSql);
             return w == null ? null : w.value();
         } catch (final IllegalStateException e) {
             return null; // closed concurrently (JVM shutdown): treat as a miss
@@ -1716,20 +1679,55 @@ public final class ParsedSql {
 
     /**
      * Returns {@code true} when {@code sql} unambiguously opens with a non-data-operation ASCII keyword
-     * delimited by end-of-string, token whitespace, {@code ';'}, {@code '('}, or {@code ','}. Because none of
-     * {@link SqlParser}'s default separators starts with an ASCII word character and all those delimiters are
-     * default separators, this guarantees the tokenizer's first token is that exact word and lets DDL/session
-     * statements bypass full tokenization.
+     * delimited by end-of-string, token whitespace, {@code ';'}, {@code '('}, or {@code ','}. The keyword may follow
+     * any run of token whitespace, {@code '('}, {@code "--"} line comments and closed {@code /* ... *}{@code /} block
+     * comments, which the tokenizer drops or emits as tokens that {@link #resolveFirstOpWord(List)} skips. Because none
+     * of {@link SqlParser}'s default separators starts with an ASCII word character and all those delimiters are
+     * default separators, this guarantees the first word {@code resolveFirstOpWord} resolves is that exact keyword and
+     * lets DDL/session statements bypass full tokenization. Anything else ({@code '#'}, a byte-order mark, a quote,
+     * <code>'{'</code>, an unclosed block comment) leaves the decision to the tokenizer.
      */
     private static boolean isNonDataOperationLeadingAsciiWord(final String sql) {
         final int len = sql.length();
-        final char first = sql.charAt(0);
+        int start = 0;
+
+        // Skip exactly what the tokenizer and resolveFirstOpWord skip before the first word: a "--" comment ends at
+        // '\n' or '\r' (lineCommentEnd), and a block comment at the first "*/" after its opener (so "/*/" stays open).
+        while (start < len) {
+            final char ch = sql.charAt(start);
+
+            if (SqlParser.isTokenWhitespace(ch) || ch == '(') {
+                start++;
+            } else if (ch == '-' && start + 1 < len && sql.charAt(start + 1) == '-') {
+                start += 2;
+
+                while (start < len && sql.charAt(start) != '\n' && sql.charAt(start) != '\r') {
+                    start++;
+                }
+            } else if (ch == '/' && start + 1 < len && sql.charAt(start + 1) == '*') {
+                final int close = sql.indexOf("*/", start + 2);
+
+                if (close < 0) {
+                    return false;
+                }
+
+                start = close + 2;
+            } else {
+                break;
+            }
+        }
+
+        if (start >= len) {
+            return false;
+        }
+
+        final char first = sql.charAt(start);
 
         if (!((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z'))) {
             return false;
         }
 
-        int end = 1;
+        int end = start + 1;
 
         while (end < len) {
             final char ch = sql.charAt(end);
@@ -1749,23 +1747,23 @@ public final class ParsedSql {
             }
         }
 
-        return !isOpSqlPrefixWord(sql, end);
+        return !isOpSqlPrefixWord(sql, start, end - start);
     }
 
     /** Recognizes SQL statement prefixes without a temporary upper-cased string or a set iterator. */
     private static boolean isOpSqlPrefixWord(final String word) {
-        return isOpSqlPrefixWord(word, word.length());
+        return isOpSqlPrefixWord(word, 0, word.length());
     }
 
-    /** Recognizes a leading SQL statement prefix in {@code text[0, length)} without allocating a substring. */
-    private static boolean isOpSqlPrefixWord(final String text, final int length) {
+    /** Recognizes a SQL statement prefix in {@code text[offset, offset + length)} without allocating a substring. */
+    private static boolean isOpSqlPrefixWord(final String text, final int offset, final int length) {
         return switch (length) {
-            case 4 -> text.regionMatches(true, 0, "WITH", 0, 4) || text.regionMatches(true, 0, "CALL", 0, 4);
-            case 5 -> text.regionMatches(true, 0, "MERGE", 0, 5) || text.regionMatches(true, 0, "TABLE", 0, 5); // TABLE t: the SQL-standard query shorthand
-            case 6 -> text.regionMatches(true, 0, "SELECT", 0, 6) || text.regionMatches(true, 0, "INSERT", 0, 6) || text.regionMatches(true, 0, "UPDATE", 0, 6)
-                    || text.regionMatches(true, 0, "DELETE", 0, 6) || text.regionMatches(true, 0, "VALUES", 0, 6)
-                    || text.regionMatches(true, 0, "UPSERT", 0, 6); // UPSERT: CockroachDB, YugabyteDB, Phoenix
-            case 7 -> text.regionMatches(true, 0, "EXPLAIN", 0, 7) || text.regionMatches(true, 0, "REPLACE", 0, 7);
+            case 4 -> text.regionMatches(true, offset, "WITH", 0, 4) || text.regionMatches(true, offset, "CALL", 0, 4);
+            case 5 -> text.regionMatches(true, offset, "MERGE", 0, 5) || text.regionMatches(true, offset, "TABLE", 0, 5); // TABLE t: the SQL-standard query shorthand
+            case 6 -> text.regionMatches(true, offset, "SELECT", 0, 6) || text.regionMatches(true, offset, "INSERT", 0, 6)
+                    || text.regionMatches(true, offset, "UPDATE", 0, 6) || text.regionMatches(true, offset, "DELETE", 0, 6)
+                    || text.regionMatches(true, offset, "VALUES", 0, 6) || text.regionMatches(true, offset, "UPSERT", 0, 6); // UPSERT: CockroachDB, YugabyteDB, Phoenix
+            case 7 -> text.regionMatches(true, offset, "EXPLAIN", 0, 7) || text.regionMatches(true, offset, "REPLACE", 0, 7);
             default -> false;
         };
     }
@@ -1903,8 +1901,12 @@ public final class ParsedSql {
         }
 
         if (slot.length() > 1 && slot.charAt(0) == _PREFIX_OF_NAMED_PARAMETER) {
-            // Only the head is checked here: the constructor's own scan decides what the marker binds.
-            return isNamedParameterIdentifierStart(slot.codePointAt(1)) ? index : -1;
+            // Only the head is checked here: the constructor's own scan decides what the marker binds. An unpaired
+            // surrogate head is a candidate too, so that scan rejects it as it does in "SELECT :<U+D800>" rather than
+            // the call passing through unparsed.
+            final int codePoint = slot.codePointAt(1);
+
+            return isNamedParameterIdentifierStart(codePoint) || Character.getType(codePoint) == Character.SURROGATE ? index : -1;
         }
 
         if (!slot.startsWith(LEFT_OF_IBATIS_NAMED_PARAMETER)) {
@@ -1944,7 +1946,8 @@ public final class ParsedSql {
      * @param fromIndex the first character after the colon
      * @return the exclusive end of the name
      * @throws IllegalArgumentException if an unpaired UTF-16 surrogate is encountered while scanning
-     *         the name, the character right after it, or the first character after a segment separator
+     *         the name, the character right after it, or the first character after a segment separator, or if the
+     *         name holds an invisible identifier-ignorable character (see {@link #checkVisibleNameCodePoint})
      */
     private static int findNamedParameterEndIndex(final String token, final int fromIndex) {
         int index = fromIndex;
@@ -1979,6 +1982,7 @@ public final class ParsedSql {
 
                 index = nextSegmentIndex + Character.charCount(nextCodePoint);
             } else if (isNamedParameterIdentifierPart(codePoint)) {
+                checkVisibleNameCodePoint(token, fromIndex, index, codePoint);
                 index += Character.charCount(codePoint);
             } else {
                 break;
@@ -2032,6 +2036,22 @@ public final class ParsedSql {
         }
 
         final List<String> words = tokenizer.tokenize(sql);
+
+        try {
+            return collectSubscriptOpeningOffsets(sql, words);
+        } catch (final MalformedMarkerException e) {
+            throw withSql(e, sql);
+        }
+    }
+
+    /**
+     * Locates subscript brackets in the tokens of {@code sql}; see {@link #subscriptOpeningOffsets(String, SqlParser.Tokenizer)}.
+     *
+     * @throws IllegalArgumentException if a standalone bracket group starts with a {@code ':'} or {@code '?'} marker
+     *         followed by an unpaired UTF-16 surrogate
+     * @throws IllegalStateException if the token stream cannot be aligned with the original SQL text
+     */
+    private static int[] collectSubscriptOpeningOffsets(final String sql, final List<String> words) {
         final boolean[] chainedSubscripts = markChainedSubscriptTokens(words);
         final IntList tokenIndexes = new IntList();
         final IntList tokenOffsets = new IntList();
@@ -2039,9 +2059,11 @@ public final class ParsedSql {
         for (int i = 0; i < words.size(); i++) {
             final String word = words.get(i);
 
-            // A recognized parameter subscript is exactly what isQuotedToken excludes -- for a standalone
-            // group it is defined as !isParameterSubscriptToken, and for a glued or dot-qualified bracket
-            // the two are complements -- so !isQuotedToken already covers it and needs no separate test.
+            // A recognized parameter subscript is never an isQuotedToken -- for a standalone group isQuotedToken
+            // is defined as !isParameterSubscriptToken, and for a glued or dot-qualified bracket the two are
+            // complements, except that a token with an earlier MyBatis opener before a non-glued bracket
+            // ("#{[a]}", "#{a}.[b]") is neither, so its openers are reported too -- so !isQuotedToken already
+            // covers it and needs no separate test.
             if (word.indexOf('[') < 0 || isCommentOrSpaceToken(word) || !(chainedSubscripts[i] || !isQuotedToken(word))) {
                 continue;
             }
@@ -2266,7 +2288,7 @@ public final class ParsedSql {
     }
 
     /**
-     * Returns {@code true} if a named ({@code :name}) or MyBatis ({@code #{}) marker opener precedes the opaque part of a
+     * Returns {@code true} if a named ({@code :name}) or MyBatis (<code>#{</code>) marker opener precedes the opaque part of a
      * token that {@link #isQuotedToken(String)} reports as quoted, so the binding still reaches the marker scanners:
      * a trailing quoted alias that holds a bracket ({@code :id"a[b"}, <code>#{id}"a[b"</code>), or a SQL Server
      * bracket-quoted identifier after a {@code ':'} key/value separator ({@code JSON_OBJECT(:key:[lastName])}).
@@ -2883,6 +2905,13 @@ public final class ParsedSql {
         final IntList wordOffsets = new IntList();
         final int length = token.length();
 
+        // Start with the opening bracket itself, so the first interior word is read after "[" (operand position,
+        // as in ARRAY[values ? 'k']) rather than with no predecessor, and the closing "]" has a group to close.
+        if (fromIndex > 0 && token.charAt(fromIndex - 1) == '[') {
+            words.add("[");
+            wordOffsets.add(fromIndex - 1);
+        }
+
         for (int index = fromIndex; index < length;) {
             final char ch = token.charAt(index);
 
@@ -3138,13 +3167,15 @@ public final class ParsedSql {
                     if (previousOperandUnknown) {
                         final boolean jsonObjectScope = jsonDepthCount > 0 && jsonDepths[jsonDepthCount - 1] == depth && jsonObjectScopes[jsonDepthCount - 1];
                         // XOR is not reserved in PostgreSQL, so "xor" may name a column: isContextualPlaceholderKeyword decides it.
-                        // A word right after DISTINCT ON (...) starts the select list, as if no word preceded it.
+                        // A word right after DISTINCT ON (...) starts the select list, as if no word preceded it (or, for the
+                        // VALUES column test in leadsMarkerAsKeyword, as if SELECT did: "DISTINCT ON (id) values ? 'k'").
                         previousIsOperand = (previousWord.equals(")") || previousWord.equals("]")
                                 || subscriptSeparatorLength(previousWord, 0) != previousWord.length())
                                 && (canPrecedeJsonQuestionOperator(previousWord) || "XOR".equalsIgnoreCase(previousWord))
                                 && !isContextualPlaceholderKeyword(beforePreviousClosesDistinctOn ? Strings.EMPTY : wordBeforePrevious, previousWord,
                                         operandWordAt(next), this::containsNamedMarker)
-                                && !leadsMarkerAsKeyword(wordBeforePrevious, previousWord, word, i, next, jsonObjectScope);
+                                && !leadsMarkerAsKeyword(beforePreviousClosesDistinctOn ? "SELECT" : wordBeforePrevious, previousWord, word, i, next,
+                                        jsonObjectScope);
                         previousOperandUnknown = false;
                     }
                     final boolean jsonClause = jsonDepthCount > 0 && jsonDepths[jsonDepthCount - 1] == depth && startsSqlJsonClause(next);
@@ -3345,6 +3376,12 @@ public final class ParsedSql {
                 // A MyBatis binding can span tokens, including a comma or colon in its attributes.
                 if (mayHoldIbatis && word.startsWith(LEFT_OF_IBATIS_NAMED_PARAMETER)) {
                     i = splitIbatisBindingEnd(i);
+                } else if (word.equals("(") && closingParenthesis(i) > i) {
+                    // A nested group cannot hold this entry's separator. Jumping over it keeps nested entries'
+                    // scans from revisiting each other's text (JSON_OBJECT(KEY value ? JSON_OBJECT(KEY value ? ...))).
+                    i = closingParenthesis(i);
+                    previous = words.get(i);
+                    continue;
                 } else if (word.equals("(") || word.equals("[")) {
                     depth++;
                 } else if (word.equals(")") || word.equals("]")) {
@@ -4273,7 +4310,8 @@ public final class ParsedSql {
      * {@code FIRST} count ({@code SELECT FIRST ? SKIP ? id}) or right after {@code SELECT}. Elsewhere,
      * {@code of ? 'key'}, {@code timestamp ? 'key'} and {@code skip ? 'key'} stay JSON existence tests on such
      * columns. {@code SELECT skip ? x} is ambiguous: the {@code ?} is read as a JSON operator when a string literal
-     * (including a prefixed one such as {@code E'key'} or {@code N'key'}) follows it ({@code SELECT SKIP ? 'constant'}
+     * (including a prefixed one such as {@code E'key'} or {@code N'key'}, or a PostgreSQL dollar-quoted one such as
+     * {@code $$key$$} or {@code $tag$key$tag$}) follows it ({@code SELECT SKIP ? 'constant'}
      * is rarely written), or when the statement contains a named or MyBatis marker anywhere
      * ({@code SELECT skip ? :key}, {@code SELECT skip ? lower(:key)}), since such a statement cannot also carry
      * positional bindings; otherwise ({@code SELECT SKIP ? id}) it is the Firebird row-skip binding.
@@ -4300,7 +4338,7 @@ public final class ParsedSql {
 
         if ("SKIP".equalsIgnoreCase(previousWord)) {
             if ("SELECT".equalsIgnoreCase(wordBeforePrevious)) {
-                return !isStringLiteralToken(nextWord) && !namedMarkerPresent.getAsBoolean();
+                return !isStringLiteralToken(nextWord) && !startsWithDollarQuoteOpener(nextWord) && !namedMarkerPresent.getAsBoolean();
             }
 
             return wordBeforePrevious.equals(SK.QUESTION_MARK) || wordBeforePrevious.equals(")")
@@ -4424,6 +4462,30 @@ public final class ParsedSql {
         }
 
         return quote == 0 || !Character.isDigit(word.charAt(0));
+    }
+
+    /**
+     * Returns {@code true} if {@code word} starts with a PostgreSQL dollar-quote opener: {@code $$} or {@code $tag$},
+     * where the tag is an identifier that does not start with a digit (so a positional {@code $1} does not qualify).
+     */
+    private static boolean startsWithDollarQuoteOpener(final String word) {
+        if (word.length() < 2 || word.charAt(0) != '$') {
+            return false;
+        }
+
+        for (int k = 1, len = word.length(); k < len; k++) {
+            final char ch = word.charAt(k);
+
+            if (ch == '$') {
+                return true;
+            }
+
+            if (!(Character.isLetter(ch) || ch == '_' || (k > 1 && Character.isDigit(ch)))) {
+                return false;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -4604,6 +4666,8 @@ public final class ParsedSql {
      *
      * @return the property name, {@code null} for entirely blank content, or an empty String for a nonblank
      *         marker with no name before its comma or colon (which the caller rejects)
+     * @throws IllegalArgumentException if the name holds an invisible identifier-ignorable character (see
+     *         {@link #checkVisibleNameCodePoint})
      */
     private static String extractIbatisNamedParameter(final String token, int start, int end) {
         // Match Strings.stripToEmpty around the complete body, including Unicode whitespace.
@@ -4634,6 +4698,12 @@ public final class ParsedSql {
             }
         }
 
+        for (int index = start; index < end;) {
+            final int codePoint = token.codePointAt(index);
+            checkVisibleNameCodePoint(token, start, index, codePoint);
+            index += Character.charCount(codePoint);
+        }
+
         return token.substring(start, end);
     }
 
@@ -4658,14 +4728,14 @@ public final class ParsedSql {
         // explicitly so malformed UTF-16 cannot become an invisible or unbindable parameter name.
         if (Character.isHighSurrogate(first)) {
             if (index + 1 >= token.length() || !Character.isLowSurrogate(token.charAt(index + 1))) {
-                throw new IllegalArgumentException("Malformed named parameter: unpaired high surrogate at token index " + index);
+                throw new MalformedMarkerException("Malformed parameter marker: unpaired high surrogate");
             }
 
             return Character.toCodePoint(first, token.charAt(index + 1));
         }
 
         if (Character.isLowSurrogate(first)) {
-            throw new IllegalArgumentException("Malformed named parameter: unpaired low surrogate at token index " + index);
+            throw new MalformedMarkerException("Malformed parameter marker: unpaired low surrogate");
         }
 
         return first;
@@ -4682,17 +4752,56 @@ public final class ParsedSql {
 
         if (Character.isLowSurrogate(last)) {
             if (index < 2 || !Character.isHighSurrogate(token.charAt(index - 2))) {
-                throw new IllegalArgumentException("Malformed named parameter boundary: unpaired low surrogate at token index " + (index - 1));
+                throw new MalformedMarkerException("Malformed parameter marker: unpaired low surrogate before the marker");
             }
 
             return Character.toCodePoint(token.charAt(index - 2), last);
         }
 
         if (Character.isHighSurrogate(last)) {
-            throw new IllegalArgumentException("Malformed named parameter boundary: unpaired high surrogate at token index " + (index - 1));
+            throw new MalformedMarkerException("Malformed parameter marker: unpaired high surrogate before the marker");
         }
 
         return last;
+    }
+
+    /**
+     * Throws if the code point at {@code index} of {@code text}, inside a parameter name that starts at
+     * {@code nameStart}, is one that {@link Character#isUnicodeIdentifierPart(int)} accepts although it is invisible:
+     * an identifier-ignorable format or control character ({@code U+200B}, {@code U+FEFF}, {@code U+00AD}, C0/C1
+     * controls). Such a character would silently become part of the bound name ({@code :id<U+200B>} bound
+     * {@code "id<U+200B>"}, which no caller-supplied {@code "id"} matches). The zero-width (non-)joiners
+     * {@code U+200C} and {@code U+200D}, which some scripts need inside words, are allowed.
+     *
+     * @param text the text holding the name
+     * @param nameStart the index of the name's first character in {@code text}
+     * @param index the index of the code point to check
+     * @param codePoint the code point at {@code index}
+     * @throws IllegalArgumentException if {@code codePoint} is such an invisible character
+     */
+    private static void checkVisibleNameCodePoint(final String text, final int nameStart, final int index, final int codePoint) {
+        if (Character.isIdentifierIgnorable(codePoint) && codePoint != 0x200C && codePoint != 0x200D) {
+            throw new MalformedMarkerException(String.format("Malformed named parameter: invisible character U+%04X %s", codePoint,
+                    index == nameStart ? "at the start of the name" : "after \"" + text.substring(nameStart, index) + "\""));
+        }
+    }
+
+    /**
+     * A malformed parameter marker detected by a helper that sees only a token. The entry points that know the SQL
+     * ({@link #newInstance(String)} and {@link #subscriptOpeningOffsets(String, SqlParser.Tokenizer)}) rethrow it as a
+     * plain {@link IllegalArgumentException} whose message also names the SQL.
+     */
+    private static final class MalformedMarkerException extends IllegalArgumentException {
+        private static final long serialVersionUID = 1L;
+
+        MalformedMarkerException(final String message) {
+            super(message);
+        }
+    }
+
+    /** Rethrows a {@link MalformedMarkerException} with the SQL it was found in. */
+    private static IllegalArgumentException withSql(final MalformedMarkerException e, final String sql) {
+        return new IllegalArgumentException(e.getMessage() + " in: " + sql, e);
     }
 
     private static boolean startsWithSqlExpressionWord(final String word) {

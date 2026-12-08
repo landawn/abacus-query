@@ -95,7 +95,7 @@ public class NotIn extends AbstractIn {
      *               and array, {@code Date} and {@code Calendar} elements are snapshotted at construction.
      *               A condition-valued element must be a {@link SqlExpression} containing a SQL token or a scalar {@link SubQuery}
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code values} is
-     *                                  {@code null}, empty, or contains {@code null}, or if any element is a
+     *                                  {@code null}, empty, or contains {@code null}, or if any element is a {@link NamedProperty} or a
      *                                  {@link Condition} other than a {@link SqlExpression} containing a SQL token or a scalar
      *                                  {@link SubQuery} (predicates, clauses, {@link Criteria}, JOIN/ON/USING connectors
      *                                  and {@link All}/{@link Any}/{@link Some} quantified operands are all rejected),
@@ -139,7 +139,7 @@ public class NotIn extends AbstractIn {
      *                                  if {@code valueRows} is {@code null} or empty, if any row is {@code null} or of an
      *                                  unsupported type, if a positional row's width does not match {@code propNames.size()},
      *                                  if a map row is missing a requested key, if a row element is {@code null},
-     *                                  if a bean row does not expose a requested property, or if any row element is a
+     *                                  if a bean row does not expose a requested property, or if any row element is a {@link NamedProperty} or a
      *                                  {@link Condition} other than a {@link SqlExpression} containing a SQL token or a scalar
      *                                  {@link SubQuery} (predicates, clauses, {@link Criteria}, JOIN/ON/USING connectors
      *                                  and {@link All}/{@link Any}/{@link Some} quantified operands are all rejected),

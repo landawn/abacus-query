@@ -336,4 +336,25 @@ public class BetweenTest extends TestBase {
         String result = between.toString();
         assertEquals("grade BETWEEN 'A' AND 'C'", result);
     }
+
+    // R11-1: a NamedProperty bound was rendered as a string literal ('lo') instead of the column it names.
+    @Test
+    void testNamedPropertyBoundIsRejected() {
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new Between("a", NamedProperty.of("lo"), 5));
+        assertEquals("minValue must not be a NamedProperty; for a column reference use Filters.expr(\"lo\")", ex.getMessage());
+
+        ex = assertThrows(IllegalArgumentException.class, () -> new NotBetween("a", 1, NamedProperty.of("hi")));
+        assertEquals("maxValue must not be a NamedProperty; for a column reference use Filters.expr(\"hi\")", ex.getMessage());
+
+        assertEquals("a BETWEEN lo AND 5", new Between("a", Filters.expr("lo"), 5).toString());
+    }
+
+    // R13-1: an expression property name was converted as one identifier ("sum(unit_price_*_qty)"); only its identifiers
+    // are converted now, while identifier names render as before.
+    @Test
+    void testExpressionPropNameConvertsOnlyItsIdentifiers() {
+        assertEquals("SUM(unit_price * qty) BETWEEN 1 AND 9", Filters.between("SUM(unitPrice * qty)", 1, 9).toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("SUM(unit_price * qty) NOT BETWEEN 1 AND 9", Filters.notBetween("SUM(unitPrice * qty)", 1, 9).toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("#temp.first_name BETWEEN 1 AND 9", Filters.between("#temp.firstName", 1, 9).toSql(NamingPolicy.SNAKE_CASE));
+    }
 }

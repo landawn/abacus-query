@@ -43,7 +43,7 @@ package com.landawn.abacus.query;
  * String built = PSC.selectFrom(User.class)
  *     .orderBy(Arrays.asList("lastName", "firstName"), SortDirection.ASC)
  *     .build().query();
- * // Output: SELECT id, first_name AS "firstName", last_name AS "lastName" FROM users ORDER BY last_name ASC, first_name ASC
+ * // Output: SELECT id AS "id", first_name AS "firstName", last_name AS "lastName" FROM user ORDER BY last_name ASC, first_name ASC
  * }</pre>
  *
  * @see SqlBuilder
@@ -108,8 +108,9 @@ public enum SortDirection {
 
     /**
      * Returns the {@code SortDirection} corresponding to the given name.
-     * The lookup is case-insensitive, so {@code "asc"}, {@code "ASC"}, {@code "desc"} and
-     * {@code "DESC"} are all recognized. Surrounding whitespace is not trimmed.
+     * The lookup is ASCII case-insensitive, so {@code "asc"}, {@code "ASC"}, {@code "desc"} and
+     * {@code "DESC"} are all recognized. Surrounding whitespace is not trimmed, and a name containing any
+     * non-ASCII character (even one whose case folding maps it onto an ASCII letter) is not recognized.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -119,11 +120,29 @@ public enum SortDirection {
      * SortDirection nil = SortDirection.of(null);      // null
      * }</pre>
      *
-     * @param name the sort direction name to look up (case-insensitive); may be {@code null}
+     * @param name the sort direction name to look up (ASCII case-insensitive); may be {@code null}
      * @return the matching {@code SortDirection}, or {@code null} if {@code name} is {@code null}
      *         or does not name a recognized direction
      */
     public static SortDirection of(final String name) {
+        if (name == null) {
+            return null;
+        }
+
+        final int len = name.length();
+
+        if (len < 3 || len > 4) {
+            return null;
+        }
+
+        // equalsIgnoreCase also folds some non-ASCII letters onto ASCII ones (U+017F LATIN SMALL LETTER LONG S
+        // upper-cases to 'S', so "a" + U+017F + "c" would match "ASC"), but the sort keywords are pure ASCII.
+        for (int i = 0; i < len; i++) {
+            if (name.charAt(i) >= 0x80) {
+                return null;
+            }
+        }
+
         if ("ASC".equalsIgnoreCase(name)) {
             return SortDirection.ASC;
         } else if ("DESC".equalsIgnoreCase(name)) {

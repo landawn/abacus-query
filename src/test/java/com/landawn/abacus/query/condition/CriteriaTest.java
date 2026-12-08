@@ -134,6 +134,54 @@ public class CriteriaTest extends TestBase {
             assertFalse(c1.equals("string"));
         }
 
+        // R14-2: equals/hashCode do not depend on the order the clauses were set; conditions() is in SQL clause order.
+        @Test
+        void testEqualsIgnoresClauseSettingOrder() {
+            final Criteria orderByFirst = Criteria.builder().orderBy("x").where(Filters.eq("b", 2)).build();
+            final Criteria whereFirst = Criteria.builder().where(Filters.eq("b", 2)).orderBy("x").build();
+
+            assertEquals(whereFirst.toSql(NamingPolicy.NO_CHANGE), orderByFirst.toSql(NamingPolicy.NO_CHANGE));
+            assertEquals(whereFirst, orderByFirst);
+            assertEquals(whereFirst.hashCode(), orderByFirst.hashCode());
+            assertEquals(whereFirst.conditions(), orderByFirst.conditions());
+            assertEquals(Operator.WHERE, orderByFirst.conditions().get(0).operator());
+            assertEquals(Operator.ORDER_BY, orderByFirst.conditions().get(1).operator());
+        }
+
+        // R14-2: the stored order is SQL clause order, and JOINs and set operations keep their relative insertion order.
+        @Test
+        void testConditionsAreInSqlClauseOrderAndJoinsKeepInsertionOrder() {
+            final SubQuery s1 = Filters.subQuery("SELECT id FROM s1");
+            final SubQuery s2 = Filters.subQuery("SELECT id FROM s2");
+            final Criteria c = Criteria.builder()
+                    .limit(5)
+                    .union(s1)
+                    .orderBy("o")
+                    .having(Filters.gt("h", 1))
+                    .leftJoin("j1", Filters.on("a", "b"))
+                    .groupBy("g")
+                    .except(s2)
+                    .where(Filters.eq("w", 2))
+                    .innerJoin("j2", Filters.on("c", "d"))
+                    .build();
+
+            final List<Operator> operators = new ArrayList<>();
+            c.conditions().forEach(cond -> operators.add(cond.operator()));
+            assertEquals(List.of(Operator.LEFT_JOIN, Operator.INNER_JOIN, Operator.WHERE, Operator.GROUP_BY, Operator.HAVING, Operator.UNION, Operator.EXCEPT,
+                    Operator.ORDER_BY, Operator.LIMIT), operators);
+            assertEquals(" LEFT JOIN j1 ON a = b INNER JOIN j2 ON c = d WHERE w = 2 GROUP BY g HAVING h > 1 UNION SELECT id FROM s1 EXCEPT SELECT id FROM s2"
+                    + " ORDER BY o LIMIT 5", c.toSql(NamingPolicy.NO_CHANGE));
+            assertEquals(List.of(2, 1), c.parameters());
+
+            // JOINs (and set operations) in a different relative order are a different query.
+            final Criteria swappedJoins = Criteria.builder().innerJoin("j2", Filters.on("c", "d")).leftJoin("j1", Filters.on("a", "b")).build();
+            final Criteria joins = Criteria.builder().leftJoin("j1", Filters.on("a", "b")).innerJoin("j2", Filters.on("c", "d")).build();
+            assertNotEquals(joins, swappedJoins);
+
+            // toBuilder() round-trips the sorted criteria.
+            assertEquals(c, c.toBuilder().build());
+        }
+
         @Test
         void testFindConditionsNullOperatorReturnsEmpty() {
             Criteria criteria = Criteria.builder().crossJoin("orders").where(Filters.equal("status", "active")).build();
@@ -367,6 +415,56 @@ public class CriteriaTest extends TestBase {
             String sql = c2.toSql(NamingPolicy.NO_CHANGE);
             assertTrue(sql.contains("colB"), sql);
             assertFalse(sql.contains("colA"), sql);
+
+            // An explicit Where clause object still replaces the WHERE clause (only plain predicates are ANDed in).
+            Criteria c3 = Criteria.builder().add(Filters.eq("a", 1)).add(new Where(Filters.eq("b", 2))).build();
+            assertEquals(" WHERE b = 2", c3.toSql(NamingPolicy.NO_CHANGE));
+            assertEquals(List.of(2), c3.parameters());
+        }
+
+        // R14-1: a second add(predicate) must AND into the existing WHERE clause, not silently drop the first predicate.
+        @Test
+        void testAddPlainPredicatesAreAndedIntoWhere() {
+            final Criteria c = Criteria.builder().add(Filters.eq("tenantId", 7)).add(Filters.eq("id", 42)).build();
+
+            assertEquals(" WHERE ((tenantId = 7) AND (id = 42))", c.toSql(NamingPolicy.NO_CHANGE));
+            assertEquals(List.of(7, 42), c.parameters());
+            assertEquals(1, c.findConditions(Operator.WHERE).size());
+
+            // Further adds extend the same AND instead of nesting it.
+            final Criteria c3 = Criteria.builder().add(Filters.eq("a", 1)).add(Filters.eq("b", 2)).add(Filters.eq("c", 3)).build();
+            assertEquals(" WHERE ((a = 1) AND (b = 2) AND (c = 3))", c3.toSql(NamingPolicy.NO_CHANGE));
+            assertEquals(List.of(1, 2, 3), c3.parameters());
+
+            // A predicate that cannot be a WHERE operand is rejected with the same message whether or not a WHERE exists,
+            // and the existing WHERE clause is left unchanged.
+            final String withoutWhere = assertThrows(IllegalArgumentException.class, () -> Criteria.builder().add(Filters.subQuery("SELECT 1"))).getMessage();
+            final Builder builder = Criteria.builder().add(Filters.eq("a", 1));
+            final String withWhere = assertThrows(IllegalArgumentException.class, () -> builder.add(Filters.subQuery("SELECT 1"))).getMessage();
+            assertEquals(withoutWhere, withWhere);
+            assertEquals(" WHERE a = 1", builder.build().toSql(NamingPolicy.NO_CHANGE));
+        }
+
+        // R14-1: add(predicate) after where(...) ANDs into that WHERE clause too, including a raw where(String) and a user And.
+        @Test
+        void testAddPlainPredicateAfterWhereCombines() {
+            final Criteria c = Criteria.builder().where(Filters.eq("a", 1)).orderBy("x").add(Filters.eq("b", 2)).build();
+            assertEquals(" WHERE ((a = 1) AND (b = 2)) ORDER BY x", c.toSql(NamingPolicy.NO_CHANGE));
+            assertEquals(List.of(1, 2), c.parameters());
+
+            final Criteria raw = Criteria.builder().where("a > 1 OR b < 2").add(Filters.eq("c", 3)).build();
+            assertEquals(" WHERE ((a > 1 OR b < 2) AND (c = 3))", raw.toSql(NamingPolicy.NO_CHANGE));
+
+            final And userAnd = Filters.and(Filters.eq("a", 1), Filters.eq("b", 2));
+            final Criteria extended = Criteria.builder().where(userAnd).add(Filters.or(Filters.eq("c", 3), Filters.eq("d", 4))).build();
+            assertEquals(" WHERE ((a = 1) AND (b = 2) AND (((c = 3) OR (d = 4))))", extended.toSql(NamingPolicy.NO_CHANGE));
+            assertEquals(List.of(1, 2, 3, 4), extended.parameters());
+            // the caller's And is not modified
+            assertEquals("((a = 1) AND (b = 2))", userAnd.toSql(NamingPolicy.NO_CHANGE));
+
+            // where(...) after add(...) still replaces.
+            final Criteria replaced = Criteria.builder().add(Filters.eq("a", 1)).add(Filters.eq("b", 2)).where(Filters.eq("c", 3)).build();
+            assertEquals(" WHERE c = 3", replaced.toSql(NamingPolicy.NO_CHANGE));
         }
 
         // --- Chaining and validation. ---
@@ -1113,8 +1211,8 @@ public class CriteriaTest extends TestBase {
         @Test
         @SuppressWarnings("deprecation")
         void testDeprecatedPredicateFreeJoinsRejectWithoutMutatingBuilder() {
-            final List<java.util.function.Consumer<Builder>> joins = List.of(builder -> builder.join("orders"), builder -> builder.innerJoin("orders"),
-                    builder -> builder.leftJoin("orders"), builder -> builder.rightJoin("orders"), builder -> builder.fullJoin("orders"));
+            final List<java.util.function.Consumer<Builder>> joins = List.of(builder -> builder.join("orders", (Condition) null), builder -> builder.innerJoin("orders", (Condition) null),
+                    builder -> builder.leftJoin("orders", (Condition) null), builder -> builder.rightJoin("orders", (Condition) null), builder -> builder.fullJoin("orders", (Condition) null));
             for (final var join : joins) {
                 final Builder builder = Criteria.builder().where(Filters.eq("id", 7));
                 assertThrows(IllegalArgumentException.class, () -> join.accept(builder));
@@ -1132,11 +1230,11 @@ public class CriteriaTest extends TestBase {
         void testDeprecatedSingleArgQualifiedJoinsAlwaysThrow() {
             final String expectedFragment = "ON/USING predicate";
 
-            assertTrue(assertThrows(IllegalArgumentException.class, () -> Criteria.builder().join("orders")).getMessage().contains(expectedFragment));
-            assertTrue(assertThrows(IllegalArgumentException.class, () -> Criteria.builder().innerJoin("orders")).getMessage().contains(expectedFragment));
-            assertTrue(assertThrows(IllegalArgumentException.class, () -> Criteria.builder().leftJoin("orders")).getMessage().contains(expectedFragment));
-            assertTrue(assertThrows(IllegalArgumentException.class, () -> Criteria.builder().rightJoin("orders")).getMessage().contains(expectedFragment));
-            assertTrue(assertThrows(IllegalArgumentException.class, () -> Criteria.builder().fullJoin("orders")).getMessage().contains(expectedFragment));
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> Criteria.builder().join("orders", (Condition) null)).getMessage().contains(expectedFragment));
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> Criteria.builder().innerJoin("orders", (Condition) null)).getMessage().contains(expectedFragment));
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> Criteria.builder().leftJoin("orders", (Condition) null)).getMessage().contains(expectedFragment));
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> Criteria.builder().rightJoin("orders", (Condition) null)).getMessage().contains(expectedFragment));
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> Criteria.builder().fullJoin("orders", (Condition) null)).getMessage().contains(expectedFragment));
 
             // The two-argument overloads reject a null predicate the same way; the condition-less forms still work.
             assertThrows(IllegalArgumentException.class, () -> Criteria.builder().join("orders", (Condition) null));
@@ -1151,7 +1249,7 @@ public class CriteriaTest extends TestBase {
             List<Join> joins1 = criteria1.joins();
             assertEquals(1, joins1.size());
             assertEquals(Operator.FULL_JOIN, joins1.get(0).operator());
-            assertThrows(IllegalArgumentException.class, () -> Criteria.builder().fullJoin("orders"));
+            assertThrows(IllegalArgumentException.class, () -> Criteria.builder().fullJoin("orders", (Condition) null));
 
             Equal eq = Filters.eq("users.id", "orders.user_id");
             Criteria criteria2 = Criteria.builder().fullJoin("orders", eq).build();
@@ -1196,7 +1294,7 @@ public class CriteriaTest extends TestBase {
             List<Join> joins1 = criteria1.joins();
             assertEquals(1, joins1.size());
             assertEquals(Operator.INNER_JOIN, joins1.get(0).operator());
-            assertThrows(IllegalArgumentException.class, () -> Criteria.builder().innerJoin("orders"));
+            assertThrows(IllegalArgumentException.class, () -> Criteria.builder().innerJoin("orders", (Condition) null));
 
             // entity + condition overload
             Equal eq = Filters.eq("users.id", "orders.user_id");
@@ -1242,6 +1340,16 @@ public class CriteriaTest extends TestBase {
             Criteria criteria = Criteria.builder().join(Arrays.asList(join1, join2)).build();
             assertNotNull(criteria);
             assertEquals(2, criteria.joins().size());
+        }
+
+        // R14-3: join(Collection) accepts a collection of a Join subtype, such as a List<LeftJoin>.
+        @Test
+        void testJoinCollectionOfJoinSubtype() {
+            final List<LeftJoin> leftJoins = List.of(new LeftJoin("orders", Filters.on("a", "b")), new LeftJoin("items", Filters.on("c", "d")));
+            final Criteria criteria = Criteria.builder().join(leftJoins).build();
+
+            assertEquals(List.of(leftJoins.get(0), leftJoins.get(1)), criteria.joins());
+            assertEquals(" LEFT JOIN orders ON a = b LEFT JOIN items ON c = d", criteria.toSql(NamingPolicy.NO_CHANGE));
         }
 
         @Test
@@ -1324,7 +1432,7 @@ public class CriteriaTest extends TestBase {
             List<Join> joins1 = criteria1.joins();
             assertEquals(1, joins1.size());
             assertEquals(Operator.LEFT_JOIN, joins1.get(0).operator());
-            assertThrows(IllegalArgumentException.class, () -> Criteria.builder().leftJoin("orders"));
+            assertThrows(IllegalArgumentException.class, () -> Criteria.builder().leftJoin("orders", (Condition) null));
 
             Equal eq = Filters.eq("users.id", "orders.user_id");
             Criteria criteria2 = Criteria.builder().leftJoin("orders", eq).build();
@@ -1387,7 +1495,7 @@ public class CriteriaTest extends TestBase {
             List<Join> joins1 = criteria1.joins();
             assertEquals(1, joins1.size());
             assertEquals(Operator.RIGHT_JOIN, joins1.get(0).operator());
-            assertThrows(IllegalArgumentException.class, () -> Criteria.builder().rightJoin("orders"));
+            assertThrows(IllegalArgumentException.class, () -> Criteria.builder().rightJoin("orders", (Condition) null));
 
             Equal eq = Filters.eq("users.id", "orders.user_id");
             Criteria criteria2 = Criteria.builder().rightJoin("orders", eq).build();
@@ -1470,6 +1578,18 @@ public class CriteriaTest extends TestBase {
             Criteria criteria = Criteria.builder().limit("10 OFFSET 20").build();
             assertNotNull(criteria);
             assertNotNull(criteria.limit());
+        }
+
+        // R14-4e: limit(String) rejects null/blank text with the same 'expr' message as where(String) and having(String).
+        @Test
+        void testLimitStringNullOrBlankMessageMatchesWhereAndHaving() {
+            for (final String blank : Arrays.asList(null, "", " ")) {
+                final String limitMessage = assertThrows(IllegalArgumentException.class, () -> Criteria.builder().limit(blank)).getMessage();
+
+                assertTrue(limitMessage.contains("'expr'"), limitMessage);
+                assertEquals(assertThrows(IllegalArgumentException.class, () -> Criteria.builder().where(blank)).getMessage(), limitMessage);
+                assertEquals(assertThrows(IllegalArgumentException.class, () -> Criteria.builder().having(blank)).getMessage(), limitMessage);
+            }
         }
 
         @Test
@@ -2279,8 +2399,10 @@ public class CriteriaTest extends TestBase {
                     .union(Filters.subQuery("SELECT id FROM archived"))
                     .build();
 
+            // R13-1: the expression property name COUNT(*) keeps its function name, as SqlExpression and the builders render it
+            // (it was converted as one identifier to "count(*)").
             assertEquals(" DISTINCT -- note\n JOIN orders ON users.id = orders.user_id WHERE active = true GROUP BY dept"
-                    + " HAVING count(*) > 1 UNION SELECT id FROM archived ORDER BY created_date DESC LIMIT 10", multi.toSql(NamingPolicy.SNAKE_CASE));
+                    + " HAVING COUNT(*) > 1 UNION SELECT id FROM archived ORDER BY created_date DESC LIMIT 10", multi.toSql(NamingPolicy.SNAKE_CASE));
         }
 
         @Test

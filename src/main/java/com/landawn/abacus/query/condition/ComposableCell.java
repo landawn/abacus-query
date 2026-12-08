@@ -47,10 +47,10 @@ public abstract class ComposableCell extends ComposableCondition {
 
     /**
      * The wrapped condition. This field is immutable once set in the constructor.
-     * Accessed by subclasses for covariant getter casts (e.g. {@link All#subQuery()} returns
-     * {@code (SubQuery) condition}).
+     * The bundled subclasses read it through {@link #condition()} (e.g. {@link All#subQuery()} returns
+     * {@code (SubQuery) condition()}).
      */
-    protected final Condition condition;
+    private final Condition condition;
 
     /**
      * Default constructor for serialization frameworks like Kryo.

@@ -461,4 +461,17 @@ public class OrderByTest extends TestBase {
             assertEquals("ORDER BY firstName ASC, lastName DESC", new OrderBy(oneReadMap).toString());
         }
     }
+
+    // R22-1: a keyword-named sort column is accepted in every position, like the query builders accept it.
+    @Test
+    public void testKeywordNamedSortColumnAcceptedInAnyPosition() {
+        assertEquals("ORDER BY offset DESC", new OrderBy("offset", SortDirection.DESC).toString());
+        assertEquals("ORDER BY offset", new OrderBy("offset").toString());
+        assertEquals("ORDER BY limit, b", new OrderBy(Arrays.asList("limit", "b")).toString());
+        assertEquals("ORDER BY b, limit", new OrderBy("b", "limit").toString());
+        assertEquals("ORDER BY offset DESC", Filters.orderByDesc("offset").toString());
+        // Element validation still applies.
+        assertThrows(IllegalArgumentException.class, () -> new OrderBy("/* c */"));
+        assertThrows(IllegalArgumentException.class, () -> new OrderBy("a /* open"));
+    }
 }

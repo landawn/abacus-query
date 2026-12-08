@@ -293,6 +293,57 @@ public class SelectionTest extends TestBase {
         assertTrue(PSC.select(hashed).from("account").build().query().contains("first_name AS \"firstName\""));
     }
 
+    // R19-8: null and empty include/exclude collections mean the same (and render the same SQL), but were stored as given,
+    // so the selections compared unequal; empty collections are now stored as null.
+    @Test
+    void testEmptyPropertyCollectionsEqualUnsetOnes() {
+        final Selection unset = Selection.builder(Account.class).tableAlias("a").build();
+        final Set<String> emptyCaseInsensitive = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+
+        for (final Selection empty : List.of(Selection.builder(Account.class).tableAlias("a").includedPropNames(List.of()).build(),
+                Selection.builder(Account.class).tableAlias("a").excludedPropNames(Set.of()).build(),
+                Selection.builder(Account.class).tableAlias("a").excludedPropNames(emptyCaseInsensitive).build(),
+                Selection.builder(Account.class).tableAlias("a").includedPropNames(new ArrayList<>()).excludedPropNames(new LinkedHashSet<>()).build())) {
+            assertEquals(unset, empty);
+            assertEquals(empty, unset);
+            assertEquals(unset.hashCode(), empty.hashCode());
+            assertNull(empty.includedPropNames());
+            assertNull(empty.excludedPropNames());
+            assertEquals(PSC.selectFrom(unset).build().query(), PSC.selectFrom(empty).build().query());
+        }
+    }
+
+    // R19-9: toBuilder() copies every attribute, so a selection differing in one attribute needs no restating of the others.
+    @Test
+    void testToBuilderCopiesEveryAttribute() {
+        final Set<String> excluded = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        excluded.add("STATUS");
+        final Selection original = Selection.builder(Account.class)
+                .classAlias("account")
+                .includedPropNames(Arrays.asList("id", "firstName"))
+                .includeSubEntityProperties(true)
+                .excludedPropNames(excluded)
+                .build();
+
+        final Selection aliased = original.toBuilder().tableAlias("x").build();
+        final Selection expected = Selection.builder(Account.class)
+                .tableAlias("x")
+                .classAlias("account")
+                .includedPropNames(Arrays.asList("id", "firstName"))
+                .includeSubEntityProperties(true)
+                .excludedPropNames(excluded)
+                .build();
+
+        assertEquals(expected, aliased);
+        assertEquals(expected.hashCode(), aliased.hashCode());
+        assertEquals(original, original.toBuilder().build());
+        assertTrue(aliased.excludedPropNames().contains("status"), "the sorted set's comparator is kept");
+        assertNull(original.tableAlias(), "changing the builder does not affect the source selection");
+
+        final Selection minimal = Selection.builder(Account.class).build();
+        assertEquals(minimal, minimal.toBuilder().build());
+    }
+
     @Test
     void testToStringContainsFieldValues() {
         final String str = Selection.builder(Account.class).tableAlias("a").classAlias("account").build().toString();

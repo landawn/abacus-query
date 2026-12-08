@@ -14,6 +14,7 @@
 
 package com.landawn.abacus.query.condition;
 
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -78,7 +79,12 @@ public abstract class AbstractIn extends ComposableCondition {
 
     private final boolean rowValueConstructor;
 
-    private final List<?> values;
+    /**
+     * The membership values (or, for a row value constructor, one unmodifiable tuple per row); {@code null} only for
+     * an uninitialized instance created by a serialization framework like Kryo. Already immutable, so it is exposed
+     * directly by {@link #values()} and {@link #parameters()} when no element needs a defensive copy.
+     */
+    private final ImmutableList<Object> values;
 
     /**
      * Whether {@link #values} holds at least one array, {@code Date}, {@code Calendar} or nested
@@ -93,9 +99,6 @@ public abstract class AbstractIn extends ComposableCondition {
 
     /** Lazily memoized parameters (performance only; unused when {@link #rebuildPerCall} is {@code true}). */
     private transient ImmutableList<Object> cachedParameters;
-
-    /** Lazily memoized immutable view of {@link #values} (performance only). */
-    private transient ImmutableList<?> cachedValuesView;
 
     /**
      * Default constructor for serialization frameworks like Kryo.
@@ -127,7 +130,8 @@ public abstract class AbstractIn extends ComposableCondition {
      *               or contain {@code null})
      * @throws IllegalArgumentException if {@code operator} is {@code null} or is neither {@link Operator#IN} nor {@link Operator#NOT_IN},
      *                                  if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code values} is
-     *                                  {@code null}/empty or contains {@code null},
+     *                                  {@code null}/empty or contains {@code null}, if any element is a {@link NamedProperty}
+     *                                  (use {@code Filters.expr("col")} for a column reference),
      *                                  or if any element is a {@link Condition} other than a {@link SqlExpression} containing a SQL token
      *                                  or a scalar {@link SubQuery} (predicates, clauses, {@link Criteria}, JOIN/ON/USING
      *                                  connectors and {@link All}/{@link Any}/{@link Some} quantified operands are all rejected),
@@ -135,7 +139,7 @@ public abstract class AbstractIn extends ComposableCondition {
      *                                  multiple columns, or if an element is a cyclic object array
      */
     protected AbstractIn(final String propName, final Operator operator, final Collection<?> values) {
-        super(validateOperator(operator));
+        super(validateMembershipOperator(operator));
 
         checkPropName(propName);
         N.checkArgNotNull(values, cs.values);
@@ -151,8 +155,9 @@ public abstract class AbstractIn extends ComposableCondition {
                 throw new IllegalArgumentException(cs.values + " must not contain null elements; null found at index " + index);
             }
 
+            validateNonQuantifiedValueOperand(value, cs.values, index);
+
             if (value instanceof Condition) {
-                validateNonQuantifiedValueOperand(value, cs.values, index);
                 hasMutable = true;
                 valuesCopy.add(value);
             } else {
@@ -215,7 +220,7 @@ public abstract class AbstractIn extends ComposableCondition {
      *                                  unsupported type, if a positional row's width does not match {@code propNames.size()},
      *                                  if a map row is missing a requested key, if a tuple element is {@code null},
      *                                  if a bean row does not expose a requested property, if any tuple element is a
-     *                                  {@link Condition} other than a {@link SqlExpression} containing a SQL token or a scalar
+     *                                  {@link NamedProperty} or a {@link Condition} other than a {@link SqlExpression} containing a SQL token or a scalar
      *                                  {@link SubQuery} (predicates, clauses, {@link Criteria}, JOIN/ON/USING connectors
      *                                  and {@link All}/{@link Any}/{@link Some} quantified operands are all rejected),
      *                                  if a scalar {@link SubQuery} has a known, non-wildcard projection containing
@@ -223,9 +228,9 @@ public abstract class AbstractIn extends ComposableCondition {
      * @throws RuntimeException if inspecting bean-row metadata or invoking a requested property getter fails
      */
     protected AbstractIn(final Collection<String> propNames, final Operator operator, final Collection<?> valueRows) {
-        super(validateOperator(operator));
+        super(validateMembershipOperator(operator));
 
-        final ImmutableList<String> validatedPropNames = copyAndValidatePropNames(propNames);
+        final ImmutableList<String> validatedPropNames = copyAndValidateMembershipPropNames(propNames);
         N.checkArgNotNull(valueRows, cs.valueRows);
 
         final int arity = validatedPropNames.size();
@@ -265,8 +270,9 @@ public abstract class AbstractIn extends ComposableCondition {
                     throw new IllegalArgumentException("valueRows[" + rowIndex + "] must not contain null elements; null found at index " + i);
                 }
 
+                validateNonQuantifiedValueOperand(element, cs.valueRows, rowIndex, i);
+
                 if (element instanceof Condition) {
-                    validateNonQuantifiedValueOperand(element, cs.valueRows, rowIndex, i);
                     hasMutable = true;
                 } else {
                     final Object snapshot = snapshotMutableValue(element);
@@ -291,24 +297,7 @@ public abstract class AbstractIn extends ComposableCondition {
         this.propNames = validatedPropNames;
         this.rowValueConstructor = true;
         this.rebuildPerCall = hasMutable;
-        this.values = ImmutableList.wrap(copy);
-    }
-
-    /**
-     * Validates the operator used by a membership condition.
-     *
-     * @param operator the membership operator to validate
-     * @return the validated operator
-     * @throws IllegalArgumentException if {@code operator} is null or is neither IN nor NOT_IN
-     */
-    private static Operator validateOperator(final Operator operator) {
-        N.checkArgNotNull(operator, cs.operator);
-
-        if (operator != Operator.IN && operator != Operator.NOT_IN) {
-            throw new IllegalArgumentException("Only IN and NOT_IN are supported: " + operator);
-        }
-
-        return operator;
+        this.values = ImmutableList.<Object> wrap(copy);
     }
 
     /**
@@ -379,21 +368,26 @@ public abstract class AbstractIn extends ComposableCondition {
      * Pre-resolved bean property accessors for row-value IN construction, resolved in the order
      * {@link Beans#getPropValue(Object, String)} uses: a property (or mapped column name) matching the whole name first,
      * so a field mapped by {@code @Column("child.code")} wins over a nested {@code child.code} path; then a walkable
-     * dotted path, read hop-by-hop so a {@code null} intermediate bean yields {@code null} (and is rejected as a null
-     * tuple element) instead of a primitive leaf's default value (such as {@code 0L}); and otherwise
-     * {@link Beans#getPropValue(Object, String)} itself, which also reports an unknown property.
+     * dotted path of property metadata; then a dotted path of getters resolved against each getter's declared return
+     * type. Both paths are read hop-by-hop, so a {@code null} intermediate bean yields {@code null} (and is rejected as a
+     * null tuple element) instead of a primitive leaf's default value (such as {@code 0L}). Any other name is read by
+     * {@link Beans#getPropValue(Object, String)} itself, which reports it as an unknown property whatever the row holds.
      */
     private static final class BeanRowReader {
         final Class<?> beanClass;
         private final List<String> propNames;
         private final PropInfo[] directProps;
         private final List<PropInfo>[] propChains;
+        /** For each dotted name only a getter walk resolves (as {@link Beans#getPropValue(Object, String)} does): its getters. */
+        private final List<Method>[] getterChains;
 
-        private BeanRowReader(final Class<?> beanClass, final List<String> propNames, final PropInfo[] directProps, final List<PropInfo>[] propChains) {
+        private BeanRowReader(final Class<?> beanClass, final List<String> propNames, final PropInfo[] directProps, final List<PropInfo>[] propChains,
+                final List<Method>[] getterChains) {
             this.beanClass = beanClass;
             this.propNames = propNames;
             this.directProps = directProps;
             this.propChains = propChains;
+            this.getterChains = getterChains;
         }
 
         @SuppressWarnings("unchecked")
@@ -402,6 +396,7 @@ public abstract class AbstractIn extends ComposableCondition {
             final int arity = propNames.size();
             final PropInfo[] directProps = new PropInfo[arity];
             List<PropInfo>[] propChains = null;
+            List<Method>[] getterChains = null;
 
             for (int i = 0; i < arity; i++) {
                 final String propName = propNames.get(i);
@@ -420,10 +415,62 @@ public abstract class AbstractIn extends ComposableCondition {
                     }
 
                     propChains[i] = chain;
+                    continue;
+                }
+
+                final List<Method> getterChain = getterChain(beanClass, propName);
+
+                if (getterChain != null) {
+                    if (getterChains == null) {
+                        getterChains = new List[arity];
+                    }
+
+                    getterChains[i] = getterChain;
                 }
             }
 
-            return new BeanRowReader(beanClass, propNames, directProps, propChains);
+            return new BeanRowReader(beanClass, propNames, directProps, propChains, getterChains);
+        }
+
+        /**
+         * The getters that walk a dotted {@code propName}, each segment resolved against the declared return type of the
+         * getter before it, as the last lookup of {@link Beans#getPropValue(Object, String)} resolves it; or {@code null}
+         * if the name has no dot, or a segment has no getter or follows a non-bean type. Resolving from the class (not
+         * from the row's values) keeps the outcome independent of the data: a name such as {@code kids.code} through a
+         * {@code List} property is unknown whether or not the list is {@code null}.
+         */
+        private static List<Method> getterChain(final Class<?> beanClass, final String propName) {
+            if (propName.indexOf('.') < 0) {
+                return null;
+            }
+
+            final List<Method> chain = new ArrayList<>();
+            Class<?> currentClass = beanClass;
+            int start = 0;
+
+            while (true) {
+                final int dot = propName.indexOf('.', start);
+                final String segment = dot < 0 ? propName.substring(start) : propName.substring(start, dot);
+
+                if (!Beans.isBeanClass(currentClass)) {
+                    return null;
+                }
+
+                final Method getter = Beans.getPropGetter(currentClass, segment);
+
+                if (getter == null) {
+                    return null;
+                }
+
+                chain.add(getter);
+
+                if (dot < 0) {
+                    return chain;
+                }
+
+                currentClass = getter.getReturnType();
+                start = dot + 1;
+            }
         }
 
         /**
@@ -471,7 +518,22 @@ public abstract class AbstractIn extends ComposableCondition {
                     }
 
                     tuple.add(current);
+                } else if (getterChains != null && getterChains[i] != null) {
+                    // Beans.getPropValue reads a path through a null intermediate bean as the leaf type's default value (0 for
+                    // a primitive leaf), which would bind a value the row does not hold; walk the same getters instead.
+                    Object current = bean;
+
+                    for (final Method getter : getterChains[i]) {
+                        if (current == null) {
+                            break;
+                        }
+
+                        current = Beans.getPropValue(current, getter);
+                    }
+
+                    tuple.add(current);
                 } else {
+                    // Reports the unknown name ("No property method found ...").
                     tuple.add(Beans.getPropValue(bean, propNames.get(i)));
                 }
             }
@@ -495,27 +557,6 @@ public abstract class AbstractIn extends ComposableCondition {
             throw new IllegalArgumentException(
                     "Each value row must have exactly " + arity + " element(s) to match the number of property names, but found " + actualDescription);
         }
-    }
-
-    /**
-     * Snapshots and validates the row-value projection.
-     *
-     * @param propNames the property names to copy
-     * @return an immutable, validated snapshot
-     * @throws IllegalArgumentException if {@code propNames} is null, yields no elements, or contains
-     *         a null, empty, or blank property name
-     */
-    private static ImmutableList<String> copyAndValidatePropNames(final Collection<String> propNames) {
-        N.checkArgNotNull(propNames, cs.propNames);
-
-        final List<String> copy = new ArrayList<>(propNames);
-        N.checkArgNotEmpty(copy, cs.propNames);
-
-        for (final String propName : copy) {
-            checkPropName(propName);
-        }
-
-        return ImmutableList.wrap(copy);
     }
 
     /**
@@ -567,7 +608,7 @@ public abstract class AbstractIn extends ComposableCondition {
      * @return an immutable list of the values (or value tuples), or an empty immutable list for an uninitialized instance;
      *         array, {@code Date} and {@code Calendar} elements in the list are defensive copies (a fresh list is
      *         built on every call when any element is an array, {@code Date}, {@code Calendar} or nested
-     *         {@link Condition}; the memoized view is reused only when every element is a plain scalar), so
+     *         {@link Condition}; the stored immutable list is returned only when every element is a plain scalar), so
      *         mutating one of these defensive copies never affects this condition. Other mutable values remain
      *         shared by reference
      */
@@ -580,15 +621,7 @@ public abstract class AbstractIn extends ComposableCondition {
             return ImmutableList.wrap(copyValuesForExposure());
         }
 
-        ImmutableList<?> view = cachedValuesView;
-
-        if (view == null) {
-            final ImmutableList<Object> existingParameters = !usesRowValueConstructor() ? cachedParameters : null;
-            view = existingParameters != null ? existingParameters : ImmutableList.wrap(values);
-            cachedValuesView = view;
-        }
-
-        return view;
+        return values;
     }
 
     /** Mirrors {@code Binary.copyPropValueForExposure}: fresh copies of snapshot-mutable elements, identity for the rest. */
@@ -718,20 +751,9 @@ public abstract class AbstractIn extends ComposableCondition {
         }
 
         if (!usesRowValueConstructor() && !rebuildPerCall) {
-            @SuppressWarnings("unchecked")
-            final ImmutableList<Object> existingView = (ImmutableList<Object>) cachedValuesView;
-
-            if (existingView != null) {
-                return existingView;
-            }
-
             // The rebuild flag is false only when every membership value is a non-snapshot value (no
-            // array/Date/Calendar/Condition), so the parameters are exactly the (already unmodifiable) membership
-            // list; share the memoized ImmutableList wrapper with cachedValuesView.
-            final ImmutableList<Object> wrapped = ImmutableList.wrap(values);
-            cachedValuesView = wrapped;
-
-            return wrapped;
+            // array/Date/Calendar/Condition), so the parameters are exactly the (already immutable) membership list.
+            return values;
         }
 
         final int initialCapacity;
@@ -794,7 +816,8 @@ public abstract class AbstractIn extends ComposableCondition {
      * String s3 = nums.toSql(null);   // "id IN (1, 2, 3)"
      * }</pre>
      *
-     * @param namingPolicy the naming policy to apply to the property name(s);
+     * @param namingPolicy the naming policy to apply to the property name(s) (an expression property name is converted as
+     *                     {@link QueryUtil#convertPropName(String, NamingPolicy)} describes);
      *                     if {@code null}, {@link com.landawn.abacus.util.NamingPolicy#NO_CHANGE} is used
      * @return the SQL representation, e.g., {@code "status IN ('active', 'pending')"} or, for a
      *         multi-column condition, {@code "(first_name, last_name) IN (('John', 'Doe'), ('Jane', 'Roe'))"}
@@ -825,7 +848,7 @@ public abstract class AbstractIn extends ComposableCondition {
                 if (p++ > 0) {
                     sb.append(SK.COMMA_SPACE);
                 }
-                sb.append(QueryUtil.terminateLineComment(String.valueOf(QueryUtil.convertIdentifier(propName, effectiveNamingPolicy))));
+                sb.append(QueryUtil.terminateLineComment(String.valueOf(QueryUtil.convertPropName(propName, effectiveNamingPolicy))));
             }
             sb.append(SK._PARENTHESIS_R).append(SK._SPACE).append(opStr).append(SK.SPACE_PARENTHESIS_L);
 
@@ -850,7 +873,7 @@ public abstract class AbstractIn extends ComposableCondition {
             return sb.toString();
         }
 
-        sb.append(QueryUtil.terminateLineComment(String.valueOf(QueryUtil.convertIdentifier(propName(), effectiveNamingPolicy))))
+        sb.append(QueryUtil.terminateLineComment(String.valueOf(QueryUtil.convertPropName(propName(), effectiveNamingPolicy))))
                 .append(SK._SPACE)
                 .append(opStr)
                 .append(SK.SPACE_PARENTHESIS_L);

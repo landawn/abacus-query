@@ -413,6 +413,29 @@ public class SqlOperationTest extends TestBase {
         assertNull(SqlOperation.of(""));
     }
 
+    // R19-12: the length pre-check in of(String) is derived from the constants instead of hard-coded, so every constant
+    // must still resolve, in any case, by SQL token and by constant name, and only lengths outside that range are cut.
+    @Test
+    void testOfLengthBoundsAreDerivedFromTheConstants() {
+        int min = Integer.MAX_VALUE;
+        int max = 0;
+
+        for (final SqlOperation op : SqlOperation.values()) {
+            for (final String key : new String[] { op.sqlToken(), op.name() }) {
+                assertSame(op, SqlOperation.of(key), key);
+                assertSame(op, SqlOperation.of(key.toLowerCase(java.util.Locale.ROOT)), key);
+                assertSame(op, SqlOperation.of(Character.toLowerCase(key.charAt(0)) + key.substring(1)), key);
+                min = Math.min(min, key.length());
+                max = Math.max(max, key.length());
+            }
+        }
+
+        assertEquals(3, min);
+        assertEquals(17, max);
+        assertNull(SqlOperation.of("x".repeat(min - 1)));
+        assertNull(SqlOperation.of("x".repeat(max + 1)));
+    }
+
     @Test
     void testOfRejectsNonAsciiCaseFoldEquivalentsAndOutOfBoundsLengths() {
         assertNull(SqlOperation.of("UN\u212ANOWN"));

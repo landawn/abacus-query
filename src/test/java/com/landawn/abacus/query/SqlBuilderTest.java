@@ -2537,6 +2537,29 @@ public class SqlBuilderTest extends TestBase {
             assertTrue(pscSql.endsWith(" FROM bfx_user, bfx_address"), pscSql);
         }
 
+        // R16-1: with neither a table alias argument nor an @Table alias, the generated "FROM bfx_user, bfx_address" qualified the
+        // sub-entity columns (bfx_address.id) but left the parent's bare (id), which both tables define: an ambiguous column.
+        @Test
+        void testSelectFromWithSubEntitiesQualifiesUnaliasedParentColumnsWithTableName() {
+            final String expected = "SELECT bfx_user.id AS \"id\", bfx_user.first_name AS \"firstName\", bfx_address.id AS \"address.id\", "
+                    + "bfx_address.street_name AS \"address.streetName\" FROM bfx_user, bfx_address WHERE bfx_user.id = ?";
+
+            String sql = PSC.selectFrom(BfxUser.class, true).where(Filters.eq("id", 1)).build().query();
+            assertTrue(sql.startsWith("SELECT bfx_user.id AS \"id\""), sql);
+            assertEquals(expected, sql);
+
+            sql = PSC.selectFrom(Selection.builder(BfxUser.class).includeSubEntityProperties(true).build()).where(Filters.eq("id", 1)).build().query();
+            assertTrue(sql.startsWith("SELECT bfx_user.id AS \"id\""), sql);
+            assertEquals(expected, sql);
+
+            assertTrue(Dsl.PAC.selectFrom(BfxUser.class, true).build().query().startsWith("SELECT BFX_USER.ID AS \"id\""));
+
+            // An explicit alias still qualifies, and without sub-entity tables the single table stays unqualified.
+            assertEquals("SELECT u.id AS \"id\", u.first_name AS \"firstName\", bfx_address.id AS \"address.id\", bfx_address.street_name AS \"address.streetName\""
+                    + " FROM bfx_user u, bfx_address", PSC.selectFrom(BfxUser.class, "u", true).build().query());
+            assertEquals("SELECT id AS \"id\", first_name AS \"firstName\" FROM bfx_user", PSC.selectFrom(BfxUser.class).build().query());
+        }
+
         @Test
         void testSelectionsResolvingToNoPropertiesInTotalAreRejected() {
             final int activeBuilderCount = AbstractQueryBuilder.activeStringBuilderCounter.get();
@@ -2721,6 +2744,13 @@ public class SqlBuilderTest extends TestBase {
             assertTrue(sql.startsWith("SELECT col0, col1, col2"));
             assertTrue(sql.contains("col49"));
             assertTrue(sql.contains("FROM big_table"));
+        }
+
+        // R16-3: SqlBuilder declares no logger of its own; the unused field hid the inherited AbstractQueryBuilder.logger.
+        @Test
+        void testSqlBuilderDoesNotShadowTheInheritedLogger() throws NoSuchFieldException {
+            assertThrows(NoSuchFieldException.class, () -> SqlBuilder.class.getDeclaredField("logger"));
+            assertNotNull(AbstractQueryBuilder.class.getDeclaredField("logger"));
         }
     }
 
@@ -6776,5 +6806,365 @@ public class SqlBuilderTest extends TestBase {
                 .where(Filters.in(List.of("LOWER(firstName)", "\"status\""), List.of(List.of("ada", "A"), List.of("grace", "B"))))
                 .build();
         assertEquals("SELECT * FROM users WHERE (LOWER(first_name), \"status\") IN ((:LOWER1, :status1), (:LOWER2, :status2))", multiExprIn.query());
+    }
+
+    // R03-1: GROUP BY in a later union operand resolves a sub-entity key against that operand's entity, not against the
+    // first SELECT's result labels (which only a compound ORDER BY may name), so the direction follows every expanded column.
+    @Test
+    void testGroupByInLaterUnionOperandExpandsSubEntityWithDirectionOnEveryColumn() {
+        final String sql = PSC.select("id AS devices")
+                .from("t")
+                .unionSelect(List.of("id"))
+                .from(com.landawn.abacus.query.entity.Account.class)
+                .groupBy("devices", SortDirection.DESC)
+                .build()
+                .query();
+
+        assertTrue(sql.contains(" GROUP BY device.id DESC, device.account_id DESC, device.name DESC, "), sql);
+        assertTrue(sql.endsWith(", device.create_time DESC"), sql);
+    }
+
+    // R03-1: a compound ORDER BY key naming a first-SELECT result label still resolves to that label.
+    @Test
+    void testCompoundOrderByLabelKeyStillResolvesToLabel() {
+        assertEquals("SELECT id AS devices FROM t UNION SELECT acc.id AS \"id\" FROM account acc ORDER BY devices DESC",
+                PSC.select("id AS devices")
+                        .from("t")
+                        .unionSelect(List.of("id"))
+                        .from(com.landawn.abacus.query.entity.Account.class)
+                        .orderBy("devices", SortDirection.DESC)
+                        .build()
+                        .query());
+
+        assertEquals("SELECT id AS devices FROM t UNION SELECT acc.id AS \"id\" FROM account acc ORDER BY devices ASC",
+                PSC.select("id AS devices")
+                        .from("t")
+                        .unionSelect(List.of("id"))
+                        .from(com.landawn.abacus.query.entity.Account.class)
+                        .orderBy(List.of("devices"), SortDirection.ASC)
+                        .build()
+                        .query());
+    }
+
+    // R03-2: MySQL/MariaDB and SQLite have no OFFSET ... ROWS / FETCH clause and accept OFFSET only after LIMIT.
+    @Test
+    void testLimitOnlyDialectsRenderFetchAsLimitAndRejectStandaloneOffset() {
+        for (final String product : List.of("MySQL", "MariaDB", "SQLite")) {
+            final Dsl dsl = Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(ProductInfo.of(product)).build());
+
+            assertEquals("SELECT * FROM t LIMIT 10", dsl.select("*").from("t").fetchFirstRows(10).build().query(), product);
+            assertEquals("SELECT * FROM t LIMIT 10", dsl.select("*").from("t").fetchNextRows(10).build().query(), product);
+            // Same rendering as a FETCH-form Limit condition.
+            assertEquals("SELECT * FROM t LIMIT 10", dsl.select("*").from("t").append(new Limit("FETCH FIRST 10 ROWS ONLY")).build().query(), product);
+            assertEquals("SELECT * FROM t LIMIT 10 OFFSET 5", dsl.select("*").from("t").limit(10).offset(5).build().query(), product);
+
+            // The FETCH request consumed the same slots as on a FETCH-style dialect.
+            assertThrows(IllegalStateException.class, () -> dsl.select("*").from("t").fetchFirstRows(10).limit(5), product);
+            assertThrows(IllegalStateException.class, () -> dsl.select("*").from("t").fetchNextRows(10).offset(5), product);
+
+            final SqlBuilder builder = dsl.select("*").from("t");
+            assertThrows(IllegalStateException.class, () -> builder.offsetRows(5), product);
+            assertThrows(IllegalStateException.class, () -> builder.offset(5), product);
+            // The rejected calls left the builder unchanged.
+            assertEquals("SELECT * FROM t LIMIT 10 OFFSET 5", builder.limit(10, 5).build().query(), product);
+        }
+
+        // Other LIMIT-style dialects keep the FETCH clause and a standalone OFFSET (PostgreSQL accepts both).
+        final Dsl postgres = Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(ProductInfo.of("PostgreSQL")).build());
+        assertEquals("SELECT * FROM t FETCH FIRST 10 ROWS ONLY", postgres.select("*").from("t").fetchFirstRows(10).build().query());
+        assertEquals("SELECT * FROM t OFFSET 5", postgres.select("*").from("t").offset(5).build().query());
+        assertEquals("SELECT * FROM t OFFSET 5 ROWS", postgres.select("*").from("t").offsetRows(5).build().query());
+    }
+
+    // V2-3: on a LIMIT-only dialect, OFFSET on a statement or at a position that rejects it anyway was reported with the
+    // dialect advice "use limit(count, offset)", which cannot help there.
+    @Test
+    void testLimitOnlyDialectOffsetReportsStatementErrorsFirst() {
+        for (final String product : List.of("MySQL", "SQLite")) {
+            final Dsl dsl = Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(ProductInfo.of(product)).build());
+
+            assertEquals("'OFFSET' pagination is not valid for DELETE statements in this SQL dialect",
+                    assertThrows(IllegalStateException.class, () -> dsl.deleteFrom("t").offset(3)).getMessage(), product);
+            assertEquals("'OFFSET' pagination is not valid for UPDATE statements in this SQL dialect",
+                    assertThrows(IllegalStateException.class, () -> dsl.update("t").set("a").offset(3)).getMessage(), product);
+            assertEquals("'OFFSET' requires a current SELECT segment with a completed FROM clause",
+                    assertThrows(IllegalStateException.class, () -> dsl.select("a").offset(3)).getMessage(), product);
+            assertEquals("'OFFSET' pagination is not valid for DELETE statements in this SQL dialect",
+                    assertThrows(IllegalStateException.class, () -> dsl.deleteFrom("t").offsetRows(3)).getMessage(), product);
+            assertEquals("'OFFSET' requires a current SELECT segment with a completed FROM clause",
+                    assertThrows(IllegalStateException.class, () -> dsl.select("a").offsetRows(3)).getMessage(), product);
+
+            // At a valid position the dialect advice is still given.
+            assertTrue(assertThrows(IllegalStateException.class, () -> dsl.select("a").from("t").offset(3)).getMessage().endsWith("use limit(count, offset)"),
+                    product);
+            assertTrue(assertThrows(IllegalStateException.class, () -> dsl.select("a").from("t").offsetRows(3)).getMessage().endsWith("use limit(count, offset)"),
+                    product);
+        }
+    }
+
+    // R03-3: SQL Server rejects FETCH NEXT 0 ROWS ONLY (error 10744), on every route into its OFFSET/FETCH rendering.
+    @Test
+    void testSqlServerRejectsZeroFetchRowCount() {
+        final Dsl sqlServer = Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(ProductInfo.of("Microsoft SQL Server")).build());
+        final SqlBuilder builder = sqlServer.select("*").from("t").orderBy("id");
+
+        assertThrows(IllegalArgumentException.class, () -> builder.limit(0));
+        assertThrows(IllegalArgumentException.class, () -> builder.limit(0, 5));
+        assertThrows(IllegalArgumentException.class, () -> builder.fetchFirstRows(0));
+        assertThrows(IllegalArgumentException.class, () -> builder.fetchNextRows(0));
+        assertThrows(IllegalArgumentException.class, () -> builder.append(new Limit(0)));
+        assertThrows(IllegalArgumentException.class, () -> builder.append(new Limit("LIMIT 0 OFFSET 99999999999")));
+        assertThrows(IllegalArgumentException.class, () -> sqlServer.select("*").from("t").append(Criteria.builder().orderBy("id").limit(0).build()));
+
+        // Every rejection left the builder unchanged (no pagination slot claimed).
+        assertEquals("SELECT * FROM t ORDER BY id OFFSET 0 ROWS FETCH NEXT 1 ROWS ONLY", builder.limit(1).build().query());
+
+        // Oracle and DB2 accept a zero FETCH FIRST count.
+        final Dsl oracle = Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(ProductInfo.of("Oracle")).build());
+        assertEquals("SELECT * FROM t FETCH FIRST 0 ROWS ONLY", oracle.select("*").from("t").limit(0).build().query());
+    }
+
+    // R05-1: under NO_CHANGE naming a selected sub-entity property path keeps its path as the result label, as under the
+    // other naming policies and as the sub-entity root expansion does; the bare column label would collide with the root's.
+    @Test
+    void testNoChangeNamingLabelsSelectedSubEntityPropertyPaths() {
+        assertEquals("SELECT acc.id, device.id AS \"devices.id\", device.name AS \"devices.name\" FROM account acc",
+                PSB.select("id", "devices.id", "devices.name").from(com.landawn.abacus.query.entity.Account.class).build().query());
+        assertEquals("SELECT acc.id, device.id AS \"devices.id\" FROM account acc",
+                MSB.select("id", "devices.id").from(com.landawn.abacus.query.entity.Account.class).build().query());
+
+        for (final Dsl dsl : List.of(PSB, NSB)) {
+            final String sql = dsl.selectFrom(com.landawn.abacus.query.entity.Account.class, true).build().query();
+            assertTrue(sql.startsWith("SELECT acc.id, acc.gui, "), sql);
+            assertTrue(sql.contains(", device.id AS \"devices.id\", device.accountId AS \"devices.accountId\", "), sql);
+        }
+
+        final String multiSelect = PSB
+                .select(List.of(
+                        Selection.builder(com.landawn.abacus.query.entity.Account.class).includedPropNames(List.of("id", "devices.id")).build(),
+                        Selection.builder(com.landawn.abacus.query.entity.AccountDevice.class).tableAlias("d").build()))
+                .from("account acc, device d")
+                .build()
+                .query();
+        assertTrue(multiSelect.startsWith("SELECT id, device.id AS \"devices.id\", d.id, "), multiSelect);
+
+        // An ordinary column keeps its bare label under NO_CHANGE.
+        assertEquals("SELECT acc.id, acc.firstName FROM account acc",
+                PSB.select("id", "firstName").from(com.landawn.abacus.query.entity.Account.class).build().query());
+    }
+
+    // V2-5: an alias-qualified sub-entity path ("acc.devices.name") was left unlabelled under NO_CHANGE naming, unlike the
+    // unqualified path and the alias form under the other naming policies.
+    @Test
+    void testNoChangeNamingLabelsAliasQualifiedSubEntityPropertyPaths() {
+        assertEquals("SELECT device.name AS \"acc.devices.name\" FROM account acc",
+                PSB.select("acc.devices.name").from(com.landawn.abacus.query.entity.Account.class).build().query());
+        assertEquals("SELECT device.name AS \"acc.devices.name\" FROM account acc",
+                PSC.select("acc.devices.name").from(com.landawn.abacus.query.entity.Account.class).build().query());
+        // An alias-qualified scalar column keeps its bare label under NO_CHANGE.
+        assertEquals("SELECT acc.firstName FROM account acc", PSB.select("acc.firstName").from(com.landawn.abacus.query.entity.Account.class).build().query());
+    }
+
+    // V2-6: a sub-entity path qualified with the selection's table alias ("a.devices.name") is rendered with the sub-entity's
+    // table, which the generated FROM clause did not list.
+    @Test
+    void testSelectionTableAliasQualifiedSubEntityPathListsItsTable() {
+        final Class<?> account = com.landawn.abacus.query.entity.Account.class;
+
+        assertEquals("SELECT a.id AS \"id\", device.name AS \"a.devices.name\" FROM account a, device",
+                PSC.selectFrom(Selection.builder(account).tableAlias("a").includedPropNames(List.of("id", "a.devices.name")).build()).build().query());
+
+        // The indexed path of a wide projection (four sub-entity roots, 32 items) takes the root after the alias too.
+        final List<String> items = new ArrayList<>(List.of("id", "w.review.value"));
+
+        for (int i = 0; i < 30; i++) {
+            items.add(i + " AS c" + i);
+        }
+
+        final String wide = PSC
+                .selectFrom(Selection.builder(AbstractQueryBuilderTest.WideSubEntityOwner.class).tableAlias("w").includedPropNames(items).build())
+                .build()
+                .query();
+        assertTrue(wide.endsWith(" FROM wide_sub_entity_owner w, review_child"), wide);
+
+        // A bare "alias.root" names no mapped column, so it adds no table.
+        assertEquals("SELECT a.id AS \"id\", a.devices FROM account a",
+                PSC.selectFrom(Selection.builder(account).tableAlias("a").includedPropNames(List.of("id", "a.devices")).build()).build().query());
+    }
+
+    // R05-3: Oracle (before 23ai) has no SQL BOOLEAN literal, so RAW_SQL inlines a Boolean as 1/0, as on SQL Server.
+    @Test
+    void testOracleRawSqlRendersBooleanAsNumber() {
+        final Dsl oracle = Dsl.forDialect(SCSB.sqlDialect().toBuilder().productInfo(ProductInfo.of("Oracle")).build());
+
+        assertEquals("SELECT * FROM t WHERE flag = 1", oracle.select("*").from("t").where(Filters.eq("flag", true)).build().query());
+        assertEquals("UPDATE t SET flag = 0", oracle.update("t").set("flag", false).build().query());
+        assertEquals("SELECT * FROM t WHERE id IN (SELECT id FROM s WHERE active = 1)",
+                oracle.select("*").from("t").where(Filters.in("id", Filters.subQuery("SELECT id FROM s WHERE active = ?", List.of(true)))).build().query());
+        // Other families keep the SQL-standard TRUE/FALSE literal.
+        assertEquals("SELECT * FROM t WHERE flag = true", SCSB.select("*").from("t").where(Filters.eq("flag", true)).build().query());
+    }
+
+    // R05-4: the padded-name re-dispatch of appendColumnName consults the propColumnNameMap argument, not the builder's
+    // own mapping (here none), so the stripped name resolves against the given mapping without its padding.
+    @Test
+    void testPaddedColumnNameResolvesAgainstGivenMapping() {
+        final SqlBuilder builder = PSC.update("t");
+        builder.set("x");
+        final int start = builder._sb.length();
+
+        builder.appendColumnName(null, null, AbstractQueryBuilder.propToColumnInfoMap(com.landawn.abacus.query.entity.Account.class, NamingPolicy.SNAKE_CASE),
+                "a", " firstName ", null, false, null, false, false);
+
+        assertEquals("a.first_name", builder._sb.substring(start));
+        builder.build();
+    }
+
+    // R05-5: the protected named-parameter hooks reject a closed builder, like their sibling protected hooks.
+    @Test
+    void testNamedParameterOccurrenceHooksRejectClosedBuilder() {
+        final SqlBuilder closed = NSC.select("*").from("t").where(Filters.eq("a", 1));
+        closed.build();
+        final SqlBuilder child = NSC.select("*").from("u").where(Filters.eq("a", 2));
+
+        assertThrows(IllegalStateException.class, () -> closed.adoptNamedParameterOccurrences(child));
+        assertThrows(IllegalStateException.class, () -> closed.seedNamedParameterOccurrences(child));
+        assertEquals("SELECT * FROM u WHERE a = :a", child.build().query());
+    }
+
+    // R12-1: a raw subquery used as a condition operand must not carry an unquoted statement terminator, which would close
+    // the operand's parentheses and emit further statements.
+    @Test
+    void testRawSubQueryConditionOperandRejectsStatementTerminator() {
+        final String injected = "SELECT id FROM x); DELETE FROM accounts; SELECT (1";
+
+        assertThrows(IllegalArgumentException.class, () -> PSC.deleteFrom("users").where(Filters.in("id", Filters.subQuery(injected))));
+        assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from("users").where(Filters.notIn("id", Filters.subQuery(injected))));
+        assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from("users").where(Filters.exists(Filters.subQuery(injected))));
+        assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from("users").where(Filters.eq("id", Filters.subQuery(injected))));
+        assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from("users").where(Filters.eq("id", Filters.any(Filters.subQuery(injected)))));
+        assertThrows(IllegalArgumentException.class, () -> NSC.select("*").from("users").where(Filters.in("id", Filters.subQuery("SELECT id FROM x WHERE a = ?; DELETE FROM y", List.of(1)))));
+
+        // A rejected operand leaves the builder unchanged.
+        final SqlBuilder builder = PSC.select("*").from("users");
+        assertThrows(IllegalArgumentException.class, () -> builder.where(Filters.in("id", Filters.subQuery(injected))));
+        assertEquals("SELECT * FROM users WHERE id IN (SELECT id FROM x WHERE note = 'a;b')",
+                builder.where(Filters.in("id", Filters.subQuery("SELECT id FROM x WHERE note = 'a;b'"))).build().query());
+    }
+
+    // V2-2: the raw-subquery terminator gate fails closed like the set-operation operand check, so a ';' that only a
+    // PostgreSQL dollar quote quotes is rejected even on PostgreSQL; a bound value is the way to pass it.
+    @Test
+    void testRawSubQueryTerminatorGateFailsClosedOnPostgreSqlDollarQuotes() {
+        final Dsl postgres = Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(ProductInfo.of("PostgreSQL")).build());
+
+        assertThrows(IllegalArgumentException.class,
+                () -> postgres.select("*").from("t").where(Filters.in("id", Filters.subQuery("SELECT id FROM x WHERE a = $$;$$"))));
+        assertThrows(IllegalArgumentException.class,
+                () -> postgres.select("*").from("t").where(Filters.in("id", Filters.subQuery("SELECT id FROM x WHERE a = $t$;$t$"))));
+        // The same text is rejected as a set-operation operand.
+        assertThrows(IllegalArgumentException.class, () -> postgres.select("id").from("t").union("SELECT id FROM x WHERE a = $$;$$"));
+        // An E'...' string always honors its backslash escapes, so its quoted ';' is accepted.
+        assertEquals("SELECT * FROM t WHERE id IN (SELECT id FROM x WHERE a = E'\\';')",
+                postgres.select("*").from("t").where(Filters.in("id", Filters.subQuery("SELECT id FROM x WHERE a = E'\\';'"))).build().query());
+
+        assertEquals("SELECT * FROM t WHERE id IN (SELECT id FROM x WHERE a = ?)",
+                postgres.select("*").from("t").where(Filters.in("id", Filters.subQuery("SELECT id FROM x WHERE a = ?", List.of(";")))).build().query());
+    }
+
+    // R01-cross: an UPDATE cannot assign a sub-entity property, which would expand to the sub-entity's column list
+    // ("SET device.id, device.name = ?").
+    @Test
+    void testUpdateRejectsSubEntityPropertySetTarget() {
+        final Class<?> account = com.landawn.abacus.query.entity.Account.class;
+
+        assertThrows(IllegalArgumentException.class, () -> PSC.update(account).set("devices"));
+        assertThrows(IllegalArgumentException.class, () -> PSC.update(account).set(List.of("firstName", "devices")));
+        assertThrows(IllegalArgumentException.class, () -> PSC.update(account).set("devices", 1));
+        assertThrows(IllegalArgumentException.class, () -> PSC.update(account).set(Map.of("devices", 1)));
+        assertThrows(IllegalArgumentException.class, () -> NSC.update(account).set("firstName", "a", "devices", 1));
+        // A path below a sub-entity property names a column of the sub-entity's table (SET device.name = ?).
+        assertThrows(IllegalArgumentException.class, () -> PSC.update(account).set("devices.name"));
+        assertThrows(IllegalArgumentException.class, () -> PSC.update(account).set("devices.name", "x"));
+
+        // A rejected call leaves the builder unchanged; a plain column is still assigned.
+        final SqlBuilder builder = PSC.update(account);
+        assertThrows(IllegalArgumentException.class, () -> builder.set("devices"));
+        assertEquals("UPDATE account SET first_name = ?", builder.set("firstName").build().query());
+    }
+
+    // R04-1: a null map key is reported as IllegalArgumentException even when exclusions are given (an immutable
+    // Set.of(...) answers contains(null) with a NullPointerException).
+    @Test
+    void testSetMapWithExclusionsRejectsNullKeyWithIae() {
+        final Map<String, Object> props = new HashMap<>();
+        props.put(null, 1);
+        props.put("a", 2);
+        props.put("b", 3);
+
+        assertThrows(IllegalArgumentException.class, () -> PSC.update("t").set(props, Set.of("b")));
+        assertEquals("UPDATE t SET a = ?", PSC.update("t").set(new LinkedHashMap<>(Map.of("a", 2, "b", 3)), Set.of("b")).build().query());
+    }
+
+    // R04-2: SQL Server (table hints) and SQLite do not parse FOR UPDATE.
+    @Test
+    void testForUpdateRejectedOnSqlServerAndSqlite() {
+        for (final String product : List.of("Microsoft SQL Server", "SQLite")) {
+            final Dsl dsl = Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(ProductInfo.of(product)).build());
+            final SqlBuilder builder = dsl.select("*").from("t");
+
+            assertThrows(IllegalStateException.class, builder::forUpdate, product);
+            assertEquals("SELECT * FROM t", builder.build().query(), product);
+        }
+
+        final Dsl postgres = Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(ProductInfo.of("PostgreSQL")).build());
+        assertEquals("SELECT * FROM t FOR UPDATE", postgres.select("*").from("t").forUpdate().build().query());
+        assertEquals("SELECT * FROM t FOR UPDATE", PSC.select("*").from("t").forUpdate().build().query());
+    }
+
+    // R01-5: a positional builder does not allocate the named-parameter bookkeeping it never writes; a write (here a
+    // subclass-style call of the protected nextNamedParameterName) allocates it lazily, and a rollback restores it exactly.
+    @Test
+    void testPositionalBuilderAllocatesNamedParameterStateLazily() {
+        for (final Dsl dsl : List.of(PSC, SCSB)) {
+            final SqlBuilder positional = dsl.select("*").from("t").where(Filters.eq("a", 1)).orderBy("a");
+            assertNull(positional._namedParameterNameOccurrences);
+            assertNull(positional._generatedNamedParameterNames);
+            assertNull(positional._renderedNamedParameterTokens);
+
+            assertEquals("a", positional.nextNamedParameterName("a"));
+            assertEquals("a_2", positional.nextNamedParameterName("a"));
+            assertEquals(Map.of("a", 2), positional._namedParameterNameOccurrences);
+            assertEquals(Set.of("a", "a_2"), positional._generatedNamedParameterNames);
+            positional.build();
+        }
+
+        final SqlBuilder rolledBack = PSC.select("*").from("t");
+        assertThrows(IllegalStateException.class, () -> rolledBack.mutateAtomically(() -> {
+            rolledBack.nextNamedParameterName("b");
+            throw new IllegalStateException("failure after a name was generated");
+        }));
+        assertTrue(N.isEmpty(rolledBack._namedParameterNameOccurrences));
+        assertTrue(N.isEmpty(rolledBack._generatedNamedParameterNames));
+        assertEquals("b", rolledBack.nextNamedParameterName("b"));
+        rolledBack.build();
+
+        // The name-generating policies allocate it upfront.
+        for (final Dsl dsl : List.of(NSC, MSC)) {
+            final SqlBuilder named = dsl.select("*").from("t");
+            assertNotNull(named._namedParameterNameOccurrences);
+            assertNotNull(named._generatedNamedParameterNames);
+            assertNotNull(named._renderedNamedParameterTokens);
+            assertEquals("SELECT * FROM t WHERE a = " + (dsl == NSC ? ":a" : "#{a}"), named.where(Filters.eq("a", 1)).build().query());
+        }
+
+        // A positional parent composes with a positional builder-backed subquery and set operand without allocating.
+        final SqlBuilder parent = PSC.select("*").from("t");
+        final SP composed = parent.where(Filters.in("id", PSC.select("id").from("s").where(Filters.eq("x", 2)).toSubQuery()))
+                .union(PSC.select("*").from("u").where(Filters.eq("y", 3)))
+                .build();
+        assertEquals("SELECT * FROM t WHERE id IN (SELECT id FROM s WHERE x = ?) UNION SELECT * FROM u WHERE y = ?", composed.query());
+        assertEquals(List.of(2, 3), composed.parameters());
+        assertNull(parent._namedParameterNameOccurrences);
     }
 }

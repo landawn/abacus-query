@@ -94,7 +94,7 @@ public class Between extends AbstractBetween {
      * @param maxValue the non-{@code null} maximum value (inclusive); a literal value, explicit
      *                 {@link SqlExpression}, or scalar {@link SubQuery}
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment; either bound
-     *                                  is {@code null}; or a bound is another predicate, query clause, JOIN,
+     *                                  is {@code null}; or a bound is a {@link NamedProperty}, another predicate, query clause, JOIN,
      *                                  ON/USING connector, blank or comment-only {@link SqlExpression}, or quantified {@link All}/{@link Any}/{@link Some} operand;
      *                                  or if a structured subquery bound has a known, non-wildcard projection with a column count other than one;
      *                                  or if either bound is a cyclic object array

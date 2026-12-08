@@ -468,7 +468,7 @@ public class ConditionTest extends TestBase {
             assertEquals("SELECT id FROM users", new SubQuery("users", List.of("id"), null).toSql(null));
             assertEquals("1 = 1", new And((Condition[]) null).toString());
             assertEquals("1 = 0", new Or((Collection<Condition>) null).toString());
-            assertEquals("", SqlExpression.and((String[]) null));
+            assertEquals("", SqlExpression.allOf((String[]) null));
             assertEquals("", SqlExpression.plus((Object[]) null));
             assertNull(Operator.of(null));
             assertTrue(Criteria.builder().build().findConditions(null).isEmpty());

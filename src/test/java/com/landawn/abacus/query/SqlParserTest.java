@@ -334,6 +334,84 @@ public class SqlParserTest extends TestBase {
 
     @Nested
     class QueryClassification {
+        // R07-1: PostgreSQL/CockroachDB/Redshift read '#' as XOR, never a comment, and still honor dollar quotes and E'...'.
+        @Test
+        void testPostgresHashOperatorReadingCannotHideQuotedText() {
+            assertAllReadGatesReject("SELECT 1 # length($a$'$a$) AS a INTO t");
+            assertAllReadGatesReject("SELECT 1 # length(E'\\'') AS a INTO t");
+            assertAllReadGatesReject("WITH x AS (SELECT 1 # length($a$'$a$)), d AS (DELETE FROM t RETURNING 1), y AS (SELECT 1\n) SELECT 1");
+            assertFalse(SqlParser.isReadOrInsertQuery("INSERT INTO t SELECT 1 # length($a$'$a$) AS a INTO u"));
+            assertFalse(SqlParser.isReadOnlyQuery("SELECT 1 # length($a$'$a$) AS a INTO t"));
+
+            for (final String sql : List.of("SELECT * FROM #t WHERE price > $5", "SELECT a$b$ FROM #t", "SELECT * FROM t # it's $a$ note\nWHERE a = 1",
+                    "SELECT * FROM #t WHERE a = E'\\''", "SELECT * FROM #t WHERE #t.c = 'a\\b'")) {
+                assertTrue(SqlParser.isSyntacticallyReadQuery(sql), sql);
+                assertTrue(SqlParser.isReadOrInsertQuery(sql), sql);
+                assertTrue(BATCHES.isSyntacticallyReadQuery(sql), sql);
+                assertTrue(BATCHES.isReadOrInsertQuery(sql), sql);
+            }
+        }
+
+        // R07-2: CockroachDB ends every "--" comment only at '\n', and honors dollar quotes, nesting comments and '#' as XOR.
+        @Test
+        void testCockroachLineFeedOnlyDashCommentReading() {
+            assertAllReadGatesReject("SELECT $a$'$a$; DELETE FROM t; SELECT 1 --x\r'\n");
+            assertAllReadGatesReject("SELECT $a$'$a$; DELETE FROM t; SELECT 1 --\r'\n");
+            assertAllReadGatesReject("WITH x AS (SELECT 1 # 1 --\r'\n), d AS (DELETE FROM t RETURNING 1), e AS (SELECT $a$'$a$), y AS (SELECT 1\n) SELECT 1");
+
+            for (final String sql : List.of("SELECT a FROM t --c\r\nWHERE b = 1", "SELECT a FROM t --c\rWHERE b = 1\n", "SELECT $a$--$a$ FROM t --c\r\n")) {
+                assertTrue(SqlParser.isSyntacticallyReadQuery(sql), sql);
+                assertTrue(SqlParser.isReadOrInsertQuery(sql), sql);
+            }
+        }
+
+        // R07-3: CockroachDB b'...' byte strings honor backslash escapes, as PostgreSQL E'...' strings do.
+        @Test
+        void testCockroachByteStringHonorsBackslashEscapes() {
+            assertAllReadGatesReject("SELECT b'\\'' , '\\' ; DELETE FROM t; --'");
+            assertAllReadGatesReject("SELECT B'\\'' , '\\' ; DELETE FROM t; --'");
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT b'0101', B'1' FROM t"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT b'\\'' FROM t"));
+
+            // V1-1: E'...' and b'...' escaping vary independently, so PostgreSQL's E'...' escaping while its B'...' bit string
+            // stays plain is read too: there B'\' is a complete literal and the DELETE runs.
+            assertAllReadGatesReject("SELECT E'\\'', B'\\'; DELETE FROM t; SELECT 1 -- '");
+            assertAllReadGatesReject("SELECT E'\\'', b'\\'; DELETE FROM t; SELECT 1 -- '");
+            assertAllReadGatesReject("SELECT E'\\'' FROM t WHERE a = B'\\'; DELETE FROM t; SELECT 1 -- '");
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT E'\\'', B'0101' FROM t"));
+        }
+
+        // R08-1: every parenthesized OUTPUT item precedes the INSERT's source, not only the first one.
+        @Test
+        void testOutputListSubqueriesDoNotSettleInsertSource() {
+            assertFalse(SqlParser.isReadOrInsertQuery("INSERT INTO t OUTPUT (SELECT 1), (SELECT 2) EXEC p"));
+            assertFalse(SqlParser.isReadOrInsertQuery("INSERT TOP (1) INTO t OUTPUT (SELECT 1), (SELECT 2) EXEC p"));
+            assertFalse(SqlParser.isReadOrInsertQuery("INSERT INTO t OUTPUT inserted.a, (SELECT 2) EXEC p"));
+            assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t OUTPUT (SELECT 1), (SELECT 2) SELECT execute FROM s"));
+        }
+
+        // R08-2: a table (or alias) named output in the INSERT target slot is not SQL Server's OUTPUT clause.
+        @Test
+        void testInsertTargetNamedOutputIsNotTheOutputClause() {
+            assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO output SELECT execute FROM s"));
+            assertTrue(SqlParser.isReadOrInsertQuery("INSERT output SELECT execute FROM s"));
+            assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t AS output SELECT execute FROM s"));
+            assertFalse(SqlParser.isReadOrInsertQuery("INSERT INTO output EXEC p"));
+        }
+
+        // R08-3: an invisible format character fails closed: it keeps the statement-start state, and after a CTE list it
+        // leaves the statement verb unresolved.
+        @Test
+        void testFormatCharacterFailsClosed() {
+            for (final String format : List.of(String.valueOf((char) 0x200B), String.valueOf((char) 0xFEFF))) {
+                assertAllReadGatesReject("WITH a AS (SELECT 1)" + format + "REPLACE INTO t SELECT 1");
+                assertAllReadGatesReject("SELECT * FROM t WHERE x IN (" + format + "DELETE FROM t)");
+                assertAllReadGatesReject("WITH a AS (SELECT 1)" + format + "SELECT 1");
+                assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT * FROM t WHERE x IN (" + format + "SELECT 1)"));
+                assertTrue(SqlParser.isSyntacticallyReadQuery("WITH a" + format + " AS (SELECT 1) SELECT 1"));
+            }
+        }
+
         // Regression: the leading-verb fast path took "SELECT#x" for SELECT under every reading, but the SQL Server reading
         // keeps "SELECT#x" as one name (an implicit procedure call), so the answer depended on a leading "/**/".
         @Test
@@ -3707,6 +3785,41 @@ public class SqlParserTest extends TestBase {
 
     @Nested
     class Tokenization {
+        // R06-1: a trailing WITH (...) hint, TABLESAMPLE (...) clause or alias column list does not stop the FROM-list walk.
+        @Test
+        void testTempTableAfterTableHintSampleOrAliasColumnsInFromList() {
+            for (final String sql : List.of("SELECT * FROM t1 WITH (NOLOCK), #t2 WHERE x = ?", "SELECT * FROM #t1 WITH (NOLOCK), #t2 WHERE x = ?",
+                    "SELECT * FROM t1 AS a WITH (NOLOCK), #t2 WHERE x = ?", "SELECT * FROM (VALUES (1), (2)) AS v(a), #t2 WHERE x = ?",
+                    "SELECT * FROM t1 TABLESAMPLE (10 PERCENT), #t2 WHERE x = ?",
+                    "SELECT * FROM t1 a TABLESAMPLE SYSTEM (10) WITH (NOLOCK), #t2 WHERE x = ?")) {
+                final List<String> tokens = SqlParser.tokenize(sql);
+                assertTrue(tokens.contains("#t2"), sql);
+                assertTrue(tokens.contains("?"), sql);
+            }
+
+            // Any other parenthesized group still ends the walk, so these '#' stay MySQL comments.
+            assertFalse(SqlParser.tokenize("INSERT INTO t VALUES (1), #c\n(2)").contains("#c"));
+            assertFalse(SqlParser.tokenize("SELECT a, f(x), #c\nFROM t").contains("#c"));
+            assertFalse(SqlParser.tokenize("SELECT a FROM t WHERE b IN (1), #c\n").contains("#c"));
+        }
+
+        // V1-5: a REPEATABLE (seed) group after TABLESAMPLE (...) belongs to the sampling clause and does not stop the walk either.
+        @Test
+        void testTempTableAfterTableSampleRepeatableInFromList() {
+            for (final String sql : List.of("SELECT * FROM t TABLESAMPLE (10 PERCENT) REPEATABLE (5), #t2 WHERE x = ?",
+                    "SELECT * FROM t AS a TABLESAMPLE SYSTEM (10) REPEATABLE /* seed */ (5), #t2 WHERE x = ?",
+                    "SELECT * FROM t TABLESAMPLE BERNOULLI (10) REPEATABLE (5) WITH (NOLOCK), #t2 WHERE x = ?")) {
+                final List<String> tokens = SqlParser.tokenize(sql);
+                assertTrue(tokens.contains("#t2"), sql);
+                assertTrue(tokens.contains("?"), sql);
+                assertEquals(1, ParsedSql.parse(sql).parameterCount(), sql);
+            }
+
+            // REPEATABLE (...) without a sampling clause before it, or a second one, still ends the walk.
+            assertFalse(SqlParser.tokenize("SELECT * FROM t REPEATABLE (5), #c\n").contains("#c"));
+            assertFalse(SqlParser.tokenize("SELECT * FROM t TABLESAMPLE (1) REPEATABLE (5) REPEATABLE (6), #c\n").contains("#c"));
+        }
+
         @Test
         void testCycleMarkTypeModifiersAllowParenthesizedConstants() {
             for (final String marks : List.of("TO numeric((3), 0) '1' DEFAULT numeric((3), 0) '0'", "TO numeric(((3)), ((0))) '1' DEFAULT 0",
@@ -6238,6 +6351,24 @@ public class SqlParserTest extends TestBase {
             assertEquals(7, arrow.indexOfToken("SELECT a->b FROM t", "a  -> b", 0, false));
         }
 
+        // R06-4: inside a composite search a configured separator holding whitespace is also found as the token emitted for it.
+        @Test
+        void testIndexOfTokenCompositeFindsWhitespaceBearingSeparatorToken() {
+            final SqlParser.Tokenizer orderBy = SqlParser.tokenizer(SqlParser.tokenizerConfigBuilder().withSeparator("order by").build());
+            assertEquals(9, orderBy.indexOfToken("select a order by x", "order by x", 0, true));
+            assertEquals(9, orderBy.indexOfToken("select a order by x", "order by x", 0, false));
+            assertEquals(9, orderBy.indexOfToken("select a order by x", "ORDER BY x", 0, false));
+            assertEquals(7, orderBy.indexOfToken("select a order by x", "a order by x", 0, true));
+            assertEquals(9, orderBy.indexOfToken("select a order by [x y]", "order by [x y]", 0, true));
+            assertEquals(-1, orderBy.indexOfToken("select a ORDER BY x", "order by x", 0, true));
+            // Either spelling may come first; the earlier match is reported.
+            assertEquals(9, orderBy.indexOfToken("select a ORDER BY x, b order by x", "order by x", 0, false));
+            assertEquals(23, orderBy.indexOfToken("select a ORDER BY x, b order by x", "order by x", 0, true));
+
+            final SqlParser.Tokenizer arrow = SqlParser.tokenizer(SqlParser.tokenizerConfigBuilder().withSeparator(" ->").build());
+            assertEquals(8, arrow.indexOfToken("select a -> b", " -> b", 0, true));
+        }
+
         @Test
         void testIndexOfTokenLongCompositeWithHashOrBracketComponentsIsLinear() {
             assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
@@ -7087,8 +7218,8 @@ public class SqlParserTest extends TestBase {
         void testMemoFullScanLargeSparsePrefixPromotesWithoutLosingAnswers() throws Exception {
             final Class<?> memoClass = Class.forName(SqlParser.class.getName() + "$HashScanMemo");
             final var constructor = memoClass.getDeclaredConstructor(String.class, boolean.class);
-            final var rememberHash = memoClass.getDeclaredMethod("rememberHashIdentifierState", String.class, int.class, boolean.class, boolean.class);
-            final var hash = memoClass.getDeclaredMethod("hashIdentifierState", String.class, int.class, boolean.class);
+            final var rememberHash = memoClass.getDeclaredMethod("rememberHashIdentifierState", String.class, int.class, boolean.class);
+            final var hash = memoClass.getDeclaredMethod("hashIdentifierState", String.class, int.class);
             final var subscript = memoClass.getDeclaredMethod("isSubscriptBracket", int.class, SqlParser.TokenizerConfig.class);
             final var group = memoClass.getDeclaredMethod("groupOpenerAt", int.class, SqlParser.TokenizerConfig.class);
             final var backward = memoClass.getDeclaredMethod("rememberBackwardSkipResult", int.class, int.class);
@@ -7105,7 +7236,7 @@ public class SqlParserTest extends TestBase {
             final Object memo = constructor.newInstance(sql, true);
             final List<String> tables = List.of("hashIdentifierStates", "lineCommentOpeners", "subscriptBrackets", "blockCommentOpenerEnds", "groupOpeners",
                     "backwardSkipResults");
-            rememberHash.invoke(memo, sql, sql.indexOf("#temp"), true, true);
+            rememberHash.invoke(memo, sql, sql.indexOf("#temp"), true);
             assertEquals(true, subscript.invoke(memo, sql.indexOf("[1]"), SqlParser.defaultTokenizerConfig()));
             assertEquals(sql.indexOf('('), group.invoke(memo, sql.indexOf(')'), SqlParser.defaultTokenizerConfig()));
             backward.invoke(memo, 4, -1);
@@ -7118,14 +7249,14 @@ public class SqlParserTest extends TestBase {
             }
 
             final int later = sql.indexOf("#later");
-            rememberHash.invoke(memo, sql, later, false, true);
+            rememberHash.invoke(memo, sql, later, true);
             assertEquals(true, subscript.invoke(memo, sql.indexOf("[2]"), SqlParser.defaultTokenizerConfig()));
             assertEquals(sql.lastIndexOf('('), group.invoke(memo, sql.lastIndexOf(')'), SqlParser.defaultTokenizerConfig()));
             backward.invoke(memo, later, 4);
             assertEquals(sql.indexOf("/*late") + 1, block.invoke(memo, later));
             assertEquals(sql.indexOf("-- last"), line.invoke(memo, sql, sql.indexOf("last"), SqlParser.defaultTokenizerConfig()));
-            assertEquals(1, hash.invoke(memo, sql, sql.indexOf("#temp"), true));
-            assertEquals(1, hash.invoke(memo, sql, later, false));
+            assertEquals(1, hash.invoke(memo, sql, sql.indexOf("#temp")));
+            assertEquals(1, hash.invoke(memo, sql, later));
             assertEquals(-1, backwardResult.invoke(memo, 4));
             assertEquals(4, backwardResult.invoke(memo, later));
             assertEquals(Integer.MIN_VALUE, backwardResult.invoke(memo, later + 1));
@@ -7146,7 +7277,7 @@ public class SqlParserTest extends TestBase {
         void testMemoFullScanTablesStayLazyAndAvoidGrowthCopies() throws Exception {
             final Class<?> memoClass = Class.forName(SqlParser.class.getName() + "$HashScanMemo");
             final var constructor = memoClass.getDeclaredConstructor(String.class, boolean.class);
-            final var rememberHash = memoClass.getDeclaredMethod("rememberHashIdentifierState", String.class, int.class, boolean.class, boolean.class);
+            final var rememberHash = memoClass.getDeclaredMethod("rememberHashIdentifierState", String.class, int.class, boolean.class);
             final var subscript = memoClass.getDeclaredMethod("isSubscriptBracket", int.class, SqlParser.TokenizerConfig.class);
             final var group = memoClass.getDeclaredMethod("groupOpenerAt", int.class, SqlParser.TokenizerConfig.class);
             final var backward = memoClass.getDeclaredMethod("rememberBackwardSkipResult", int.class, int.class);
@@ -7167,7 +7298,7 @@ public class SqlParserTest extends TestBase {
                 assertNull(field.get(memo), name + " must remain lazy even for a complete scan");
             }
 
-            rememberHash.invoke(memo, sql, sql.indexOf('#'), true, true);
+            rememberHash.invoke(memo, sql, sql.indexOf('#'), true);
             assertEquals(true, subscript.invoke(memo, sql.indexOf("[1]"), SqlParser.defaultTokenizerConfig()));
             assertEquals(sql.indexOf('('), group.invoke(memo, sql.indexOf(')'), SqlParser.defaultTokenizerConfig()));
             backward.invoke(memo, 4, -1);
@@ -7297,8 +7428,8 @@ public class SqlParserTest extends TestBase {
         void testMemoGrowthPromotesDensePrefixesAndPreservesCachedAnswers() throws Exception {
             final Class<?> memoClass = Class.forName(SqlParser.class.getName() + "$HashScanMemo");
             final var constructor = memoClass.getDeclaredConstructor(String.class);
-            final var rememberHash = memoClass.getDeclaredMethod("rememberHashIdentifierState", String.class, int.class, boolean.class, boolean.class);
-            final var hashState = memoClass.getDeclaredMethod("hashIdentifierState", String.class, int.class, boolean.class);
+            final var rememberHash = memoClass.getDeclaredMethod("rememberHashIdentifierState", String.class, int.class, boolean.class);
+            final var hashState = memoClass.getDeclaredMethod("hashIdentifierState", String.class, int.class);
             final var subscript = memoClass.getDeclaredMethod("isSubscriptBracket", int.class, SqlParser.TokenizerConfig.class);
             final var rememberBackward = memoClass.getDeclaredMethod("rememberBackwardSkipResult", int.class, int.class);
             final var backwardResult = memoClass.getDeclaredMethod("backwardSkipResult", int.class);
@@ -7322,7 +7453,7 @@ public class SqlParserTest extends TestBase {
                 for (final int[] step : steps) {
                     final int hash = step[0] + 5;
                     final int bracket = step[0] + 10;
-                    rememberHash.invoke(memo, sql, hash, true, true);
+                    rememberHash.invoke(memo, sql, hash, true);
                     assertEquals(true, subscript.invoke(memo, bracket, SqlParser.defaultTokenizerConfig()));
                     rememberBackward.invoke(memo, hash, -1);
                     for (int i = 0; i < tables.size(); i++) {
@@ -7335,7 +7466,7 @@ public class SqlParserTest extends TestBase {
                         }
                     }
                 }
-                assertEquals(1, hashState.invoke(memo, sql, 5, true));
+                assertEquals(1, hashState.invoke(memo, sql, 5));
                 assertEquals(true, subscript.invoke(memo, 10, SqlParser.defaultTokenizerConfig()));
                 assertEquals(-1, backwardResult.invoke(memo, 5));
                 assertEquals(Integer.MIN_VALUE, backwardResult.invoke(memo, sql.length() - 1));
@@ -7401,11 +7532,12 @@ public class SqlParserTest extends TestBase {
         @Test
         void testBackwardTriviaFallbackStopsBeforeCommentsAndWhitespace() throws Exception {
             final Class<?> memoClass = Class.forName(SqlParser.class.getName() + "$HashScanMemo");
-            final var scan = SqlParser.class.getDeclaredMethod("skipBackwardWhitespaceAndBlockComments", String.class, int.class, memoClass);
+            final var scan = SqlParser.class.getDeclaredMethod("skipBackwardWhitespaceAndBlockComments", String.class, int.class, memoClass,
+                    SqlParser.TokenizerConfig.class);
             scan.setAccessible(true);
             final String sql = "SELECT 1 /* first */ /* second */ \t";
-            assertEquals(sql.indexOf('1'), scan.invoke(null, sql, sql.length() - 1, null));
-            assertEquals(-1, scan.invoke(null, "text */", 6, null));
+            assertEquals(sql.indexOf('1'), scan.invoke(null, sql, sql.length() - 1, null, SqlParser.defaultTokenizerConfig()));
+            assertEquals(-1, scan.invoke(null, "text */", 6, null, SqlParser.defaultTokenizerConfig()));
         }
 
         @Test
@@ -7418,6 +7550,17 @@ public class SqlParserTest extends TestBase {
             assertGroupOpening("findOpeningBracketQuotedIdentifier", "/* unclosed ]", 12, -1);
             final String evenEscapes = "SELECT 'a" + "\\".repeat(2) + "' + [name]";
             assertGroupOpening("findOpeningBracketQuotedIdentifier", evenEscapes, evenEscapes.length() - 1, evenEscapes.indexOf('['));
+        }
+
+        // R06-2: the memo's group pass is the only bracket/parenthesis reading: without a memo the answer is the same (the
+        // memo-less scan kept "x[1] ] [a]"'s subscript chain open across the stray ']'), and a '#' no longer throws.
+        @Test
+        void testGroupOpenersHaveOneReadingWithOrWithoutMemo() throws Exception {
+            assertGroupOpening("findOpeningBracketQuotedIdentifier", "x[1] ] [a]", 9, 7);
+            final String hash = "SELECT * FROM #t WHERE f(1)";
+            assertGroupOpening("findMatchingOpeningParenthesis", hash, hash.length() - 1, hash.indexOf('('));
+            final String hashBracket = "SELECT * FROM #t, [x]";
+            assertGroupOpening("findOpeningBracketQuotedIdentifier", hashBracket, hashBracket.length() - 1, hashBracket.indexOf('['));
         }
 
         @Test
@@ -7537,8 +7680,8 @@ public class SqlParserTest extends TestBase {
         void testHashMemoDoesNotReuseStateForAnotherSqlString() throws Exception {
             final Class<?> memoClass = Class.forName(SqlParser.class.getName() + "$HashScanMemo");
             final var constructor = memoClass.getDeclaredConstructor(String.class);
-            final var rememberHash = memoClass.getDeclaredMethod("rememberHashIdentifierState", String.class, int.class, boolean.class, boolean.class);
-            final var readHash = memoClass.getDeclaredMethod("hashIdentifierState", String.class, int.class, boolean.class);
+            final var rememberHash = memoClass.getDeclaredMethod("rememberHashIdentifierState", String.class, int.class, boolean.class);
+            final var readHash = memoClass.getDeclaredMethod("hashIdentifierState", String.class, int.class);
             final var rememberList = memoClass.getDeclaredMethod("rememberHashListContextState", String.class, int.class, boolean.class);
             final var readList = memoClass.getDeclaredMethod("hashListContextState", String.class, int.class);
             final var lineOpener = memoClass.getDeclaredMethod("lineCommentOpenerAt", String.class, int.class, SqlParser.TokenizerConfig.class);
@@ -7549,13 +7692,14 @@ public class SqlParserTest extends TestBase {
             final String sql = "SELECT 1 FROM t, #temp";
             final String other = "SELECT 1 -- comment";
             final Object memo = constructor.newInstance(sql);
-            rememberHash.invoke(memo, sql, sql.indexOf('#'), true, true);
-            assertEquals(1, readHash.invoke(memo, sql, sql.indexOf('#'), true));
-            rememberHash.invoke(memo, sql, sql.indexOf('#'), false, false);
-            assertEquals(0, readHash.invoke(memo, sql, sql.indexOf('#'), false));
-            assertEquals(1, readHash.invoke(memo, sql, sql.indexOf('#'), true));
-            rememberHash.invoke(memo, other, other.indexOf('-'), true, true);
-            assertEquals(-1, readHash.invoke(memo, other, other.indexOf('-'), true));
+            assertEquals(-1, readHash.invoke(memo, sql, sql.indexOf('#')));
+            rememberHash.invoke(memo, sql, sql.indexOf('#'), true);
+            assertEquals(1, readHash.invoke(memo, sql, sql.indexOf('#')));
+            rememberHash.invoke(memo, sql, sql.indexOf('1'), false);
+            assertEquals(0, readHash.invoke(memo, sql, sql.indexOf('1')));
+            assertEquals(1, readHash.invoke(memo, sql, sql.indexOf('#')));
+            rememberHash.invoke(memo, other, other.indexOf('-'), true);
+            assertEquals(-1, readHash.invoke(memo, other, other.indexOf('-')));
             rememberList.invoke(memo, other, 0, true);
             assertEquals(-1, readList.invoke(memo, sql, 0));
             assertEquals(other.indexOf("--"), lineOpener.invoke(memo, other, other.length() - 1, SqlParser.defaultTokenizerConfig()));
@@ -7765,7 +7909,7 @@ public class SqlParserTest extends TestBase {
             scan.setAccessible(true);
             final SqlParser.TokenizerConfig config = SqlParser.defaultTokenizerConfig();
 
-            // The fallback defines the lexical contract; verify it independently of the optimized prefix scan.
+            // The memo's group pass is the only reading; a missing memo is replaced by a fresh one, which must agree.
             assertEquals(expected, scan.invoke(null, sql, closing, config, null), "uncached: " + sql);
             final Object memo = constructor.newInstance(sql);
             assertEquals(expected, scan.invoke(null, sql, closing, config, memo), "cached: " + sql);

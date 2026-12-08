@@ -139,6 +139,27 @@ public class SortDirectionTest extends TestBase {
         assertNull(SortDirection.of(null));
     }
 
+    // R19-11: equalsIgnoreCase folds U+017F (LATIN SMALL LETTER LONG S) onto 'S', so "a" + U+017F + "c" used to resolve to
+    // ASC; non-ASCII input is now never recognized, like SqlOperation.of.
+    @Test
+    void testOf_NonAsciiCaseFoldEquivalentsAreNotRecognized() {
+        final char longS = (char) 0x017F;
+        final char kelvin = (char) 0x212A;
+        final char dotlessI = (char) 0x0131;
+
+        assertNull(SortDirection.of("a" + longS + "c"));
+        assertNull(SortDirection.of("A" + longS + "C"));
+        assertNull(SortDirection.of("de" + longS + "c"));
+        assertNull(SortDirection.of("DE" + longS + "C"));
+        assertNull(SortDirection.of("des" + kelvin));
+        assertNull(SortDirection.of("asc" + dotlessI));
+        assertNull(SortDirection.of("as"));
+        assertNull(SortDirection.of("DESCS"));
+
+        assertEquals(SortDirection.ASC, SortDirection.of("aSc"));
+        assertEquals(SortDirection.DESC, SortDirection.of("dEsC"));
+    }
+
     @Test
     void testOpposite() {
         assertEquals(SortDirection.DESC, SortDirection.ASC.opposite());

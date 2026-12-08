@@ -80,11 +80,11 @@ public final class Selection {
     private final String tableAlias;
     /** The result class alias, or {@code null} if none was specified. */
     private final String classAlias;
-    /** The property names to include, or {@code null} to derive the projection from the entity class. */
+    /** The non-empty property names to include, or {@code null} to derive the projection from the entity class. */
     private final ImmutableList<String> includedPropNames;
     /** Whether properties from sub-entities are included. */
     private final boolean includeSubEntityProperties;
-    /** The property names to exclude, or {@code null} for no exclusions. */
+    /** The non-empty property names to exclude, or {@code null} for no exclusions. */
     private final ImmutableSet<String> excludedPropNames;
 
     /**
@@ -97,11 +97,13 @@ public final class Selection {
         entityClass = builder.entityClass;
         tableAlias = builder.tableAlias;
         classAlias = builder.classAlias;
-        includedPropNames = builder.includedPropNames == null ? null : ImmutableList.copyOf(builder.includedPropNames);
+        // An empty collection means exactly what null means (derive the projection / exclude nothing), so both are stored
+        // as null: selections that render the same SQL then compare equal, whatever kind of empty collection was supplied.
+        includedPropNames = N.isEmpty(builder.includedPropNames) ? null : ImmutableList.copyOf(builder.includedPropNames);
         includeSubEntityProperties = builder.includeSubEntityProperties;
         // A SortedSet keeps its comparator (e.g. String.CASE_INSENSITIVE_ORDER), so exclusions match exactly as when the
         // same set is passed to select(Class, Set); ImmutableSet.copyOf would re-hash it into exact String.equals matching.
-        excludedPropNames = builder.excludedPropNames == null ? null
+        excludedPropNames = N.isEmpty(builder.excludedPropNames) ? null
                 : builder.excludedPropNames instanceof SortedSet ? ImmutableSortedSet.copyOf(builder.excludedPropNames)
                         : ImmutableSet.copyOf(builder.excludedPropNames);
     }
@@ -139,10 +141,10 @@ public final class Selection {
 
     /**
      * Returns the property names to include in this selection.
-     * A non-empty collection takes precedence over {@link #excludedPropNames()}.
+     * When present, they take precedence over {@link #excludedPropNames()}.
      *
-     * @return the immutable included property names; {@code null} or an empty collection means the
-     *         projection is derived from the entity class
+     * @return the immutable, non-empty included property names, or {@code null} (also for an empty collection supplied
+     *         to the builder) if the projection is derived from the entity class
      */
     public Collection<String> includedPropNames() {
         return includedPropNames;
@@ -160,8 +162,8 @@ public final class Selection {
     /**
      * Returns the property names to exclude from this selection.
      *
-     * @return the immutable excluded property names (a {@link SortedSet} supplied to the builder keeps its
-     *         comparator); {@code null} or an empty set means no properties are excluded
+     * @return the immutable, non-empty excluded property names (a {@link SortedSet} supplied to the builder keeps its
+     *         comparator), or {@code null} (also for an empty set supplied to the builder) if no properties are excluded
      */
     public Set<String> excludedPropNames() {
         return excludedPropNames;
@@ -181,6 +183,27 @@ public final class Selection {
     }
 
     /**
+     * Creates a builder initialized with every attribute of this selection, so a copy that differs in a few
+     * attributes can be built without restating the others. Changes to the builder do not affect this selection.
+     *
+     * <p><b>Usage Examples:</b></p>
+     * <pre>{@code
+     * Selection account = Selection.builder(Account.class).classAlias("acc").includedPropNames(List.of("id", "name")).build();
+     * Selection aliased = account.toBuilder().tableAlias("a").build();
+     * // same entity class, class alias and included properties as account, with table alias "a"
+     * }</pre>
+     *
+     * @return a new builder holding this selection's attributes
+     */
+    public SelectionBuilder toBuilder() {
+        return new SelectionBuilder(entityClass).tableAlias(tableAlias)
+                .classAlias(classAlias)
+                .includedPropNames(includedPropNames)
+                .includeSubEntityProperties(includeSubEntityProperties)
+                .excludedPropNames(excludedPropNames);
+    }
+
+    /**
      * Returns the hash code of this selection.
      * The hash code is computed from all selection attributes: the entity class, table alias,
      * class alias, included property names, the sub-entity-properties flag, and excluded
@@ -197,7 +220,8 @@ public final class Selection {
      * Compares this selection with another object for equality.
      * Two selections are equal only when every attribute is equal: the entity class, table alias,
      * class alias, included property names, the sub-entity-properties flag, and excluded
-     * property names. Excluded names kept in a sorted set with a comparator (such as a case-insensitive
+     * property names. An empty included or excluded collection supplied to the builder is stored as {@code null}, so
+     * it equals an unset one. Excluded names kept in a sorted set with a comparator (such as a case-insensitive
      * {@code TreeSet}) equal only names kept with an equal comparator, in the same order.
      *
      * @param obj the object to compare with
@@ -344,7 +368,7 @@ public final class Selection {
         }
 
         /**
-         * Sets the property names to exclude. Passing {@code null} means no exclusions. The built selection's copy of
+         * Sets the property names to exclude. Passing {@code null} or an empty set means no exclusions. The built selection's copy of
          * a {@link SortedSet} keeps its comparator, so, for example, a {@code TreeSet} ordered by
          * {@link String#CASE_INSENSITIVE_ORDER} excludes properties exactly as it does when passed directly to
          * {@code select(Class, Set)}. With {@link #includeSubEntityProperties(boolean) includeSubEntityProperties(true)},

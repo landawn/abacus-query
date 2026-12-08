@@ -88,6 +88,22 @@ public class UsingTest extends TestBase {
         assertThrows(IllegalArgumentException.class, () -> Filters.using(Arrays.asList("id", "   ")));
     }
 
+    // R21-1: an NBSP- or control-only column name was accepted and rendered "USING ( )".
+    @Test
+    void testConstructorRejectsNonAsciiBlankColumnNames() {
+        final String nbsp = String.valueOf((char) 0xA0);
+        final String control = String.valueOf((char) 0x01);
+
+        assertEquals("columnName in columnNames must not be null, empty, or blank",
+                assertThrows(IllegalArgumentException.class, () -> new Using(nbsp)).getMessage());
+        assertThrows(IllegalArgumentException.class, () -> new Using("id", control));
+        assertThrows(IllegalArgumentException.class, () -> new Using(Arrays.asList("id", nbsp + " ")));
+
+        // R21-7: one column and several columns are both parenthesized.
+        assertEquals("USING (id)", new Using("id").toString());
+        assertEquals("USING (a, b, c, d)", new Using("a", "b", "c", "d").toString());
+    }
+
     @Test
     void testConstructorRejectsMultiColumnOrParenthesizedNames() {
         // A name like "a, b" would render as USING (a, b) while columnNames() reported the

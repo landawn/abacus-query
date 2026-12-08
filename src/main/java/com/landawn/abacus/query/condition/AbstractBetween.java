@@ -69,7 +69,8 @@ public abstract class AbstractBetween extends ComposableCondition {
     /**
      * Whether {@link #parameters()} must rebuild its result on every call instead of memoizing it: {@code true}
      * when either bound is an array, {@code Date}, {@code Calendar} or a nested {@link Condition} (a
-     * {@link SubQuery} or {@link SqlExpression}). Computed once at construction because the bounds are
+     * {@link SubQuery} or a {@link SqlExpression} subclass; a bound whose class is exactly {@link SqlExpression}
+     * never has parameters and does not count). Computed once at construction because the bounds are
      * immutable afterwards. A nested condition counts as mutable because its own {@code parameters()} may hand
      * out fresh defensive copies that a memoized outer list would otherwise share across calls.
      */
@@ -106,7 +107,7 @@ public abstract class AbstractBetween extends ComposableCondition {
      *                 {@link SubQuery} whose parameters will be spliced into {@link #parameters()}
      * @throws IllegalArgumentException if {@code operator} is {@code null} or is neither {@link Operator#BETWEEN} nor {@link Operator#NOT_BETWEEN},
      *                                  if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
-     *                                  if either bound is {@code null}, an ordinary predicate or query clause,
+     *                                  if either bound is {@code null}, a {@link NamedProperty}, an ordinary predicate or query clause,
      *                                  a blank or comment-only {@link SqlExpression}, an {@link All}, {@link Any}, or {@link Some}
      *                                  quantified operand, or a scalar {@link SubQuery} with a known, non-wildcard
      *                                  projection containing multiple columns, or if either bound is a cyclic object array
@@ -231,8 +232,9 @@ public abstract class AbstractBetween extends ComposableCondition {
      * List<Object> p2 = subBound.parameters();   // [true, 65]
      * }</pre>
      *
-     * <p>The result is memoized only when both bounds are plain scalars (neither an array, {@code Date},
-     * {@code Calendar} nor a nested {@link Condition}); otherwise a fresh list, holding fresh defensive copies of
+     * <p>The result is memoized only when each bound is a plain scalar (neither an array, {@code Date},
+     * {@code Calendar} nor a nested {@link Condition}) or exactly a {@link SqlExpression}, which has no
+     * parameters; otherwise a fresh list, holding fresh defensive copies of
      * any array/{@code Date}/{@code Calendar} values (including those spliced in from a nested condition), is
      * built on every call. Mutating one of these defensive array/date/calendar copies does not affect
      * this condition or a later call; other application-defined mutable values remain shared by reference.</p>
@@ -322,7 +324,8 @@ public abstract class AbstractBetween extends ComposableCondition {
      * String s3 = str.toSql(null);   // "name BETWEEN 'A' AND 'M'"
      * }</pre>
      *
-     * @param namingPolicy the naming policy to apply to the property name;
+     * @param namingPolicy the naming policy to apply to the property name (an expression property name is converted as
+     *                     {@link QueryUtil#convertPropName(String, NamingPolicy)} describes);
      *                     if {@code null}, {@link com.landawn.abacus.util.NamingPolicy#NO_CHANGE} is used
      * @return a SQL representation of this condition
      * @throws IllegalArgumentException if either bound is a {@code NaN} or infinite {@link Float}/{@link Double},
@@ -339,7 +342,7 @@ public abstract class AbstractBetween extends ComposableCondition {
         final Operator op = operator();
         final String opStr = op == null ? Strings.NULL : op.toString();
 
-        final String propSql = QueryUtil.terminateLineComment(String.valueOf(QueryUtil.convertIdentifier(propName, effectiveNamingPolicy)));
+        final String propSql = QueryUtil.terminateLineComment(String.valueOf(QueryUtil.convertPropName(propName, effectiveNamingPolicy)));
         final String minSql = formatParameter(minValue, effectiveNamingPolicy);
         final String maxSql = formatParameter(maxValue, effectiveNamingPolicy);
 

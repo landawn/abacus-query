@@ -756,6 +756,52 @@ public class AbstractInTest extends TestBase {
             final In valid = new In(List.of("id", "child.code"), List.of(presentChild));
             assertEquals(List.of(10L, 42), valid.parameters());
         }
+
+        // R20-1: when the PropInfo chain cannot resolve a dotted name (Account.getContact() declares a stale @Type), the
+        // Beans.getPropValue fallback read a null intermediate bean as the leaf's primitive default (contact.id -> 0).
+        @Test
+        void testRowValueFallbackLookupRejectsNullIntermediateBeanInsteadOfZeroDefault() {
+            final com.landawn.abacus.query.entity.Account noContact = new com.landawn.abacus.query.entity.Account();
+            noContact.setId(6);
+
+            final IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                    () -> new In(List.of("id", "contact.id"), List.of(noContact)).parameters());
+            assertEquals("valueRows[0] must not contain null elements; null found at index 1", error.getMessage());
+
+            final com.landawn.abacus.query.entity.Account withContact = new com.landawn.abacus.query.entity.Account();
+            withContact.setId(6);
+            withContact.setContact(new com.landawn.abacus.query.entity.AccountContact(9));
+            assertEquals(List.of(6L, 9L), new In(List.of("id", "contact.id"), List.of(withContact)).parameters());
+
+            // An unknown dotted name is still reported by the full lookup.
+            assertThrows(IllegalArgumentException.class, () -> new In(List.of("id", "nope.id"), List.of(withContact)));
+        }
+
+        // V3-4: an unknown dotted name through a List or Map property was reported as a null element when that property
+        // was null ("valueRows[0] must not contain null elements; null found at index 1") and as an unknown property
+        // otherwise; it is now reported as unknown whatever the row holds.
+        @Test
+        void testRowValueUnknownDottedNameIsReportedAsUnknownWhateverTheRowHolds() {
+            final List<ContainerBean> rows = List.of(new ContainerBean(1L, null, null),
+                    new ContainerBean(1L, List.of(new ChildBean(3)), Map.of("code", 4)));
+
+            for (final ContainerBean row : rows) {
+                for (final String name : List.of("kids.code", "attrs.code")) {
+                    final IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> new In(List.of("id", name), List.of(row)));
+                    assertTrue(error.getMessage().startsWith("No property method found with property name: " + name), error.getMessage());
+                }
+            }
+        }
+
+        // R20-3: the membership list is already immutable, so it is exposed directly instead of through a second memoized view.
+        @Test
+        void testPlainScalarValuesAndParametersShareTheStoredList() {
+            final In in = new In("id", List.of(1, 2, 3));
+
+            assertSame(in.values(), in.values());
+            assertSame(in.values(), in.parameters());
+            assertEquals(List.of(1, 2, 3), in.values());
+        }
     }
 
     public static final class ChildBean {
@@ -803,6 +849,45 @@ public class AbstractInTest extends TestBase {
 
         public void setChild(final ChildBean child) {
             this.child = child;
+        }
+    }
+
+    public static final class ContainerBean {
+        private long id;
+        private List<ChildBean> kids;
+        private Map<String, Object> attrs;
+
+        public ContainerBean() {
+        }
+
+        public ContainerBean(final long id, final List<ChildBean> kids, final Map<String, Object> attrs) {
+            this.id = id;
+            this.kids = kids;
+            this.attrs = attrs;
+        }
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public List<ChildBean> getKids() {
+            return kids;
+        }
+
+        public void setKids(final List<ChildBean> kids) {
+            this.kids = kids;
+        }
+
+        public Map<String, Object> getAttrs() {
+            return attrs;
+        }
+
+        public void setAttrs(final Map<String, Object> attrs) {
+            this.attrs = attrs;
         }
     }
 
