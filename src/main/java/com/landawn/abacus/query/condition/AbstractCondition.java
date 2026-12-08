@@ -848,8 +848,8 @@ public abstract class AbstractCondition implements Condition {
         if (operand instanceof final NamedProperty namedProperty) {
             // A NamedProperty names a column, but in a value position it would be rendered as a quoted string literal
             // (a = 'b') or bound as an opaque object, silently comparing against its text instead of the column.
-            throw new IllegalArgumentException(argumentName + " must not be a NamedProperty; for a column reference use Filters.expr(\""
-                    + namedProperty.propName() + "\")");
+            throw new IllegalArgumentException(
+                    argumentName + " must not be a NamedProperty; for a column reference use Filters.expr(\"" + namedProperty.propName() + "\")");
         }
 
         if (operand instanceof Condition && !(operand instanceof SqlExpression) && !(operand instanceof SubQuery)

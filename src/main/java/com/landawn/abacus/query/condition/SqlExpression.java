@@ -1269,8 +1269,8 @@ public class SqlExpression extends ComposableCondition {
      */
     private static void checkOperand(final Object operand, final String argumentName) {
         if (operand instanceof final NamedProperty namedProperty) {
-            throw new IllegalArgumentException(argumentName + " must not be a NamedProperty; for a column reference use Filters.expr(\""
-                    + namedProperty.propName() + "\")");
+            throw new IllegalArgumentException(
+                    argumentName + " must not be a NamedProperty; for a column reference use Filters.expr(\"" + namedProperty.propName() + "\")");
         }
 
         if (operand instanceof final SqlExpression expr) {
@@ -1401,8 +1401,8 @@ public class SqlExpression extends ComposableCondition {
             switch (sqlFragmentProblem(elem)) {
                 case BLANK_SQL_FRAGMENT -> throw new IllegalArgumentException("exprs[" + i + "] must not be null or blank");
                 case COMMENT_ONLY_SQL_FRAGMENT -> throw new IllegalArgumentException("exprs[" + i + "] must not consist only of SQL comments: " + elem);
-                case UNTERMINATED_COMMENT_SQL_FRAGMENT ->
-                    throw new IllegalArgumentException("exprs[" + i + "] must not contain an unterminated block comment: " + elem);
+                case UNTERMINATED_COMMENT_SQL_FRAGMENT -> throw new IllegalArgumentException(
+                        "exprs[" + i + "] must not contain an unterminated block comment: " + elem);
                 default -> {
                     // valid
                 }
@@ -2287,10 +2287,10 @@ public class SqlExpression extends ComposableCondition {
     private static void checkFunctionArg(final String functionName, final int argNumber, final String arg) {
         switch (sqlFragmentProblem(arg)) {
             case BLANK_SQL_FRAGMENT -> throw new IllegalArgumentException("Argument " + argNumber + " of " + functionName + "() must not be null or blank");
-            case COMMENT_ONLY_SQL_FRAGMENT ->
-                throw new IllegalArgumentException("Argument " + argNumber + " of " + functionName + "() must not be blank or consist only of SQL comments");
-            case UNTERMINATED_COMMENT_SQL_FRAGMENT ->
-                throw new IllegalArgumentException("Argument " + argNumber + " of " + functionName + "() must not contain an unterminated block comment: " + arg);
+            case COMMENT_ONLY_SQL_FRAGMENT -> throw new IllegalArgumentException(
+                    "Argument " + argNumber + " of " + functionName + "() must not be blank or consist only of SQL comments");
+            case UNTERMINATED_COMMENT_SQL_FRAGMENT -> throw new IllegalArgumentException(
+                    "Argument " + argNumber + " of " + functionName + "() must not contain an unterminated block comment: " + arg);
             default -> {
                 // valid
             }

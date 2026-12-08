@@ -2555,8 +2555,10 @@ public class SqlBuilderTest extends TestBase {
             assertTrue(Dsl.PAC.selectFrom(BfxUser.class, true).build().query().startsWith("SELECT BFX_USER.ID AS \"id\""));
 
             // An explicit alias still qualifies, and without sub-entity tables the single table stays unqualified.
-            assertEquals("SELECT u.id AS \"id\", u.first_name AS \"firstName\", bfx_address.id AS \"address.id\", bfx_address.street_name AS \"address.streetName\""
-                    + " FROM bfx_user u, bfx_address", PSC.selectFrom(BfxUser.class, "u", true).build().query());
+            assertEquals(
+                    "SELECT u.id AS \"id\", u.first_name AS \"firstName\", bfx_address.id AS \"address.id\", bfx_address.street_name AS \"address.streetName\""
+                            + " FROM bfx_user u, bfx_address",
+                    PSC.selectFrom(BfxUser.class, "u", true).build().query());
             assertEquals("SELECT id AS \"id\", first_name AS \"firstName\" FROM bfx_user", PSC.selectFrom(BfxUser.class).build().query());
         }
 
@@ -6897,7 +6899,8 @@ public class SqlBuilderTest extends TestBase {
             // At a valid position the dialect advice is still given.
             assertTrue(assertThrows(IllegalStateException.class, () -> dsl.select("a").from("t").offset(3)).getMessage().endsWith("use limit(count, offset)"),
                     product);
-            assertTrue(assertThrows(IllegalStateException.class, () -> dsl.select("a").from("t").offsetRows(3)).getMessage().endsWith("use limit(count, offset)"),
+            assertTrue(
+                    assertThrows(IllegalStateException.class, () -> dsl.select("a").from("t").offsetRows(3)).getMessage().endsWith("use limit(count, offset)"),
                     product);
         }
     }
@@ -6940,8 +6943,7 @@ public class SqlBuilderTest extends TestBase {
         }
 
         final String multiSelect = PSB
-                .select(List.of(
-                        Selection.builder(com.landawn.abacus.query.entity.Account.class).includedPropNames(List.of("id", "devices.id")).build(),
+                .select(List.of(Selection.builder(com.landawn.abacus.query.entity.Account.class).includedPropNames(List.of("id", "devices.id")).build(),
                         Selection.builder(com.landawn.abacus.query.entity.AccountDevice.class).tableAlias("d").build()))
                 .from("account acc, device d")
                 .build()
@@ -7043,7 +7045,8 @@ public class SqlBuilderTest extends TestBase {
         assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from("users").where(Filters.exists(Filters.subQuery(injected))));
         assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from("users").where(Filters.eq("id", Filters.subQuery(injected))));
         assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from("users").where(Filters.eq("id", Filters.any(Filters.subQuery(injected)))));
-        assertThrows(IllegalArgumentException.class, () -> NSC.select("*").from("users").where(Filters.in("id", Filters.subQuery("SELECT id FROM x WHERE a = ?; DELETE FROM y", List.of(1)))));
+        assertThrows(IllegalArgumentException.class,
+                () -> NSC.select("*").from("users").where(Filters.in("id", Filters.subQuery("SELECT id FROM x WHERE a = ?; DELETE FROM y", List.of(1)))));
 
         // A rejected operand leaves the builder unchanged.
         final SqlBuilder builder = PSC.select("*").from("users");

@@ -506,7 +506,8 @@ public class SubQueryTest extends TestBase {
             final String control = String.valueOf((char) 0x01);
 
             for (final String blank : List.of(nbsp, nbsp + " " + nbsp, control, String.valueOf((char) 0x2003))) {
-                assertEquals("SQL statement must not be null, empty, or blank", assertThrows(IllegalArgumentException.class, () -> new SubQuery(blank)).getMessage());
+                assertEquals("SQL statement must not be null, empty, or blank",
+                        assertThrows(IllegalArgumentException.class, () -> new SubQuery(blank)).getMessage());
                 assertThrows(IllegalArgumentException.class, () -> new SubQuery(blank, List.of()));
                 assertThrows(IllegalArgumentException.class, () -> new SubQuery("users", blank));
             }
@@ -1957,7 +1958,6 @@ public class SubQueryTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> Dsl.PSC.select("id").from("t").append(Filters.union(operand)), item);
         }
 
-        assertEquals("SELECT ##g.a_into_evil FROM user_account",
-                new SubQuery("user_account", List.of("##g.a into evil"), null).toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("SELECT ##g.a_into_evil FROM user_account", new SubQuery("user_account", List.of("##g.a into evil"), null).toSql(NamingPolicy.SNAKE_CASE));
     }
 }

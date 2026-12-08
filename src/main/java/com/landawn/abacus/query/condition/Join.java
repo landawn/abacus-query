@@ -459,8 +459,7 @@ public class Join extends AbstractCondition {
             // repeat that work for every join. Subclasses (which may override condition()) and uninitialized serialization
             // instances (null operator or condition) still take the walk below.
             if ((joinCondition.getClass() == On.class && joinCondition.operator() == Operator.ON
-                    || joinCondition.getClass() == Using.class && joinCondition.operator() == Operator.USING)
-                    && ((Cell) joinCondition).condition() != null) {
+                    || joinCondition.getClass() == Using.class && joinCondition.operator() == Operator.USING) && ((Cell) joinCondition).condition() != null) {
                 return joinCondition;
             }
 

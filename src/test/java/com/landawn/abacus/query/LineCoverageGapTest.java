@@ -29,7 +29,6 @@ import com.landawn.abacus.query.condition.Operator;
 import com.landawn.abacus.query.condition.SqlExpression;
 import com.landawn.abacus.query.condition.SubQuery;
 import com.landawn.abacus.query.entity.Account;
-import com.landawn.abacus.util.NamingPolicy;
 
 /**
  * Exercises previously untested branches that the existing suites left uncovered.

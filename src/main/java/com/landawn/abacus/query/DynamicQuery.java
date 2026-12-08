@@ -593,8 +593,7 @@ public final class DynamicQuery {
             final char ch = text.charAt(i);
             final boolean twoCharOpener = i + 1 < to && (ch == '/' && text.charAt(i + 1) == '*' || ch == '-' && text.charAt(i + 1) == '-');
 
-            if (blockCommentOnly ? ch == '/' && twoCharOpener
-                    : twoCharOpener || ch == '\'' || ch == '"' || ch == '`' || ch == '$' || ch == '[' || ch == '#') {
+            if (blockCommentOnly ? ch == '/' && twoCharOpener : twoCharOpener || ch == '\'' || ch == '"' || ch == '`' || ch == '$' || ch == '[' || ch == '#') {
                 return i;
             }
         }

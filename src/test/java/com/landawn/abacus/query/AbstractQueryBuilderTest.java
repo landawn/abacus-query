@@ -514,7 +514,7 @@ public class AbstractQueryBuilderTest extends TestBase {
         void testParseInsertEntityReportsEmptyEntityMap() {
             final SqlBuilder builder = PSC.select("id");
             final IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-                    () -> AbstractQueryBuilder.parseInsertEntity(builder, new HashMap<String, Object>(), null));
+                    () -> AbstractQueryBuilder.parseInsertEntity(builder, new HashMap<>(), null));
             assertEquals("entity map must not be empty", e.getMessage());
             assertEquals("SELECT id FROM t", builder.from("t").build().query());
         }
@@ -3079,8 +3079,8 @@ public class AbstractQueryBuilderTest extends TestBase {
             // Self-referencing sub-entity: its cyclic paths are not selected and add no table.
             assertEquals("SELECT n.id AS \"id\", n.name AS \"name\" FROM node n", PSC.selectFrom(SubEntityNode.class, true).build().query());
             assertEquals("SELECT x.id AS \"id\", x.name AS \"name\" FROM node x", PSC.selectFrom(SubEntityNode.class, "x", true).build().query());
-            assertEquals(Arrays.asList("node n"),
-                    PSC.select("id").buildValidatedSubEntityFromTableRefs(SubEntityNode.class, null, QueryUtil.selectPropNames(SubEntityNode.class, true, null)));
+            assertEquals(Arrays.asList("node n"), PSC.select("id")
+                    .buildValidatedSubEntityFromTableRefs(SubEntityNode.class, null, QueryUtil.selectPropNames(SubEntityNode.class, true, null)));
             assertEquals("node x", AbstractQueryBuilder.getFromClause(
                     List.of(Selection.builder(SubEntityNode.class).tableAlias("x").includeSubEntityProperties(true).build()), NamingPolicy.SNAKE_CASE));
             assertEquals(Arrays.asList("id", "name"), QueryUtil.selectPropNames(SubEntityNode.class, true, null));
@@ -7660,9 +7660,11 @@ public class AbstractQueryBuilderTest extends TestBase {
                     assertThrows(IllegalArgumentException.class,
                             () -> AbstractQueryBuilder.getFromClause(List.of(Selection.builder(LineCommentTableEntity.class).build()), NamingPolicy.SNAKE_CASE))
                                     .getMessage());
-            assertEquals(lineTable, assertThrows(IllegalArgumentException.class, () -> PSC.select("id")
-                    .buildValidatedSubEntityFromTableRefs(LineCommentAliasedEntity.class, "o", QueryUtil.selectPropNames(LineCommentAliasedEntity.class, true, null)))
-                    .getMessage());
+            assertEquals(lineTable,
+                    assertThrows(IllegalArgumentException.class,
+                            () -> PSC.select("id")
+                                    .buildValidatedSubEntityFromTableRefs(LineCommentAliasedEntity.class, "o",
+                                            QueryUtil.selectPropNames(LineCommentAliasedEntity.class, true, null))).getMessage());
 
             // A rejected from/join leaves the builder, and its entity mapping, as it was.
             final SqlBuilder from = SCSB.select("id", "firstName");
@@ -8419,7 +8421,7 @@ public class AbstractQueryBuilderTest extends TestBase {
             properties.put("skip", 2);
             properties.put("bad -- column", 3);
             final SqlBuilder builder = NSB.update("records").set("id", 0);
-            assertThrows(IllegalArgumentException.class, () -> builder.set((Object) properties, Set.of("skip")));
+            assertThrows(IllegalArgumentException.class, () -> builder.set(properties, Set.of("skip")));
             assertSql("UPDATE records SET id = :id, id = :id_2", List.of(0, 4), builder.set("id", 4).build());
         }
 
@@ -8429,7 +8431,7 @@ public class AbstractQueryBuilderTest extends TestBase {
             properties.put("first", 1);
             properties.put(" ", 2);
             properties.put("second", null);
-            final SqlBuilder builder = NSB.update("records").set((Object) properties, Set.of(" "));
+            final SqlBuilder builder = NSB.update("records").set(properties, Set.of(" "));
             properties.clear();
             assertSql("UPDATE records SET first = :first, second = :second, third = :third", Arrays.asList(1, null, 3), builder.set("third", 3).build());
         }
@@ -9981,7 +9983,8 @@ public class AbstractQueryBuilderTest extends TestBase {
 
             // V2-4: trailing padding, no-break spaces included, is stripped from the emitted FROM text (it used to keep the
             // U+00A0 glued to "a", so no alias was inferred).
-            assertEquals("SELECT a.first_name AS \"firstName\" FROM account a", PSC.select("firstName").from("account a\u00A0 ", Account.class).build().query());
+            assertEquals("SELECT a.first_name AS \"firstName\" FROM account a",
+                    PSC.select("firstName").from("account a\u00A0 ", Account.class).build().query());
 
             // A derived-table alias is emitted without its Unicode-space padding, so it matches the qualifier.
             final String derived = PSC.select("firstName").from(PSC.select("id").from("t"), "a\u00A0").build().query();
@@ -10219,9 +10222,9 @@ public class AbstractQueryBuilderTest extends TestBase {
             // Fractional Number with longValue() == 0 is not treated as a default/unset ID value.
             final java.util.concurrent.atomic.DoubleAdder adder = new java.util.concurrent.atomic.DoubleAdder();
             adder.add(0.5);
-            assertFalse(SqlBuilder.isDefaultIdPropValue(adder));
-            assertTrue(SqlBuilder.isDefaultIdPropValue(0L));
-            assertTrue(SqlBuilder.isDefaultIdPropValue(0));
+            assertFalse(AbstractQueryBuilder.isDefaultIdPropValue(adder));
+            assertTrue(AbstractQueryBuilder.isDefaultIdPropValue(0L));
+            assertTrue(AbstractQueryBuilder.isDefaultIdPropValue(0));
 
             // Comma-separated SELECT items in INSERT ... SELECT strip individual AS aliases when deriving target columns.
             assertEquals("INSERT INTO dst (first_name, last_name) SELECT first_name AS fn, last_name AS ln FROM src",
@@ -10324,7 +10327,8 @@ public class AbstractQueryBuilderTest extends TestBase {
             assertEquals("INSERT INTO bk (id, devices) SELECT id, devices FROM account", rejected.from("account").build().query());
 
             // Without a mapping, and for plain columns or a sole wildcard, nothing changes.
-            assertEquals("INSERT INTO bk (id, devices) SELECT id, devices FROM account", PSC.select("id", "devices").into("bk").from("account").build().query());
+            assertEquals("INSERT INTO bk (id, devices) SELECT id, devices FROM account",
+                    PSC.select("id", "devices").into("bk").from("account").build().query());
             assertEquals("INSERT INTO bk (id, first_name) SELECT acc.id AS \"id\", acc.first_name AS \"firstName\" FROM account acc",
                     PSC.select("id", "firstName").into("bk").from(Account.class).build().query());
             assertEquals("INSERT INTO bk SELECT * FROM account acc", PSC.select("*").into("bk").from(Account.class).build().query());
@@ -10486,7 +10490,8 @@ public class AbstractQueryBuilderTest extends TestBase {
         void testCommentOnlyCriteriaJoinEntityIsRejectedUnderDialect() {
             assertThrows(IllegalArgumentException.class,
                     () -> lexDialect(PSB, "MySQL").select("*").from("a").append(Criteria.builder().crossJoin("-- c\rx").build()));
-            assertThrows(IllegalArgumentException.class, () -> lexDialect(PSB, "H2").select("*").from("a").append(Criteria.builder().crossJoin("// c").build()));
+            assertThrows(IllegalArgumentException.class,
+                    () -> lexDialect(PSB, "H2").select("*").from("a").append(Criteria.builder().crossJoin("// c").build()));
 
             // Elsewhere the lone '\r' ends the comment, and "x" is the table.
             assertEquals("SELECT * FROM a CROSS JOIN -- c\rx\n",
@@ -10502,7 +10507,8 @@ public class AbstractQueryBuilderTest extends TestBase {
                     h2.select("*").from("t").where(Filters.expr("total = price / -- note\n// h2\nqty")).build().query());
             assertEquals("SELECT * FROM t WHERE total = price / // h2\nqty",
                     h2.select("*").from("t").where(Filters.expr("total = price / /* n */// h2\nqty")).build().query());
-            assertEquals("SELECT * FROM t WHERE total = price / // h2\nqty", h2.select("*").from("t").where("total = price / -- note\n// h2\nqty").build().query());
+            assertEquals("SELECT * FROM t WHERE total = price / // h2\nqty",
+                    h2.select("*").from("t").where("total = price / -- note\n// h2\nqty").build().query());
         }
 
         // R02-2: the FROM alias scan ended a "--" comment at a lone '\r' on MySQL and SQLite, which end it only at '\n', and so
@@ -10560,10 +10566,10 @@ public class AbstractQueryBuilderTest extends TestBase {
             assertEquals("SELECT acc.id AS \"id\", COALESCE(device.name, 'x') AS dn FROM account acc, device", sql);
 
             // A quoted literal that merely contains the path adds no table.
-            assertEquals("SELECT id AS \"id\", 'devices.name' AS lit FROM account", PSC
-                    .selectFrom(List.of(Selection.builder(Account.class).includedPropNames(List.of("id", "'devices.name' AS lit")).build()))
-                    .build()
-                    .query());
+            assertEquals("SELECT id AS \"id\", 'devices.name' AS lit FROM account",
+                    PSC.selectFrom(List.of(Selection.builder(Account.class).includedPropNames(List.of("id", "'devices.name' AS lit")).build()))
+                            .build()
+                            .query());
 
             // The indexed path of a wide projection (four sub-entity roots, 32 items) takes the same roots.
             final List<String> items = new ArrayList<>();

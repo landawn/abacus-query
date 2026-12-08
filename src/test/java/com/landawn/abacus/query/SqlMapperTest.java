@@ -927,7 +927,8 @@ public class SqlMapperTest extends TestBase {
             String both = "<?xml version=\"1.1\"?><sqlMapper><sql id=\"q\" t=\"&#1;\">select '&#2;'</sql></sqlMapper>";
             IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
                     () -> SqlMapper.loadFrom(new ByteArrayInputStream(both.getBytes(StandardCharsets.UTF_8))));
-            assertEquals("Invalid <sql> definition 'q' in input stream: SQL body for 'q' contains an invalid XML 1.0 character at index 8: U+2", e.getMessage());
+            assertEquals("Invalid <sql> definition 'q' in input stream: SQL body for 'q' contains an invalid XML 1.0 character at index 8: U+2",
+                    e.getMessage());
 
             String attr = "<?xml version=\"1.1\"?><sqlMapper><sql id=\"q\" t=\"a&#1;\">select 1</sql></sqlMapper>";
             e = assertThrows(IllegalArgumentException.class, () -> SqlMapper.loadFrom(new ByteArrayInputStream(attr.getBytes(StandardCharsets.UTF_8))));

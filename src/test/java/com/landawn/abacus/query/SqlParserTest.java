@@ -8216,7 +8216,7 @@ public class SqlParserTest extends TestBase {
 
             // Supplementary identifier code points and '@' suffixes keep words glued; OUTPUT subqueries do not settle INSERT source.
             final String supplementaryTail = new String(Character.toChars(0x1D465));
-            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT (delete is" + supplementaryTail + ") FROM t") == false);
+            assertTrue(!SqlParser.isSyntacticallyReadQuery("SELECT (delete is" + supplementaryTail + ") FROM t"));
             assertFalse(SqlParser.isReadOrInsertQuery("INSERT INTO t (a) OUTPUT (SELECT 1), inserted.a EXEC mutate"));
             assertFalse(SqlParser.isReadOrInsertQuery("INSERT INTO values@t EXEC mutate"));
             assertFalse(SqlParser.isReadOrInsertQuery("INSERT INTO t (a) VALUES (1e2ON CONFLICT (a) DO UPDATE SET a = 2)"));

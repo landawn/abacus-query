@@ -1284,8 +1284,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                         : null;
 
         for (final String subEntityPropName : subEntityPropNames) {
-            if (selectedRoots == null
-                    ? !containsSelectedPropOrSubProp(entityClass, entityInfo, selectPropNames, subEntityPropName, namingPolicy, tableAlias)
+            if (selectedRoots == null ? !containsSelectedPropOrSubProp(entityClass, entityInfo, selectPropNames, subEntityPropName, namingPolicy, tableAlias)
                     : !selectedRoots.contains(subEntityPropName)) {
                 continue;
             }
@@ -8165,8 +8164,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         checkClauseCanBeAppended(SK.OFFSET);
 
         if (usesLimitOnlyPagination() && !calledOpSet.contains(SK.LIMIT)) {
-            throw new IllegalStateException(
-                    "'" + SK.OFFSET + "' requires a preceding '" + SK.LIMIT + "' for this SQL dialect; use limit(count, offset)");
+            throw new IllegalStateException("'" + SK.OFFSET + "' requires a preceding '" + SK.LIMIT + "' for this SQL dialect; use limit(count, offset)");
         }
 
         checkIfAlreadyCalled(SK.OFFSET);
@@ -12756,8 +12754,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @throws IllegalArgumentException if {@code propName} names a sub-entity property of the current entity or a path below one
      */
     private void checkSetTargetIsNotSubEntityProperty(final String propName) {
-        if (expandsAsSubEntityProperty(propName, false) || (_entityInfo != null && N.notEmpty(_entityInfo.subEntityPropNameList)
-                && isSubEntityPropPath(stripSelectItemPadding(propName)))) {
+        if (expandsAsSubEntityProperty(propName, false)
+                || (_entityInfo != null && N.notEmpty(_entityInfo.subEntityPropNameList) && isSubEntityPropPath(stripSelectItemPadding(propName)))) {
             throw new IllegalArgumentException("UPDATE cannot assign the sub-entity property '" + propName
                     + "': it expands to the columns of the sub-entity's table. Assign plain columns of the target table instead");
         }

@@ -782,8 +782,7 @@ public class AbstractInTest extends TestBase {
         // otherwise; it is now reported as unknown whatever the row holds.
         @Test
         void testRowValueUnknownDottedNameIsReportedAsUnknownWhateverTheRowHolds() {
-            final List<ContainerBean> rows = List.of(new ContainerBean(1L, null, null),
-                    new ContainerBean(1L, List.of(new ChildBean(3)), Map.of("code", 4)));
+            final List<ContainerBean> rows = List.of(new ContainerBean(1L, null, null), new ContainerBean(1L, List.of(new ChildBean(3)), Map.of("code", 4)));
 
             for (final ContainerBean row : rows) {
                 for (final String name : List.of("kids.code", "attrs.code")) {

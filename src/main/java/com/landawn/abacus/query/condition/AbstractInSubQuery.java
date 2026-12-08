@@ -320,8 +320,8 @@ public abstract class AbstractInSubQuery extends ComposableCondition {
             if (size == 1) {
                 final String singleProp = propNames.get(0);
 
-                return QueryUtil.terminateLineComment(QueryUtil.convertPropName(singleProp, effectiveNamingPolicy)) + SK._SPACE + opStr
-                        + SK.SPACE_PARENTHESIS_L + subQueryString + SK.PARENTHESIS_R;
+                return QueryUtil.terminateLineComment(QueryUtil.convertPropName(singleProp, effectiveNamingPolicy)) + SK._SPACE + opStr + SK.SPACE_PARENTHESIS_L
+                        + subQueryString + SK.PARENTHESIS_R;
             }
 
             final StringBuilder sb = new StringBuilder(16 + (size << 4) + subQueryString.length());

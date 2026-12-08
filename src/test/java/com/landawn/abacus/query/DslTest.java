@@ -7877,7 +7877,7 @@ public class DslTest extends TestBase {
             final Map<String, Object> props = new java.util.LinkedHashMap<>();
             props.put("firstName", "f");
             props.put("emailAddress", "e");
-            assertEquals("INSERT INTO account (email_address) VALUES (?)", Dsl.PSC.insert((Object) props, excluded).into("account").build().query());
+            assertEquals("INSERT INTO account (email_address) VALUES (?)", Dsl.PSC.insert(props, excluded).into("account").build().query());
         }
 
         @Test
@@ -9607,8 +9607,7 @@ public class DslTest extends TestBase {
                         .build();
 
                 assertEquals(expected, PSC.selectFrom(padded).where(Filters.eq("firstName", "x")).build().query(), aliases.toString());
-                assertEquals(expected, PSC.select(List.of(padded)).from("account a").where(Filters.eq("firstName", "x")).build().query(),
-                        aliases.toString());
+                assertEquals(expected, PSC.select(List.of(padded)).from("account a").where(Filters.eq("firstName", "x")).build().query(), aliases.toString());
                 // The caller's descriptor is not modified.
                 assertEquals(aliases.get(0), padded.tableAlias());
             }

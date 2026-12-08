@@ -1190,8 +1190,8 @@ public class ParsedSqlTest extends TestBase {
         @Test
         void testInvisibleCharacterInIbatisNameIsRejected() {
             for (final char invisible : new char[] { (char) 0x200B, (char) 0xFEFF, (char) 0x00AD, (char) 0x0001, (char) 0x009F }) {
-                for (final String sql : List.of("SELECT * FROM t WHERE id = #{id" + invisible + "} AND x = 1", "SELECT * FROM t WHERE id = #{ id" + invisible + " }",
-                        "SELECT * FROM t WHERE id = #{i" + invisible + "d, jdbcType=INTEGER}")) {
+                for (final String sql : List.of("SELECT * FROM t WHERE id = #{id" + invisible + "} AND x = 1",
+                        "SELECT * FROM t WHERE id = #{ id" + invisible + " }", "SELECT * FROM t WHERE id = #{i" + invisible + "d, jdbcType=INTEGER}")) {
                     final IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse(sql), sql);
                     assertTrue(error.getMessage().startsWith(String.format("Malformed named parameter: invisible character U+%04X after \"", (int) invisible)),
                             error.getMessage());
@@ -1848,8 +1848,8 @@ public class ParsedSqlTest extends TestBase {
         @Test
         void testInvisibleCharacterInNamedParameterIsRejected() {
             for (final char invisible : new char[] { (char) 0x200B, (char) 0xFEFF, (char) 0x00AD, (char) 0x0001, (char) 0x009F }) {
-                for (final String sql : List.of("SELECT * FROM t WHERE id = :id" + invisible + " AND x = 1", "SELECT * FROM t WHERE id IN (:id" + invisible + ")",
-                        "UPDATE t SET a = :a.b" + invisible + "c")) {
+                for (final String sql : List.of("SELECT * FROM t WHERE id = :id" + invisible + " AND x = 1",
+                        "SELECT * FROM t WHERE id IN (:id" + invisible + ")", "UPDATE t SET a = :a.b" + invisible + "c")) {
                     final IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse(sql), sql);
                     assertTrue(error.getMessage().startsWith(String.format("Malformed named parameter: invisible character U+%04X after \"", (int) invisible)),
                             error.getMessage());

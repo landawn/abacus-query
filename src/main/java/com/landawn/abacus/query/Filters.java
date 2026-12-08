@@ -3352,8 +3352,8 @@ public final class Filters {
      *         direction among the pairs first, in signature order)
      * @see #checkDistinctSortEntries(String, SortDirection, String, SortDirection)
      */
-    private static void checkDistinctSortEntries(final String propName1, final SortDirection direction1, final String propName2,
-            final SortDirection direction2, final String propName3, final SortDirection direction3) {
+    private static void checkDistinctSortEntries(final String propName1, final SortDirection direction1, final String propName2, final SortDirection direction2,
+            final String propName3, final SortDirection direction3) {
         final boolean firstRepeats = isSamePropName(propName1, propName2) || isSamePropName(propName1, propName3);
 
         if (firstRepeats || isSamePropName(propName2, propName3)) {

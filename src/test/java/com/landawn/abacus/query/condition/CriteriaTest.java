@@ -1211,8 +1211,9 @@ public class CriteriaTest extends TestBase {
         @Test
         @SuppressWarnings("deprecation")
         void testDeprecatedPredicateFreeJoinsRejectWithoutMutatingBuilder() {
-            final List<java.util.function.Consumer<Builder>> joins = List.of(builder -> builder.join("orders", (Condition) null), builder -> builder.innerJoin("orders", (Condition) null),
-                    builder -> builder.leftJoin("orders", (Condition) null), builder -> builder.rightJoin("orders", (Condition) null), builder -> builder.fullJoin("orders", (Condition) null));
+            final List<java.util.function.Consumer<Builder>> joins = List.of(builder -> builder.join("orders", (Condition) null),
+                    builder -> builder.innerJoin("orders", (Condition) null), builder -> builder.leftJoin("orders", (Condition) null),
+                    builder -> builder.rightJoin("orders", (Condition) null), builder -> builder.fullJoin("orders", (Condition) null));
             for (final var join : joins) {
                 final Builder builder = Criteria.builder().where(Filters.eq("id", 7));
                 assertThrows(IllegalArgumentException.class, () -> join.accept(builder));
@@ -1230,11 +1231,16 @@ public class CriteriaTest extends TestBase {
         void testDeprecatedSingleArgQualifiedJoinsAlwaysThrow() {
             final String expectedFragment = "ON/USING predicate";
 
-            assertTrue(assertThrows(IllegalArgumentException.class, () -> Criteria.builder().join("orders", (Condition) null)).getMessage().contains(expectedFragment));
-            assertTrue(assertThrows(IllegalArgumentException.class, () -> Criteria.builder().innerJoin("orders", (Condition) null)).getMessage().contains(expectedFragment));
-            assertTrue(assertThrows(IllegalArgumentException.class, () -> Criteria.builder().leftJoin("orders", (Condition) null)).getMessage().contains(expectedFragment));
-            assertTrue(assertThrows(IllegalArgumentException.class, () -> Criteria.builder().rightJoin("orders", (Condition) null)).getMessage().contains(expectedFragment));
-            assertTrue(assertThrows(IllegalArgumentException.class, () -> Criteria.builder().fullJoin("orders", (Condition) null)).getMessage().contains(expectedFragment));
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> Criteria.builder().join("orders", (Condition) null)).getMessage()
+                    .contains(expectedFragment));
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> Criteria.builder().innerJoin("orders", (Condition) null)).getMessage()
+                    .contains(expectedFragment));
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> Criteria.builder().leftJoin("orders", (Condition) null)).getMessage()
+                    .contains(expectedFragment));
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> Criteria.builder().rightJoin("orders", (Condition) null)).getMessage()
+                    .contains(expectedFragment));
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> Criteria.builder().fullJoin("orders", (Condition) null)).getMessage()
+                    .contains(expectedFragment));
 
             // The two-argument overloads reject a null predicate the same way; the condition-less forms still work.
             assertThrows(IllegalArgumentException.class, () -> Criteria.builder().join("orders", (Condition) null));

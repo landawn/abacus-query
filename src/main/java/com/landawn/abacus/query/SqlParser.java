@@ -2557,8 +2557,7 @@ public final class SqlParser {
 
         int left = skipBackwardHashContextTrivia(str, leftBeforeTrivia, tokenizerConfig, memo);
 
-        if (isHashIdentifierDmlTargetContext(str, left, tokenizerConfig, memo)
-                || isHashIdentifierMergeSourceContext(str, left, tokenizerConfig, memo)) {
+        if (isHashIdentifierDmlTargetContext(str, left, tokenizerConfig, memo) || isHashIdentifierMergeSourceContext(str, left, tokenizerConfig, memo)) {
             return true;
         }
 
@@ -2635,8 +2634,7 @@ public final class SqlParser {
      * other identifier-character word, e.g. {@code TOP 5}) between them; a {@code TOP} with no
      * expression at all is not recognized.
      */
-    private static boolean isHashIdentifierDmlTargetContext(final String str, final int left, final TokenizerConfig tokenizerConfig,
-            final HashScanMemo memo) {
+    private static boolean isHashIdentifierDmlTargetContext(final String str, final int left, final TokenizerConfig tokenizerConfig, final HashScanMemo memo) {
         return dmlTargetVerbStart(str, left, tokenizerConfig, memo) >= 0;
     }
 
@@ -2825,8 +2823,7 @@ public final class SqlParser {
             // once the leading dot(s) reach INTO or a DML target verb, stop before consuming the verb as a qualifier.
             if (left >= 0) {
                 final int wordStart = identifierWordStart(str, left);
-                if (wordStart >= 0 && (matchesToken(str, wordStart, left + 1, SK.INTO, false)
-                        || dmlTargetVerbStart(str, left, tokenizerConfig, memo) >= 0)) {
+                if (wordStart >= 0 && (matchesToken(str, wordStart, left + 1, SK.INTO, false) || dmlTargetVerbStart(str, left, tokenizerConfig, memo) >= 0)) {
                     return left;
                 }
             }
@@ -5847,9 +5844,8 @@ public final class SqlParser {
             } else if (ch == '\'' || ch == '"' || ch == '`') {
                 // Each quote character follows its own escape convention (MySQL: '...' escapes, `...` never
                 // does; PostgreSQL: "..." never escapes, E'...' always does), so vary them independently.
-                final boolean backslashEscapes = (noEscapeQuotes & quoteAxisBit(ch)) == 0
-                        || ch == '\'' && !mysqlReading && (noEscapeQuotes & (ESCAPE_STRING_AXIS | BYTE_STRING_AXIS)) != 0
-                                && (noEscapeQuotes & stringPrefixAxis(sql, index)) != 0;
+                final boolean backslashEscapes = (noEscapeQuotes & quoteAxisBit(ch)) == 0 || ch == '\'' && !mysqlReading
+                        && (noEscapeQuotes & (ESCAPE_STRING_AXIS | BYTE_STRING_AXIS)) != 0 && (noEscapeQuotes & stringPrefixAxis(sql, index)) != 0;
                 final int close = quotedTokenEndIndex(sql, index + 1, ch, backslashEscapes);
                 if (close == len) {
                     if (statementsBeforeLexErrorRun) {
@@ -7192,7 +7188,8 @@ public final class SqlParser {
                     final int next = skipLeadingWhitespaceAndComments(sql, end, tokenizerConfig, memo);
                     insertTopExpression = next < sql.length() && sql.charAt(next) == '(';
                 } else if (insertDepth == 0 && matchesToken(sql, index, end, "OUTPUT", false) && isAsciiWord(sql, index, end) && isWordBoundary(sql, end)
-                        && !followsQualifierDot(sql, index, tokenizerConfig, memo) && !isInsertTargetSlotWord(sql, previousInsertWordStart, previousInsertWordEnd)) {
+                        && !followsQualifierDot(sql, index, tokenizerConfig, memo)
+                        && !isInsertTargetSlotWord(sql, previousInsertWordStart, previousInsertWordEnd)) {
                     // SQL Server's OUTPUT clause precedes the query source ("INSERT INTO t (a) OUTPUT (SELECT 1) EXEC p"),
                     // so a parenthesized subquery inside OUTPUT (...) must not settle the INSERT's source. Right after
                     // INSERT, INTO or AS the word names the target table or its alias instead ("INSERT INTO output SELECT ...").
@@ -7262,8 +7259,8 @@ public final class SqlParser {
      * {@code AS}, after which the next word names the target table or its alias rather than starting a clause.
      */
     private static boolean isInsertTargetSlotWord(final String sql, final int start, final int end) {
-        return start >= 0 && isAsciiWord(sql, start, end) && isWordBoundary(sql, end)
-                && (matchesToken(sql, start, end, "INSERT", false) || matchesToken(sql, start, end, "INTO", false) || matchesToken(sql, start, end, "AS", false));
+        return start >= 0 && isAsciiWord(sql, start, end) && isWordBoundary(sql, end) && (matchesToken(sql, start, end, "INSERT", false)
+                || matchesToken(sql, start, end, "INTO", false) || matchesToken(sql, start, end, "AS", false));
     }
 
     /**

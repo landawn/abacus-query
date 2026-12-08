@@ -2045,7 +2045,8 @@ public class FiltersTest extends TestBase {
         @SuppressWarnings("deprecation")
         void testFilters_fullJoin() {
             // an ON clause embedded in the entity string no longer bypasses the predicate requirement
-            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.fullJoin("orders ON users.id = orders.user_id", (Condition) null));
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                    () -> Filters.fullJoin("orders ON users.id = orders.user_id", (Condition) null));
             assertTrue(ex.getMessage().contains("FULL JOIN requires a non-null ON/USING predicate"));
 
             FullJoin fullJoin = Filters.fullJoin("orders", Filters.on("users.id", "orders.user_id"));
@@ -2056,7 +2057,8 @@ public class FiltersTest extends TestBase {
         @SuppressWarnings("deprecation")
         void testFilters_innerJoin() {
             // an ON clause embedded in the entity string no longer bypasses the predicate requirement
-            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.innerJoin("orders ON users.id = orders.user_id", (Condition) null));
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                    () -> Filters.innerJoin("orders ON users.id = orders.user_id", (Condition) null));
             assertTrue(ex.getMessage().contains("INNER JOIN requires a non-null ON/USING predicate"));
 
             InnerJoin innerJoin = Filters.innerJoin("orders", Filters.on("users.id", "orders.user_id"));
@@ -2067,7 +2069,8 @@ public class FiltersTest extends TestBase {
         @SuppressWarnings("deprecation")
         void testFilters_join() {
             // an ON clause embedded in the entity string no longer bypasses the predicate requirement
-            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.join("orders ON users.id = orders.user_id", (Condition) null));
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                    () -> Filters.join("orders ON users.id = orders.user_id", (Condition) null));
             assertTrue(ex.getMessage().contains("JOIN requires a non-null ON/USING predicate"));
 
             Join join = Filters.join("orders", Filters.on("users.id", "orders.user_id"));
@@ -2078,7 +2081,8 @@ public class FiltersTest extends TestBase {
         @SuppressWarnings("deprecation")
         void testFilters_leftJoin() {
             // an ON clause embedded in the entity string no longer bypasses the predicate requirement
-            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.leftJoin("orders ON users.id = orders.user_id", (Condition) null));
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                    () -> Filters.leftJoin("orders ON users.id = orders.user_id", (Condition) null));
             assertTrue(ex.getMessage().contains("LEFT JOIN requires a non-null ON/USING predicate"));
 
             LeftJoin leftJoin = Filters.leftJoin("orders", Filters.on("users.id", "orders.user_id"));
@@ -2095,7 +2099,8 @@ public class FiltersTest extends TestBase {
         @SuppressWarnings("deprecation")
         void testFilters_rightJoin() {
             // an ON clause embedded in the entity string no longer bypasses the predicate requirement
-            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.rightJoin("orders ON users.id = orders.user_id", (Condition) null));
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                    () -> Filters.rightJoin("orders ON users.id = orders.user_id", (Condition) null));
             assertTrue(ex.getMessage().contains("RIGHT JOIN requires a non-null ON/USING predicate"));
 
             RightJoin rightJoin = Filters.rightJoin("orders", Filters.on("users.id", "orders.user_id"));
@@ -3614,13 +3619,15 @@ public class FiltersTest extends TestBase {
 
                 final String expectedOrderBy = assertThrows(IllegalArgumentException.class, () -> Filters.orderBy(map)).getMessage();
                 assertEquals(expectedOrderBy,
-                        assertThrows(IllegalArgumentException.class, () -> Filters.orderBy("ok", SortDirection.ASC, bad, SortDirection.DESC)).getMessage(), bad);
+                        assertThrows(IllegalArgumentException.class, () -> Filters.orderBy("ok", SortDirection.ASC, bad, SortDirection.DESC)).getMessage(),
+                        bad);
                 assertEquals(expectedOrderBy, assertThrows(IllegalArgumentException.class,
                         () -> Filters.orderBy("ok", SortDirection.ASC, bad, SortDirection.DESC, "z", SortDirection.ASC)).getMessage(), bad);
 
                 final String expectedGroupBy = assertThrows(IllegalArgumentException.class, () -> Filters.groupBy(map)).getMessage();
                 assertEquals(expectedGroupBy,
-                        assertThrows(IllegalArgumentException.class, () -> Filters.groupBy("ok", SortDirection.ASC, bad, SortDirection.DESC)).getMessage(), bad);
+                        assertThrows(IllegalArgumentException.class, () -> Filters.groupBy("ok", SortDirection.ASC, bad, SortDirection.DESC)).getMessage(),
+                        bad);
                 assertEquals(expectedGroupBy, assertThrows(IllegalArgumentException.class,
                         () -> Filters.groupBy("ok", SortDirection.ASC, bad, SortDirection.DESC, "z", SortDirection.ASC)).getMessage(), bad);
             }
@@ -3635,16 +3642,20 @@ public class FiltersTest extends TestBase {
                     () -> Filters.groupBy("a", SortDirection.ASC, null, SortDirection.DESC, null, SortDirection.ASC)).getMessage());
 
             // With a repeated name, an invalid pair is still reported first, in signature order.
-            assertEquals("Property name must not be null, empty, or blank", assertThrows(IllegalArgumentException.class,
-                    () -> Filters.orderBy("a", SortDirection.ASC, " ", SortDirection.ASC, "a", SortDirection.DESC)).getMessage());
-            assertEquals("SortDirection for 'b' must not be null", assertThrows(IllegalArgumentException.class,
-                    () -> Filters.groupBy("a", SortDirection.ASC, "b", null, "a", SortDirection.DESC)).getMessage());
+            assertEquals("Property name must not be null, empty, or blank",
+                    assertThrows(IllegalArgumentException.class, () -> Filters.orderBy("a", SortDirection.ASC, " ", SortDirection.ASC, "a", SortDirection.DESC))
+                            .getMessage());
+            assertEquals("SortDirection for 'b' must not be null",
+                    assertThrows(IllegalArgumentException.class, () -> Filters.groupBy("a", SortDirection.ASC, "b", null, "a", SortDirection.DESC))
+                            .getMessage());
             assertEquals("SortDirection for 'a' must not be null",
                     assertThrows(IllegalArgumentException.class, () -> Filters.orderBy("a", SortDirection.ASC, "a", null)).getMessage());
-            assertEquals("Duplicate property name: b", assertThrows(IllegalArgumentException.class,
-                    () -> Filters.orderBy("x", SortDirection.ASC, "b", SortDirection.ASC, "b", SortDirection.DESC)).getMessage());
-            assertEquals("Duplicate property name: x", assertThrows(IllegalArgumentException.class,
-                    () -> Filters.groupBy("x", SortDirection.ASC, "b", SortDirection.ASC, "x", SortDirection.DESC)).getMessage());
+            assertEquals("Duplicate property name: b",
+                    assertThrows(IllegalArgumentException.class, () -> Filters.orderBy("x", SortDirection.ASC, "b", SortDirection.ASC, "b", SortDirection.DESC))
+                            .getMessage());
+            assertEquals("Duplicate property name: x",
+                    assertThrows(IllegalArgumentException.class, () -> Filters.groupBy("x", SortDirection.ASC, "b", SortDirection.ASC, "x", SortDirection.DESC))
+                            .getMessage());
 
             // Names are compared exactly, so case variants are distinct.
             assertEquals("ORDER BY a ASC, A DESC", Filters.orderBy("a", SortDirection.ASC, "A", SortDirection.DESC).toString());
