@@ -5623,8 +5623,8 @@ public class ParsedSqlTest extends TestBase {
         void testApostropheInCommentWithInnerOpenerKeepsTemporaryTable() {
             final String[][] cases = { { "SELECT 1 FROM /* don't expand\n/tmp/* */ #t WHERE id=:id", "SELECT 1 FROM #t WHERE id=?", "id" },
                     { "SELECT 1 FROM /* don't expand /tmp/* */ #t WHERE id=:id", "SELECT 1 FROM #t WHERE id=?", "id" },
-                    { "DELETE FROM t WHERE id IN (SELECT id FROM /* it's /x/* */ #ids) AND x = :x",
-                            "DELETE FROM t WHERE id IN (SELECT id FROM #ids) AND x = ?", "x" },
+                    { "DELETE FROM t WHERE id IN (SELECT id FROM /* it's /x/* */ #ids) AND x = :x", "DELETE FROM t WHERE id IN (SELECT id FROM #ids) AND x = ?",
+                            "x" },
                     // A quoted "/*" before the comment still does not open it.
                     { "SELECT '/*' FROM /* c */ #t WHERE id=:id", "SELECT '/*' FROM #t WHERE id=?", "id" } };
 

@@ -1,7 +1,7 @@
 # abacus-query
 
 [![Maven Central](https://img.shields.io/maven-central/v/com.landawn.abacus/abacus-query.svg)](https://central.sonatype.com/artifact/com.landawn.abacus/abacus-query)
-[![Javadocs](https://img.shields.io/badge/javadoc-4.9.8-brightgreen.svg)](https://www.javadoc.io/doc/com.landawn.abacus/abacus-query/4.9.8/index.html)
+[![Javadocs](https://img.shields.io/badge/javadoc-4.10.0-brightgreen.svg)](https://www.javadoc.io/doc/com.landawn.abacus/abacus-query/4.10.0/index.html)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](./LICENSE)
 
 **A Java SQL toolkit for building, composing, and inspecting SQL.** `abacus-query`
@@ -47,12 +47,12 @@ Declare `abacus-common` explicitly for compilation and runtime:
     <dependency>
         <groupId>com.landawn.abacus</groupId>
         <artifactId>abacus-query</artifactId>
-        <version>4.9.8</version>
+        <version>4.10.0</version>
     </dependency>
     <dependency>
         <groupId>com.landawn.abacus</groupId>
         <artifactId>abacus-common</artifactId>
-        <version>8.3.0</version>
+        <version>8.3.6</version>
     </dependency>
 </dependencies>
 ```
@@ -60,8 +60,8 @@ Declare `abacus-common` explicitly for compilation and runtime:
 The equivalent Gradle dependencies are:
 
 ```groovy
-implementation 'com.landawn.abacus:abacus-query:4.9.8'
-implementation 'com.landawn.abacus:abacus-common:8.3.0'
+implementation 'com.landawn.abacus:abacus-query:4.10.0'
+implementation 'com.landawn.abacus:abacus-common:8.3.6'
 ```
 
 If you use `SqlMapper` XML loading, also make the Jakarta XML Binding API available;

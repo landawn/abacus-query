@@ -3180,8 +3180,8 @@ public final class ParsedSql {
                         previousIsOperand = (previousWord.equals(")") || previousWord.equals("]")
                                 || subscriptSeparatorLength(previousWord, 0) != previousWord.length())
                                 && (canPrecedeJsonQuestionOperator(previousWord) || "XOR".equalsIgnoreCase(previousWord))
-                                && !isContextualPlaceholderKeyword(startsOperand ? Strings.EMPTY : wordBeforePrevious, previousWord,
-                                        operandWordAt(next), this::containsNamedMarker)
+                                && !isContextualPlaceholderKeyword(startsOperand ? Strings.EMPTY : wordBeforePrevious, previousWord, operandWordAt(next),
+                                        this::containsNamedMarker)
                                 && !leadsMarkerAsKeyword(beforePreviousClosesDistinctOn ? "SELECT" : wordBeforePrevious, previousWord, word, i, next,
                                         jsonObjectScope);
                         previousOperandUnknown = false;
