@@ -13,9 +13,11 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -23,6 +25,7 @@ import org.junit.jupiter.api.Test;
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.pool.KeyedObjectPool;
 import com.landawn.abacus.pool.PoolFactory;
+import com.landawn.abacus.pool.Poolable;
 import com.landawn.abacus.pool.PoolableAdapter;
 import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.IntList;
@@ -169,6 +172,30 @@ public class ParsedSqlTest extends TestBase {
             assertEquals("SELECT * FROM t WHERE id = ?", parsed.parameterizedSql());
             assertEquals(List.of("id"), parsed.namedParameters());
             assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("SELECT * FROM t WHERE a = ? AND b = :b", closing));
+        }
+
+        @Test
+        void testParseReturnsTheValuePublishedBetweenItsCacheLookups() {
+            final String sql = "SELECT id FROM t WHERE id = :id";
+            final ParsedSql winner = ParsedSql.parse(sql, null);
+            final PoolableAdapter<ParsedSql> entry = Poolable.wrap(winner, 60_000, 60_000);
+            final AtomicInteger reads = new AtomicInteger();
+            @SuppressWarnings("unchecked")
+            final KeyedObjectPool<String, PoolableAdapter<ParsedSql>> cache = (KeyedObjectPool<String, PoolableAdapter<ParsedSql>>) Proxy
+                    .newProxyInstance(KeyedObjectPool.class.getClassLoader(), new Class<?>[] { KeyedObjectPool.class }, (proxy, method, arguments) -> {
+                        return switch (method.getName()) {
+                            case "isClosed" -> false;
+                            case "get" -> {
+                                assertEquals(sql, arguments[0]);
+                                yield reads.getAndIncrement() == 0 ? null : entry;
+                            }
+                            case "put" -> throw new AssertionError("The already published parse must be reused");
+                            default -> throw new UnsupportedOperationException(method.getName());
+                        };
+                    });
+
+            assertSame(winner, ParsedSql.parse(sql, cache));
+            assertEquals(2, reads.get());
         }
 
         @Test
@@ -466,6 +493,16 @@ public class ParsedSqlTest extends TestBase {
 
     @Nested
     class GeometricOperators {
+        @Test
+        void testGluedTypedGeometricLiteralHonorsARepeatedCast() {
+            for (final String operand : List.of("line'{1,0,0}'::line", "pg_catalog.line'{1,0,0}'::line")) {
+                final String sql = "SELECT ?| " + operand + ", ? AS bound";
+                final ParsedSql parsed = ParsedSql.parse(sql);
+                assertEquals(1, parsed.parameterCount(), sql);
+                assertArrayEquals(new int[] { sql.lastIndexOf('?') }, parsed.positionalParameterOffsets(), sql);
+            }
+        }
+
         @Test
         void testIncompleteGeometricOperandsKeepQuestionMarksAsBindings() {
             for (final String operand : List.of("CAST(? AS)", "CAST(? AS text)", "(?", "?::", "?::pg_catalog", "?::pg_catalog.", "?::pg_catalog other",
@@ -3591,6 +3628,10 @@ public class ParsedSqlTest extends TestBase {
                     "SELECT * FROM t JOIN u ON values ? 'key'", "SELECT * FROM t WHERE id = 1 OR values ? 'key'")) {
                 assertOffsets(sql);
             }
+            final String parenthesized = "SELECT * FROM (VALUES ? COLLATE \"C\") AS v";
+            assertOffsets(parenthesized, parenthesized.indexOf('?'));
+            assertOffsets("SELECT (values ? 'key') FROM t");
+
             assertOffsets("SELECT * FROM VALUES ? COLLATE \"C\"", 21);
             assertOffsets("SELECT * FROM VALUES ? AT TIME ZONE 'UTC'", 21);
         }
@@ -5397,6 +5438,32 @@ public class ParsedSqlTest extends TestBase {
             }
             final String closed = "array[0] :name";
             assertEquals(false, scan.invoke(null, closed, closed.indexOf(":name")));
+        }
+
+        @Test
+        void testCompactCastAndPostfixClausePreserveOnlyTheJdbcBinding() {
+            final String sql = "SELECT lhs::point ? rhs::point, ? COLLATE \"C\" FROM t";
+            final ParsedSql parsed = ParsedSql.parse(sql);
+            assertEquals(1, parsed.parameterCount());
+            assertArrayEquals(new int[] { sql.lastIndexOf('?') }, parsed.positionalParameterOffsets());
+            assertEquals(sql, parsed.parameterizedSql());
+        }
+
+        @Test
+        void testChainedSplitMyBatisBindingReportsMalformedContinuation() {
+            final String sql = "SELECT #{ a, flag = '}' }#{ b, x = ? }";
+            final IllegalArgumentException failure = assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse(sql));
+            assertTrue(failure.getMessage().contains("Malformed iBatis/MyBatis parameter"), failure.getMessage());
+        }
+
+        @Test
+        void testNormalizationReusesUnchangedTextAfterTrimmingTheRebuiltForm() throws Exception {
+            final var normalize = ParsedSql.class.getDeclaredMethod("normalizeSql", StringBuilder.class, String.class);
+            normalize.setAccessible(true);
+            final String original = "SELECT ?";
+
+            assertSame(original, normalize.invoke(null, new StringBuilder(" \tSELECT ? \n"), original));
+            assertEquals("SELECT 1", normalize.invoke(null, new StringBuilder(" \tSELECT 1 \n"), original));
         }
 
         @Test

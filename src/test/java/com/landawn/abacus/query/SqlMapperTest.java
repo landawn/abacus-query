@@ -1046,6 +1046,30 @@ public class SqlMapperTest extends TestBase {
         }
 
         @Test
+        void testRecoverableXmlDiagnosticsRetainTheirSeverityAndLocation() throws Exception {
+            final var handlerField = SqlMapper.class.getDeclaredField("LOGGING_ERROR_HANDLER");
+            handlerField.setAccessible(true);
+            final var handler = (org.xml.sax.ErrorHandler) handlerField.get(null);
+            final var warning = new org.xml.sax.SAXParseException("ambiguous namespace", null, "mapper.xml", 2, 3);
+            final var error = new org.xml.sax.SAXParseException("invalid attribute", null, "mapper.xml", 4, 5);
+
+            final var records = QueryTestSupport.captureLogs(SqlMapper.class, () -> {
+                try {
+                    handler.warning(warning);
+                    handler.error(error);
+                } catch (final org.xml.sax.SAXException e) {
+                    throw new AssertionError("Recoverable diagnostics should be logged", e);
+                }
+            });
+
+            assertEquals(2, records.size());
+            assertEquals(java.util.logging.Level.WARNING, records.get(0).getLevel());
+            assertEquals(java.util.logging.Level.WARNING, records.get(1).getLevel());
+            assertEquals("SQL mapper XML warning: line 2, column 3: ambiguous namespace", records.get(0).getMessage());
+            assertEquals("SQL mapper XML error: line 4, column 5: invalid attribute", records.get(1).getMessage());
+        }
+
+        @Test
         void testEmptyConstructor() {
             SqlMapper mapper = new SqlMapper();
             assertNotNull(mapper);

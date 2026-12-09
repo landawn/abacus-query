@@ -12,6 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.CountDownLatch;
@@ -397,6 +398,13 @@ public class SqlExpressionTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> {
                 SqlExpression.of(null);
             });
+        }
+
+        @Test
+        void testAppendingParametersLeavesExistingBindingsInPlace() {
+            final List<Object> bindings = new ArrayList<>(List.of(7));
+            SqlExpression.of("CURRENT_TIMESTAMP").appendParametersTo(bindings);
+            assertEquals(List.of(7), bindings);
         }
 
         @Test

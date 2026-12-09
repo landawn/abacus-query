@@ -56,6 +56,7 @@ import com.landawn.abacus.query.SqlDialect.IdentifierQuote;
 import com.landawn.abacus.query.condition.Clause;
 import com.landawn.abacus.query.condition.Condition;
 import com.landawn.abacus.query.condition.Criteria;
+import com.landawn.abacus.query.condition.Join;
 import com.landawn.abacus.query.condition.Limit;
 import com.landawn.abacus.query.condition.Operator;
 import com.landawn.abacus.query.condition.SqlExpression;
@@ -2874,6 +2875,17 @@ public class AbstractQueryBuilderTest extends TestBase {
         }
 
         @Test
+        void testSelectingColumnlessSubEntityDirectlyReportsTheProperty() {
+            final SqlBuilder builder = PSC.select("wrapper");
+            try {
+                final IllegalArgumentException failure = assertThrows(IllegalArgumentException.class, () -> builder.from(ColumnlessSubEntityOwner.class));
+                assertTrue(failure.getMessage().contains("'wrapper'") && failure.getMessage().contains("no selectable scalar columns"), failure.getMessage());
+            } finally {
+                builder.releaseResources();
+            }
+        }
+
+        @Test
         void testSelectingSubEntityRootPreservesResultClassAlias() {
             final String root = PSC.selectFrom(Selection.builder(IncludedChildParent.class).classAlias("parent").includedPropNames(List.of("child")).build())
                     .build()
@@ -3302,6 +3314,15 @@ public class AbstractQueryBuilderTest extends TestBase {
                     mysql.select("id").from("t").where(Filters.expr("a = 1 --\tc")).orderBy("id").build().query());
             assertEquals("SELECT id FROM t WHERE c- -1 > arr[1] AND d",
                     mysql.select("id").from("t").where(Filters.expr("c--1 > arr[1] AND d--1 > 0")).build().query());
+        }
+
+        @Test
+        void testMySqlDashOperatorsAfterMyBatisTextSubstitutions() {
+            final Dsl mysql = lexDialect(PSC, "MySQL");
+            assertSql("SELECT id FROM t WHERE a = ${name} AND amount- -1 > 0", List.of(),
+                    mysql.select("id").from("t").where(Filters.expr("a = ${name} AND amount--1 > 0")).build());
+            assertSql("SELECT id FROM t WHERE a = 1", List.of(), mysql.select("id").from("t").where(Filters.expr("a = 1 /* amount--1")).build());
+            assertSql("SELECT id FROM t WHERE a = ${name", List.of(), mysql.select("id").from("t").where(Filters.expr("a = ${name--1")).build());
         }
 
         @Test
@@ -6037,6 +6058,21 @@ public class AbstractQueryBuilderTest extends TestBase {
         }
 
         @Test
+        void testUnchangedSnapshotCanBeValidatedUnderMultipleDialects() {
+            final Dsl postgres = lexDialect(PSC, "PostgreSQL");
+            final Dsl h2 = lexDialect(PSC, "H2");
+            final SubQuery snapshot = PSC.select("id").from("source").where(Filters.eq("active", true)).toSubQuery();
+            final String sql = "SELECT id FROM target WHERE id IN (SELECT id FROM source WHERE active = ?)";
+
+            for (final Dsl parent : List.of(postgres, h2, postgres)) {
+                assertSql(sql, List.of(true), parent.select("id").from("target").where(Filters.in("id", snapshot)).build());
+            }
+
+            assertEquals("SELECT id FROM source WHERE active = ?", snapshot.rawSql());
+            assertEquals(List.of(true), snapshot.parameters());
+        }
+
+        @Test
         void testAppendCriteriaPreflightsJoinAndSetOperationPlacement() {
             final Criteria joinCriteria = Criteria.builder().join("orders", Filters.expr("users.id = orders.user_id")).build();
             final SqlBuilder filtered = PSC.select("id").from("users").where(Filters.eq("active", true));
@@ -8348,6 +8384,40 @@ public class AbstractQueryBuilderTest extends TestBase {
         }
 
         @Test
+        void testCustomNamedBindingsKeepTheirNamesAcrossStructuredSubqueryLevels() {
+            final Dsl custom = Dsl.forDialect(NSB.sqlDialect().toBuilder().namedParameterHandler((sql, name) -> sql.append('@').append(name)).build());
+            final SubQuery leaf = new SubQuery("leaf", List.of("id"), Filters.where(Filters.eq("id", 3)));
+            final SubQuery middle = new SubQuery("middle", List.of("id"), Filters.where(Filters.and(Filters.eq("id", 2), Filters.exists(leaf))));
+
+            assertSql(
+                    "SELECT id FROM root WHERE (id = @id) AND (EXISTS (SELECT id FROM middle WHERE (id = @id_2) AND "
+                            + "(EXISTS (SELECT id FROM leaf WHERE id = @id_3))))",
+                    List.of(1, 2, 3), custom.select("id").from("root").where(Filters.and(Filters.eq("id", 1), Filters.exists(middle))).build());
+        }
+
+        @Test
+        void testCustomTokenRewriteLeavesSimilarUnboundTokensAlone() {
+            final Dsl custom = Dsl.forDialect(NSB.sqlDialect().toBuilder().namedParameterHandler((sb, name) -> sb.append('@').append(name)).build());
+            for (final int count : List.of(2, 6)) {
+                final List<Condition> conditions = new ArrayList<>();
+                final List<String> expected = new ArrayList<>();
+                final List<Object> values = new ArrayList<>();
+                values.add(0);
+                for (int i = 0; i < count; i++) {
+                    final String property = "item" + i;
+                    conditions.add(Filters.eq(property, i + 1));
+                    expected.add("(" + property + " = :" + property + (i == 0 ? "_2" : "") + ")");
+                    values.add(i + 1);
+                }
+                final String tail = " AND @item99 = @item0_extra AND @other = 1";
+                final SubQuery child = custom.select("id").from("source").where(Filters.and(conditions)).append(tail).toSubQuery();
+                final String sql = "SELECT id FROM target WHERE (item0 = :item0) AND (EXISTS (SELECT id FROM source WHERE " + String.join(" AND ", expected)
+                        + tail + "))";
+                assertSql(sql, values, NSB.select("id").from("target").where(Filters.and(Filters.eq("item0", 0), Filters.exists(child))).build());
+            }
+        }
+
+        @Test
         void testCustomTokensWithLongOverlappingPrefixesPreserveQuotedTextAndSnapshot() {
             final String prefix = "@" + "shared".repeat(342);
             final Dsl custom = Dsl.forDialect(NSB.sqlDialect().toBuilder().namedParameterHandler((sb, name) -> sb.append(prefix).append(name)).build());
@@ -8371,6 +8441,30 @@ public class AbstractQueryBuilderTest extends TestBase {
                 assertEquals(originalSql, snapshot.rawSql());
                 assertEquals(parameters, snapshot.parameters());
             }
+        }
+
+        @Test
+        void testOccupiedSuffixRangesKeepDisjointRunsAndMergeAdjacentRuns() throws Exception {
+            final Class<?> rangeClass = Class.forName(AbstractQueryBuilder.class.getName() + "$OccupiedSuffixRanges");
+            final var constructor = rangeClass.getDeclaredConstructor();
+            final var add = rangeClass.getDeclaredMethod("add", int.class, int.class);
+            final var skip = rangeClass.getDeclaredMethod("skip", int.class);
+            constructor.setAccessible(true);
+            add.setAccessible(true);
+            skip.setAccessible(true);
+            final Object ranges = constructor.newInstance();
+
+            for (final int start : List.of(28, 22, 16, 10, 4)) {
+                add.invoke(ranges, start, start + 2);
+            }
+            add.invoke(ranges, 1, 3);
+
+            assertEquals(7, skip.invoke(ranges, 2));
+            assertEquals(8, skip.invoke(ranges, 8));
+            assertEquals(13, skip.invoke(ranges, 10));
+            assertEquals(19, skip.invoke(ranges, 17));
+            assertEquals(25, skip.invoke(ranges, 23));
+            assertEquals(31, skip.invoke(ranges, 28));
         }
 
         @Test
@@ -10496,6 +10590,32 @@ public class AbstractQueryBuilderTest extends TestBase {
             // Elsewhere the lone '\r' ends the comment, and "x" is the table.
             assertEquals("SELECT * FROM a CROSS JOIN -- c\rx\n",
                     lexDialect(PSB, "PostgreSQL").select("*").from("a").append(Criteria.builder().crossJoin("-- c\rx").build()).build().query());
+        }
+
+        @Test
+        void testCriteriaRejectsInlineConnectorFromCustomizedJoin() {
+            final Join join = new Join("u", Filters.on("t.id", "u.id")) {
+                @Override
+                public ImmutableList<String> joinEntities() {
+                    return ImmutableList.of("u ON t.id = u.id");
+                }
+            };
+            final Criteria criteria = Criteria.builder().join(join).build();
+            final SqlBuilder builder = PSC.select("id").from("t");
+            try {
+                final IllegalArgumentException rejection = assertThrows(IllegalArgumentException.class, () -> builder.append(criteria));
+                assertTrue(rejection.getMessage().contains("top-level ON or USING connector"), rejection.getMessage());
+                assertSql("SELECT id FROM t", List.of(), builder.build());
+            } finally {
+                builder.releaseResources();
+            }
+        }
+
+        @Test
+        void testFromAliasPaddedByNoBreakSpacesKeepsItsVerbatimReference() {
+            final String reference = "account a\u00a0, archive";
+            assertSql("SELECT first_name AS \"firstName\" FROM " + reference, List.of(),
+                    PSC.select("firstName").from("\u00a0 " + reference + "\u00a0", Account.class).build());
         }
 
         // V3-1: on H2 the rendered head of a raw expression before a "//" comment dropped the space a stripped trailing

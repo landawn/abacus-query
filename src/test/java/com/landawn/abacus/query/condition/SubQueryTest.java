@@ -1692,6 +1692,9 @@ public class SubQueryTest extends TestBase {
                     new SubQuery("t", List.of("myTags" + subscript + " + camelCase AS ok"), null).toSql(NamingPolicy.SNAKE_CASE));
             assertEquals("SELECT my_tags[1]" + subscript + " + camel_case AS ok FROM t",
                     new SubQuery("t", List.of("myTags[1]" + subscript + " + camelCase AS ok"), null).toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("SELECT matrix[[1], $$] AS wrong$$] + first_name AS ok FROM t",
+                    new SubQuery("t", List.of("matrix[[1], $$] AS wrong$$] + firstName AS ok"), null).toSql(NamingPolicy.SNAKE_CASE));
+
             assertEquals("SELECT ARRAY[']'] AS myAlias FROM t", new SubQuery("t", List.of("ARRAY[']'] AS myAlias"), null).toSql(NamingPolicy.SNAKE_CASE));
             assertEquals("SELECT ARRAY[']/*x*/'] + first_name FROM t",
                     new SubQuery("t", List.of("ARRAY[']/*x*/'] + firstName"), null).toSql(NamingPolicy.SNAKE_CASE));
@@ -1918,6 +1921,11 @@ public class SubQueryTest extends TestBase {
         final var aliasIdx = SubQuery.class.getDeclaredMethod("indexOfTopLevelAliasKeyword", String.class);
         aliasIdx.setAccessible(true);
         assertEquals(18, aliasIdx.invoke(null, "[:id, ']  as  b'] AS myAlias"));
+        assertEquals(-1, aliasIdx.invoke(null, "[:"));
+        assertEquals(-1, aliasIdx.invoke(null, "ids AS   "));
+        final String dollarQuoted = "ids[[$tag$] AS hidden$tag$]] AS visible";
+        assertEquals(dollarQuoted.indexOf("AS visible"), aliasIdx.invoke(null, dollarQuoted));
+
         assertEquals(-1, aliasIdx.invoke(null, "[:id, ']  as  b']"));
     }
 

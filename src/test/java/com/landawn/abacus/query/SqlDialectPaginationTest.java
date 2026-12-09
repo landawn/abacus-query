@@ -110,6 +110,23 @@ public class SqlDialectPaginationTest extends TestBase {
     }
 
     @Test
+    void testFetchSyntaxRetainsZeroCountWithOffsetLargerThanIntegerRange() {
+        final Limit limit = new Limit("0 OFFSET 2147483648");
+        final Dsl oracle = dslFor("Oracle");
+        final Dsl sqlServer = dslFor("Microsoft SQL Server");
+        assertSql("SELECT id FROM users ORDER BY id OFFSET 2147483648 ROWS FETCH NEXT 0 ROWS ONLY", List.of(),
+                oracle.select("id").from("users").orderBy("id").append(limit).build());
+
+        final SqlBuilder builder = sqlServer.select("id").from("users").orderBy("id");
+        try {
+            assertThrows(IllegalArgumentException.class, () -> builder.append(limit));
+            assertSql("SELECT id FROM users ORDER BY id OFFSET 1 ROWS FETCH NEXT 2 ROWS ONLY", List.of(), builder.limit(2, 1).build());
+        } finally {
+            builder.releaseResources();
+        }
+    }
+
+    @Test
     void testFetchSyntaxRetainsUnresolvedFetchExpressions() {
         for (final String product : List.of("Oracle", "DB2", "Microsoft SQL Server")) {
             final Dsl dsl = dslFor(product);

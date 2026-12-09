@@ -919,6 +919,25 @@ public class AbstractConditionTest extends TestBase {
         }
 
         @Test
+        void testSortCollectionReadsNamesInIteratorOrderWhenSizeIsStale() {
+            final List<String> names = List.of("id -- tie breaker", "name");
+            final Collection<String> growing = new AbstractCollection<>() {
+                @Override
+                public Iterator<String> iterator() {
+                    return names.iterator();
+                }
+
+                @Override
+                public int size() {
+                    return 1;
+                }
+            };
+
+            assertEquals("id -- tie breaker\n", AbstractCondition.createSortSpec(List.of(names.getFirst())));
+            assertEquals("id -- tie breaker\n, name", AbstractCondition.createSortSpec(growing));
+        }
+
+        @Test
         void testSortCollectionRejectsAnEmptySnapshot() {
             final Collection<String> propNames = new AbstractCollection<>() {
                 @Override
@@ -931,6 +950,9 @@ public class AbstractConditionTest extends TestBase {
                     return 1;
                 }
             };
+
+            assertEquals("propNames must not be empty",
+                    assertThrows(IllegalArgumentException.class, () -> AbstractCondition.createSortSpec(propNames)).getMessage());
 
             assertThrows(IllegalArgumentException.class, () -> AbstractCondition.createSortSpec(propNames, SortDirection.ASC));
             assertThrows(IllegalArgumentException.class, () -> new OrderBy(propNames, SortDirection.ASC));
@@ -996,6 +1018,9 @@ public class AbstractConditionTest extends TestBase {
                     return 2;
                 }
             };
+
+            assertEquals("propNames must not be empty",
+                    assertThrows(IllegalArgumentException.class, () -> AbstractCondition.createSortSpec(propNames)).getMessage());
 
             assertEquals("propNames must not be empty",
                     assertThrows(IllegalArgumentException.class, () -> new OrderBy(propNames, SortDirection.DESC)).getMessage());
@@ -1342,11 +1367,24 @@ public class AbstractConditionTest extends TestBase {
             final SubQuery twoColumns = new SubQuery("users", Arrays.asList("price * REPLACE(name, 'a', 'b')", "id"), null);
             assertThrows(IllegalArgumentException.class, () -> new Equal("x", twoColumns));
 
+            final SubQuery bareIdentifier = new SubQuery("users", List.of("price * replace + tax"), null);
+            assertThrows(IllegalArgumentException.class, () -> new InSubQuery(List.of("a", "b"), bareIdentifier));
+
             // The modifier form keeps its unknown width.
             for (final String projection : List.of("* REPLACE (a + 1 AS a)", "t.* REPLACE (lower(n) AS n, x AS y)")) {
                 final SubQuery subQuery = new SubQuery("users", List.of(projection), null);
                 assertDoesNotThrow(() -> new InSubQuery(List.of("a", "b"), subQuery), projection);
             }
+        }
+
+        @Test
+        void testReplaceModifierRequiresATopLevelAliasInItsList() throws Exception {
+            final var scan = AbstractCondition.class.getDeclaredMethod("isReplaceColumnModifierList", List.class, int.class);
+            scan.setAccessible(true);
+            assertEquals(true, scan.invoke(null, List.of("(", "LOWER", "(", "name", ")", " ", "AS", " ", "label", ")"), 0));
+            assertEquals(false, scan.invoke(null, List.of("+", "tax"), 0));
+            assertEquals(false, scan.invoke(null, List.of("(", "CAST", "(", "id", "AS", "TEXT", ")", ")"), 0));
+            assertEquals(false, scan.invoke(null, List.of("(", "tax"), 0));
         }
 
         // A whitespace-separated wildcard renders through the builder with its parameters.
@@ -1778,12 +1816,28 @@ public class AbstractConditionTest extends TestBase {
         }
 
         @Test
+        void testClauseClassificationNormalizesOnlyUnquotedUnicodeSpaces() {
+            assertTrue(AbstractCondition.isClause(Filters.expr("ORDER BY\u3000note")));
+            assertFalse(AbstractCondition.isClause(Filters.expr("ORDER")));
+            assertFalse(AbstractCondition.isClause(Filters.expr("offset > 'a''b\\'c\u3000d'")));
+            assertFalse(AbstractCondition.isClause(Filters.expr("offset > [a]]b\u3000c]")));
+            assertFalse(AbstractCondition.isClause(Filters.expr("offset > $tag$a\u3000b$tag$")));
+            assertFalse(AbstractCondition.isClause(Filters.expr("offset > $tag$a\u3000b")));
+            assertFalse(AbstractCondition.isClause(Filters.expr("offset > $amount\u3000")));
+
+            assertTrue(AbstractCondition.containsNonPredicateComponent(Filters.expr("ON\u3000left_id = right_id")));
+            assertFalse(AbstractCondition.containsNonPredicateComponent(Filters.expr("id\u3000= 1")));
+        }
+
+        @Test
         void testEmptyLiteralAndClauseClassifiersHandleUnicodeSpacesAndComments() {
             assertTrue(AbstractCondition.isEmptyLiteral("-- Keep comments\n/* c */"));
             assertTrue(AbstractCondition.isEmptyLiteral("/* c */\u3000"));
             assertTrue(AbstractCondition.isEmptyLiteral("\u00A0"));
             assertTrue(AbstractCondition.isEmptyLiteral("#\u00A0"));
             assertFalse(AbstractCondition.isEmptyLiteral("\u00A0#temp"));
+            assertTrue(AbstractCondition.isEmptyLiteral("-- Keep comments\n/* first */ /* second */"));
+            assertFalse(AbstractCondition.isEmptyLiteral("-- Keep comments\n/* first */ /* second */ x = 1"));
             assertFalse(AbstractCondition.isEmptyLiteral("-- Keep comments\n/* c */ x = 1"));
 
             assertTrue(AbstractCondition.isClause(Filters.expr("ORDER\u3000BY id")));

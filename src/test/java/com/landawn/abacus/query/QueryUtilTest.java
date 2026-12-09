@@ -15,6 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.File;
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadInfo;
+import java.lang.ref.Reference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.ParameterizedType;
@@ -1550,6 +1551,17 @@ public class QueryUtilTest extends TestBase {
         }
 
         @Test
+        void testNonAsciiWhitespaceSplitSkipsBracedMarkersAndSubscripts() throws Exception {
+            final var scan = QueryUtil.class.getDeclaredMethod("indexOfSplittableWhitespace", String.class, int.class);
+            scan.setAccessible(true);
+            final String subscript = "data[lo\u3000:hi]\u3000AS";
+            final String marker = "name#{id,\u3000jdbcType=VARCHAR}\u3000AS";
+            assertEquals(subscript.lastIndexOf('\u3000'), scan.invoke(null, subscript, 0));
+            assertEquals(marker.lastIndexOf('\u3000'), scan.invoke(null, marker, 0));
+            assertEquals(-1, scan.invoke(null, "name#{unclosed\u3000AS", 0));
+        }
+
+        @Test
         void testPositionalOffsetsIncludeLeadingWhitespaceAndIgnoreQuotedMarkers() {
             final String sql = " \t\r\n SELECT '?' AS literal, ? AS first_value FROM t WHERE id = ? ";
             assertArrayEquals(new int[] { sql.indexOf("? AS first_value"), sql.lastIndexOf('?') }, QueryUtil.positionalParameterOffsets(sql));
@@ -1794,12 +1806,50 @@ public class QueryUtilTest extends TestBase {
             final ImmutableMap<String, QueryUtil.ColumnInfo> infos = QueryUtil.propToColumnInfoMap(Account.class, NamingPolicy.SNAKE_CASE);
             assertSame(infos, ((AtomicReferenceArray<?>) metadataSlot(Account.class, "propColumnInfoMaps")).get(NamingPolicy.SNAKE_CASE.ordinal()));
             assertSame(infos, QueryUtil.propToColumnInfoMap(Account.class, NamingPolicy.SNAKE_CASE));
+            assertNull(QueryUtil.beanInfoForColumnInfoMap(Map.of()));
+            assertNull(QueryUtil.insertPropInfos(Account.class, null));
+            assertNull(QueryUtil.insertPropInfos(Account.class, List.of("firstName.missing")));
+
             assertSame(Account.class, QueryUtil.beanInfoForColumnInfoMap(infos).clazz);
             assertNull(QueryUtil.beanInfoForColumnInfoMap(new HashMap<>(infos)), "Only the published map (by identity) has an owner");
 
             final ImmutableMap<String, String> columns = QueryUtil.columnToPropNameMap(Account.class);
             assertSame(columns, ((AtomicReference<?>) metadataSlot(Account.class, "columnToPropNameMap")).get());
             assertSame(columns, QueryUtil.columnToPropNameMap(Account.class));
+        }
+
+        @Test
+        void testRegistrationDrainsEnqueuedColumnMapOwners() throws Exception {
+            final var register = QueryUtil.class.getDeclaredMethod("registerColumnInfoMapOwner", ImmutableMap.class, Class.class);
+            final var registry = QueryUtil.class.getDeclaredField("columnInfoMapOwners");
+            final Class<?> keyClass = Class.forName(QueryUtil.class.getName() + "$IdentityMapKey");
+            final var keyConstructor = keyClass.getDeclaredConstructor(Map.class);
+            register.setAccessible(true);
+            registry.setAccessible(true);
+            keyConstructor.setAccessible(true);
+            final Map<?, ?> owners = (Map<?, ?>) registry.get(null);
+
+            final var first = ImmutableMap.of("first", new QueryUtil.ColumnInfo("first_col", true));
+            final var second = ImmutableMap.of("second", new QueryUtil.ColumnInfo("second_col", true));
+            final Object firstKey = keyConstructor.newInstance(first);
+            final Object secondKey = keyConstructor.newInstance(second);
+
+            try {
+                register.invoke(null, first, Account.class);
+                assertSame(Account.class, QueryUtil.beanInfoForColumnInfoMap(first).clazz);
+
+                // Enqueue the weak reference directly so the test does not depend on garbage collection timing.
+                final Reference<?> owner = (Reference<?>) owners.get(firstKey);
+                assertTrue(owner.enqueue());
+                register.invoke(null, second, Account.class);
+
+                assertFalse(owners.containsKey(firstKey));
+                assertNull(QueryUtil.beanInfoForColumnInfoMap(first));
+                assertSame(Account.class, QueryUtil.beanInfoForColumnInfoMap(second).clazz);
+            } finally {
+                owners.remove(firstKey);
+                owners.remove(secondKey);
+            }
         }
 
         // The per-policy caches are lock-free slot arrays: each policy keeps its own published map, warm calls return it,
@@ -2239,6 +2289,16 @@ public class QueryUtilTest extends TestBase {
         void testTypeNameAfterCastKeepsDelimitedIdentifiers() {
             assertEquals("id :: `orderStatus`", renderUnchanged("id :: `orderStatus`"));
             assertEquals("id :: [orderStatus]", renderUnchanged("id :: [orderStatus]"));
+        }
+
+        @Test
+        void testWhitespaceAfterQuotedCommentTextIsPreserved() {
+            final String sql = "'/* data */' ";
+            assertEquals(sql, renderUnchanged(sql));
+
+            final StringBuilder rendered = new StringBuilder();
+            assertEquals(-1, appendUnchanged(rendered, "source /* comment */", List.of("unlocated", " ")));
+            assertEquals("unlocated ", rendered.toString());
         }
 
         @Test
@@ -3571,6 +3631,15 @@ public class QueryUtilTest extends TestBase {
         assertEquals("nbsp_tbl", QueryUtil.tableNameAndAlias(NbspAliasBean.class));
         assertEquals("SELECT id FROM nbsp_tbl WHERE id = 1",
                 Filters.subQuery(NbspAliasBean.class, List.of("id"), Filters.expr("id = 1")).toSql(NamingPolicy.SNAKE_CASE));
+    }
+
+    @Test
+    void testTemporaryTableNameRequiresANameAfterThePrefix() {
+        assertFalse(QueryUtil.startsWithTemporaryTableName(null));
+        assertFalse(QueryUtil.startsWithTemporaryTableName(" \t#"));
+        assertFalse(QueryUtil.startsWithTemporaryTableName(" ##"));
+        assertFalse(QueryUtil.startsWithTemporaryTableName(" #{id}"));
+        assertTrue(QueryUtil.startsWithTemporaryTableName(" \t##staging"));
     }
 
     @Test

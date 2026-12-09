@@ -143,6 +143,14 @@ public class JoinTest extends TestBase {
     }
 
     @Test
+    void testConstructorWithSingletonCollectionRetainsConnectorAndBindings() {
+        final Join join = new Join(List.of("orders"), Filters.eq("orders.active", true));
+
+        assertEquals(List.of("orders"), join.joinEntities());
+        assertEquals(List.of(true), join.parameters());
+    }
+
+    @Test
     @SuppressWarnings("deprecation")
     void testConstructorWithInvalidJoinEntity() {
         assertThrows(IllegalArgumentException.class, () -> new Join((String) null, (Condition) null));

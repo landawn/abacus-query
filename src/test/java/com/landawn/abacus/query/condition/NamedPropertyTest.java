@@ -1243,6 +1243,13 @@ public class NamedPropertyTest extends TestBase {
 
         @Test
         void testEqualsAnyObjectOverloadUnwrapsPrimitiveAndReferenceArrays() {
+            final NamedProperty property = NamedProperty.of("value");
+            assertEquals(List.of(true, false), property.equalsAny((Object) new boolean[] { true, false }).parameters());
+            assertEquals(List.of('a', 'b'), property.equalsAny((Object) new char[] { 'a', 'b' }).parameters());
+            assertEquals(List.of((short) 1, (short) 2), property.equalsAny((Object) new short[] { 1, 2 }).parameters());
+            assertEquals(List.of(1.5f, 2.5f), property.equalsAny((Object) new float[] { 1.5f, 2.5f }).parameters());
+            assertEquals(List.of(1.5d, 2.5d), property.equalsAny((Object) new double[] { 1.5d, 2.5d }).parameters());
+
             final Or fromLongs = NamedProperty.of("id").equalsAny(new Object[] { new long[] { 1L, 2L } });
             assertEquals(List.of(1L, 2L), fromLongs.parameters());
 

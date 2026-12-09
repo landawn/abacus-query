@@ -6365,6 +6365,10 @@ public class SqlParserTest extends TestBase {
             assertEquals(9, orderBy.indexOfToken("select a ORDER BY x, b order by x", "order by x", 0, false));
             assertEquals(23, orderBy.indexOfToken("select a ORDER BY x, b order by x", "order by x", 0, true));
 
+            final SqlParser.Tokenizer mixed = SqlParser.tokenizer(SqlParser.tokenizerConfigBuilder().withSeparator("order by").withSeparator("AND").build());
+            assertEquals(7, mixed.indexOfToken("SELECT total order by amount", "total ORDER BY amount", 0, false));
+            assertEquals(-1, mixed.indexOfToken("SELECT total order by amount", "total ORDER DESC amount", 0, false));
+
             final SqlParser.Tokenizer arrow = SqlParser.tokenizer(SqlParser.tokenizerConfigBuilder().withSeparator(" ->").build());
             assertEquals(8, arrow.indexOfToken("select a -> b", " -> b", 0, true));
         }
@@ -7677,6 +7681,28 @@ public class SqlParserTest extends TestBase {
         }
 
         @Test
+        void testBlockCommentMemoDistinguishesRealClosersFromQuotedText() throws Exception {
+            final Class<?> memoClass = Class.forName(SqlParser.class.getName() + "$HashScanMemo");
+            final var constructor = memoClass.getDeclaredConstructor(String.class);
+            final var opener = memoClass.getDeclaredMethod("blockCommentOpenerEndOfCloser", int.class, SqlParser.TokenizerConfig.class);
+            constructor.setAccessible(true);
+            opener.setAccessible(true);
+            final SqlParser.TokenizerConfig config = SqlParser.defaultTokenizerConfig();
+            final String sql = "SELECT '/* */' /* first */ '*/' /* second */ '*/' /* third */";
+            final Object memo = constructor.newInstance(sql);
+
+            assertEquals(-1, opener.invoke(memo, 0, config));
+            assertEquals(-1, opener.invoke(memo, sql.length(), config));
+            assertEquals(sql.lastIndexOf("/*") + 1, opener.invoke(memo, sql.lastIndexOf("*/") + 1, config));
+            final int first = sql.indexOf("/* first");
+            final int second = sql.indexOf("/* second");
+            assertEquals(first + 1, opener.invoke(memo, sql.indexOf("*/", first) + 1, config));
+            assertEquals(second + 1, opener.invoke(memo, sql.indexOf("*/", second) + 1, config));
+            assertEquals(-1, opener.invoke(memo, sql.indexOf("'*/'") + 2, config));
+            assertEquals(-1, opener.invoke(constructor.newInstance("'/* */'"), 5, config));
+        }
+
+        @Test
         void testHashMemoDoesNotReuseStateForAnotherSqlString() throws Exception {
             final Class<?> memoClass = Class.forName(SqlParser.class.getName() + "$HashScanMemo");
             final var constructor = memoClass.getDeclaredConstructor(String.class);
@@ -7705,6 +7731,14 @@ public class SqlParserTest extends TestBase {
             assertEquals(other.indexOf("--"), lineOpener.invoke(memo, other, other.length() - 1, SqlParser.defaultTokenizerConfig()));
             assertEquals(-1, lineOpener.invoke(memo, other, -1, SqlParser.defaultTokenizerConfig()));
             assertEquals(-1, lineOpener.invoke(memo, other, other.length(), SqlParser.defaultTokenizerConfig()));
+        }
+
+        @Test
+        void testCteCycleConstantsStopAtTheFollowingValuesStatement() {
+            for (final String sql : List.of("WITH c(n) AS (SELECT 1) CYCLE n SET seen TO 'Y' DEFAULT 'N' VALUES (1)",
+                    "WITH c(n) AS (SELECT 1) CYCLE n SET seen TO VALUES (1) DEFAULT 'N' USING path SELECT 1")) {
+                assertFalse(SqlParser.isSyntacticallyReadQuery(sql), sql);
+            }
         }
 
         @Test
@@ -7815,6 +7849,9 @@ public class SqlParserTest extends TestBase {
             assertFalse(containsProcedureInvocation("{ ? }"));
             assertFalse(containsProcedureInvocation("{ ?"));
             assertFalse(containsProcedureInvocation("{ fn abs(1) }"));
+            assertTrue(containsProcedureInvocation("SELECT 1; ({call p()})"));
+            assertFalse(containsProcedureInvocation("{ ? /* return value without assignment */ CALL p() }"));
+
             assertFalse(containsProcedureInvocation("SELECT '{ call p() }'"));
         }
 
@@ -8197,6 +8234,56 @@ public class SqlParserTest extends TestBase {
                 assertFalse(SqlParser.isReadOnlyQuery(sql), sql);
                 assertFalse(SqlParser.isSyntacticallyReadQuery(sql), sql);
                 assertFalse(SqlParser.isReadOrInsertQuery(sql), sql);
+            }
+        }
+
+        @Test
+        void testReadClassificationKeepsOrdinaryCommentsAndBracketNamesInert() {
+            final String sql = "SELECT [outFile], [a!] FROM t /* ! ordinary */ # ! also ordinary\nWHERE n <> 0";
+            assertTrue(SqlParser.isSyntacticallyReadQuery(sql));
+            assertTrue(SqlParser.isReadOnlyQuery(sql));
+            assertTrue(SqlParser.isReadOrInsertQuery(sql));
+
+            assertTrue(SqlParser.isReadOrInsertQuery("INSERT OR ROLLBACK INTO outfile VALUES (1)"));
+        }
+
+        @Test
+        void testDeepSelectIntoTrackingResetsBetweenStatements() {
+            final String nested = "SELECT " + "(".repeat(64) + "SELECT 1 AS into_value FROM t" + ")".repeat(64);
+            assertTrue(BATCHES.isSyntacticallyReadQuery(nested + "; SELECT 2"));
+            assertFalse(BATCHES.isSyntacticallyReadQuery(nested + "; SELECT 2 INTO results"));
+        }
+
+        @Test
+        void testInsertConflictDetectionDistinguishesJoinsAndStatementBoundaries() {
+            final String insert = "INSERT INTO updates SELECT s.id FROM source s JOIN t ON ";
+            for (final String on : List.of("1 = s.id", "+1 = s.id", "s.id = t.id")) {
+                assertTrue(BATCHES.isReadOrInsertQuery(insert + on + " ON CONFLICT DO NOTHING"), on);
+                assertFalse(BATCHES.isReadOrInsertQuery(insert + on + " ON CONFLICT DO UPDATE SET id = 2"), on);
+            }
+            assertTrue(BATCHES.isReadOrInsertQuery("INSERT INTO updates VALUES (1) ON CONFLICT (id) DO NOTHING; SELECT [conflict] FROM updates -- note"));
+            assertTrue(BATCHES.isReadOrInsertQuery("INSERT INTO outfile SELECT [id] FROM updates"));
+        }
+
+        @Test
+        void testInsertOverwriteClassificationSkipsBracketNamesAndEndsAtStatementBoundaries() {
+            assertTrue(BATCHES.isReadOrInsertQuery("INSERT INTO [replace] VALUES (1); SELECT replace FROM t -- trailing"));
+            assertFalse(BATCHES.isReadOrInsertQuery("SELECT [replace] FROM t; INSERT INTO t REPLACE WHERE id = 1 SELECT 1"));
+            assertTrue(BATCHES.isReadOrInsertQuery("INSERT INTO [conflict] VALUES (1) ON CONFLICT DO NOTHING; SELECT [do update] FROM t"));
+            assertFalse(BATCHES.isReadOrInsertQuery("SELECT [conflict] FROM t; INSERT INTO t VALUES (1) ON CONFLICT DO UPDATE SET id = 2"));
+        }
+
+        @Test
+        void testTemporaryTableClassificationAfterCommentsAndComplexDeleteTargets() {
+            assertFalse(SqlParser.tokenize("SELECT t.* FROM , , #tmp").contains("#tmp"));
+            assertFalse(SqlParser.tokenize("SELECT x] #comment\nFROM t, #tmp").contains("#comment"));
+            assertTrue(SqlParser.tokenize("SELECT x] #comment\nFROM t, #tmp").contains("#tmp"));
+
+            for (final String sql : List.of("SELECT 'it''s /* text */' FROM /* first */ /* second */ /* third */ #tmp",
+                    "DELETE TOP (2) FROM dbo.t WITH (ROWLOCK), #tmp", "DELETE FROM [dbo].[t] WITH (ROWLOCK), #tmp",
+                    "MERGE INTO dbo.t WITH (HOLDLOCK) USING #tmp ON t.id = 1")) {
+                assertTrue(SqlParser.tokenize(sql).contains("#tmp"), sql);
+                assertEquals(sql.indexOf("#tmp"), SqlParser.indexOfToken(sql, "#tmp"), sql);
             }
         }
 

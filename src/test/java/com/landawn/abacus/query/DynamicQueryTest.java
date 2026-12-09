@@ -15,6 +15,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -2463,6 +2464,24 @@ public class DynamicQueryTest extends TestBase {
         }
 
         @Test
+        void testSelectAppendMapUsesAllEntriesWhenReportedSizeIsStale() {
+            final Map<String, String> growingMap = new AbstractMap<>() {
+                @Override
+                public Set<Entry<String, String>> entrySet() {
+                    return new LinkedHashSet<>(List.of(Map.entry("id", "user_id"), Map.entry("name", "user_name")));
+                }
+
+                @Override
+                public int size() {
+                    return 1;
+                }
+            };
+            final Builder growing = DynamicQuery.builder();
+            growing.select().append(growingMap);
+            assertEquals("SELECT id AS user_id, name AS user_name", growing.build());
+        }
+
+        @Test
         void testSelectAppendMapValidatesAndRendersOneSnapshot() {
             Map<String, String> changingMap = new AbstractMap<>() {
                 private int entrySetCalls;
@@ -2914,8 +2933,8 @@ public class DynamicQueryTest extends TestBase {
 
     @Test
     void testAppendPlaceholdersNonCachedAndCachedBoundaries() {
-        for (final int count : new int[] { 31, 38, 39, 40, 64, 65, 200, 300, 500 }) {
-            final String expectedList = Collections.nCopies(count, "?").stream().reduce((a, b) -> a + ", " + b).orElse("");
+        for (final int count : new int[] { 31, 38, 39, 40, 64, 65, 200, 300, 500, 2000 }) {
+            final String expectedList = String.join(", ", Collections.nCopies(count, "?"));
 
             final Builder oneArg = DynamicQuery.builder();
             oneArg.select().append("*");
@@ -3232,6 +3251,26 @@ public class DynamicQueryTest extends TestBase {
         assertTrue(DynamicQuery.mayEndInsideOpenRegion("note # $a$\n AND body = $a$ x"));
         assertTrue(DynamicQuery.mayEndInsideOpenRegion("[$a$] AND body = $a$ x"));
         assertTrue(DynamicQuery.mayEndInsideOpenRegion("note = 'a\\' $a$ '"));
+    }
+
+    @Test
+    void testDollarQuoteAfterOtherLexicalRegions() {
+        assertFalse(DynamicQuery.mayEndInsideOpenRegion("'it''s fine' || $$closed$$"));
+        assertFalse(DynamicQuery.mayEndInsideOpenRegion("/* note */ $$closed$$"));
+        assertFalse(DynamicQuery.mayEndInsideOpenRegion("[id] || $$closed$$"));
+        assertTrue(DynamicQuery.mayEndInsideOpenRegion("[open || $$closed$$"));
+        assertFalse(DynamicQuery.mayEndInsideOpenRegion("# note\n$$closed$$"));
+        assertTrue(DynamicQuery.mayEndInsideOpenRegion("-- note\r$$closed$$"));
+        assertTrue(DynamicQuery.mayEndInsideOpenRegion("/* nested /* comment */ $$closed$$"));
+        assertFalse(DynamicQuery.mayEndInsideOpenRegion("-- [ comment"));
+    }
+
+    @Test
+    void testGluedBoundariesCanStartBracketHashAndDollarRegions() {
+        assertTrue(DynamicQuery.mayContinuePrecedingToken(new StringBuilder("a[1]"), 1, "[1]"));
+        assertTrue(DynamicQuery.mayContinuePrecedingToken(new StringBuilder("x#tag"), 1, "#tag"));
+        assertTrue(DynamicQuery.mayContinuePrecedingToken(new StringBuilder("$tag$"), 3, "g$"));
+        assertFalse(DynamicQuery.mayContinuePrecedingToken(new StringBuilder("$tag"), 3, "g"));
     }
 
     // V1-2: after a closed dollar quote, a fragment that closes a quote an earlier one opened still gets its line feed.
