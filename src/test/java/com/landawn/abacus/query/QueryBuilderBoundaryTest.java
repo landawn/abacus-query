@@ -4,8 +4,10 @@ import static com.landawn.abacus.query.Dsl.PSC;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeout;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
@@ -365,6 +367,159 @@ class QueryBuilderBoundaryTest {
         assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from("t").append(new OrderBy("#tmp ## x", SortDirection.DESC)));
         assertEquals("SELECT * FROM t ORDER BY #temp.id DESC",
                 dialect("SQL Server").select("*").from("t").append(new OrderBy("#temp.id", SortDirection.DESC)).build().query());
+    }
+
+    @Test
+    void compoundOrderingUnescapesBackslashesAcrossNonMysqlQuoteStyles() {
+        final Dsl pg = dialect("PostgreSQL");
+        final Dsl ms = dialect("SQL Server");
+        final Dsl pgBacktick = Dsl.forDialect(pg.sqlDialect().toBuilder().identifierQuote(SqlDialect.IdentifierQuote.BACKTICK).build());
+
+        for (final String name : List.of("a\\", "a\\\\")) {
+            final String msOrder = ms.select(Map.of("1", name)).from("t").union("SELECT 1 FROM u").orderBy(name).build().query();
+            assertTrue(msOrder.endsWith("ORDER BY \"" + name + "\""), msOrder);
+            final String btOrder = pgBacktick.select(Map.of("1", name)).from("t").union("SELECT 1 FROM u").orderBy(name).build().query();
+            assertTrue(btOrder.endsWith("ORDER BY `" + name + "`"), btOrder);
+        }
+
+        // Even when an emitted label uses the other quote character (e.g., `a\` on a double-quote dialect or "a\" on a
+        // backtick dialect), firstOperandResultColumns must undo the backslash doubling introduced by projectionForLabelScan.
+        final SqlBuilder pgWithBacktickAlias = pg.select(Map.of("1", "a\\")).from("t");
+        final SqlBuilder pgBacktickWithDoubleAlias = pgBacktick.select(Map.of("1", "a\\")).from("t");
+        try {
+            final int qStart = pgWithBacktickAlias._sb.indexOf("\"a\\\"");
+            pgWithBacktickAlias._sb.replace(qStart, qStart + 4, "`a\\`");
+            pgWithBacktickAlias.union("SELECT 1 FROM u").orderBy("`a\\`");
+            assertTrue(pgWithBacktickAlias._propColumnNameMap.containsKey("`a\\`"));
+            assertFalse(pgWithBacktickAlias._propColumnNameMap.containsKey("`a\\\\`"));
+            assertEquals("`a\\`", pgWithBacktickAlias._propColumnNameMap.get("`a\\`").columnName());
+            assertTrue(pgWithBacktickAlias.build().query().endsWith("ORDER BY `a\\`"));
+
+            final int btStart = pgBacktickWithDoubleAlias._sb.indexOf("`a\\`");
+            pgBacktickWithDoubleAlias._sb.replace(btStart, btStart + 4, "\"a\\\"");
+            pgBacktickWithDoubleAlias.union("SELECT 1 FROM u").orderBy("\"a\\\"");
+            assertTrue(pgBacktickWithDoubleAlias._propColumnNameMap.containsKey("\"a\\\""));
+            assertFalse(pgBacktickWithDoubleAlias._propColumnNameMap.containsKey("\"a\\\\\""));
+            assertEquals("\"a\\\"", pgBacktickWithDoubleAlias._propColumnNameMap.get("\"a\\\"").columnName());
+            assertTrue(pgBacktickWithDoubleAlias.build().query().endsWith("ORDER BY \"a\\\""));
+        } finally {
+            pgWithBacktickAlias.releaseResources();
+            pgBacktickWithDoubleAlias.releaseResources();
+        }
+    }
+
+    @Test
+    void retainedCommentsPreserveExpressionContextAndTrailingCommentText() {
+        final Dsl my = dialect("MySQL");
+
+        // CAST, ::, COLLATE, and format.type preserve type names across retained hash and block comments.
+        for (final String expr : List.of("CAST # note\n(x AS myCustomType)", "-- Keep comments\nCAST /* c */ (x AS myCustomType)",
+                "x :: mySchema # note\n. myType", "-- Keep comments\nx :: mySchema /* c */ . myType", "CAST(x AS format # note\n. myType)",
+                "-- Keep comments\nCAST(x AS format /* c */ . myType)")) {
+            final String sql = my.select("*").from("t").where(expr + " = otherName").build().query();
+            assertTrue(sql.contains(expr.contains("myCustomType") ? "myCustomType" : "myType"), sql);
+            assertTrue(sql.endsWith(" = other_name"), sql);
+        }
+
+        // Qualified columns after retained comments must not be double-qualified with the entity alias.
+        final String hashQualified = my.select("*").from(Account.class, "a").where("t. # note\nfirstName = 1").build().query();
+        assertTrue(hashQualified.endsWith("WHERE t. # note\nfirst_name = 1"), hashQualified);
+        final String blockQualified = my.select("*").from(Account.class, "a").where("-- Keep comments\nt. /* c */ firstName = 1").build().query();
+        assertTrue(blockQualified.endsWith("WHERE t. /* c */ first_name = 1"), blockQualified);
+
+        // Delimited qualifiers followed by a retained comment still convert the unquoted column part.
+        final String hashDelim = my.select("*").from("t").where("\"T\" # note\n.firstName = 1").build().query();
+        assertTrue(hashDelim.endsWith("WHERE \"T\" # note\n.first_name = 1"), hashDelim);
+        final String blockDelim = my.select("*").from("t").where("-- Keep comments\n\"T\"/* c */.firstName = 1").build().query();
+        assertTrue(blockDelim.endsWith("WHERE \"T\"/* c */.first_name = 1"), blockDelim);
+
+        // A function name separated from '(' by a retained MySQL hash comment stays a function name.
+        final String hashFn = my.select("*").from("t").where("myFunc # note\n(firstName) = 1").build().query();
+        assertTrue(hashFn.endsWith("WHERE myFunc # note\n(first_name) = 1"), hashFn);
+
+        // Explicit @Column mappings still resolve across retained hash and block comments while preserving the comments.
+        final String hashMapped = my.select("*")
+                .from("profile a", AbstractQueryBuilderTest.DivergentColumnProfile.class)
+                .where("a. # note\nfullName = 'Ann'")
+                .build()
+                .query();
+        assertTrue(hashMapped.endsWith("WHERE a. # note\nf_name = 'Ann'"), hashMapped);
+        final String spacedHashMapped = my.select("*")
+                .from("profile a", AbstractQueryBuilderTest.DivergentColumnProfile.class)
+                .where("a # note\n. # note2\nfullName = 'Ann'")
+                .build()
+                .query();
+        assertTrue(spacedHashMapped.endsWith("WHERE a # note\n. # note2\nf_name = 'Ann'"), spacedHashMapped);
+        final String blockMapped = my.select("*")
+                .from("profile a", AbstractQueryBuilderTest.DivergentColumnProfile.class)
+                .where("-- Keep comments\na. /* c */ fullName = 'Ann'")
+                .build()
+                .query();
+        assertTrue(blockMapped.endsWith("WHERE a. /* c */ f_name = 'Ann'"), blockMapped);
+        final String castMapped = my.select("*")
+                .from("profile a", AbstractQueryBuilderTest.DivergentColumnProfile.class)
+                .where("a. # note\nfullName::varchar(32) = 'Ann'")
+                .build()
+                .query();
+        assertTrue(castMapped.endsWith("WHERE a. # note\nf_name::varchar(32) = 'Ann'"), castMapped);
+
+        // Trailing MySQL hash comments with no line break (both after an earlier comment and standalone retained tokens
+        // such as ##, #tmp, #{}, ?#) stay verbatim without converting identifiers inside them and get a trailing newline.
+        final String trailing = my.select("*").from("t").where("a = 1 # first\nAND firstName = 2 # trailing\u00A0fooBar").orderBy("id").build().query();
+        assertTrue(trailing.endsWith("WHERE a = 1 # first\nAND first_name = 2 # trailing\u00A0fooBar\n ORDER BY id"), trailing);
+        for (final String comment : List.of("## trailing\u00A0fooBar", "## fooBar", "#tmp fooBar", "#{} fooBar", "?# fooBar")) {
+            final String standalone = my.select("*").from("t").where("firstName = 1 " + comment).orderBy("id").build().query();
+            assertTrue(standalone.endsWith("WHERE first_name = 1 " + comment + "\n ORDER BY id"), standalone);
+        }
+    }
+
+    @Test
+    void manyRetainedCommentsInQualifiedCastTypeRenderLinearly() {
+        final String expr = "-- Keep comments\nx :: mySchema " + "/* c */ ".repeat(16000) + ". myType = firstName";
+        final String sql = assertTimeout(Duration.ofSeconds(2), () -> PSC.select("*").from("t").where(expr).build().query());
+        assertTrue(sql.endsWith(". myType = first_name"), sql);
+    }
+
+    @Test
+    void mysqlSortValidationAlignsItemsAcrossHashCommentCommas() {
+        final Dsl my = dialect("MySQL");
+        assertThrows(IllegalArgumentException.class, () -> my.select("*").from("t").append(new OrderBy(Filters.expr("a ## c1, b\n, ## c2\n DESC"))));
+        assertThrows(IllegalArgumentException.class, () -> my.select("*").from("t").append(new OrderBy(Filters.expr("a # c1, b\n, # c2\n NULLS LAST"))));
+        assertThrows(IllegalArgumentException.class, () -> my.select("*").from("t").append(new OrderBy(Filters.expr("#{x, jdbcType=VARCHAR}, #gone\n DESC"))));
+        assertThrows(IllegalArgumentException.class, () -> my.select("*").from("t").append(new GroupBy(Filters.expr("#{x, jdbcType=VARCHAR}, #gone\n DESC"))));
+        assertThrows(IllegalArgumentException.class,
+                () -> my.select("*").from("t").append(new OrderBy(Filters.expr("#{a, jdbcType=VARCHAR}#{b, jdbcType=INTEGER}, ## gone\n NULLS LAST"))));
+        assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from("t").append(new OrderBy(Filters.expr("#{x, jdbcType=VARCHAR}, #gone\n DESC"))));
+        assertTrue(my.select("*").from("t").append(new OrderBy(Filters.expr("a ## c1, b\n, desc"))).build().query().endsWith(", desc"));
+        assertTrue(my.select("*").from("t").append(new OrderBy(Filters.expr("#{x, jdbcType=VARCHAR}, desc"))).build().query().endsWith(", desc"));
+        assertTrue(
+                my.select("*").from("t").append(new OrderBy(Filters.expr("a = #{x, jdbcType=VARCHAR} ## c1, b\n, desc"))).build().query().endsWith(", desc"));
+
+        // MySQL and MariaDB treat '$' as an identifier character (not dollar-quoting), and brackets/q'...' are not quotes.
+        for (final String product : List.of("MySQL", "MariaDB")) {
+            final Dsl dsl = dialect(product);
+            assertThrows(IllegalArgumentException.class, () -> dsl.select("*").from("t").append(new OrderBy(Filters.expr("$$first, $$second, #gone\n DESC"))),
+                    product);
+            assertThrows(IllegalArgumentException.class,
+                    () -> dsl.select("*").from("t").append(new GroupBy(Filters.expr("$tag$first, $tag$second, #gone\n ASC"))), product);
+            assertThrows(IllegalArgumentException.class, () -> dsl.select("*").from("t").append(new OrderBy(Filters.expr("[a, b], #gone\n DESC"))), product);
+            assertThrows(IllegalArgumentException.class, () -> dsl.select("*").from("t").append(new OrderBy(Filters.expr("q'[a, b]', #gone\n DESC"))), product);
+            assertTrue(dsl.select("*").from("t").append(new OrderBy(Filters.expr("$$first, $$second, desc, b #note"))).build().query().contains(", desc,"));
+        }
+
+        // Mixed ${...}#{...} markers stay aligned across both MySQL/MariaDB and generic dialects.
+        for (final Dsl dsl : List.of(my, dialect("MariaDB"), PSC)) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> dsl.select("*").from("t").append(new OrderBy(Filters.expr("${prefix}#{x, jdbcType=INTEGER}, #gone\n DESC"))));
+            assertThrows(IllegalArgumentException.class,
+                    () -> dsl.select("*").from("t").append(new GroupBy(Filters.expr("${prefix}#{x, jdbcType=INTEGER}, #gone\n DESC"))));
+            assertTrue(dsl.select("*")
+                    .from("t")
+                    .append(new OrderBy(Filters.expr("${prefix}#{x, jdbcType=INTEGER}, desc, b #note")))
+                    .build()
+                    .query()
+                    .contains(", desc,"));
+        }
     }
 
     @Table(name = "address", alias = "address")

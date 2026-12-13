@@ -235,4 +235,35 @@ class SqlTokenBoundaryTest {
         assertFalse(QueryUtil.tokenizeExpression(unit.repeat(2048) + "lastColumn").isEmpty());
         assertTrue(QueryUtil.tokenizeExpression(unit + " */ id").contains("id"));
     }
+
+    @Test
+    void supplementaryContractionsDistantDollarTagsAndHashCommentFunctions() {
+        // Multi-letter words starting with or continuing into supplementary letters or combining marks
+        // are not single-letter contractions, so both named and positional bindings survive.
+        for (final String literal : List.of("q'-a'\uD835\uDC00b", "q'-a'\uD835\uDC00\uD835\uDC01", "q'-a'x\uD835\uDC00", "q'-a'x\u0301yz",
+                "q'-a'\uD835\uDC00\u0301b")) {
+            final String prefix = "SELECT " + literal + " WHERE id = ";
+            assertEquals(List.of("id"), ParsedSql.parse(prefix + ":id").namedParameters(), literal);
+            assertArrayEquals(new int[] { prefix.length() }, ParsedSql.parse(prefix + "?").positionalParameterOffsets(), literal);
+        }
+        // A single supplementary or combining-mark accented letter right after the apostrophe stays an ambiguous contraction.
+        for (final String literal : List.of("q'-a'\uD835\uDC00", "q'-a'x\u0301", "q'-a'\u00E1")) {
+            assertEquals(List.of(), ParsedSql.parse("SELECT " + literal + " WHERE id = :id").namedParameters(), literal);
+        }
+
+        // Arbitrary SQL spans between distant '$' must not be indexed as dollar tags, while real tags still match.
+        final String longGap = "x + 1 ".repeat(1024);
+        assertEquals(List.of("id"), ParsedSql.parse("SELECT $a$ " + longGap + "$b$body:ignored$b$, :id").namedParameters());
+
+        // Retained MySQL hash comment tokens do not hide the '(' of a function call, are never themselves function names,
+        // and #tmp identifiers are not skipped as comment trivia.
+        final List<String> withLfHash = List.of("myFunc", " ", "# note\n", "(");
+        final List<String> withCrHash = List.of("myFunc", "# note\r", "(");
+        assertTrue(SqlParser.isFunctionName(withLfHash, 0));
+        assertFalse(SqlParser.isFunctionName(withLfHash, 2));
+        assertTrue(SqlParser.isFunctionName(withCrHash, 0));
+        assertFalse(SqlParser.isFunctionName(withCrHash, 1));
+        assertFalse(SqlParser.isFunctionName(List.of("# note\n", "("), 0));
+        assertFalse(SqlParser.isFunctionName(List.of("myFunc", "#tmp", "("), 0));
+    }
 }

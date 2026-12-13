@@ -3201,6 +3201,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @throws IllegalArgumentException if {@code tableNames} is {@code null} or empty, contains a {@code null}, empty, or blank element,
      *         an element consisting only of comments or control and space characters,
      *         or an element that contains an unterminated block comment,
+     *         if an {@code INSERT ... SELECT} projection names a sub-entity property (see {@link #into(String)}),
      *         or if a staged select column name contains a SQL comment token
      *         or has an explicit top-level {@code AS} alias containing a quote character, line break, or SQL comment token,
      *         or if a staged {@link Selection} table alias contains H2's {@code //} comment token,
@@ -9964,8 +9965,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                         result = N.newHashMap();
                     }
 
-                    // Undo only the extra escaping introduced by projectionForLabelScan.
-                    final String label = _dialectFamily != DialectFamily.MYSQL && last.charAt(0) == _identifierQuote && last.indexOf('\\') >= 0
+                    // Undo only the extra escaping introduced by projectionForLabelScan (which doubles backslashes
+                    // inside both double-quoted and backtick-quoted identifiers on every non-MySQL dialect).
+                    final char labelQuote = last.charAt(0);
+                    final String label = _dialectFamily != DialectFamily.MYSQL && (labelQuote == '"' || labelQuote == '`') && last.indexOf('\\') >= 0
                             ? last.replace("\\\\", "\\")
                             : last;
                     result.putIfAbsent(unquoteResultColumnLabel(label), new ColumnInfo(label, false));
@@ -10711,7 +10714,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             // A direction can survive even when a hash comment erased the entire key.
             final String rendered = _sb.substring(renderStart);
             final DialectComments comments = dialectComments(rendered);
-            QueryUtil.checkRenderedSortItems(expression.literal(), comments == null ? rendered : comments.checked());
+            QueryUtil.checkRenderedSortItems(expression.literal(), comments == null ? rendered : comments.checked(), _dialectFamily == DialectFamily.MYSQL);
         }
     }
 
@@ -15382,9 +15385,17 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         } else if (_dialectFamily == DialectFamily.MYSQL) {
             // A hash comment is a single opaque token. Render the entire expression once so
             // CAST, :: and COLLATE retain their context when the name is on the next line.
+            // A trailing comment with no line break is kept out of the token stream so
+            // non-ASCII whitespace inside it cannot split the comment text into identifiers.
+            final List<CommentSpan> spans = comments.spans();
+            final CommentSpan lastSpan = spans.getLast();
+            final boolean separateTrailingComment = lastSpan.end() == source.length() && source.indexOf('\n', lastSpan.start()) < 0
+                    && source.indexOf('\r', lastSpan.start()) < 0;
+            final int inlineCount = separateTrailingComment ? spans.size() - 1 : spans.size();
             final List<String> parts = new ArrayList<>(words.size());
             int start = 0;
-            for (final CommentSpan span : comments.spans()) {
+            for (int i = 0; i < inlineCount; i++) {
+                final CommentSpan span = spans.get(i);
                 final String head = source.substring(start, span.start());
                 parts.addAll(SqlParser.tokenizeExpressionPart(head, _tokenizer, source));
                 if (!parts.isEmpty() && !parts.getLast().isBlank()
@@ -15394,8 +15405,19 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 parts.add(source.substring(span.start(), span.end()));
                 start = span.end();
             }
-            parts.addAll(SqlParser.tokenizeExpressionPart(source.substring(start), _tokenizer, source));
-            verbatimFrom = appendExpressionPart(source, parts, false);
+            if (separateTrailingComment) {
+                final String head = source.substring(start, lastSpan.start());
+                parts.addAll(SqlParser.tokenizeExpressionPart(head, _tokenizer, source));
+                verbatimFrom = appendExpressionPart(source.substring(0, lastSpan.start()), parts, false);
+                if (_sb.length() > renderStart && !Character.isWhitespace(_sb.charAt(_sb.length() - 1))
+                        && (head.endsWith("*/") || !head.isEmpty() && Character.isWhitespace(head.charAt(head.length() - 1)))) {
+                    _sb.append(_SPACE);
+                }
+                _sb.append(source, lastSpan.start(), lastSpan.end());
+            } else {
+                parts.addAll(SqlParser.tokenizeExpressionPart(source.substring(start), _tokenizer, source));
+                verbatimFrom = appendExpressionPart(source, parts, false);
+            }
         } else {
             // H2 preserves the entire tail from its first slash comment.
             final int start = comments.spans().getFirst().start();
@@ -15515,7 +15537,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                     if (_h2 && spans.isEmpty() && hasNonWhitespaceAfter(expr, next)) {
                         // H2 has historically preserved the complete tail of a slash comment.
                         spans.add(new CommentSpan(i, len));
-                    } else if (!_h2 && (!spans.isEmpty() || hasNonWhitespaceAfter(expr, next) || expr.indexOf('\r', i, next) >= 0)) {
+                    } else if (!_h2 && (!spans.isEmpty() || hasNonWhitespaceAfter(expr, next) || expr.indexOf('\r', i, next) >= 0
+                            || isRetainedMySqlTrailingHashComment(expr, i))) {
                         int end = next;
                         while (end < len && Character.isWhitespace(expr.charAt(end))) {
                             end++;
@@ -15531,6 +15554,19 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             }
         }
         return checked == null ? null : new DialectComments(checked.append(expr, copiedTo, expr.length()).toString(), spans);
+    }
+
+    // A trailing MySQL '#' comment that the shared tokenizer would retain as an operator, marker or #temp token
+    // (##, #{, #>, #-, ?#, #name) must still be emitted verbatim so words inside it are never converted as identifiers.
+    private static boolean isRetainedMySqlTrailingHashComment(final String expr, final int hashIndex) {
+        if (hashIndex > 0 && expr.charAt(hashIndex - 1) == '?') {
+            return true;
+        }
+        if (hashIndex + 1 >= expr.length()) {
+            return false;
+        }
+        final char next = expr.charAt(hashIndex + 1);
+        return next == '#' || next == '{' || next == '>' || next == '-' || next == '_' || next == '$' || Character.isLetterOrDigit(next);
     }
 
     private static boolean hasNonWhitespaceAfter(final String expr, final int start) {

@@ -146,9 +146,12 @@ public class Using extends Cell {
      *                    (cannot contain a {@code .}) and must each be a single column name (cannot contain {@code ,},
      *                    {@code (}, or {@code )}).
      * @throws IllegalArgumentException if {@code columnNames} is {@code null}, empty, contains a {@code null}, empty,
-     *                                  or blank entry, a qualified (dotted) column name, a name with unmatched quotes or brackets, a name containing
+     *                                  or blank entry, a qualified (dotted) column name, unquoted non-whitespace control characters,
+     *                                  a name with unmatched quotes or brackets,
+     *                                  a quoted name with an ambiguous backslash-escaped closing quote or an escaped {@code ]]}
+     *                                  followed by a SQL comment token, a name containing
      *                                  {@code ,}, {@code (}, or {@code )}, or an unquoted name containing a SQL comment
-     *                                  token ({@code --}, {@code #} outside a {@code ##name} identifier, or {@code /*}),
+     *                                  token ({@code --}, {@code //}, {@code #} outside a {@code ##name} identifier, or {@code /*}),
      *                                  including the start of a closed or nested block comment
      */
     @Beta
@@ -192,9 +195,12 @@ public class Using extends Cell {
      *                    {@code LinkedHashSet} or {@code List} to preserve insertion order.
      * @throws IllegalArgumentException if {@code columnNames} is {@code null}, empty, yields no elements when iterated,
      *                                  contains a {@code null}, empty,
-     *                                  or blank entry, a qualified (dotted) column name, a name with unmatched quotes or brackets, a name containing
+     *                                  or blank entry, a qualified (dotted) column name, unquoted non-whitespace control characters,
+     *                                  a name with unmatched quotes or brackets,
+     *                                  a quoted name with an ambiguous backslash-escaped closing quote or an escaped {@code ]]}
+     *                                  followed by a SQL comment token, a name containing
      *                                  {@code ,}, {@code (}, or {@code )}, or an unquoted name containing a SQL comment
-     *                                  token ({@code --}, {@code #} outside a {@code ##name} identifier, or {@code /*}),
+     *                                  token ({@code --}, {@code //}, {@code #} outside a {@code ##name} identifier, or {@code /*}),
      *                                  including the start of a closed or nested block comment
      */
     @Beta
@@ -348,9 +354,12 @@ public class Using extends Cell {
      *                    {@code (}, or {@code )}).
      * @return a condition representing the USING clause
      * @throws IllegalArgumentException if {@code columnNames} is {@code null}, empty, contains a {@code null}, empty,
-     *                                  or blank entry, a qualified (dotted) column name, a name with unmatched quotes or brackets, a name containing
+     *                                  or blank entry, a qualified (dotted) column name, unquoted non-whitespace control characters,
+     *                                  a name with unmatched quotes or brackets,
+     *                                  a quoted name with an ambiguous backslash-escaped closing quote or an escaped {@code ]]}
+     *                                  followed by a SQL comment token, a name containing
      *                                  {@code ,}, {@code (}, or {@code )}, or an unquoted name containing a SQL comment
-     *                                  token ({@code --}, {@code #} outside a {@code ##name} identifier, or {@code /*}),
+     *                                  token ({@code --}, {@code //}, {@code #} outside a {@code ##name} identifier, or {@code /*}),
      *                                  including the start of a closed or nested block comment
      */
     static Condition createUsingCondition(final String... columnNames) {
@@ -382,9 +391,12 @@ public class Using extends Cell {
      *                    {@code (}, or {@code )}).
      * @return a condition representing the USING clause
      * @throws IllegalArgumentException if {@code columnNames} is {@code null}, empty, contains a {@code null}, empty,
-     *                                  or blank entry, a qualified (dotted) column name, a name with unmatched quotes or brackets, a name containing
+     *                                  or blank entry, a qualified (dotted) column name, unquoted non-whitespace control characters,
+     *                                  a name with unmatched quotes or brackets,
+     *                                  a quoted name with an ambiguous backslash-escaped closing quote or an escaped {@code ]]}
+     *                                  followed by a SQL comment token, a name containing
      *                                  {@code ,}, {@code (}, or {@code )}, or an unquoted name containing a SQL comment
-     *                                  token ({@code --}, {@code #} outside a {@code ##name} identifier, or {@code /*}),
+     *                                  token ({@code --}, {@code //}, {@code #} outside a {@code ##name} identifier, or {@code /*}),
      *                                  including the start of a closed or nested block comment
      */
     static Condition createUsingCondition(final Collection<String> columnNames) {
@@ -436,14 +448,45 @@ public class Using extends Cell {
         // A comment opener is data only inside one delimited name. An expression
         // such as a prefixed literal or a subscript can end at a different quote
         // in the renderer and consume the rest of the USING list.
-        if (columnName.contains("--") || columnName.contains("/*") || columnName.indexOf('#') >= 0 || columnName.contains("//")) {
-            final String name = columnName.strip();
+        if (hasCommentOpener(columnName, 0)) {
+            final String name = stripWhitespacePadding(columnName);
             if (!isGlobalIdentifier(name)) {
-                checkColumnText(name, true);
+                checkColumnText(name, true, true);
             }
         } else {
-            checkColumnText(columnName, false);
+            checkColumnText(columnName, false, true);
         }
+    }
+
+    // Strip only whitespace characters recognized by SQL or normalized to space by SqlExpression (such as U+00A0),
+    // never non-whitespace control characters like NUL, SOH or DEL that would remain raw in the generated SQL.
+    private static String stripWhitespacePadding(final String text) {
+        int start = 0;
+        int end = text.length();
+        while (start < end && isSqlWhitespaceOrUnicodeSpace(text.charAt(start))) {
+            start++;
+        }
+        while (end > start && isSqlWhitespaceOrUnicodeSpace(text.charAt(end - 1))) {
+            end--;
+        }
+        return text.substring(start, end);
+    }
+
+    private static boolean isSqlWhitespaceOrUnicodeSpace(final char ch) {
+        return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\f' || ch > 0x7F && (Character.isWhitespace(ch) || Character.isSpaceChar(ch));
+    }
+
+    private static boolean isNonSqlWhitespaceControl(final char ch) {
+        return Character.isISOControl(ch) && ch != '\t' && ch != '\n' && ch != '\r' && ch != '\f';
+    }
+
+    private static boolean hasCommentOpener(final String text, final int fromIndex) {
+        return text.indexOf("--", fromIndex) >= 0 || text.indexOf("/*", fromIndex) >= 0 || text.indexOf('#', fromIndex) >= 0
+                || text.indexOf("//", fromIndex) >= 0;
+    }
+
+    private static int lastCommentOpenerIndex(final String text) {
+        return Math.max(Math.max(text.lastIndexOf("--"), text.lastIndexOf("/*")), Math.max(text.lastIndexOf('#'), text.lastIndexOf("//")));
     }
 
     private static boolean isGlobalIdentifier(final String name) {
@@ -466,22 +509,23 @@ public class Using extends Cell {
      */
     @Internal
     public static void checkBalancedQuotes(final String columnName) {
-        checkColumnText(columnName, false);
+        checkColumnText(columnName, false, false);
     }
 
     // The renderer may retain an entire nested comment or a suffix after an ambiguous quote.
     // Inspect each original column before joining it to the rest of the list.
-    private static void checkColumnText(final String columnName, final boolean requireDelimitedName) {
+    private static void checkColumnText(final String columnName, final boolean requireDelimitedName, final boolean rejectAmbiguousEscapes) {
         N.checkArgNotNull(columnName, "columnName");
 
         char close = 0;
+        int lastCommentOpener = -2;
 
         for (int i = 0, len = columnName.length(); i < len; i++) {
             final char ch = columnName.charAt(i);
 
             if (close != 0) {
                 if (ch == close) {
-                    if (requireDelimitedName && close != ']' && columnName.charAt(i - 1) == '\\') {
+                    if (rejectAmbiguousEscapes && close != ']' && columnName.charAt(i - 1) == '\\') {
                         int start = i - 1;
                         while (start > 0 && columnName.charAt(start - 1) == '\\') {
                             start--;
@@ -491,6 +535,15 @@ public class Using extends Cell {
                         }
                     }
                     if (i + 1 < len && columnName.charAt(i + 1) == close) {
+                        // SQLite does not escape "]]" inside [...] and would expose any comment opener after the first ']'.
+                        if (requireDelimitedName && close == ']') {
+                            if (lastCommentOpener == -2) {
+                                lastCommentOpener = lastCommentOpenerIndex(columnName);
+                            }
+                            if (lastCommentOpener >= i + 2) {
+                                throw new IllegalArgumentException("Ambiguous quoted USING column name: " + columnName);
+                            }
+                        }
                         i++;
                     } else {
                         close = 0;
@@ -504,6 +557,8 @@ public class Using extends Cell {
                 close = ']';
             } else if (ch == ']') {
                 throw new IllegalArgumentException("Unmatched closing bracket in USING column name: " + columnName);
+            } else if (rejectAmbiguousEscapes && isNonSqlWhitespaceControl(ch)) {
+                throw new IllegalArgumentException("Control characters are not allowed outside quoted USING column names: " + columnName);
             }
         }
 

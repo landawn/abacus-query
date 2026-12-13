@@ -3553,8 +3553,12 @@ public final class Filters {
      * @param columnNames the column names used for joining
      * @return a {@link Using} clause
      * @throws IllegalArgumentException if {@code columnNames} is {@code null} or empty, or contains a null, empty or blank element,
-     *                                  a dotted name, a name with unmatched quotes or brackets, a name containing {@code ,}, {@code (} or {@code )},
-     *                                  or an unquoted name containing a SQL comment token ({@code --}, {@code #}, or {@code /*})
+     *                                  a dotted name, unquoted non-whitespace control characters,
+     *                                  a name with unmatched quotes or brackets, a quoted name with an ambiguous
+     *                                  backslash-escaped closing quote or an escaped {@code ]]} followed by a SQL comment token,
+     *                                  a name containing {@code ,}, {@code (} or {@code )},
+     *                                  or an unquoted name containing a SQL comment token ({@code --}, {@code //}, {@code #} outside a {@code ##name} identifier, or {@code /*}),
+     *                                  including the start of a closed or nested block comment
      */
     @Beta
     public static Using using(final String... columnNames) {
@@ -3573,9 +3577,14 @@ public final class Filters {
      *
      * @param columnNames collection of column names used for joining
      * @return a {@link Using} clause
-     * @throws IllegalArgumentException if {@code columnNames} is {@code null} or empty, or contains a null, empty or blank element,
-     *                                  a dotted name, a name with unmatched quotes or brackets, a name containing {@code ,}, {@code (} or {@code )},
-     *                                  or an unquoted name containing a SQL comment token ({@code --}, {@code #}, or {@code /*})
+     * @throws IllegalArgumentException if {@code columnNames} is {@code null} or empty, yields no elements when iterated,
+     *                                  or contains a null, empty or blank element,
+     *                                  a dotted name, unquoted non-whitespace control characters,
+     *                                  a name with unmatched quotes or brackets, a quoted name with an ambiguous
+     *                                  backslash-escaped closing quote or an escaped {@code ]]} followed by a SQL comment token,
+     *                                  a name containing {@code ,}, {@code (} or {@code )},
+     *                                  or an unquoted name containing a SQL comment token ({@code --}, {@code //}, {@code #} outside a {@code ##name} identifier, or {@code /*}),
+     *                                  including the start of a closed or nested block comment
      */
     @Beta
     public static Using using(final Collection<String> columnNames) {

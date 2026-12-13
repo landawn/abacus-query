@@ -2910,7 +2910,8 @@ public final class DynamicQuery {
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}, or if the
          *         {@code WHERE} clause has not been initialized by a prior call that actually appended a condition
          *         (e.g. {@code append(...)}, {@code and(...)}, or {@code or(...)})
-         * @throws IllegalArgumentException if {@code placeholderCount} is negative or the resulting clause would
+         * @throws IllegalArgumentException if {@code placeholderCount} is negative, if a nonzero count follows an
+         *         unterminated block comment opened by earlier fragments in this clause, or if the resulting clause would
          *         exceed the conservative limit of {@code Integer.MAX_VALUE - 8} characters
          */
         public WhereClause appendPlaceholders(final int placeholderCount) {
@@ -3307,7 +3308,8 @@ public final class DynamicQuery {
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}, or if the
          *         {@code HAVING} clause has not been initialized by a prior call that actually appended a condition
          *         (e.g. {@code append(...)}, {@code and(...)}, or {@code or(...)})
-         * @throws IllegalArgumentException if {@code placeholderCount} is negative or the resulting clause would
+         * @throws IllegalArgumentException if {@code placeholderCount} is negative, if a nonzero count follows an
+         *         unterminated block comment opened by earlier fragments in this clause, or if the resulting clause would
          *         exceed the conservative limit of {@code Integer.MAX_VALUE - 8} characters
          */
         public HavingClause appendPlaceholders(final int placeholderCount) {

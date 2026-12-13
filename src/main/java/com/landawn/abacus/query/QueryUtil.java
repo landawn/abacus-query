@@ -2900,11 +2900,11 @@ public final class QueryUtil {
             Predicate<String> mappedPath, boolean hashComments, boolean stopAtResultAlias) {
     }
 
-    private record JoinedName(String token, int lastIndex) {
+    private record JoinedName(String token, int lastIndex, boolean hasComment) {
     }
 
     /**
-     * A space around a dot splits a mapped name into several tokens. Resolve the entire path
+     * A space or retained comment around a dot splits a mapped name into several tokens. Resolve the entire path
      * before converting any prefix, since the mapped column may already carry its own qualifier.
      * Unmapped names retain their original token boundaries. Keep the original token list for
      * source offsets, function lookahead, and literal handling.
@@ -2912,10 +2912,15 @@ public final class QueryUtil {
     private static JoinedName joinMappedName(final List<String> tokens, final int start, final int end, final Predicate<String> mappedPath) {
         final String first = tokens.get(start);
         int last = start;
+        boolean hasComment = false;
         StringBuilder joined = null;
         for (int i = start + 1; i < end; i++) {
             final String part = tokens.get(i);
             if (part.isBlank()) {
+                continue;
+            }
+            if (part.startsWith("/*") || isRetainedHashComment(part)) {
+                hasComment = true;
                 continue;
             }
             if (tokens.get(last).endsWith(SK.PERIOD) ? !isRawIdentifierStart(part, 0) : !part.startsWith(SK.PERIOD)) {
@@ -2939,7 +2944,50 @@ public final class QueryUtil {
         }
         final String name = joined.toString();
         final int nameEnd = identifierNameEnd(name, 0);
-        return mappedPath.test(name.substring(0, nameEnd)) ? new JoinedName(name, last) : null;
+        return mappedPath.test(name.substring(0, nameEnd)) ? new JoinedName(name, last, hasComment) : null;
+    }
+
+    /**
+     * Restores retained comments that sat inside a joined mapped path after {@code appendIdentifierToken} rendered
+     * the mapped name into {@code sb} starting at {@code start}. When the rendered qualifier matches the original
+     * qualifier prefix, the original tokens and comments before the final segment stay in place; otherwise the
+     * retained comments are emitted ahead of the rewritten column reference.
+     */
+    private static void restoreMappedPathComments(final StringBuilder sb, final int start, final List<String> tokens, final int first, final int last,
+            final String joinedToken) {
+        final String rendered = sb.substring(start);
+        final int nameEnd = identifierNameEnd(joinedToken, 0);
+        final int lastDot = joinedToken.lastIndexOf(SK._PERIOD, nameEnd - 1);
+
+        if (lastDot >= 0) {
+            final String prefix = joinedToken.substring(0, lastDot + 1);
+            if (rendered.startsWith(prefix)) {
+                final String lastToken = tokens.get(last);
+                final int lastTokenNameEnd = lastToken.startsWith(SK.PERIOD) ? identifierNameEnd(lastToken, 1) : identifierNameEnd(lastToken, 0);
+                final int lastDotInLastToken = lastToken.lastIndexOf(SK._PERIOD, lastTokenNameEnd - 1);
+                sb.setLength(start);
+                for (int j = first; j < last; j++) {
+                    sb.append(tokens.get(j));
+                }
+                if (lastDotInLastToken >= 0) {
+                    sb.append(lastToken, 0, lastDotInLastToken + 1);
+                }
+                sb.append(rendered, prefix.length(), rendered.length());
+                return;
+            }
+        }
+
+        sb.setLength(start);
+        for (int j = first + 1; j < last; j++) {
+            final String part = tokens.get(j);
+            if (part.startsWith("/*") || isRetainedHashComment(part)) {
+                sb.append(part);
+                if (!Character.isWhitespace(part.charAt(part.length() - 1))) {
+                    sb.append(SK._SPACE);
+                }
+            }
+        }
+        sb.append(rendered);
     }
 
     /**
@@ -2962,6 +3010,8 @@ public final class QueryUtil {
         int castTypeLevel = 0; // the paren level of the CAST(x AS type) call whose type is being copied, or 0
         int castTypeAngleDepth = 0; // open '<' of the type being copied: STRUCT<a INT64, b STRING>
         int typeNameState = TYPE_NAME_NONE; // the name after a "::" cast or COLLATE
+        String previousNonTrivia = ""; // nearest preceding non-trivia token (O(1) lookbehind)
+        int nextNonTriviaIndex = -1; // monotonic index of the nearest following non-trivia token (O(n) total lookahead)
 
         for (int i = 0; i < end; i++) {
             String token = tokens.get(i);
@@ -2983,7 +3033,7 @@ public final class QueryUtil {
                 if (token.charAt(0) == '(') {
                     parenLevel++;
 
-                    if (isCastCall(tokens, i)) {
+                    if (isCastCall(previousNonTrivia)) {
                         castCallLevels = castCallLevels == null ? new BitSet() : castCallLevels;
                         castCallLevels.set(parenLevel);
                     } else if (castCallLevels != null) {
@@ -3001,10 +3051,20 @@ public final class QueryUtil {
             if (castTypeLevel > 0 && parenLevel == castTypeLevel && !inBracedPlaceholder) {
                 if (isAngleBracketToken(token)) {
                     castTypeAngleDepth += angleBracketBalance(token);
-                } else if (castTypeAngleDepth <= 0 && isCastClauseAfterType(tokens, i)) {
-                    // CAST(eventTime AS STRING FORMAT 'YYYY' AT TIME ZONE timeZone): the clause holds expressions, so
-                    // the type ends and the clause, timeZone included, is rendered as usual.
-                    castTypeLevel = 0;
+                } else if (castTypeAngleDepth <= 0) {
+                    if (SK.COMMA.equals(token)) {
+                        castTypeLevel = 0;
+                    } else if ("FORMAT".equalsIgnoreCase(token) || "AT".equalsIgnoreCase(token) || "DEFAULT".equalsIgnoreCase(token)) {
+                        if (nextNonTriviaIndex <= i) {
+                            nextNonTriviaIndex = findNextNonTriviaIndex(tokens, i);
+                        }
+                        final String nextNonTrivia = nextNonTriviaIndex < tokens.size() ? tokens.get(nextNonTriviaIndex) : "";
+                        if (isCastClauseAfterType(previousNonTrivia, nextNonTrivia)) {
+                            // CAST(eventTime AS STRING FORMAT 'YYYY' AT TIME ZONE timeZone): the clause holds expressions, so
+                            // the type ends and the clause, timeZone included, is rendered as usual.
+                            castTypeLevel = 0;
+                        }
+                    }
                 }
             }
 
@@ -3022,8 +3082,23 @@ public final class QueryUtil {
                 placeholder = i <= lastBracedPlaceholderEnd;
             }
 
-            final boolean typeNamePart = placeholder ? typeNameState == TYPE_NAME_PART_EXPECTED
-                    : typeNameState != TYPE_NAME_NONE && isTypeNamePart(tokens, i, typeNameState);
+            final boolean typeNamePart;
+            if (placeholder) {
+                typeNamePart = typeNameState == TYPE_NAME_PART_EXPECTED;
+            } else if (typeNameState == TYPE_NAME_NONE) {
+                typeNamePart = false;
+            } else if (token.isBlank()) {
+                if (typeNameState == TYPE_NAME_PART_EXPECTED) {
+                    typeNamePart = true;
+                } else {
+                    if (nextNonTriviaIndex <= i) {
+                        nextNonTriviaIndex = findNextNonTriviaIndex(tokens, i);
+                    }
+                    typeNamePart = nextNonTriviaIndex < tokens.size() && tokens.get(nextNonTriviaIndex).startsWith(".");
+                }
+            } else {
+                typeNamePart = isTypeNamePart(token, typeNameState);
+            }
 
             if (placeholder) {
                 final int close = bracedPlaceholderEnd(token);
@@ -3067,12 +3142,13 @@ public final class QueryUtil {
                 if (isSqlVariable(tokens, i)) {
                     sb.append(token);
                 } else {
-                    // A space after a qualification dot can split "t. id" into separate tokens.
+                    // A space or retained comment after a qualification dot can split "t. id" into separate tokens.
                     // Applying the entity's table alias again would produce "t. t.id".
-                    final boolean qualified = i > 0 && wordConverter != qualifiedPartConverter && previousNonBlankToken(tokens, i).endsWith(SK.PERIOD);
+                    final boolean qualified = i > 0 && wordConverter != qualifiedPartConverter && previousNonTrivia.endsWith(SK.PERIOD);
                     final int first = i;
+                    JoinedName joined = null;
                     if (!qualified && mappedPath != null) {
-                        final JoinedName joined = joinMappedName(tokens, i, end, mappedPath);
+                        joined = joinMappedName(tokens, i, end, mappedPath);
                         // appendIdentifierToken distinguishes a call from a cast with
                         // type arguments, such as p . fullName::varchar(32).
                         if (joined != null) {
@@ -3089,11 +3165,13 @@ public final class QueryUtil {
                         for (int j = first; j <= i; j++) {
                             sb.append(tokens.get(j));
                         }
+                    } else if (joined != null && joined.hasComment()) {
+                        restoreMappedPathComments(sb, start, tokens, first, i, token);
                     }
                     chainable = endsWithGluedSubscript(token, 0);
                 }
             } else if (token.length() > 1 && token.charAt(0) == SK._PERIOD && isRawIdentifierStart(token, 1) && i > 0
-                    && (endsWithDelimiter(tokens.get(i - 1)) || tokens.get(i - 1).isBlank())) {
+                    && (endsWithDelimiter(tokens.get(i - 1)) || isExpressionTrivia(tokens.get(i - 1)))) {
                 // The tokenizer ends a token at a closing delimiter, so "T".firstName arrives as "T" and .firstName.
                 // The unquoted part is still a column name, as it is in t."firstName" (one token, converted above).
                 sb.append(SK._PERIOD);
@@ -3170,6 +3248,9 @@ public final class QueryUtil {
                 }
             }
             afterGluedSubscript = chainable;
+            if (!token.isBlank()) {
+                previousNonTrivia = tokens.get(i);
+            }
         }
     }
 
@@ -3178,60 +3259,33 @@ public final class QueryUtil {
     private static final int TYPE_NAME_PART_EXPECTED = 1; // after "::", COLLATE or a '.': a name part may follow
     private static final int TYPE_NAME_PART_ENDED = 2; // after a name part: a '.' may continue the name
 
-    /** Whether the '(' at {@code tokens[index]} opens a {@code CAST}, {@code TRY_CAST} or {@code SAFE_CAST} call. */
-    private static boolean isCastCall(final List<String> tokens, final int index) {
-        final String previous = previousNonBlankToken(tokens, index);
-
-        return "CAST".equalsIgnoreCase(previous) || "TRY_CAST".equalsIgnoreCase(previous) || "SAFE_CAST".equalsIgnoreCase(previous);
+    /** Whether a '(' preceded by {@code previousNonTrivia} opens a {@code CAST}, {@code TRY_CAST} or {@code SAFE_CAST} call. */
+    private static boolean isCastCall(final String previousNonTrivia) {
+        return "CAST".equalsIgnoreCase(previousNonTrivia) || "TRY_CAST".equalsIgnoreCase(previousNonTrivia) || "SAFE_CAST".equalsIgnoreCase(previousNonTrivia);
     }
 
     /**
-     * Whether {@code tokens[index]} starts a clause after the type of a {@code CAST} call: the {@code ,} before Oracle's
-     * format, or BigQuery's {@code FORMAT} and {@code AT TIME ZONE} or Oracle's {@code DEFAULT ... ON CONVERSION ERROR}
-     * once the type has a complete name. A word right after {@code AS} or a {@code '.'}, or right before a {@code '.'},
+     * Whether a {@code FORMAT}, {@code AT} or {@code DEFAULT} keyword starts a clause after the type of a {@code CAST}
+     * call once the type has a complete name. A word right after {@code AS} or a {@code '.'}, or right before a {@code '.'},
      * is part of the type's name instead: the schema in {@code CAST(id AS format . order_status)}.
      */
-    private static boolean isCastClauseAfterType(final List<String> tokens, final int index) {
-        final String token = tokens.get(index);
-
-        if (SK.COMMA.equals(token)) {
-            return true;
-        }
-
-        if (!("FORMAT".equalsIgnoreCase(token) || "AT".equalsIgnoreCase(token) || "DEFAULT".equalsIgnoreCase(token))) {
-            return false;
-        }
-
-        final String previous = previousNonBlankToken(tokens, index);
-        final String next = nextNonBlankToken(tokens, index);
-
-        return !"AS".equalsIgnoreCase(previous) && !previous.endsWith(".") && !next.startsWith(".");
+    private static boolean isCastClauseAfterType(final String previousNonTrivia, final String nextNonTrivia) {
+        return !"AS".equalsIgnoreCase(previousNonTrivia) && !previousNonTrivia.endsWith(".") && !nextNonTrivia.startsWith(".");
     }
 
-    /** The nearest non-blank token before {@code tokens[index]}, or {@code ""}. */
-    private static String previousNonBlankToken(final List<String> tokens, final int index) {
-        for (int i = index - 1; i >= 0; i--) {
-            final String token = tokens.get(i);
-
-            if (!token.isBlank()) {
-                return token;
-            }
-        }
-
-        return "";
-    }
-
-    /** The nearest non-blank token after {@code tokens[index]}, or {@code ""}. */
-    private static String nextNonBlankToken(final List<String> tokens, final int index) {
+    /** Index of the nearest non-trivia token after {@code tokens[index]}, or {@code tokens.size()} if none. */
+    private static int findNextNonTriviaIndex(final List<String> tokens, final int index) {
         for (int i = index + 1, size = tokens.size(); i < size; i++) {
-            final String token = tokens.get(i);
-
-            if (!token.isBlank()) {
-                return token;
+            if (!isExpressionTrivia(tokens.get(i))) {
+                return i;
             }
         }
 
-        return "";
+        return tokens.size();
+    }
+
+    private static boolean isExpressionTrivia(final String token) {
+        return token.isBlank() || token.startsWith("/*") || isRetainedHashComment(token);
     }
 
     /** Whether {@code token} consists of {@code '<'} and {@code '>'} only, as the tokenizer emits them in {@code STRUCT<a INT64>}. */
@@ -3259,17 +3313,10 @@ public final class QueryUtil {
     }
 
     /**
-     * Whether {@code tokens[index]} continues the name after a {@code ::} cast or {@code COLLATE}: a name part
-     * (a word or a delimited identifier) where one is expected, a {@code '.'} that continues the name after a part,
-     * or whitespace before either ({@code "types" . order_status}).
+     * Whether non-blank {@code token} continues the name after a {@code ::} cast or {@code COLLATE}: a name part
+     * (a word or a delimited identifier) where one is expected, or a {@code '.'} that continues the name after a part.
      */
-    private static boolean isTypeNamePart(final List<String> tokens, final int index, final int state) {
-        final String token = tokens.get(index);
-
-        if (token.isBlank()) {
-            return state == TYPE_NAME_PART_EXPECTED || nextNonBlankToken(tokens, index).startsWith(".");
-        }
-
+    private static boolean isTypeNamePart(final String token, final int state) {
         final char first = token.charAt(0);
 
         return state == TYPE_NAME_PART_EXPECTED ? isRawIdentifierStart(token, 0) || first == SK._DOUBLE_QUOTE || first == SK._BACKTICK || first == '['
@@ -4410,8 +4457,17 @@ public final class QueryUtil {
      */
     @Internal
     public static void checkRenderedSortItems(final String source, final String rendered) {
+        checkRenderedSortItems(source, rendered, false);
+    }
+
+    static void checkRenderedSortItems(final String source, final String rendered, final boolean mysqlHashComments) {
         N.checkArgNotNull(rendered, "rendered");
         if (source != null && countHashes(source) <= countHashes(rendered)) {
+            return;
+        }
+
+        if (mysqlHashComments) {
+            checkRenderedMySqlSortItems(source, rendered);
             return;
         }
 
@@ -4434,6 +4490,14 @@ public final class QueryUtil {
                 direction = false;
                 hasContent = false;
             } else {
+                // Keep MyBatis #{...} binding markers atomic so internal commas (e.g. #{x, jdbcType=VARCHAR})
+                // never split a single sort item and shift indices relative to sortItemsWithMySqlHashes.
+                final int markerEnd = skipMyBatisMarkerTokens(tokens, i);
+                if (markerEnd > i) {
+                    hasContent = true;
+                    i = markerEnd;
+                    continue;
+                }
                 // A lone FIRST or LAST may itself be a key. Only NULLS FIRST/LAST forms a modifier.
                 if (!hasContent && depth == 0 && (affected == null || affected.get(item))) {
                     if (!direction && ("ASC".equalsIgnoreCase(token) || "DESC".equalsIgnoreCase(token))) {
@@ -4472,6 +4536,186 @@ public final class QueryUtil {
         return isBlankOrControlOrSpaceOnly(token) || token.startsWith("/*") || token.startsWith("--");
     }
 
+    /**
+     * Checks rendered MySQL/MariaDB sort items using the same MySQL lexical rules as
+     * {@link #sortItemsWithMySqlHashes(String)}, so dollar-prefixed identifiers ({@code $$first}, {@code $tag$first}),
+     * adjacent markers ({@code ${prefix}#{x, jdbcType=INTEGER}}), brackets, and {@code q'...'} text cannot skew item
+     * boundaries between {@code source} and {@code rendered}.
+     */
+    private static void checkRenderedMySqlSortItems(final String source, final String rendered) {
+        final BitSet affected = source == null ? null : sortItemsWithMySqlHashes(source);
+        int depth = 0;
+        int item = 0;
+        boolean hasContent = false;
+        boolean direction = false;
+
+        for (int i = 0, len = rendered.length(); i < len; i++) {
+            final char ch = rendered.charAt(i);
+
+            if (isControlOrSpaceChar(ch)) {
+                continue;
+            }
+            if (ch == '/' && i + 1 < len && rendered.charAt(i + 1) == '*') {
+                final int close = rendered.indexOf("*/", i + 2);
+                i = close < 0 ? len : close + 1;
+                continue;
+            }
+            if (ch == '-' && i + 1 < len && rendered.charAt(i + 1) == '-' && !isMySqlNonCommentDashes(rendered, i)) {
+                final int lf = rendered.indexOf('\n', i + 2);
+                i = lf < 0 ? len : lf;
+                continue;
+            }
+            if (ch == '#') {
+                if (AbstractQueryBuilder.isMyBatisBindingMarker(rendered, i)) {
+                    hasContent = true;
+                    i = rendered.indexOf('}', i + 2);
+                } else {
+                    final int lf = rendered.indexOf('\n', i + 1);
+                    i = lf < 0 ? len : lf;
+                }
+                continue;
+            }
+            if (depth == 0 && ch == ',') {
+                if (!hasContent) {
+                    break;
+                }
+                item++;
+                direction = false;
+                hasContent = false;
+                continue;
+            }
+            if (ch == '\'' || ch == '"' || ch == '`') {
+                hasContent = true;
+                i = SqlParser.quotedTokenEndIndex(rendered, i + 1, ch, ch != '`');
+                continue;
+            }
+            if (ch == '(') {
+                hasContent = true;
+                depth++;
+                continue;
+            }
+            if (ch == ')') {
+                hasContent = true;
+                if (depth > 0) {
+                    depth--;
+                }
+                continue;
+            }
+
+            if (isMySqlSortWordChar(ch)) {
+                int wordEnd = i + 1;
+                while (wordEnd < len && isMySqlSortWordChar(rendered.charAt(wordEnd))) {
+                    wordEnd++;
+                }
+
+                // A lone FIRST or LAST may itself be a key. Only NULLS FIRST/LAST forms a modifier.
+                if (!hasContent && depth == 0 && (affected == null || affected.get(item))) {
+                    if (!direction && (matchesAsciiIgnoreCase(rendered, i, wordEnd, "ASC") || matchesAsciiIgnoreCase(rendered, i, wordEnd, "DESC"))) {
+                        direction = true;
+                        i = wordEnd - 1;
+                        continue;
+                    }
+                    if (matchesAsciiIgnoreCase(rendered, i, wordEnd, "NULLS")) {
+                        final int next = skipMySqlSortTrivia(rendered, wordEnd);
+                        if (next < len && isMySqlSortWordChar(rendered.charAt(next))) {
+                            int nextEnd = next + 1;
+                            while (nextEnd < len && isMySqlSortWordChar(rendered.charAt(nextEnd))) {
+                                nextEnd++;
+                            }
+                            if (matchesAsciiIgnoreCase(rendered, next, nextEnd, "FIRST") || matchesAsciiIgnoreCase(rendered, next, nextEnd, "LAST")) {
+                                i = nextEnd - 1;
+                                continue;
+                            }
+                        }
+                    }
+                }
+                hasContent = true;
+                i = wordEnd - 1;
+            } else {
+                hasContent = true;
+            }
+        }
+
+        if (!hasContent) {
+            throw new IllegalArgumentException("Each GROUP BY or ORDER BY item must contain more than comments: " + rendered);
+        }
+    }
+
+    private static int skipMySqlSortTrivia(final String sql, final int from) {
+        final int len = sql.length();
+        int i = from;
+        while (i < len) {
+            final char ch = sql.charAt(i);
+            if (isControlOrSpaceChar(ch)) {
+                i++;
+            } else if (ch == '/' && i + 1 < len && sql.charAt(i + 1) == '*') {
+                final int close = sql.indexOf("*/", i + 2);
+                i = close < 0 ? len : close + 2;
+            } else if (ch == '-' && i + 1 < len && sql.charAt(i + 1) == '-' && !isMySqlNonCommentDashes(sql, i)) {
+                final int lf = sql.indexOf('\n', i + 2);
+                i = lf < 0 ? len : lf + 1;
+            } else if (ch == '#' && !AbstractQueryBuilder.isMyBatisBindingMarker(sql, i)) {
+                final int lf = sql.indexOf('\n', i + 1);
+                i = lf < 0 ? len : lf + 1;
+            } else {
+                break;
+            }
+        }
+        return i;
+    }
+
+    private static boolean isMySqlSortWordChar(final char ch) {
+        return ch == '_' || ch == '$' || Character.isLetterOrDigit(ch);
+    }
+
+    private static boolean matchesAsciiIgnoreCase(final String text, final int start, final int end, final String keyword) {
+        final int len = keyword.length();
+        return end - start == len && text.regionMatches(true, start, keyword, 0, len);
+    }
+
+    /**
+     * Tracks top-level sort items that hold a MySQL {@code #}/{@code ##} line comment, skipping commas
+     * inside those comments so item indices stay aligned with {@code dialectComments(...).checked()}.
+     */
+    private static BitSet sortItemsWithMySqlHashes(final String source) {
+        final BitSet items = new BitSet();
+        int depth = 0;
+        int item = 0;
+        boolean hasHash = false;
+
+        for (int i = 0, len = source.length(); i < len; i++) {
+            final char ch = source.charAt(i);
+
+            if (ch == '\'' || ch == '"' || ch == '`') {
+                i = SqlParser.quotedTokenEndIndex(source, i + 1, ch, ch != '`');
+            } else if (ch == '/' && i + 1 < len && source.charAt(i + 1) == '*') {
+                final int close = source.indexOf("*/", i + 2);
+                i = close < 0 ? len : close + 1;
+            } else if (ch == '-' && i + 1 < len && source.charAt(i + 1) == '-' && !isMySqlNonCommentDashes(source, i)) {
+                final int lf = source.indexOf('\n', i + 2);
+                i = lf < 0 ? len : lf;
+            } else if (ch == '#') {
+                if (AbstractQueryBuilder.isMyBatisBindingMarker(source, i)) {
+                    i = source.indexOf('}', i + 2);
+                } else {
+                    hasHash = true;
+                    final int lf = source.indexOf('\n', i + 1);
+                    i = lf < 0 ? len : lf;
+                }
+            } else if (ch == '(') {
+                depth++;
+            } else if (ch == ')' && depth > 0) {
+                depth--;
+            } else if (depth == 0 && ch == ',') {
+                items.set(item++, hasHash);
+                hasHash = false;
+            }
+        }
+
+        items.set(item, hasHash);
+        return items;
+    }
+
     private static BitSet sortItemsWithHashes(final String source) {
         final BitSet items = new BitSet();
         final List<String> tokens = SqlParser.tokenizeForParameters(source);
@@ -4480,6 +4724,11 @@ public final class QueryUtil {
         int depth = 0;
         int item = 0;
         for (int i = 0; i < tokens.size(); i++) {
+            final int markerEnd = skipMyBatisMarkerTokens(tokens, i);
+            if (markerEnd > i) {
+                i = markerEnd;
+                continue;
+            }
             final String token = tokens.get(i);
             if (depth == 0 && ",".equals(token)) {
                 final int comma = offsets[i];
@@ -4494,6 +4743,79 @@ public final class QueryUtil {
         }
         items.set(item, source.indexOf('#', start) >= 0);
         return items;
+    }
+
+    /**
+     * When {@code tokens[start]} opens a valid MyBatis <code>#{...}</code> binding marker that spans multiple tokens
+     * (such as <code>#{x, jdbcType=VARCHAR}</code>), returns the index of the token containing its closing
+     * {@code '}'} (chaining through any adjacent marker opened in that same token); otherwise returns {@code start}.
+     */
+    private static int skipMyBatisMarkerTokens(final List<String> tokens, final int start) {
+        int index = start;
+        String token = tokens.get(index);
+        if (token.isEmpty()) {
+            return start;
+        }
+        final char first = token.charAt(0);
+        if (first == '\'' || first == '"' || first == '`' || first == '[' || token.startsWith("/*") || token.startsWith("--")
+                || first == '$' && SqlParser.startsWithDollarQuoteOpener(token)) {
+            return start;
+        }
+
+        int searchFrom = 0;
+        while (true) {
+            final int open = token.indexOf("#{", searchFrom);
+            if (open < 0 || token.indexOf('\'', searchFrom, open) >= 0 || token.indexOf('"', searchFrom, open) >= 0
+                    || token.indexOf('`', searchFrom, open) >= 0) {
+                return index;
+            }
+            final int sameTokenClose = token.indexOf('}', open + 2);
+            if (sameTokenClose >= 0) {
+                searchFrom = sameTokenClose + 1;
+                continue;
+            }
+
+            boolean hasNonWhitespace = false;
+            for (int k = open + 2, len = token.length(); k < len; k++) {
+                final char c = token.charAt(k);
+                if (c == '\n' || c == '\r') {
+                    return index;
+                }
+                if (!Character.isWhitespace(c)) {
+                    hasNonWhitespace = true;
+                }
+            }
+
+            int closeToken = -1;
+            int closePos = -1;
+            for (int j = index + 1, size = tokens.size(); j < size; j++) {
+                final String next = tokens.get(j);
+                for (int k = 0, len = next.length(); k < len; k++) {
+                    final char c = next.charAt(k);
+                    if (c == '}') {
+                        if (hasNonWhitespace) {
+                            closeToken = j;
+                            closePos = k;
+                        }
+                        j = size;
+                        break;
+                    }
+                    if (c == '\n' || c == '\r' || c == '#' && k + 1 < len && next.charAt(k + 1) == '{') {
+                        return index;
+                    }
+                    if (!hasNonWhitespace && !Character.isWhitespace(c)) {
+                        hasNonWhitespace = true;
+                    }
+                }
+            }
+
+            if (closeToken < 0) {
+                return index;
+            }
+            index = closeToken;
+            token = tokens.get(index);
+            searchFrom = closePos + 1;
+        }
     }
 
     /**

@@ -4,9 +4,11 @@ import static com.landawn.abacus.util.NamingPolicy.SNAKE_CASE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeout;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Field;
+import java.time.Duration;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
@@ -151,5 +153,27 @@ class ConditionBoundaryTest {
         operand.set(inner, null);
         assertEquals("NOT (NOT ())", outer.toSql(SNAKE_CASE));
         assertTrue(junction.toSql(SNAKE_CASE).contains("NOT ()"));
+    }
+
+    @Test
+    void usingRejectsAmbiguousEscapesAndBracketCommentExposures() {
+        for (final String ambiguous : List.of("\"a\\\"", "'a\\'", "`a\\`", "[a]]--b]", "[a]]/*b*/]", "[a]]#b]", "[a]]//b]", "\0\"a--b\"\0",
+                "\u0001\"a--b\"\u0001", "\u007F\"a--b\"\u007F", "\0##stage", "\u0001##stage\u007F", "\u000B\"a--b\"", "\u001C\"a--b\"", "\0id\0",
+                "\u0001\"id\"\u0001", "\u007F[id]\u007F", "id\u000B", "\u001Cid", "\u0085id")) {
+            assertThrows(IllegalArgumentException.class, () -> new Using(ambiguous, "id"), ambiguous);
+        }
+        assertEquals("USING (\"a\\\\\", id)", new Using("\"a\\\\\"", "id").toString());
+        assertEquals("USING ([account]]id], id)", new Using("[account]]id]", "id").toString());
+        assertEquals("USING ( id )", new Using("\u00A0id\u00A0").toString());
+        final Using paddedQuoted = new Using("\u00A0\"a--b\"\u00A0");
+        assertEquals(List.of("\u00A0\"a--b\"\u00A0"), paddedQuoted.columnNames());
+        assertEquals("USING ( \"a--b\" )", paddedQuoted.toString());
+        final Using paddedGlobal = new Using("\u00A0##stage\u00A0");
+        assertEquals(List.of("\u00A0##stage\u00A0"), paddedGlobal.columnNames());
+        assertEquals("USING ( ##stage )", paddedGlobal.toString());
+
+        // Many escaped brackets after an earlier comment opener must validate in linear time.
+        final String manyEscapedBrackets = "[--" + "]]".repeat(32000) + "]";
+        assertTimeout(Duration.ofSeconds(1), () -> assertEquals(List.of(manyEscapedBrackets), new Using(manyEscapedBrackets).columnNames()));
     }
 }

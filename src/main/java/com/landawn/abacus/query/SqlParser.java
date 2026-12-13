@@ -1688,9 +1688,21 @@ public final class SqlParser {
             final int ordinary = quotedTokenEndIndex(sql, quoteIndex + 1, SK._SINGLE_QUOTE, backslashEscapes);
             // A short contraction such as "can't" or "it's" is ambiguous. Do not
             // mistake a following SQL keyword or longer identifier for part of that word.
-            if (ordinary + 1 < sql.length() && Character.isLetter(sql.codePointBefore(ordinary)) && Character.isLetter(sql.codePointAt(ordinary + 1))
-                    && (ordinary + 2 == sql.length() || !isIdentifierChar(sql.charAt(ordinary + 2)))) {
-                return -1;
+            if (ordinary + 1 < sql.length() && Character.isLetter(sql.codePointBefore(ordinary))) {
+                final int afterQuote = sql.codePointAt(ordinary + 1);
+                if (Character.isLetter(afterQuote)) {
+                    int nextAfter = ordinary + 1 + Character.charCount(afterQuote);
+                    while (nextAfter < sql.length()) {
+                        final int cp = sql.codePointAt(nextAfter);
+                        if (!isCombiningMark(cp)) {
+                            break;
+                        }
+                        nextAfter += Character.charCount(cp);
+                    }
+                    if (nextAfter == sql.length() || !isIdentifierCodePoint(sql.codePointAt(nextAfter))) {
+                        return -1;
+                    }
+                }
             }
         }
         return 0;
@@ -4398,6 +4410,15 @@ public final class SqlParser {
         return ch == '_' || ch == '$' || Character.isLetterOrDigit(ch);
     }
 
+    private static boolean isIdentifierCodePoint(final int codePoint) {
+        return codePoint == '_' || codePoint == '$' || Character.isUnicodeIdentifierPart(codePoint) && !Character.isIdentifierIgnorable(codePoint);
+    }
+
+    private static boolean isCombiningMark(final int codePoint) {
+        final int type = Character.getType(codePoint);
+        return type == Character.NON_SPACING_MARK || type == Character.COMBINING_SPACING_MARK;
+    }
+
     /**
      * Returns {@code true} when {@code ch} may end the name of a T-SQL label ({@code lbl:}): an identifier character,
      * or {@code #}/{@code @}, which a T-SQL identifier may contain after its first character ({@code x#:}, {@code x@:}).
@@ -4559,12 +4580,14 @@ public final class SqlParser {
     /**
      * Determines if a token at a specific position in a parsed token list represents a function name.
      * A token is considered a function name if it is followed by the opening parenthesis token,
-     * either immediately or after whitespace (including custom separators made entirely of SQL whitespace)
-     * or block-comment tokens retained by {@code "-- Keep comments"}.
+     * either immediately or after whitespace (including custom separators made entirely of SQL whitespace),
+     * block-comment tokens retained by {@code "-- Keep comments"}, or retained {@code #} line-comment tokens
+     * (those beginning with {@code '#'} and containing a line break).
      * The check is positional only, so a keyword such as {@code IN} or {@code VALUES}, or a literal, that is
      * followed by {@code (} is reported as well. Multi-character separators that merely start with
      * {@code '('}, such as Oracle's outer-join marker {@code (+)}, are not function-call markers.
-     * Empty, space and comment tokens, the tokens {@code (}, {@code )}, {@code ,} and {@code ;}, and invalid
+     * Empty, space, and comment tokens (including retained block and {@code #} line comments),
+     * the tokens {@code (}, {@code )}, {@code ,} and {@code ;}, and invalid
      * indices are never considered function names.
      *
      * <p>This method is useful for identifying SQL function calls during parsing or analysis.</p>
@@ -4578,7 +4601,8 @@ public final class SqlParser {
      *
      * @param tokens the parsed SQL tokens (typically the result of {@link #tokenize(String)}); must not be {@code null}
      * @param index the index of the token to check; invalid indices return {@code false}
-     * @return {@code true} if the token at {@code index} is followed (after zero or more space or block-comment tokens)
+     * @return {@code true} if the token at {@code index} is not empty, whitespace, a comment, or delimiter punctuation
+     *         and is followed (after zero or more whitespace or retained block/{@code #} line-comment tokens)
      *         by the {@code "("} token; {@code false} otherwise
      * @throws IllegalArgumentException if {@code tokens} is {@code null}
      */
@@ -4593,7 +4617,7 @@ public final class SqlParser {
 
         final String candidate = tokens.get(index);
         if (Strings.isEmpty(candidate) || isTokenWhitespaceOnly(candidate) || candidate.startsWith("/*") || candidate.startsWith("--")
-                || "(),;".indexOf(candidate.charAt(0)) >= 0) {
+                || isRetainedHashComment(candidate) || "(),;".indexOf(candidate.charAt(0)) >= 0) {
             return false;
         }
 
@@ -4601,12 +4625,16 @@ public final class SqlParser {
             final String token = tokens.get(i);
             if (SK.PARENTHESIS_L.equals(token)) {
                 return true;
-            } else if (token == null || !isTokenWhitespaceOnly(token) && !token.startsWith("/*")) {
+            } else if (token == null || !isTokenWhitespaceOnly(token) && !token.startsWith("/*") && !isRetainedHashComment(token)) {
                 return false;
             }
         }
 
         return false;
+    }
+
+    private static boolean isRetainedHashComment(final String token) {
+        return token.startsWith("#") && (token.indexOf('\n') >= 0 || token.indexOf('\r') >= 0);
     }
 
     /**
@@ -6767,13 +6795,32 @@ public final class SqlParser {
                 if (j < 0) {
                     break;
                 }
-                memo.lastDollarTags.put(sql.substring(i, j + 1), i);
+                // Only index spans that can spell a dollar tag, avoiding copying arbitrary SQL between distant '$'.
+                if (isDollarQuoteTagBody(sql, i + 1, j)) {
+                    memo.lastDollarTags.put(sql.substring(i, j + 1), i);
+                }
                 i = j;
             }
             return 0;
         }
         final String tag = sql.substring(index, tagEnd + 1);
         return memo.lastDollarTags.getOrDefault(tag, -1) > tagEnd ? sql.indexOf(tag, tagEnd + 1) + tag.length() : 0;
+    }
+
+    private static boolean isDollarQuoteTagBody(final String sql, final int start, final int end) {
+        if (start == end) {
+            return true;
+        }
+        if (!isDollarQuoteTagStart(sql.charAt(start))) {
+            return false;
+        }
+        for (int k = start + 1; k < end; k++) {
+            final char ch = sql.charAt(k);
+            if (!isDollarQuoteTagStart(ch) && !isAsciiDigit(ch)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     static boolean startsWithDollarQuoteOpener(final String token) {
