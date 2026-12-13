@@ -25,6 +25,7 @@ import org.junit.jupiter.api.Test;
 
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.query.Filters;
+import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.NamingPolicy;
 
 public class AbstractInTest extends TestBase {
@@ -119,7 +120,12 @@ public class AbstractInTest extends TestBase {
     void testGetValues_Unmodifiable() {
         final TestAbstractIn condition = new TestAbstractIn("status", Arrays.asList("ACTIVE", "PENDING"));
 
-        assertThrows(UnsupportedOperationException.class, () -> ((List<Object>) condition.values()).add("CLOSED"));
+        assertCannotAppend(condition.values());
+    }
+
+    private static <T> void assertCannotAppend(final List<T> values) {
+        final T element = values.getFirst();
+        assertThrows(UnsupportedOperationException.class, () -> values.add(element));
     }
 
     @Test
@@ -231,11 +237,54 @@ public class AbstractInTest extends TestBase {
     }
 
     @Test
+    void testMembershipExpressionsAreOmittedFromReusableParameters() {
+        final SqlExpression expr = Filters.expr("otherId");
+        final In scalar = new In("id", List.of(1, expr, 2));
+        final NotIn rows = new NotIn(List.of("id", "code"), List.of(List.of(1, expr), List.of(expr, 2)));
+
+        for (final AbstractIn membership : List.of(scalar, rows)) {
+            assertEquals(List.of(1, 2), membership.parameters());
+            assertSame(membership.parameters(), membership.parameters());
+            assertEquals(List.of(0, 1, 2, 3), new And(new Equal("a", 0), membership, new Equal("b", 3)).parameters());
+        }
+
+        assertTrue(new In("id", Collections.nCopies(1_000, expr)).parameters().isEmpty());
+        final SqlExpression dynamic = new SqlExpression("?") {
+            private int calls;
+
+            @Override
+            public ImmutableList<Object> parameters() {
+                return ImmutableList.of(++calls);
+            }
+        };
+
+        final In mixed = new In("id", List.of(expr, dynamic));
+        assertEquals(List.of(1), mixed.parameters());
+        assertEquals(List.of(2), mixed.parameters());
+        assertEquals(List.of(3), new And(mixed).parameters());
+    }
+
+    @Test
     void testNonMutableValuesKeepMemoizedViews() {
         final TestAbstractIn condition = new TestAbstractIn("status", Arrays.asList("A", "B"));
 
         assertSame(condition.values(), condition.values());
         assertSame(condition.parameters(), condition.parameters());
+    }
+
+    @Test
+    void testOnlyTuplesContainingMutableValuesAreCopiedOnRead() {
+        final In rows = new In(List.of("a", "b"), List.of(List.of(1, Filters.expr("CURRENT_DATE")), List.of(2, new byte[] { 3 })));
+        final List<?> first = rows.values();
+        final List<?> second = rows.values();
+
+        assertSame(first.get(0), second.get(0));
+        assertNotSame(first.get(1), second.get(1));
+        assertThrows(UnsupportedOperationException.class, () -> ((List<?>) first.get(0)).clear());
+        assertThrows(UnsupportedOperationException.class, () -> ((List<?>) first.get(1)).clear());
+        ((byte[]) ((List<?>) first.get(1)).get(1))[0] = 4;
+        assertEquals(3, ((byte[]) ((List<?>) second.get(1)).get(1))[0]);
+        assertEquals(3, ((byte[]) rows.parameters().get(2))[0]);
     }
 
     @Test
@@ -275,6 +324,7 @@ public class AbstractInTest extends TestBase {
         // the inner Binary's per-call array copies, otherwise a mutation through the outer parameters() would leak.
         final SubQuery subQuery = Filters.subQuery("files", Arrays.asList("id"), Filters.eq("blob", new byte[] { 1, 2 }));
         final TestAbstractIn condition = new TestAbstractIn("fileId", Arrays.asList(subQuery, 3));
+        assertSame(condition.values(), condition.values());
 
         final byte[] first = (byte[]) condition.parameters().get(0);
         assertEquals(2, first[1]);
@@ -285,6 +335,7 @@ public class AbstractInTest extends TestBase {
 
         // Row-value form with a sub-query tuple element.
         final TestRowAbstractIn rows = new TestRowAbstractIn(Arrays.asList("a", "b"), Arrays.asList(Arrays.asList(subQuery, 3)));
+        assertSame(rows.values(), rows.values());
         ((byte[]) rows.parameters().get(0))[0] = 7;
         assertEquals(1, ((byte[]) rows.parameters().get(0))[0]);
         assertNotSame(rows.parameters(), rows.parameters());
@@ -742,7 +793,7 @@ public class AbstractInTest extends TestBase {
 
             assertEquals("(a, b) IN ((1, 'two'))", condition.toSql(NamingPolicy.NO_CHANGE));
             assertEquals(List.of(1, "two"), condition.parameters());
-            assertThrows(UnsupportedOperationException.class, () -> ((List<Object>) condition.values()).add(List.of(3, "four")));
+            assertCannotAppend(condition.values());
         }
 
         @Test

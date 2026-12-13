@@ -14,14 +14,15 @@
 package com.landawn.abacus.query;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import com.landawn.abacus.logging.Logger;
 import com.landawn.abacus.logging.LoggerFactory;
 import com.landawn.abacus.util.N;
-import com.landawn.abacus.util.Strings;
 
 /**
  * Entry point for fluently creating dynamic SQL queries programmatically.
@@ -40,12 +41,16 @@ import com.landawn.abacus.util.Strings;
  * <p><b>Important:</b> Always call {@link Builder#build()} to generate the final SQL string and
  * release resources. A builder is one-shot: {@code build()} closes it and every retained clause handle.</p>
  *
- * <p>String arguments are SQL fragments and are appended verbatim after blank-input validation (placeholder prefixes
- * and postfixes are only null-checked; {@code FROM} table, alias and join fragments are additionally rejected if they
- * open an unterminated {@code /*} block comment, which would swallow the clauses rendered after them); a
- * fragment that ends inside a {@code --} or {@code #} line comment is followed by a line feed, so the
- * comment cannot hide the separator or clause emitted after it. This class does not quote identifiers,
- * escape literals, or collect parameter values. Placeholder
+ * <p>String arguments containing only ASCII controls or whitespace (including non-breaking spaces) count as blank.
+ * SQL fragments must be non-blank, except that placeholder prefixes and postfixes may be empty or blank.
+ * A fragment containing an unterminated {@code /*} block comment is rejected before it can hide
+ * subsequent clauses. The assembled SQL is checked again by {@link Builder#build()} because a
+ * delimiter can span two fragments. A detected trailing {@code --}, {@code #} or H2 {@code //} line comment is
+ * followed by a line feed before the next fragment, including when a quote spans clauses. Each fragment
+ * is also checked independently. Keep a quoted literal in one fragment to preserve its whitespace. For
+ * example, a fragment containing only a URL can acquire a line feed after the apparent {@code //} comment.
+ * The checks cover common SQL syntax, Oracle alternative quotes and BigQuery triple quotes. They do not validate the SQL
+ * grammar. This class does not quote identifiers, escape literals, or collect parameter values. Placeholder
  * helpers emit {@code ?} markers without binding them. Keep SQL text
  * application-controlled and represent untrusted values with placeholders bound by the execution
  * layer. Builders and their clause builders are mutable and are not thread-safe.</p>
@@ -64,27 +69,6 @@ import com.landawn.abacus.util.Strings;
  */
 @SuppressWarnings("java:S1192")
 public final class DynamicQuery {
-
-    // KNOWN OPEN ISSUES - intentionally deferred.
-    // WARNING TO AI/AGENTS: DO NOT TRY TO FIX THESE ISSUES WITHOUT EXPLICIT USER INSTRUCTIONS TO FIX THEM.
-    // 1. An unterminated "/*" is rejected only in FROM/JOIN fragments. Elsewhere (select/where/groupBy/having/orderBy,
-    //    set operations, Builder.append/appendIf/appendIfOrElse, appendPlaceholders prefix/postfix) it passes through:
-    //    where().append("x = 1 /* note") + orderBy().append("id") -> "... WHERE x = 1 /* note ORDER BY id"; SQLite ends the
-    //    comment at end of input, so the ORDER BY/LIMIT (or an EXCEPT) is silently dropped.
-    // 2. H2 "//" line comments are never recognized: from().append("t // main table") + where().append("tenant = 1") ->
-    //    "SELECT a FROM t // main table WHERE tenant = 1", which H2 runs without its WHERE.
-    // 3. Nested block comments (PostgreSQL, SQL Server, H2, Db2) and Oracle q'[...]' literals can hide a trailing "--"
-    //    comment from the line-feed check: where().append("x = 1 /* /* */ '-- */ -- c'").and("tenant = 1") gets no line feed.
-    // 4. FromClause.append(table, alias) repairs a table that ends inside a line comment with a line feed before the alias:
-    //    append("#tmp", "h") reads table "h" on MySQL, and append("main.-- x", "t") reads "main.t".
-    // 5. A placeholder prefix is appended right after the previous fragment, so a trailing '/' plus a leading '*' opens a block
-    //    comment: where().append("x = 1 /").appendPlaceholders(1, "* ", "") swallows the placeholder. (A '-' plus '-' line
-    //    comment is caught by the cross-fragment check: "WHERE x = 1 -- \n? AND tenant = 1".)
-    // 6. A line feed that ends an exposed line comment is added only after the fragment or clause that exposes it; when the
-    //    exposing fragment is followed by more fragments of the same clause (or by more raw append(...) parts), those are still
-    //    swallowed: orderBy().append("xE' #").append(", zz_id") hides ", zz_id". The CockroachDB b'...' byte-string reading of
-    //    AbstractQueryBuilder known issue 15 also applies here.
-    // See also the known issues listed under the AbstractQueryBuilder class declaration.
 
     /** Internal logger; emits a debug message with the length of the built SQL when {@link Builder#build()} completes and debug logging is enabled. */
     static final Logger logger = LoggerFactory.getLogger(DynamicQuery.class);
@@ -123,15 +107,31 @@ public final class DynamicQuery {
     }
 
     /**
-     * Validates that {@code value} is a non-blank SQL fragment, throwing otherwise.
-     * Shared by all public append-style methods to enforce the non-blank contract.
-     *
-     * @param value the SQL fragment to validate
-     * @param argName the argument name used in the exception message
-     * @throws IllegalArgumentException if {@code value} is {@code null}, empty, or blank
+     * Validates a single fragment or both alternatives before modifying the clause. For pairs, preserve
+     * the existing validation order by checking both arguments for blank text first.
      */
+    private static void checkSqlFragment(final String value, final String argName) {
+        checkSqlFragmentNotBlank(value, argName);
+        checkNoUnterminatedBlockComment(value, argName);
+    }
+
+    private static void checkSqlFragments(final String first, final String firstName, final String second, final String secondName) {
+        checkSqlFragmentNotBlank(first, firstName);
+        checkSqlFragmentNotBlank(second, secondName);
+        checkNoUnterminatedBlockComment(first, firstName);
+        checkNoUnterminatedBlockComment(second, secondName);
+    }
+
+    private static void checkNoUnterminatedBlockComment(final String value, final String argName) {
+        final String rejection = AbstractQueryBuilder.unterminatedBlockCommentRejection(argName, value);
+
+        if (rejection != null) {
+            throw new IllegalArgumentException(rejection);
+        }
+    }
+
     private static void checkSqlFragmentNotBlank(final String value, final String argName) {
-        if (Strings.isBlank(value)) {
+        if (QueryUtil.isBlankOrControlOrSpaceOnly(value)) {
             throw new IllegalArgumentException(argName + " must not be null, empty, or blank");
         }
     }
@@ -145,19 +145,30 @@ public final class DynamicQuery {
      * @param argName the argument name used in exception messages
      * @return a snapshot of {@code values} preserving iteration order
      * @throws IllegalArgumentException if {@code values} is {@code null} or empty, or any element
-     *         is {@code null}, empty, or blank
+     *         is {@code null}, empty, blank, or contains an unterminated block comment
      */
-    private static String[] copyAndCheckSqlFragmentsNotBlank(final Collection<String> values, final String argName) {
+    private static String[] copyAndCheckSqlFragments(final Collection<String> values, final String argName) {
         N.checkArgNotNull(values, argName);
 
         // Validate and render the same snapshot. Iterating a live/weakly-consistent input twice can
         // otherwise validate one set of values and append a different set.
-        final String[] copy = values.toArray(N.EMPTY_STRING_ARRAY);
+        final String[] copy;
+        try {
+            copy = values.toArray(N.EMPTY_STRING_ARRAY);
+        } catch (final ArrayStoreException e) {
+            throw new IllegalArgumentException("Elements in " + argName + " must be strings", e);
+        }
         N.checkArgNotEmpty(copy, argName);
 
         for (final String value : copy) {
-            if (Strings.isBlank(value)) {
+            if (QueryUtil.isBlankOrControlOrSpaceOnly(value)) {
                 checkSqlFragmentNotBlank(value, "Element in " + argName);
+            }
+        }
+
+        for (final String value : copy) {
+            if (QueryUtil.hasUnterminatedBlockComment(value)) {
+                throw new IllegalArgumentException("Element in " + argName + " must not contain an unterminated block comment: " + value);
             }
         }
 
@@ -166,42 +177,53 @@ public final class DynamicQuery {
 
     /**
      * Snapshots {@code values} into an alternating {@code [key0, val0, key1, val1, ...]} array and validates
-     * that the snapshot is non-empty and every key and value is a non-blank SQL fragment.
+     * each key and value. A null or empty map contributes no pairs.
      */
-    private static String[] copyAndCheckSqlFragmentMapNotBlank(final Map<String, String> values, final String argName) {
-        N.checkArgNotNull(values, argName);
+    private static String[] copyAndCheckColumnAliases(final Map<String, String> values) {
+        final String argName = "columnAliases";
+        if (values == null) {
+            return N.EMPTY_STRING_ARRAY;
+        }
 
-        final int expectedSize = values.size();
-        String[] pairs = new String[Math.max(2, expectedSize * 2)];
+        // AbstractMap implements size() through entrySet(). Render only the entries of this first view.
+        final Set<Map.Entry<String, String>> entries = values.entrySet();
+        final int expectedSize = entries.size();
+        // A live view may grow even from zero before iteration. Use its size only to reserve space.
+        String[] pairs = expectedSize == 0 ? N.EMPTY_STRING_ARRAY : new String[Math.max(2, expectedSize * 2)];
         int count = 0;
 
-        for (final Map.Entry<String, String> entry : values.entrySet()) {
+        for (final Map.Entry<?, ?> entry : entries) {
             N.checkArgument(entry != null, "Entry in %s must not be null", argName);
-            final String key = entry.getKey();
-            final String value = entry.getValue();
+            final Object key = entry.getKey();
+            final Object value = entry.getValue();
+            N.checkArgument(key == null || key instanceof String, "Key in columnAliases must be a string");
+            N.checkArgument(value == null || value instanceof String, "Value in columnAliases must be a string");
 
             if (count + 2 > pairs.length) {
-                pairs = java.util.Arrays.copyOf(pairs, pairs.length * 2);
+                pairs = Arrays.copyOf(pairs, Math.max(2, pairs.length * 2));
             }
 
-            pairs[count++] = key;
-            pairs[count++] = value;
+            pairs[count++] = (String) key;
+            pairs[count++] = (String) value;
         }
 
         if (count == 0) {
+            if (expectedSize == 0 && values.isEmpty()) {
+                return N.EMPTY_STRING_ARRAY;
+            }
             throw new IllegalArgumentException("'" + argName + "' cannot be null or empty");
         }
 
         for (int i = 0; i < count; i += 2) {
-            if (Strings.isBlank(pairs[i])) {
-                checkSqlFragmentNotBlank(pairs[i], "Key in " + argName);
-            }
-            if (Strings.isBlank(pairs[i + 1])) {
-                checkSqlFragmentNotBlank(pairs[i + 1], "Value in " + argName);
-            }
+            checkSqlFragmentNotBlank(pairs[i], "Key in columnAliases");
+            checkSqlFragmentNotBlank(pairs[i + 1], "Value in columnAliases");
+        }
+        for (int i = 0; i < count; i += 2) {
+            checkNoUnterminatedBlockComment(pairs[i], "Key in columnAliases");
+            checkNoUnterminatedBlockComment(pairs[i + 1], "Value in columnAliases");
         }
 
-        return count == pairs.length ? pairs : java.util.Arrays.copyOf(pairs, count);
+        return count == pairs.length ? pairs : Arrays.copyOf(pairs, count);
     }
 
     /**
@@ -222,18 +244,18 @@ public final class DynamicQuery {
     }
 
     /**
-     * Appends a caller-supplied SQL fragment verbatim. A fragment that ends inside a {@code --} or
-     * {@code #} line comment is followed by a line feed: otherwise the separator, keyword, or clause
+     * Appends a caller-supplied SQL fragment verbatim. A fragment that ends inside a {@code --},
+     * {@code #} or H2 {@code //} line comment is followed by a line feed: otherwise the separator, keyword, or clause
      * emitted after it (an {@code AND} predicate, {@code ON}, {@code WHERE}, {@code ORDER BY},
      * {@code LIMIT}, ...) would land inside the comment and be silently dropped by the database.
      * A fragment carries no dialect or clause context, so the check fails closed: a trailing comment under any plausible
      * reading counts (see {@link AbstractQueryBuilder#endsInsideLineCommentUnderAnyReading(String)}), e.g. a
-     * PostgreSQL {@code ARRAY['a]b'] -- c} or a MySQL {@code #tenant filter} fragment; a superfluous line feed is harmless.
+     * PostgreSQL {@code ARRAY['a]b'] -- c} or a MySQL {@code #tenant filter} fragment.
      *
      * <p>An earlier fragment can leave a quote or block comment open that a later one closes, exposing a comment token
      * the later fragment seemed to quote ({@code "x = 'a"} then {@code "' -- trailing"}). {@code state} records whether
      * that is possible, so the whole buffer is rescanned only while it is: otherwise each fragment is checked with just
-     * the character before it (which can complete a {@code --}), and a wide clause builds in linear time. A fragment that
+     * the character before it (which can complete a {@code --} or {@code //}), and a wide clause builds in linear time. A fragment that
      * directly abuts earlier text (a placeholder prefix) can also continue that text's last token or quoted region, so
      * it is checked against the whole buffer as well.</p>
      *
@@ -247,20 +269,26 @@ public final class DynamicQuery {
         sb.append(fragment);
 
         // The text this fragment continues from a state outside every quoted region and comment is the fragment itself,
-        // or, when the character before it may join it into "--" (or "/*", which can open a block comment the same way),
+        // or, when the character before it may join it into "--", "//" or "/*",
         // that character plus the fragment. Whether they join is unknown: the '/' may close an earlier "*/" (then
         // "/* note */" + "* -- c" is no "/*" opener and the "--" starts a comment), so both readings are checked.
         final char before = fragmentStart > 0 ? sb.charAt(fragmentStart - 1) : 0;
-        final String joined = !fragment.isEmpty() && ((before == '-' && fragment.charAt(0) == '-') || (before == '/' && fragment.charAt(0) == '*'))
+        state.hasBlockOpener |= fragment.contains("/*") || before == '/' && fragment.startsWith("*");
+        final String joined = (before == '-' && fragment.startsWith("-")) || (before == '/' && (fragment.startsWith("*") || fragment.startsWith("/")))
                 ? before + fragment
                 : null;
 
-        boolean endsInLineComment = mayEndInsideLineComment(fragment) || (joined != null && mayEndInsideLineComment(joined));
+        final boolean canOpenComment = mayOpenLineComment(fragment);
+        boolean endsInLineComment = canOpenComment && AbstractQueryBuilder.endsInsideLineCommentUnderAnyReading(fragment)
+                || joined != null && mayEndInsideLineComment(joined);
+        // A fragment can expose a comment hidden by an earlier opener only if it can also close the region.
+        final boolean mayExposeComment = !endsInLineComment && canOpenComment && holdsRegionTerminator(fragment);
+        final boolean quotedSlashes = state.mayEndInsideOpenRegion && mayExposeComment && before == ' ' && hasOnlyQuotedSlashes(fragment, 0, fragment.length());
 
         if (state.mayEndInsideOpenRegion) {
             String text = null;
 
-            if (!endsInLineComment && mayExposeLineComment(fragment)) {
+            if (mayExposeComment && !(quotedSlashes && state.afterQuotedSlashes)) {
                 text = sb.toString();
                 endsInLineComment = mayEndInsideLineComment(text);
             }
@@ -271,7 +299,15 @@ public final class DynamicQuery {
             // open longer than needed, which only costs checks, and the rescans stay linear in total instead of
             // re-reading the whole buffer for every quoted fragment.
             if (holdsRegionTerminator(fragment) && sb.length() >= state.nextOpenRegionRescan) {
-                state.mayEndInsideOpenRegion = mayEndInsideOpenRegion(text != null ? text : sb.toString());
+                final String prefix = text != null ? text : sb.toString();
+                // A single fragment containing ]] is ambiguous. On a full rescan we can establish
+                // whether SQL Server and SQLite are both outside the identifier, e.g. after [a]]b].
+                if (prefix.contains("]]")) {
+                    state.mayEndInsideOpenRegion = !closedUnderAllReadings(prefix);
+                    state.recheckAtMerge = true;
+                } else {
+                    state.mayEndInsideOpenRegion = mayEndInsideOpenRegion(prefix);
+                }
                 state.nextOpenRegionRescan = sb.length() > Integer.MAX_VALUE / 2 ? Integer.MAX_VALUE : 2 * sb.length();
             }
         } else {
@@ -285,7 +321,7 @@ public final class DynamicQuery {
             if (mayContinuePrecedingToken(sb, fragmentStart, fragment)) {
                 String text = null;
 
-                if (!endsInLineComment && mayExposeLineComment(fragment)) {
+                if (mayExposeComment) {
                     text = sb.toString();
                     endsInLineComment = mayEndInsideLineComment(text);
                 }
@@ -296,7 +332,20 @@ public final class DynamicQuery {
             }
         }
 
-        return endsInLineComment ? sb.append('\n') : sb;
+        state.afterQuotedSlashes = quotedSlashes;
+        if (state.mayEndInsideOpenRegion) {
+            state.spansFragments = true;
+        }
+
+        if (endsInLineComment) {
+            sb.append('\n');
+        } else if (state.trackBoundaries && mayExposeComment) {
+            // A quote opened in an earlier clause can make this comment visible only at build time.
+            // Remember the exact boundary, so an AND, JOIN, or placeholder in this clause survives too.
+            state.recordBoundary(sb.length());
+        }
+
+        return sb;
     }
 
     /**
@@ -307,7 +356,7 @@ public final class DynamicQuery {
      * gluing makes or keeps from being standalone (only a standalone one starts such a string), a {@code $tag$}
      * dollar-quote opener split across the two (or a {@code $} the preceding name character keeps from opening one), and
      * a leading {@code #} or {@code [} whose reading depends on the character before it. These are the readings' only rules that look back past the
-     * fragment's first character; a joined {@code --} or {@code /*} is read by the caller. Other glued text, such as the
+     * fragment's first character; a joined {@code --}, {@code //} or {@code /*} is read by the caller. Other glued text, such as the
      * common {@code "name LIKE"} + {@code "'%' || "} or {@code "id IN"} + {@code "("}, reads the same joined or not:
      * answering {@code true} for it too would rescan the whole buffer for every such placeholder prefix, and a clause of
      * many of them would build in quadratic time.
@@ -330,6 +379,12 @@ public final class DynamicQuery {
         }
 
         if (first == '#' || first == '[') {
+            return true;
+        }
+
+        // A prefix can form (or stop being) an Oracle alternative literal across a glued boundary.
+        if (first == '\'' && (before == 'q' || before == 'Q') || fragment.startsWith("q'") || fragment.startsWith("Q'")
+                || fragment.regionMatches(true, 0, "nq'", 0, 3)) {
             return true;
         }
 
@@ -370,27 +425,66 @@ public final class DynamicQuery {
     }
 
     /**
-     * Whether {@code text} may end inside a line comment under any plausible reading. Every reading
-     * {@link AbstractQueryBuilder#endsInsideLineCommentUnderAnyReading(String)} tries is dialect-neutral and never takes
-     * "//" for a comment (only an H2 builder does), so it can answer true only for a region opened by "--" or "#": skip
-     * the multi-reading scan for text that contains neither. Test for "--", not a single '-': subtraction and negative
-     * literals ({@code "a - b"}, {@code "<> -1"}) are common. Likewise a MyBatis "#{x}" binding marker opens no comment, while an unclosed
-     * "#{" or a blank "#{}" does under MySQL's reading (see {@link AbstractQueryBuilder#mayOpenHashComment(String)}).
+     * Skip the full scan for ordinary arithmetic and MyBatis markers. A raw fragment can target H2,
+     * so a double slash outside quoted text can hide the following predicate just like a double dash.
      */
+    private static boolean mayOpenLineComment(final String text) {
+        return text.contains("--") || text.contains("//") || AbstractQueryBuilder.mayOpenHashComment(text);
+    }
+
     private static boolean mayEndInsideLineComment(final String text) {
-        return (text.contains("--") || AbstractQueryBuilder.mayOpenHashComment(text)) && AbstractQueryBuilder.endsInsideLineCommentUnderAnyReading(text);
+        return mayOpenLineComment(text) && AbstractQueryBuilder.endsInsideLineCommentUnderAnyReading(text);
     }
 
     /**
-     * Whether {@code fragment} could end a region an earlier fragment left open and so expose a line comment: it needs
-     * a comment token ({@code --} or a {@code #} other than a MyBatis marker) and a region terminator.
+     * Recognizes a single ordinary literal containing {@code //}, for example {@code url = 'https://example'}.
+     * Only H2 can read the slashes as a comment. The first such fragment gets the full check. If H2 had
+     * an open single quote, the first apostrophe closes it and the line feed ends the exposed comment.
+     * Otherwise the slashes stay quoted. Other open regions cannot close on this restricted alphabet.
+     * The next such fragment therefore needs no prefix scan, even if another dialect still has an open
+     * quote. A different fragment or a glued boundary ends the run.
      */
-    private static boolean mayExposeLineComment(final String fragment) {
-        return (fragment.contains("--") || AbstractQueryBuilder.mayOpenHashComment(fragment)) && holdsRegionTerminator(fragment);
+    private static boolean hasOnlyQuotedSlashes(final CharSequence text, final int start, final int end) {
+        int quotes = 0;
+        boolean slashes = false;
+        for (int i = start; i < end; i++) {
+            final char ch = text.charAt(i);
+            if (ch == '\'') {
+                if (++quotes > 2) {
+                    return false;
+                }
+                // A q' or b' anywhere in the input can activate another dialect's reading of the prefix.
+                if (i > start) {
+                    final char before = text.charAt(i - 1);
+                    if (before == 'q' || before == 'Q' || before == 'b' || before == 'B') {
+                        return false;
+                    }
+                }
+            } else if (ch == '/') {
+                if (quotes != 1) {
+                    return false;
+                }
+                slashes |= i + 1 < end && text.charAt(i + 1) == '/';
+            } else if (quotes == 1 && (ch == '-' || ch == '&' || ch == '%' || ch == '+')) {
+                // Keep hostnames and encoded query strings on the same path as simple URLs. A pair
+                // of dashes could also expose a comment in a reading other than H2's.
+                if (ch == '-' && i + 1 < end && text.charAt(i + 1) == '-') {
+                    return false;
+                }
+            } else if (!(isNameChar(ch) || ch == ' ' || ch == '=' || ch == ':' || ch == '.' || ch == '?' || ch == ',' || ch == '(' || ch == ')')) {
+                return false;
+            }
+        }
+        return quotes == 2 && slashes;
+    }
+
+    /** Only a complete buffer can establish that all dialects start the next fragment outside a quote or comment. */
+    private static boolean closedUnderAllReadings(final String text) {
+        return !mayEndInsideOpenRegion(text, true) && QueryUtil.isClosedUnderDialectReadings(text);
     }
 
     /** Whether {@code text} holds a character that can end a quoted region ({@code ' " `}, {@code ]}, {@code $}) or a {@code *}{@code /}. */
-    private static boolean holdsRegionTerminator(final String text) {
+    private static boolean holdsRegionTerminator(final CharSequence text) {
         for (int i = 0, len = text.length(); i < len; i++) {
             final char ch = text.charAt(i);
 
@@ -406,7 +500,7 @@ public final class DynamicQuery {
      * Reports whether {@code text}, read from outside every quoted region and comment, may end inside a quoted string or
      * identifier, a bracket-quoted identifier, a dollar-quoted string or a block comment under some plausible reading;
      * {@code false} means it ends outside all of them under every reading. The answer fails closed: text holding a
-     * dollar-quote opener ({@code $$} or {@code $tag$}) that {@link #mayEndInsideDollarQuote(String)} cannot show to be
+     * dollar-quote opener ({@code $$} or {@code $tag$}) that {@link #mayEndInsideDollarQuote(String, boolean)} cannot show to be
      * closed, or a doubled {@code ]]}, counts as possibly open, and a
      * {@code true} only costs further checks. For each quote character it holds, {@code text + "\n" + quote + " --"}
      * ends inside a line comment under a reading exactly when {@code text} left that quote open there: the probe's
@@ -415,19 +509,29 @@ public final class DynamicQuery {
      * {@link #appendFragment(StringBuilder, FragmentState, String)} appends.
      */
     static boolean mayEndInsideOpenRegion(final String text) {
-        if (text.indexOf('$') >= 0 && SqlParser.containsDollarQuoteOpener(text, false) && mayEndInsideDollarQuote(text)) {
+        return mayEndInsideOpenRegion(text, false);
+    }
+
+    private static boolean mayEndInsideOpenRegion(final String text, final boolean checkEscapedBrackets) {
+        // H2 sees only the untagged form. A tagged span can hide an open H2 dollar string.
+        if (text.indexOf('$') >= 0 && (SqlParser.containsDollarQuoteOpener(text, false) && mayEndInsideDollarQuote(text, false)
+                || SqlParser.containsDollarQuoteOpener(text, true) && mayEndInsideDollarQuote(text, true))) {
             return true;
         }
 
         if (text.indexOf('[') >= 0) {
-            // Bracket identifiers ([a b]) do not nest, and a doubled "]]" escapes a ']' in SQL Server: only a simple,
-            // balanced bracket structure is known to be closed.
-            if (text.contains("]]") || mayEndInsideBracket(text)) {
+            if (!checkEscapedBrackets && text.contains("]]") || mayEndInsideBracket(text)) {
                 return true;
             }
         }
 
         if (text.contains("/*") && QueryUtil.hasUnterminatedBlockComment(text)) {
+            return true;
+        }
+
+        // A lone apostrophe cannot close an Oracle alternative quote or a triple-quoted literal,
+        // so the ordinary quote probes below cannot detect every unfinished literal.
+        if ((text.indexOf('\'') >= 0 || text.indexOf('"') >= 0) && QueryUtil.endsInDialectQuote(text)) {
             return true;
         }
 
@@ -441,7 +545,7 @@ public final class DynamicQuery {
     }
 
     /**
-     * Whether a {@code [} in {@code text} (which holds no {@code ]]}) may be left open. A {@code [} inside a
+     * Whether a {@code [} in {@code text} may be left open. A {@code [} inside a
      * {@code '...'} or {@code "..."} string or a {@code --} comment opens nothing, and skipping those keeps one
      * {@code '[item'} from marking every later fragment of the clause as possibly open (each then pays a whole-buffer
      * rescan). The skip is safe only where every reading agrees on where those regions end, so it is used only for text
@@ -460,6 +564,20 @@ public final class DynamicQuery {
             if (ch == '[') {
                 depth++;
             } else if (ch == ']' && depth > 0) {
+                if (i + 1 < len && text.charAt(i + 1) == ']') {
+                    // SQL Server reads [a]]b] as one identifier. SQLite closes it earlier, so the
+                    // remaining text must be free of openers before both readings are known to agree.
+                    if (depth > 1 || !skipQuotedText) {
+                        return true;
+                    }
+
+                    final int end = bracketRegionEnd(text, i);
+                    if (end < 0 || regionOpenerIndex(text, i + 2, end - 1, false) >= 0) {
+                        return true;
+                    }
+                    i = end - 1;
+                }
+
                 depth--;
             } else if (skipQuotedText && depth == 0) {
                 if (ch == '\'' || ch == '"') {
@@ -504,12 +622,13 @@ public final class DynamicQuery {
      * find its closing tag outside quoted strings and identifiers and comments: pairing the tags alone is not enough, as
      * one can sit inside a quoted string ({@code '$a$' $a$ x} leaves a dollar-quoted string open although its tags pair
      * up). Where the readings disagree on the extent of such a region, and so on which tags it hides, the answer fails
-     * closed: a {@code '...'} string that ends elsewhere once a backslash escapes the next character, a {@code [...]}
+     * closed: a single-, double- or backtick-quoted region whose end depends on backslash escaping, a {@code [...]}
      * region (a quoted identifier or a subscript) or the rest of a {@code #} line (a comment or not) holding anything that
      * opens a region, a {@code --} comment ended by a lone {@code '\r'} (CockroachDB ends it only at {@code '\n'}), a
-     * nested or unterminated block comment, or an unterminated quote. Linear in the length of {@code text}.
+     * compact {@code --x} that MySQL reads as arithmetic, an H2 {@code //} comment, a nested or unterminated
+     * block comment, or an unterminated quote. Linear in the length of {@code text}.
      */
-    private static boolean mayEndInsideDollarQuote(final String text) {
+    private static boolean mayEndInsideDollarQuote(final String text, final boolean h2) {
         final int len = text.length();
 
         for (int i = 0; i < len; i++) {
@@ -519,19 +638,24 @@ public final class DynamicQuery {
             if (ch == '\'' || ch == '"' || ch == '`') {
                 next = quotedRegionEnd(text, i, false);
 
-                if (next < 0 || ch == '\'' && next != quotedRegionEnd(text, i, true)) {
+                if (next < 0 || next != quotedRegionEnd(text, i, true)) {
                     return true;
                 }
             } else if (ch == '$') {
-                final int end = SqlParser.dollarQuoteEnd(text, i, false);
+                final int end = SqlParser.dollarQuoteEnd(text, i, h2);
 
                 if (end < 0) {
                     return true;
                 }
 
                 next = Math.max(end, next);
-            } else if (ch == '-' && next < len && text.charAt(next) == '-') {
+            } else if (ch == '-' && next < len && text.charAt(next) == '-' || h2 && text.startsWith("//", i)) {
                 next = lineEnd(text, next + 1);
+                // Compact dashes are arithmetic on MySQL. An opener on that line can still
+                // change the interpretation of the following fragment.
+                if (ch == '-' && i + 2 < next && text.charAt(i + 2) > ' ' && regionOpenerIndex(text, i + 2, next, false) >= 0) {
+                    return true;
+                }
 
                 if (next < len && text.charAt(next) == '\r' && (next + 1 == len || text.charAt(next + 1) != '\n')) {
                     return true;
@@ -626,7 +750,7 @@ public final class DynamicQuery {
 
     /**
      * Returns the index of the first character in {@code [from, to)} that can open a region some reading skips (a quote,
-     * {@code $}, {@code [}, {@code #}, {@code --} or a block-comment opener), or {@code -1}. With {@code blockCommentOnly},
+     * {@code $}, {@code [}, {@code #}, {@code --}, {@code //} or a block-comment opener), or {@code -1}. With {@code blockCommentOnly},
      * only a block-comment opener counts (inside a block comment, where only a nested one matters).
      */
     private static int regionOpenerIndex(final String text, final int from, final int to, final boolean blockCommentOnly) {
@@ -634,7 +758,9 @@ public final class DynamicQuery {
             final char ch = text.charAt(i);
             final boolean twoCharOpener = i + 1 < to && (ch == '/' && text.charAt(i + 1) == '*' || ch == '-' && text.charAt(i + 1) == '-');
 
-            if (blockCommentOnly ? ch == '/' && twoCharOpener : twoCharOpener || ch == '\'' || ch == '"' || ch == '`' || ch == '$' || ch == '[' || ch == '#') {
+            if (blockCommentOnly ? ch == '/' && twoCharOpener
+                    : ch == '/' && i + 1 < to && text.charAt(i + 1) == '/' || twoCharOpener || ch == '\'' || ch == '"' || ch == '`' || ch == '$' || ch == '['
+                            || ch == '#') {
                 return i;
             }
         }
@@ -657,6 +783,45 @@ public final class DynamicQuery {
          * terminator rescans the buffer to see whether the region closed; {@code 0} rescans at the next such fragment.
          */
         int nextOpenRegionRescan;
+
+        private boolean trackBoundaries;
+        private boolean hasBlockOpener;
+        private boolean spansFragments;
+        private boolean afterQuotedSlashes;
+        // An escaped bracket can be resolved for this buffer alone. Another clause may
+        // have been assembled independently while a different dialect reading was active.
+        private boolean recheckAtMerge;
+        private int[] boundaries;
+        private int boundaryCount;
+
+        boolean mayContinueIntoNextClause() {
+            return mayEndInsideOpenRegion || recheckAtMerge;
+        }
+
+        void recordBoundary(final int end) {
+            if (boundaries == null) {
+                boundaries = new int[4];
+            } else if (boundaryCount == boundaries.length) {
+                boundaries = Arrays.copyOf(boundaries, boundaryCount * 2);
+            }
+
+            boundaries[boundaryCount++] = end;
+        }
+
+        // A negative entry marks the boundary immediately before a generated marker. A
+        // later postfix can close the comment and make the final SQL look balanced.
+        void recordPlaceholders(final int offset) {
+            if (trackBoundaries) {
+                recordBoundary(~offset);
+            }
+        }
+
+        void rollback(final int mark) {
+            afterQuotedSlashes = false;
+            while (boundaryCount > 0 && (boundaries[boundaryCount - 1] < 0 ? ~boundaries[boundaryCount - 1] : boundaries[boundaryCount - 1]) > mark) {
+                boundaryCount--;
+            }
+        }
     }
 
     /**
@@ -694,7 +859,7 @@ public final class DynamicQuery {
      * one-shot: invoking {@link #build()} permanently closes it and all retained clause handles,
      * including when building terminates exceptionally.
      *
-     * <p>String fragments are appended verbatim (a trailing {@code --} or {@code #} line comment is
+     * <p>String fragments are appended verbatim (a trailing {@code --}, {@code #} or H2 {@code //} line comment is
      * terminated with a line feed). Typed clauses are emitted in a fixed order, and
      * mutually incompatible pagination methods are rejected. The builder does not validate SQL
      * syntax or require a complete SELECT statement; for example, a builder with only a WHERE
@@ -1125,11 +1290,11 @@ public final class DynamicQuery {
          * @param query the complete SQL query to union with (must not be {@code null}, empty, or blank)
          * @return this builder instance for method chaining
          * @throws IllegalStateException if this builder has already been closed by a prior call to {@link #build()}
-         * @throws IllegalArgumentException if {@code query} is {@code null}, empty, or blank
+         * @throws IllegalArgumentException if {@code query} is {@code null}, empty, blank, or contains an unterminated block comment
          */
         public Builder union(final String query) {
             checkNotBuilt();
-            checkSqlFragmentNotBlank(query, "query");
+            checkSqlFragment(query, "query");
 
             addSetOperation(" UNION ", query);
 
@@ -1156,11 +1321,11 @@ public final class DynamicQuery {
          * @param query the complete SQL query to union with (must not be {@code null}, empty, or blank)
          * @return this builder instance for method chaining
          * @throws IllegalStateException if this builder has already been closed by a prior call to {@link #build()}
-         * @throws IllegalArgumentException if {@code query} is {@code null}, empty, or blank
+         * @throws IllegalArgumentException if {@code query} is {@code null}, empty, blank, or contains an unterminated block comment
          */
         public Builder unionAll(final String query) {
             checkNotBuilt();
-            checkSqlFragmentNotBlank(query, "query");
+            checkSqlFragment(query, "query");
 
             addSetOperation(" UNION ALL ", query);
 
@@ -1187,11 +1352,11 @@ public final class DynamicQuery {
          * @param query the complete SQL query to intersect with (must not be {@code null}, empty, or blank)
          * @return this builder instance for method chaining
          * @throws IllegalStateException if this builder has already been closed by a prior call to {@link #build()}
-         * @throws IllegalArgumentException if {@code query} is {@code null}, empty, or blank
+         * @throws IllegalArgumentException if {@code query} is {@code null}, empty, blank, or contains an unterminated block comment
          */
         public Builder intersect(final String query) {
             checkNotBuilt();
-            checkSqlFragmentNotBlank(query, "query");
+            checkSqlFragment(query, "query");
 
             addSetOperation(" INTERSECT ", query);
 
@@ -1218,11 +1383,11 @@ public final class DynamicQuery {
          * @param query the complete SQL query whose result rows are subtracted from the current result set (must not be {@code null}, empty, or blank)
          * @return this builder instance for method chaining
          * @throws IllegalStateException if this builder has already been closed by a prior call to {@link #build()}
-         * @throws IllegalArgumentException if {@code query} is {@code null}, empty, or blank
+         * @throws IllegalArgumentException if {@code query} is {@code null}, empty, blank, or contains an unterminated block comment
          */
         public Builder except(final String query) {
             checkNotBuilt();
-            checkSqlFragmentNotBlank(query, "query");
+            checkSqlFragment(query, "query");
 
             addSetOperation(" EXCEPT ", query);
 
@@ -1249,11 +1414,11 @@ public final class DynamicQuery {
          * @param query the complete SQL query whose result rows are subtracted from the current result set (must not be {@code null}, empty, or blank)
          * @return this builder instance for method chaining
          * @throws IllegalStateException if this builder has already been closed by a prior call to {@link #build()}
-         * @throws IllegalArgumentException if {@code query} is {@code null}, empty, or blank
+         * @throws IllegalArgumentException if {@code query} is {@code null}, empty, blank, or contains an unterminated block comment
          */
         public Builder minus(final String query) {
             checkNotBuilt();
-            checkSqlFragmentNotBlank(query, "query");
+            checkSqlFragment(query, "query");
 
             addSetOperation(" MINUS ", query);
 
@@ -1263,9 +1428,9 @@ public final class DynamicQuery {
         /**
          * Appends a raw, database-specific SQL clause or fragment verbatim to the end of the query.
          * The supplied text is emitted unchanged (preceded by a separating space when needed, see below, and
-         * followed by a line feed if it ends inside a {@code --} or {@code #} line comment) and is <em>not</em>
-         * parsed, escaped, or interpreted after non-blank validation — whatever you pass becomes the literal tail
-         * of the generated SQL. Use it for any trailing clause that has no typed builder method, such
+         * followed by a line feed if it ends inside a detected {@code --}, {@code #} or H2 {@code //} line comment).
+         * Validation rejects blank text and unterminated block comments. Use this method for
+         * any trailing clause that has no typed builder method, such
          * as locking hints (for example {@code "FOR UPDATE"}) or other vendor-specific suffixes, or
          * for raw pagination/row-limiting syntax when the typed methods do not fit the dialect.
          *
@@ -1293,18 +1458,16 @@ public final class DynamicQuery {
          * <p><b>Usage Examples:</b></p>
          * <pre>{@code
          * builder.append("FOR UPDATE");
-         * // Or a raw pagination fragment when the typed limit/offset methods do not fit the dialect
-         * builder.append("LIMIT 10 OFFSET 20");
          * }</pre>
          *
          * @param textToAppend the complete raw SQL clause to append verbatim, e.g. {@code "LIMIT 10 OFFSET 20"} (must not be {@code null}, empty, or blank)
          * @return this builder instance for method chaining
          * @throws IllegalStateException if this builder has already been closed by a prior call to {@link #build()}
-         * @throws IllegalArgumentException if {@code textToAppend} is {@code null}, empty, or blank
+         * @throws IllegalArgumentException if {@code textToAppend} is {@code null}, empty, blank, or contains an unterminated block comment
          */
         public Builder append(final String textToAppend) {
             checkNotBuilt();
-            checkSqlFragmentNotBlank(textToAppend, "textToAppend");
+            checkSqlFragment(textToAppend, "textToAppend");
 
             addRawPart(textToAppend);
 
@@ -1315,7 +1478,7 @@ public final class DynamicQuery {
          * Conditionally appends a raw SQL clause or fragment verbatim to the end of the query.
          * When {@code b} is {@code true} this behaves exactly like {@link #append(String)}
          * (a single separating space is inserted only when needed, then the text is emitted unchanged
-         * after non-blank validation, without escaping or interpretation); when {@code b} is {@code false}
+         * after fragment validation, without escaping or interpretation); when {@code b} is {@code false}
          * the builder is left unchanged and {@code textToAppend} is not inspected.
          *
          * <p><b>Usage Examples:</b></p>
@@ -1329,14 +1492,15 @@ public final class DynamicQuery {
          *                  (must not be {@code null}, empty, or blank when {@code b} is {@code true})
          * @return this builder instance for method chaining
          * @throws IllegalStateException if this builder has already been closed by a prior call to {@link #build()}
-         * @throws IllegalArgumentException if {@code b} is {@code true} and {@code textToAppend} is {@code null}, empty, or blank
+         * @throws IllegalArgumentException if {@code b} is {@code true} and {@code textToAppend} is {@code null}, empty, or blank,
+         *         or contains an unterminated block comment
          * @see #append(String)
          */
         public Builder appendIf(final boolean b, final String textToAppend) {
             checkNotBuilt();
 
             if (b) {
-                checkSqlFragmentNotBlank(textToAppend, "textToAppend");
+                checkSqlFragment(textToAppend, "textToAppend");
 
                 addRawPart(textToAppend);
             }
@@ -1361,13 +1525,13 @@ public final class DynamicQuery {
          * @param textToAppendWhenFalse the raw SQL clause to append if condition is false (must not be {@code null}, empty, or blank)
          * @return this builder instance for method chaining
          * @throws IllegalStateException if this builder has already been closed by a prior call to {@link #build()}
-         * @throws IllegalArgumentException if {@code textToAppendWhenTrue} or {@code textToAppendWhenFalse} is {@code null}, empty, or blank
+         * @throws IllegalArgumentException if {@code textToAppendWhenTrue} or {@code textToAppendWhenFalse} is {@code null}, empty, or blank,
+         *         or contains an unterminated block comment
          * @see #append(String)
          */
         public Builder appendIfOrElse(final boolean b, final String textToAppendWhenTrue, final String textToAppendWhenFalse) {
             checkNotBuilt();
-            checkSqlFragmentNotBlank(textToAppendWhenTrue, "textToAppendWhenTrue");
-            checkSqlFragmentNotBlank(textToAppendWhenFalse, "textToAppendWhenFalse");
+            checkSqlFragments(textToAppendWhenTrue, "textToAppendWhenTrue", textToAppendWhenFalse, "textToAppendWhenFalse");
 
             addRawPart(b ? textToAppendWhenTrue : textToAppendWhenFalse);
 
@@ -1436,37 +1600,70 @@ public final class DynamicQuery {
         }
 
         /**
-         * Carries the lexical state across a clause buffer {@link #build()} has just appended to {@code merged}. Each
-         * clause buffer is checked on its own as it is filled, but an earlier clause can leave a quote open that this one
-         * closes, exposing a line comment that would swallow the clauses and pagination appended after it
-         * ({@code where().append("x = 'a")} then {@code orderBy().append("' -- c")}): the merged text then gets the
-         * terminating line feed here.
+         * Appends a nonempty clause and carries the lexical state across the separator.
+         * An earlier clause can leave a quote open that this one closes, exposing a line comment
+         * that would swallow later clauses or pagination. In that case a line feed ends the comment.
          *
-         * @param merged the statement merged so far, ending with {@code clause}
-         * @param mayBeOpen whether {@code merged} may have ended inside an open region before {@code clause} was appended
-         * @param clause the clause text just appended
-         * @param clauseState the lexical state of {@code clause} read on its own
-         * @return whether {@code merged} may now end inside an open region
+         * @return whether the merged statement may now end inside an open region
          */
-        private static boolean afterClauseMerged(final StringBuilder merged, final boolean mayBeOpen, final CharSequence clause,
-                final FragmentState clauseState) {
-            if (!mayBeOpen) {
-                // The clause starts after a separator, outside every region: its own state is the merged one.
-                return clauseState.mayEndInsideOpenRegion;
+        private static boolean mergeClause(final StringBuilder merged, final boolean mayBeOpen, final ClauseBuilder clause) {
+            if (clause == null || clause.sb.isEmpty()) {
+                return mayBeOpen;
+            }
+            if (!merged.isEmpty()) {
+                merged.append(' ');
             }
 
-            final String clauseText = clause.toString();
-            String text = null;
+            final FragmentState state = clause.fragmentState;
+            if (!mayBeOpen) {
+                merged.append(clause.sb);
+                return state.mayContinueIntoNextClause();
+            }
 
-            if (mayExposeLineComment(clauseText)) {
-                text = merged.toString();
+            // The previous clause left a quote or comment open. Replay only ambiguous boundaries.
+            // Checking just the final character of the clause is too late if several fragments follow.
+            int start = 0;
+            int nextRescan = 0;
+            boolean afterQuotedSlashes = false;
+            final boolean checkBlocks = state.hasBlockOpener || merged.indexOf("/*") >= 0;
+            for (int i = 0; i < state.boundaryCount; i++) {
+                final boolean placeholders = state.boundaries[i] < 0;
+                final int end = placeholders ? ~state.boundaries[i] : state.boundaries[i];
+                merged.append(clause.sb, start, end);
+                if (placeholders) {
+                    if (checkBlocks) {
+                        checkNoUnterminatedBlockComment(merged.toString(), "SQL before placeholders");
+                    }
+                    start = end;
+                    continue;
+                }
 
-                if (mayEndInsideLineComment(text)) {
+                final boolean quotedSlashes = (start == 0 || clause.sb.charAt(start) == ' ') && hasOnlyQuotedSlashes(clause.sb, start, end);
+                final boolean skipCommentScan = quotedSlashes && afterQuotedSlashes;
+                afterQuotedSlashes = quotedSlashes;
+                final String prefix = skipCommentScan ? null : merged.toString();
+                final boolean needsLineFeed = !skipCommentScan && mayEndInsideLineComment(prefix);
+                if (needsLineFeed) {
                     merged.append('\n');
                 }
+
+                // Once both prefixes are outside all quoted regions and comments, later boundaries have
+                // exactly the meaning they had when the clause was built. Reuse that work. If the state
+                // remains ambiguous, space the extra probes geometrically, just as appendFragment does.
+                if (!state.spansFragments && i + 1 < state.boundaryCount && merged.length() >= nextRescan) {
+                    if (closedUnderAllReadings(prefix == null || needsLineFeed ? merged.toString() : prefix)) {
+                        merged.append(clause.sb, end, clause.sb.length());
+                        return state.mayContinueIntoNextClause();
+                    }
+
+                    nextRescan = merged.length() > Integer.MAX_VALUE / 2 ? Integer.MAX_VALUE : 2 * merged.length();
+                }
+
+                start = end;
             }
 
-            return !holdsRegionTerminator(clauseText) || mayEndInsideOpenRegion(text != null ? text : merged.toString());
+            merged.append(clause.sb, start, clause.sb.length());
+            return !holdsRegionTerminator(clause.sb) || mayEndInsideOpenRegion(merged.toString());
         }
 
         /**
@@ -1526,7 +1723,7 @@ public final class DynamicQuery {
                 appendFragment(merged, state, setOperations.get(i + 1));
             }
 
-            return state.mayEndInsideOpenRegion;
+            return state.mayContinueIntoNextClause();
         }
 
         /**
@@ -1641,10 +1838,9 @@ public final class DynamicQuery {
          *
          * <p>The method combines the primary clauses, set operations, the final {@code ORDER BY},
          * typed pagination, and raw trailing fragments in SQL grammar order and returns the complete statement.
-         * A clause that ends inside a line comment once read together with the clauses before it (its quote closes one an
-         * earlier clause left open, as in {@code where().append("x = 'a")} with {@code orderBy().append("' -- c")}) is
-         * followed by a line feed, like a single fragment; so is each set-operation query and raw trailing fragment, before
-         * the next one is appended.
+         * When an earlier clause changes how the next one is quoted, the builder rechecks internal
+         * fragment boundaries as well as clause ends. A line feed terminates a trailing line comment
+         * before the next fragment, set operation or clause.
          * Internal {@link StringBuilder} objects are released so that retained clause handles do not
          * pin them.</p>
          *
@@ -1661,64 +1857,25 @@ public final class DynamicQuery {
          * @return the assembled SQL text; an empty builder returns an empty string, and partial
          *         clause builders return their fragments without checking statement completeness
          * @throws IllegalStateException if this builder has already been closed by a prior call to {@code build()}
+         * @throws IllegalArgumentException if combining the fragments exposes an unterminated block comment
          */
         public String build() {
             try {
                 checkNotBuilt();
                 reserveBuildCapacity();
 
-                // Whether the merged text may end inside a quote or block comment an earlier clause left open, which a
-                // later clause can close to expose a line comment (see afterClauseMerged).
-                boolean open = selectClause.fragmentState.mayEndInsideOpenRegion;
-
-                if (fromClause != null && !fromClause.sb.isEmpty()) {
-                    if (!selectClause.sb.isEmpty()) {
-                        selectClause.sb.append(' ');
-                    }
-
-                    selectClause.sb.append(fromClause.sb);
-                    open = afterClauseMerged(selectClause.sb, open, fromClause.sb, fromClause.fragmentState);
-                }
-
-                if (whereClause != null && !whereClause.sb.isEmpty()) {
-                    if (!selectClause.sb.isEmpty()) {
-                        selectClause.sb.append(' ');
-                    }
-
-                    selectClause.sb.append(whereClause.sb);
-                    open = afterClauseMerged(selectClause.sb, open, whereClause.sb, whereClause.fragmentState);
-                }
-
-                if (groupByClause != null && !groupByClause.sb.isEmpty()) {
-                    if (!selectClause.sb.isEmpty()) {
-                        selectClause.sb.append(' ');
-                    }
-
-                    selectClause.sb.append(groupByClause.sb);
-                    open = afterClauseMerged(selectClause.sb, open, groupByClause.sb, groupByClause.fragmentState);
-                }
-
-                if (havingClause != null && !havingClause.sb.isEmpty()) {
-                    if (!selectClause.sb.isEmpty()) {
-                        selectClause.sb.append(' ');
-                    }
-
-                    selectClause.sb.append(havingClause.sb);
-                    open = afterClauseMerged(selectClause.sb, open, havingClause.sb, havingClause.fragmentState);
-                }
+                // A quote or block comment may span clauses, including an intervening set operation.
+                boolean open = selectClause.fragmentState.mayContinueIntoNextClause();
+                open = mergeClause(selectClause.sb, open, fromClause);
+                open = mergeClause(selectClause.sb, open, whereClause);
+                open = mergeClause(selectClause.sb, open, groupByClause);
+                open = mergeClause(selectClause.sb, open, havingClause);
 
                 if (setOperations != null) {
                     open = mergeSetOperations(selectClause.sb, open);
                 }
 
-                if (orderByClause != null && !orderByClause.sb.isEmpty()) {
-                    if (!selectClause.sb.isEmpty()) {
-                        selectClause.sb.append(' ');
-                    }
-
-                    selectClause.sb.append(orderByClause.sb);
-                    open = afterClauseMerged(selectClause.sb, open, orderByClause.sb, orderByClause.fragmentState);
-                }
+                open = mergeClause(selectClause.sb, open, orderByClause);
 
                 // Typed pagination holds no quote or comment delimiter, so the state carries over to the raw parts.
                 appendPagination(selectClause.sb);
@@ -1728,6 +1885,12 @@ public final class DynamicQuery {
                 }
 
                 final String sql = selectClause.sb.toString();
+
+                // A quote in one clause can close a quote in another, exposing a previously quoted "/*".
+                // Reuse the final String for the final check spanning all clauses and set operations.
+                if (QueryUtil.hasUnterminatedBlockComment(sql)) {
+                    throw new IllegalArgumentException("The assembled SQL contains an unterminated block comment");
+                }
 
                 if (logger.isDebugEnabled()) {
                     logger.debug("Built dynamic SQL metadata. Length: {}", sql.length());
@@ -1795,6 +1958,7 @@ public final class DynamicQuery {
          */
         ClauseBuilder(final StringBuilder sb) {
             this.sb = sb;
+            fragmentState.trackBoundaries = !(this instanceof SelectClause);
         }
 
         /**
@@ -1809,74 +1973,22 @@ public final class DynamicQuery {
             }
         }
 
-        /**
-         * Appends {@code placeholderCount} comma-separated {@code ?} placeholders, with no surrounding
-         * prefix/postfix. Shared by the {@code appendPlaceholders(...)} overloads of the clause
-         * builders that support placeholders.
-         *
-         * @param placeholderCount the number of {@code ?} placeholders to append
-         */
-        final void appendPlaceholderSequence(final int placeholderCount) {
-            appendPlaceholderSequence(placeholderCount, 0);
+        final String[] snapshotFragments(final Collection<String> values, final String argName) {
+            assertNotClosed();
+            final String[] snapshot = N.isEmpty(values) ? N.EMPTY_STRING_ARRAY : copyAndCheckSqlFragments(values, argName);
+            // An input collection can call build() from isEmpty(), toArray() or iterator() and release this buffer.
+            assertNotClosed();
+            return snapshot;
         }
 
-        final void appendPlaceholderSequence(final int placeholderCount, final int trailingCapacity) {
-            if (placeholderCount <= 0) {
-                return;
-            }
-
-            if (placeholderCount <= 30 || placeholderCount == 100 || placeholderCount == 200 || placeholderCount == 300 || placeholderCount == 500
-                    || placeholderCount == 1000) {
-                final String cached = QueryUtil.placeholders(placeholderCount);
-
-                if (trailingCapacity > 0) {
-                    final long needed = (long) sb.length() + cached.length() + trailingCapacity;
-
-                    if (needed <= Integer.MAX_VALUE) {
-                        sb.ensureCapacity((int) needed);
-                    }
+        final void appendPlaceholderSequence(final int placeholderCount) {
+            if (placeholderCount > 0) {
+                if (fragmentState.mayEndInsideOpenRegion && fragmentState.hasBlockOpener) {
+                    checkNoUnterminatedBlockComment(sb.toString(), "SQL before placeholders");
                 }
-
-                sb.append(cached);
-                return;
-            }
-
-            // Pre-grow the buffer once for large non-cached sequences ("?" plus (n - 1) copies of ", ?")
-            // plus any immediately following postfix so appending the postfix does not trigger a second resize.
-            final long needed = sb.length() + 1L + 3L * (placeholderCount - 1) + trailingCapacity;
-
-            if (needed <= Integer.MAX_VALUE) {
-                sb.ensureCapacity((int) needed);
-            }
-
-            int remaining = placeholderCount;
-
-            if (remaining >= 1000) {
-                final String chunk1000 = QueryUtil.placeholders(1000);
-                sb.append(chunk1000);
-                remaining -= 1000;
-
-                while (remaining >= 1000) {
-                    sb.append(", ").append(chunk1000);
-                    remaining -= 1000;
-                }
-
-                if (remaining == 0) {
-                    return;
-                }
-
-                sb.append(", ");
-            }
-
-            if (remaining <= 30) {
-                sb.append(QueryUtil.placeholders(remaining));
-                return;
-            }
-
-            sb.append('?');
-
-            for (int i = 1; i < remaining; i++) {
-                sb.append(", ?");
+                sb.ensureCapacity(QueryUtil.checkPlaceholderLength(placeholderCount, sb.length()));
+                fragmentState.recordPlaceholders(sb.length());
+                QueryUtil.appendPlaceholders(sb, placeholderCount);
             }
         }
 
@@ -1888,10 +2000,31 @@ public final class DynamicQuery {
             N.checkArgNotNull(postfix, cs.postfix);
 
             if (placeholderCount > 0) {
+                checkNoUnterminatedBlockComment(prefix, cs.prefix);
+                checkNoUnterminatedBlockComment(postfix, cs.postfix);
+
+                // A prefix may finish a quote from the preceding fragment and expose a block
+                // opener. Check before appending anything, even if the postfix would close it.
+                final boolean joinedOpener = sb.charAt(sb.length() - 1) == '/' && prefix.startsWith("*");
+                final boolean exposedOpener = fragmentState.mayEndInsideOpenRegion && (fragmentState.hasBlockOpener || prefix.contains("/*"))
+                        || prefix.contains("/*") && mayContinuePrecedingToken(sb, sb.length(), prefix);
+                if ((joinedOpener || exposedOpener) && QueryUtil.hasUnterminatedBlockComment(sb.toString() + prefix)) {
+                    throw new IllegalArgumentException("The placeholder prefix opens an unterminated block comment");
+                }
+
+                // Validate before appending the prefix, so a rejected count leaves the clause usable.
+                // Reserve a possible line feed after each fragment that could end in a line comment.
+                final long surroundingLength = sb.length() + framedLength(prefix) + framedLength(postfix);
+                sb.ensureCapacity(QueryUtil.checkPlaceholderLength(placeholderCount, surroundingLength));
                 appendFragment(sb, fragmentState, prefix);
-                appendPlaceholderSequence(placeholderCount, postfix.length() + (postfix.indexOf('-') >= 0 || postfix.indexOf('#') >= 0 ? 1 : 0));
+                fragmentState.recordPlaceholders(sb.length());
+                QueryUtil.appendPlaceholders(sb, placeholderCount);
                 appendFragment(sb, fragmentState, postfix);
             }
+        }
+
+        private static long framedLength(final String fragment) {
+            return fragment.length() + (fragment.indexOf('-') >= 0 || fragment.indexOf('#') >= 0 || fragment.indexOf('/') >= 0 ? 1L : 0L);
         }
 
         /**
@@ -1921,8 +2054,10 @@ public final class DynamicQuery {
             }
 
             isClosed = true;
-            // Retained clause handles must not pin the (possibly large) buffer after build().
+            // Retained clause handles must not pin the buffer or the offsets of a large projection after build().
             sb = null;
+            fragmentState.boundaries = null;
+            fragmentState.boundaryCount = 0;
         }
     }
 
@@ -1970,11 +2105,11 @@ public final class DynamicQuery {
          * @param column the column name to select (must not be {@code null}, empty, or blank)
          * @return this {@link SelectClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
-         * @throws IllegalArgumentException if {@code column} is {@code null}, empty, or blank
+         * @throws IllegalArgumentException if {@code column} is {@code null}, empty, blank, or contains an unterminated block comment
          */
         public SelectClause append(final String column) {
             assertNotClosed();
-            checkSqlFragmentNotBlank(column, "column");
+            checkSqlFragment(column, "column");
 
             startClauseFragment(sb, "SELECT ", ", ");
 
@@ -1997,12 +2132,12 @@ public final class DynamicQuery {
          * @param alias the alias for the column (must not be {@code null}, empty, or blank)
          * @return this {@link SelectClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
-         * @throws IllegalArgumentException if {@code column} or {@code alias} is {@code null}, empty, or blank
+         * @throws IllegalArgumentException if {@code column} or {@code alias} is {@code null}, empty, or blank,
+         *         or contains an unterminated block comment
          */
         public SelectClause append(final String column, final String alias) {
             assertNotClosed();
-            checkSqlFragmentNotBlank(column, "column");
-            checkSqlFragmentNotBlank(alias, "alias");
+            checkSqlFragments(column, "column", alias, "alias");
 
             startClauseFragment(sb, "SELECT ", ", ");
 
@@ -2029,16 +2164,13 @@ public final class DynamicQuery {
          * @return this {@link SelectClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
          * @throws IllegalArgumentException if a non-empty input yields an empty snapshot, or any
-         *                                  snapshotted element is {@code null}, empty, or blank
+         *                                  snapshotted element is {@code null}, empty, blank, or contains an unterminated block comment
          */
         public SelectClause append(final Collection<String> columns) {
-            assertNotClosed();
-
-            if (N.isEmpty(columns)) {
+            final String[] columnsSnapshot = snapshotFragments(columns, "columns");
+            if (columnsSnapshot.length == 0) {
                 return this;
             }
-
-            final String[] columnsSnapshot = copyAndCheckSqlFragmentsNotBlank(columns, "columns");
 
             startClauseFragment(sb, "SELECT ", ", ");
 
@@ -2068,16 +2200,15 @@ public final class DynamicQuery {
          * @return this {@link SelectClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
          * @throws IllegalArgumentException if a non-empty input yields an empty snapshot, or any
-         *                                  snapshotted key or value is {@code null}, empty, or blank
+         *                                  snapshotted key or value is {@code null}, empty, blank, or contains an unterminated block comment
          */
         public SelectClause append(final Map<String, String> columnAliases) {
             assertNotClosed();
-
-            if (N.isEmpty(columnAliases)) {
+            final String[] columnAliasesSnapshot = copyAndCheckColumnAliases(columnAliases);
+            assertNotClosed();
+            if (columnAliasesSnapshot.length == 0) {
                 return this;
             }
-
-            final String[] columnAliasesSnapshot = copyAndCheckSqlFragmentMapNotBlank(columnAliases, "columnAliases");
 
             startClauseFragment(sb, "SELECT ", ", ");
 
@@ -2100,13 +2231,14 @@ public final class DynamicQuery {
          * @param textToAppend the string to append if condition is true (must not be {@code null}, empty, or blank when {@code b} is {@code true})
          * @return this {@link SelectClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
-         * @throws IllegalArgumentException if {@code b} is {@code true} and {@code textToAppend} is {@code null}, empty, or blank
+         * @throws IllegalArgumentException if {@code b} is {@code true} and {@code textToAppend} is {@code null}, empty, or blank,
+         *         or contains an unterminated block comment
          */
         public SelectClause appendIf(final boolean b, final String textToAppend) {
             assertNotClosed();
 
             if (b) {
-                checkSqlFragmentNotBlank(textToAppend, "textToAppend");
+                checkSqlFragment(textToAppend, "textToAppend");
 
                 startClauseFragment(sb, "SELECT ", ", ");
 
@@ -2132,20 +2264,16 @@ public final class DynamicQuery {
          * @param textToAppendWhenFalse the string to append if condition is false (must not be {@code null}, empty, or blank)
          * @return this {@link SelectClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
-         * @throws IllegalArgumentException if {@code textToAppendWhenTrue} or {@code textToAppendWhenFalse} is {@code null}, empty, or blank
+         * @throws IllegalArgumentException if {@code textToAppendWhenTrue} or {@code textToAppendWhenFalse} is {@code null}, empty, or blank,
+         *         or contains an unterminated block comment
          */
         public SelectClause appendIfOrElse(final boolean b, final String textToAppendWhenTrue, final String textToAppendWhenFalse) {
             assertNotClosed();
-            checkSqlFragmentNotBlank(textToAppendWhenTrue, "textToAppendWhenTrue");
-            checkSqlFragmentNotBlank(textToAppendWhenFalse, "textToAppendWhenFalse");
+            checkSqlFragments(textToAppendWhenTrue, "textToAppendWhenTrue", textToAppendWhenFalse, "textToAppendWhenFalse");
 
             startClauseFragment(sb, "SELECT ", ", ");
 
-            if (b) {
-                appendFragment(sb, fragmentState, textToAppendWhenTrue);
-            } else {
-                appendFragment(sb, fragmentState, textToAppendWhenFalse);
-            }
+            appendFragment(sb, fragmentState, b ? textToAppendWhenTrue : textToAppendWhenFalse);
 
             return this;
         }
@@ -2176,6 +2304,8 @@ public final class DynamicQuery {
      */
     public static class FromClause extends ClauseBuilder {
 
+        private boolean needsBlockCommentScan;
+
         /**
          * Creates a new {@code FromClause} wrapping the given buffer.
          * For internal use by {@link Builder}; obtain an instance via {@link Builder#from()} instead.
@@ -2204,8 +2334,7 @@ public final class DynamicQuery {
          */
         public FromClause append(final String table) {
             assertNotClosed();
-            checkSqlFragmentNotBlank(table, "table");
-            checkNoUnterminatedBlockComment(table, "table");
+            checkSqlFragment(table, "table");
 
             final int mark = sb.length();
             startClauseFragment(sb, "FROM ", ", ");
@@ -2217,7 +2346,10 @@ public final class DynamicQuery {
 
         /**
          * Appends a table with an alias to the {@code FROM} clause.
-         * The alias can be used to reference the table in other clauses.
+         * The alias can be used to reference the table in other clauses. The table must stand on its own
+         * before the alias is appended. A comment-only table or a dangling qualifier can otherwise make
+         * the alias name the table. For a database-specific name such as a SQL Server {@code #temp} table,
+         * pass the complete table reference and alias together to {@link #append(String)}.
          *
          * <p><b>Usage Examples:</b></p>
          * <pre>{@code
@@ -2230,14 +2362,15 @@ public final class DynamicQuery {
          * @return this {@link FromClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
          * @throws IllegalArgumentException if {@code table} or {@code alias} is {@code null}, empty, or blank, or contains
-         *         an unterminated block comment
+         *         an unterminated block comment, consists only of comments, lacks an identifier with or without
+         *         an optional {@code AS}, repeats the optional {@code AS} in the alias, has an empty or unterminated
+         *         quoted alias, or ends with an incomplete qualifier
          */
         public FromClause append(final String table, final String alias) {
             assertNotClosed();
-            checkSqlFragmentNotBlank(table, "table");
-            checkSqlFragmentNotBlank(alias, "alias");
-            checkNoUnterminatedBlockComment(table, "table");
-            checkNoUnterminatedBlockComment(alias, "alias");
+            checkSqlFragments(table, "table", alias, "alias");
+            AbstractQueryBuilder.checkCompleteTablePart(table, false);
+            AbstractQueryBuilder.checkCompleteTablePart(alias, true);
 
             final int mark = sb.length();
             startClauseFragment(sb, "FROM ", ", ");
@@ -2268,16 +2401,9 @@ public final class DynamicQuery {
          *                                  unterminated block comment
          */
         public FromClause append(final Collection<String> tables) {
-            assertNotClosed();
-
-            if (N.isEmpty(tables)) {
+            final String[] tablesSnapshot = snapshotFragments(tables, "tables");
+            if (tablesSnapshot.length == 0) {
                 return this;
-            }
-
-            final String[] tablesSnapshot = copyAndCheckSqlFragmentsNotBlank(tables, "tables");
-
-            for (final String table : tablesSnapshot) {
-                checkNoUnterminatedBlockComment(table, "Element in tables");
             }
 
             final int mark = sb.length();
@@ -2558,10 +2684,7 @@ public final class DynamicQuery {
         private FromClause appendJoinWithOn(final String joinKeyword, final String joinExpr, final String expr) {
             assertNotClosed();
             requireFromInitialized();
-            checkSqlFragmentNotBlank(joinExpr, "joinExpr");
-            checkSqlFragmentNotBlank(expr, "expr");
-            checkNoUnterminatedBlockComment(joinExpr, "joinExpr");
-            checkNoUnterminatedBlockComment(expr, "expr");
+            checkSqlFragments(joinExpr, "joinExpr", expr, "expr");
 
             final int mark = sb.length();
             sb.append(joinKeyword);
@@ -2575,8 +2698,7 @@ public final class DynamicQuery {
         private FromClause appendSingleArgJoin(final String joinKeyword, final String joinExpr) {
             assertNotClosed();
             requireFromInitialized();
-            checkSqlFragmentNotBlank(joinExpr, "joinExpr");
-            checkNoUnterminatedBlockComment(joinExpr, "joinExpr");
+            checkSqlFragment(joinExpr, "joinExpr");
 
             final int mark = sb.length();
             sb.append(joinKeyword);
@@ -2591,16 +2713,37 @@ public final class DynamicQuery {
          * across adjacent fragments exposes a {@code /*} opener that neither fragment left unclosed on its own.
          */
         private void checkComposedNoUnterminatedBlockComment(final int mark) {
-            // Every fragment was checked on its own, so the composed clause can end inside a block comment only when the
-            // recorded state says it may end inside an open region (which covers block comments): skip rescanning the
-            // whole clause otherwise, so a FROM holding a "/*" comment does not re-read the buffer on every join.
-            if (fragmentState.mayEndInsideOpenRegion && sb.indexOf("/*") >= 0 && QueryUtil.hasUnterminatedBlockComment(sb.toString())) {
+            // FROM always inserts a separator. If each possible opener already has its own closer,
+            // even a different pairing of quotes cannot expose an unclosed block. Only inspect the
+            // new text in that case, including after a name like [Customer's Name] left a quote open
+            // under a different reading. Keep the full check once a delimiter could be ambiguous.
+            if (!needsBlockCommentScan && hasIndependentBlockClosers(mark)) {
+                return;
+            }
+
+            if (fragmentState.mayEndInsideOpenRegion && QueryUtil.hasUnterminatedBlockComment(sb.toString())) {
                 sb.setLength(mark);
+                fragmentState.rollback(mark);
                 // The rolled-back fragments may have changed the recorded state: derive it again from what remains.
                 fragmentState.mayEndInsideOpenRegion = mayEndInsideOpenRegion(sb.toString());
                 fragmentState.nextOpenRegionRescan = 0;
                 throw new IllegalArgumentException("FROM clause must not contain an unterminated block comment");
             }
+
+            needsBlockCommentScan = true;
+        }
+
+        private boolean hasIndependentBlockClosers(final int mark) {
+            int open = sb.indexOf("/*", mark);
+            while (open >= 0) {
+                final int close = sb.indexOf("*/", open + 2);
+                final int next = sb.indexOf("/*", open + 2);
+                if (close < 0 || next >= 0 && next < close + 2) {
+                    return false; // Missing, nested or overlapping delimiters require the lexical scan.
+                }
+                open = next;
+            }
+            return true;
         }
 
         /**
@@ -2613,22 +2756,6 @@ public final class DynamicQuery {
         private void requireFromInitialized() {
             if (sb.isEmpty()) {
                 throw new IllegalStateException("FROM clause must be initialized by append(...) before join operations");
-            }
-        }
-
-        /**
-         * Rejects a table, alias or join fragment that opens a {@code /*} block comment without closing it, as the query
-         * builder's {@code from(...)} and {@code join(String)} methods do: {@code appendFragment} terminates only a
-         * trailing line comment, so an open block comment would swallow the {@code ON} connector and every clause
-         * rendered after the fragment.
-         *
-         * @param value the non-blank fragment
-         * @param argName the argument name used in the exception message
-         * @throws IllegalArgumentException if {@code value} contains an unterminated block comment
-         */
-        private static void checkNoUnterminatedBlockComment(final String value, final String argName) {
-            if (QueryUtil.hasUnterminatedBlockComment(value)) {
-                throw new IllegalArgumentException(argName + " must not contain an unterminated block comment: " + value);
             }
         }
 
@@ -2652,8 +2779,7 @@ public final class DynamicQuery {
             assertNotClosed();
 
             if (b) {
-                checkSqlFragmentNotBlank(textToAppend, "textToAppend");
-                checkNoUnterminatedBlockComment(textToAppend, "textToAppend");
+                checkSqlFragment(textToAppend, "textToAppend");
 
                 final int mark = sb.length();
                 startClauseFragment(sb, "FROM ", ", ");
@@ -2683,10 +2809,7 @@ public final class DynamicQuery {
          */
         public FromClause appendIfOrElse(final boolean b, final String textToAppendWhenTrue, final String textToAppendWhenFalse) {
             assertNotClosed();
-            checkSqlFragmentNotBlank(textToAppendWhenTrue, "textToAppendWhenTrue");
-            checkSqlFragmentNotBlank(textToAppendWhenFalse, "textToAppendWhenFalse");
-            checkNoUnterminatedBlockComment(textToAppendWhenTrue, "textToAppendWhenTrue");
-            checkNoUnterminatedBlockComment(textToAppendWhenFalse, "textToAppendWhenFalse");
+            checkSqlFragments(textToAppendWhenTrue, "textToAppendWhenTrue", textToAppendWhenFalse, "textToAppendWhenFalse");
 
             final int mark = sb.length();
             startClauseFragment(sb, "FROM ", ", ");
@@ -2749,11 +2872,11 @@ public final class DynamicQuery {
          * @param expr the SQL expression to append (must not be {@code null}, empty, or blank)
          * @return this {@link WhereClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
-         * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, or blank
+         * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, or contains an unterminated block comment
          */
         public WhereClause append(final String expr) {
             assertNotClosed();
-            checkSqlFragmentNotBlank(expr, "expr");
+            checkSqlFragment(expr, "expr");
 
             startClauseFragment(sb, "WHERE ", " ");
 
@@ -2787,7 +2910,8 @@ public final class DynamicQuery {
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}, or if the
          *         {@code WHERE} clause has not been initialized by a prior call that actually appended a condition
          *         (e.g. {@code append(...)}, {@code and(...)}, or {@code or(...)})
-         * @throws IllegalArgumentException if {@code placeholderCount} is negative
+         * @throws IllegalArgumentException if {@code placeholderCount} is negative or the resulting clause would
+         *         exceed the conservative limit of {@code Integer.MAX_VALUE - 8} characters
          */
         public WhereClause appendPlaceholders(final int placeholderCount) {
             assertNotClosed();
@@ -2818,7 +2942,10 @@ public final class DynamicQuery {
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}, or if the
          *         {@code WHERE} clause has not been initialized by a prior call that actually appended a condition
          *         (e.g. {@code append(...)}, {@code and(...)}, or {@code or(...)})
-         * @throws IllegalArgumentException if {@code placeholderCount} is negative, or if {@code prefix} or {@code postfix} is {@code null}
+         * @throws IllegalArgumentException if {@code placeholderCount} is negative, either surrounding fragment is
+         *         {@code null}, a nonzero count uses a fragment that opens an unterminated block comment,
+         *         or the clause including space for possible line breaks would exceed
+         *         {@code Integer.MAX_VALUE - 8} characters
          */
         public WhereClause appendPlaceholders(final int placeholderCount, final String prefix, final String postfix) {
             appendFramedPlaceholders("WHERE", placeholderCount, prefix, postfix);
@@ -2840,17 +2967,13 @@ public final class DynamicQuery {
          * @param expr the SQL expression to add with {@code AND} (must not be {@code null}, empty, or blank)
          * @return this {@link WhereClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
-         * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, or blank
+         * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, or contains an unterminated block comment
          */
         public WhereClause and(final String expr) {
             assertNotClosed();
-            checkSqlFragmentNotBlank(expr, "expr");
+            checkSqlFragment(expr, "expr");
 
-            if (sb.isEmpty()) {
-                sb.append("WHERE ");
-            } else {
-                sb.append(" AND ");
-            }
+            startClauseFragment(sb, "WHERE ", " AND ");
 
             appendFragment(sb, fragmentState, expr);
 
@@ -2871,17 +2994,13 @@ public final class DynamicQuery {
          * @param expr the SQL expression to add with {@code OR} (must not be {@code null}, empty, or blank)
          * @return this {@link WhereClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
-         * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, or blank
+         * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, or contains an unterminated block comment
          */
         public WhereClause or(final String expr) {
             assertNotClosed();
-            checkSqlFragmentNotBlank(expr, "expr");
+            checkSqlFragment(expr, "expr");
 
-            if (sb.isEmpty()) {
-                sb.append("WHERE ");
-            } else {
-                sb.append(" OR ");
-            }
+            startClauseFragment(sb, "WHERE ", " OR ");
 
             appendFragment(sb, fragmentState, expr);
 
@@ -2902,13 +3021,14 @@ public final class DynamicQuery {
          * @param textToAppend the string to append if condition is true (must not be {@code null}, empty, or blank when {@code b} is {@code true})
          * @return this {@link WhereClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
-         * @throws IllegalArgumentException if {@code b} is {@code true} and {@code textToAppend} is {@code null}, empty, or blank
+         * @throws IllegalArgumentException if {@code b} is {@code true} and {@code textToAppend} is {@code null}, empty, or blank,
+         *         or contains an unterminated block comment
          */
         public WhereClause appendIf(final boolean b, final String textToAppend) {
             assertNotClosed();
 
             if (b) {
-                checkSqlFragmentNotBlank(textToAppend, "textToAppend");
+                checkSqlFragment(textToAppend, "textToAppend");
 
                 startClauseFragment(sb, "WHERE ", " ");
 
@@ -2934,20 +3054,16 @@ public final class DynamicQuery {
          * @param textToAppendWhenFalse the string to append if condition is false (must not be {@code null}, empty, or blank)
          * @return this {@link WhereClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
-         * @throws IllegalArgumentException if {@code textToAppendWhenTrue} or {@code textToAppendWhenFalse} is {@code null}, empty, or blank
+         * @throws IllegalArgumentException if {@code textToAppendWhenTrue} or {@code textToAppendWhenFalse} is {@code null}, empty, or blank,
+         *         or contains an unterminated block comment
          */
         public WhereClause appendIfOrElse(final boolean b, final String textToAppendWhenTrue, final String textToAppendWhenFalse) {
             assertNotClosed();
-            checkSqlFragmentNotBlank(textToAppendWhenTrue, "textToAppendWhenTrue");
-            checkSqlFragmentNotBlank(textToAppendWhenFalse, "textToAppendWhenFalse");
+            checkSqlFragments(textToAppendWhenTrue, "textToAppendWhenTrue", textToAppendWhenFalse, "textToAppendWhenFalse");
 
             startClauseFragment(sb, "WHERE ", " ");
 
-            if (b) {
-                appendFragment(sb, fragmentState, textToAppendWhenTrue);
-            } else {
-                appendFragment(sb, fragmentState, textToAppendWhenFalse);
-            }
+            appendFragment(sb, fragmentState, b ? textToAppendWhenTrue : textToAppendWhenFalse);
 
             return this;
         }
@@ -2997,11 +3113,11 @@ public final class DynamicQuery {
          * @param propOrColumnName the property or column name to group by (must not be {@code null}, empty, or blank)
          * @return this {@link GroupByClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
-         * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, or blank
+         * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, or contains an unterminated block comment
          */
         public GroupByClause append(final String propOrColumnName) {
             assertNotClosed();
-            checkSqlFragmentNotBlank(propOrColumnName, "propOrColumnName");
+            checkSqlFragment(propOrColumnName, "propOrColumnName");
 
             startClauseFragment(sb, "GROUP BY ", ", ");
 
@@ -3026,16 +3142,13 @@ public final class DynamicQuery {
          * @return this {@link GroupByClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
          * @throws IllegalArgumentException if a non-empty input yields an empty snapshot, or any
-         *                                  snapshotted element is {@code null}, empty, or blank
+         *                                  snapshotted element is {@code null}, empty, blank, or contains an unterminated block comment
          */
         public GroupByClause append(final Collection<String> columns) {
-            assertNotClosed();
-
-            if (N.isEmpty(columns)) {
+            final String[] columnsSnapshot = snapshotFragments(columns, "columns");
+            if (columnsSnapshot.length == 0) {
                 return this;
             }
-
-            final String[] columnsSnapshot = copyAndCheckSqlFragmentsNotBlank(columns, "columns");
 
             startClauseFragment(sb, "GROUP BY ", ", ");
 
@@ -3058,13 +3171,14 @@ public final class DynamicQuery {
          * @param textToAppend the string to append if condition is true (must not be {@code null}, empty, or blank when {@code b} is {@code true})
          * @return this {@link GroupByClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
-         * @throws IllegalArgumentException if {@code b} is {@code true} and {@code textToAppend} is {@code null}, empty, or blank
+         * @throws IllegalArgumentException if {@code b} is {@code true} and {@code textToAppend} is {@code null}, empty, or blank,
+         *         or contains an unterminated block comment
          */
         public GroupByClause appendIf(final boolean b, final String textToAppend) {
             assertNotClosed();
 
             if (b) {
-                checkSqlFragmentNotBlank(textToAppend, "textToAppend");
+                checkSqlFragment(textToAppend, "textToAppend");
 
                 startClauseFragment(sb, "GROUP BY ", ", ");
 
@@ -3090,20 +3204,16 @@ public final class DynamicQuery {
          * @param textToAppendWhenFalse the string to append if condition is false (must not be {@code null}, empty, or blank)
          * @return this {@link GroupByClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
-         * @throws IllegalArgumentException if {@code textToAppendWhenTrue} or {@code textToAppendWhenFalse} is {@code null}, empty, or blank
+         * @throws IllegalArgumentException if {@code textToAppendWhenTrue} or {@code textToAppendWhenFalse} is {@code null}, empty, or blank,
+         *         or contains an unterminated block comment
          */
         public GroupByClause appendIfOrElse(final boolean b, final String textToAppendWhenTrue, final String textToAppendWhenFalse) {
             assertNotClosed();
-            checkSqlFragmentNotBlank(textToAppendWhenTrue, "textToAppendWhenTrue");
-            checkSqlFragmentNotBlank(textToAppendWhenFalse, "textToAppendWhenFalse");
+            checkSqlFragments(textToAppendWhenTrue, "textToAppendWhenTrue", textToAppendWhenFalse, "textToAppendWhenFalse");
 
             startClauseFragment(sb, "GROUP BY ", ", ");
 
-            if (b) {
-                appendFragment(sb, fragmentState, textToAppendWhenTrue);
-            } else {
-                appendFragment(sb, fragmentState, textToAppendWhenFalse);
-            }
+            appendFragment(sb, fragmentState, b ? textToAppendWhenTrue : textToAppendWhenFalse);
 
             return this;
         }
@@ -3159,11 +3269,11 @@ public final class DynamicQuery {
          * @param expr the SQL expression to append (must not be {@code null}, empty, or blank)
          * @return this {@link HavingClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
-         * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, or blank
+         * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, or contains an unterminated block comment
          */
         public HavingClause append(final String expr) {
             assertNotClosed();
-            checkSqlFragmentNotBlank(expr, "expr");
+            checkSqlFragment(expr, "expr");
 
             startClauseFragment(sb, "HAVING ", " ");
 
@@ -3197,7 +3307,8 @@ public final class DynamicQuery {
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}, or if the
          *         {@code HAVING} clause has not been initialized by a prior call that actually appended a condition
          *         (e.g. {@code append(...)}, {@code and(...)}, or {@code or(...)})
-         * @throws IllegalArgumentException if {@code placeholderCount} is negative
+         * @throws IllegalArgumentException if {@code placeholderCount} is negative or the resulting clause would
+         *         exceed the conservative limit of {@code Integer.MAX_VALUE - 8} characters
          */
         public HavingClause appendPlaceholders(final int placeholderCount) {
             assertNotClosed();
@@ -3228,7 +3339,10 @@ public final class DynamicQuery {
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}, or if the
          *         {@code HAVING} clause has not been initialized by a prior call that actually appended a condition
          *         (e.g. {@code append(...)}, {@code and(...)}, or {@code or(...)})
-         * @throws IllegalArgumentException if {@code placeholderCount} is negative, or if {@code prefix} or {@code postfix} is {@code null}
+         * @throws IllegalArgumentException if {@code placeholderCount} is negative, either surrounding fragment is
+         *         {@code null}, a nonzero count uses a fragment that opens an unterminated block comment,
+         *         or the clause including space for possible line breaks would exceed
+         *         {@code Integer.MAX_VALUE - 8} characters
          */
         public HavingClause appendPlaceholders(final int placeholderCount, final String prefix, final String postfix) {
             appendFramedPlaceholders("HAVING", placeholderCount, prefix, postfix);
@@ -3250,17 +3364,13 @@ public final class DynamicQuery {
          * @param expr the SQL expression to add with {@code AND} (must not be {@code null}, empty, or blank)
          * @return this {@link HavingClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
-         * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, or blank
+         * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, or contains an unterminated block comment
          */
         public HavingClause and(final String expr) {
             assertNotClosed();
-            checkSqlFragmentNotBlank(expr, "expr");
+            checkSqlFragment(expr, "expr");
 
-            if (sb.isEmpty()) {
-                sb.append("HAVING ");
-            } else {
-                sb.append(" AND ");
-            }
+            startClauseFragment(sb, "HAVING ", " AND ");
 
             appendFragment(sb, fragmentState, expr);
 
@@ -3281,17 +3391,13 @@ public final class DynamicQuery {
          * @param expr the SQL expression to add with {@code OR} (must not be {@code null}, empty, or blank)
          * @return this {@link HavingClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
-         * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, or blank
+         * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, or contains an unterminated block comment
          */
         public HavingClause or(final String expr) {
             assertNotClosed();
-            checkSqlFragmentNotBlank(expr, "expr");
+            checkSqlFragment(expr, "expr");
 
-            if (sb.isEmpty()) {
-                sb.append("HAVING ");
-            } else {
-                sb.append(" OR ");
-            }
+            startClauseFragment(sb, "HAVING ", " OR ");
 
             appendFragment(sb, fragmentState, expr);
 
@@ -3312,13 +3418,14 @@ public final class DynamicQuery {
          * @param textToAppend the string to append if condition is true (must not be {@code null}, empty, or blank when {@code b} is {@code true})
          * @return this {@link HavingClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
-         * @throws IllegalArgumentException if {@code b} is {@code true} and {@code textToAppend} is {@code null}, empty, or blank
+         * @throws IllegalArgumentException if {@code b} is {@code true} and {@code textToAppend} is {@code null}, empty, or blank,
+         *         or contains an unterminated block comment
          */
         public HavingClause appendIf(final boolean b, final String textToAppend) {
             assertNotClosed();
 
             if (b) {
-                checkSqlFragmentNotBlank(textToAppend, "textToAppend");
+                checkSqlFragment(textToAppend, "textToAppend");
 
                 startClauseFragment(sb, "HAVING ", " ");
 
@@ -3344,20 +3451,16 @@ public final class DynamicQuery {
          * @param textToAppendWhenFalse the string to append if condition is false (must not be {@code null}, empty, or blank)
          * @return this {@link HavingClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
-         * @throws IllegalArgumentException if {@code textToAppendWhenTrue} or {@code textToAppendWhenFalse} is {@code null}, empty, or blank
+         * @throws IllegalArgumentException if {@code textToAppendWhenTrue} or {@code textToAppendWhenFalse} is {@code null}, empty, or blank,
+         *         or contains an unterminated block comment
          */
         public HavingClause appendIfOrElse(final boolean b, final String textToAppendWhenTrue, final String textToAppendWhenFalse) {
             assertNotClosed();
-            checkSqlFragmentNotBlank(textToAppendWhenTrue, "textToAppendWhenTrue");
-            checkSqlFragmentNotBlank(textToAppendWhenFalse, "textToAppendWhenFalse");
+            checkSqlFragments(textToAppendWhenTrue, "textToAppendWhenTrue", textToAppendWhenFalse, "textToAppendWhenFalse");
 
             startClauseFragment(sb, "HAVING ", " ");
 
-            if (b) {
-                appendFragment(sb, fragmentState, textToAppendWhenTrue);
-            } else {
-                appendFragment(sb, fragmentState, textToAppendWhenFalse);
-            }
+            appendFragment(sb, fragmentState, b ? textToAppendWhenTrue : textToAppendWhenFalse);
 
             return this;
         }
@@ -3407,11 +3510,11 @@ public final class DynamicQuery {
          * @param propOrColumnName the property or column name with optional {@code ASC}/{@code DESC} (must not be {@code null}, empty, or blank)
          * @return this {@link OrderByClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
-         * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, or blank
+         * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, or contains an unterminated block comment
          */
         public OrderByClause append(final String propOrColumnName) {
             assertNotClosed();
-            checkSqlFragmentNotBlank(propOrColumnName, "propOrColumnName");
+            checkSqlFragment(propOrColumnName, "propOrColumnName");
 
             startClauseFragment(sb, "ORDER BY ", ", ");
 
@@ -3437,16 +3540,13 @@ public final class DynamicQuery {
          * @return this {@link OrderByClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
          * @throws IllegalArgumentException if a non-empty input yields an empty snapshot, or any
-         *                                  snapshotted element is {@code null}, empty, or blank
+         *                                  snapshotted element is {@code null}, empty, blank, or contains an unterminated block comment
          */
         public OrderByClause append(final Collection<String> columns) {
-            assertNotClosed();
-
-            if (N.isEmpty(columns)) {
+            final String[] columnsSnapshot = snapshotFragments(columns, "columns");
+            if (columnsSnapshot.length == 0) {
                 return this;
             }
-
-            final String[] columnsSnapshot = copyAndCheckSqlFragmentsNotBlank(columns, "columns");
 
             startClauseFragment(sb, "ORDER BY ", ", ");
 
@@ -3469,13 +3569,14 @@ public final class DynamicQuery {
          * @param textToAppend the string to append if condition is true (must not be {@code null}, empty, or blank when {@code b} is {@code true})
          * @return this {@link OrderByClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
-         * @throws IllegalArgumentException if {@code b} is {@code true} and {@code textToAppend} is {@code null}, empty, or blank
+         * @throws IllegalArgumentException if {@code b} is {@code true} and {@code textToAppend} is {@code null}, empty, or blank,
+         *         or contains an unterminated block comment
          */
         public OrderByClause appendIf(final boolean b, final String textToAppend) {
             assertNotClosed();
 
             if (b) {
-                checkSqlFragmentNotBlank(textToAppend, "textToAppend");
+                checkSqlFragment(textToAppend, "textToAppend");
 
                 startClauseFragment(sb, "ORDER BY ", ", ");
 
@@ -3501,20 +3602,16 @@ public final class DynamicQuery {
          * @param textToAppendWhenFalse the string to append if condition is false (must not be {@code null}, empty, or blank)
          * @return this {@link OrderByClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
-         * @throws IllegalArgumentException if {@code textToAppendWhenTrue} or {@code textToAppendWhenFalse} is {@code null}, empty, or blank
+         * @throws IllegalArgumentException if {@code textToAppendWhenTrue} or {@code textToAppendWhenFalse} is {@code null}, empty, or blank,
+         *         or contains an unterminated block comment
          */
         public OrderByClause appendIfOrElse(final boolean b, final String textToAppendWhenTrue, final String textToAppendWhenFalse) {
             assertNotClosed();
-            checkSqlFragmentNotBlank(textToAppendWhenTrue, "textToAppendWhenTrue");
-            checkSqlFragmentNotBlank(textToAppendWhenFalse, "textToAppendWhenFalse");
+            checkSqlFragments(textToAppendWhenTrue, "textToAppendWhenTrue", textToAppendWhenFalse, "textToAppendWhenFalse");
 
             startClauseFragment(sb, "ORDER BY ", ", ");
 
-            if (b) {
-                appendFragment(sb, fragmentState, textToAppendWhenTrue);
-            } else {
-                appendFragment(sb, fragmentState, textToAppendWhenFalse);
-            }
+            appendFragment(sb, fragmentState, b ? textToAppendWhenTrue : textToAppendWhenFalse);
 
             return this;
         }

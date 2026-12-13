@@ -30,20 +30,17 @@ import com.landawn.abacus.util.NamingPolicy;
 import com.landawn.abacus.util.Strings;
 
 /**
- * Base class for SQL JOIN operations.
- * This class provides the foundation for different types of joins (INNER, LEFT, RIGHT, FULL, CROSS, NATURAL)
- * and handles the common functionality of specifying join tables and conditions. JOIN operations
- * are fundamental to relational databases, allowing you to combine rows from multiple tables
- * based on related columns.
- * 
- * <p>A JOIN clause combines rows from two or more tables based on a related column between them.
- * This class supports:
- * <ul>
- *   <li>Conditionless joins ({@link CrossJoin} and {@link NaturalJoin} only; every other join type requires an ON/USING predicate)</li>
- *   <li>Joins with ON conditions specifying how tables relate</li>
- *   <li>Joins with multiple tables in a single operation</li>
- *   <li>Complex join conditions using AND/OR logic</li>
- * </ul>
+ * A SQL join with one or more table references and an optional join condition.
+ * Only {@link CrossJoin} and {@link NaturalJoin} omit the condition. Other joins accept
+ * {@link On}, {@link Using}, or a predicate that the renderer prefixes with {@code ON}.
+ *
+ * <p>Supply the table reference and the condition separately. For example, pass
+ * {@code "orders o"} and {@code new On("o.user_id", "u.id")}. A top-level {@code ON} or
+ * {@code USING} in a table reference would introduce a second connector and is rejected.
+ * Parenthesize a nested join to keep its connector within the table reference.</p>
+ *
+ * <p>Multiple table references form one parenthesized {@code CROSS JOIN} group.
+ * The join condition applies to the entire group.</p>
  * 
  * <p>This class is typically not used directly. Instead, use one of its subclasses:
  * <ul>
@@ -53,14 +50,6 @@ import com.landawn.abacus.util.Strings;
  *   <li>{@link FullJoin} - Returns all rows from both tables</li>
  *   <li>{@link CrossJoin} - Returns the Cartesian product of rows from both tables</li>
  *   <li>{@link NaturalJoin} - Automatically joins on all columns with identical names</li>
- * </ul>
- * 
- * <p>Join performance considerations:
- * <ul>
- *   <li>Ensure join columns are indexed for better performance</li>
- *   <li>Join order can affect query performance</li>
- *   <li>Use appropriate join types to avoid unnecessary data retrieval</li>
- *   <li>Consider denormalization for frequently joined tables</li>
  * </ul>
  * 
  * <p><b>Usage Examples:</b></p>
@@ -167,7 +156,7 @@ public class Join extends AbstractCondition {
      *                                  or if {@code joinCondition} is or contains a
      *                                  {@link Criteria}, a null operator, a SQL clause, an {@link SqlExpression} whose text begins with
      *                                  {@code ON} or {@code USING}, a nested ON/USING connector, an {@code ANY}/{@code ALL}/{@code SOME}
-     *                                  quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery}, or a blank or comment-only {@link SqlExpression}
+     *                                  quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     public Join(final String joinEntity, final Condition joinCondition) {
         this(Operator.JOIN, joinEntity, joinCondition);
@@ -199,7 +188,7 @@ public class Join extends AbstractCondition {
      *                                  {@code joinCondition} is {@code null}; or if {@code joinCondition} is or contains a
      *                                  {@link Criteria}, a null operator, a SQL clause, an {@link SqlExpression} whose text begins with
      *                                  {@code ON} or {@code USING}, a nested ON/USING connector, an {@code ANY}/{@code ALL}/{@code SOME}
-     *                                  quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery}, or a blank or comment-only {@link SqlExpression}
+     *                                  quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     protected Join(final Operator operator, final String joinEntity, final Condition joinCondition) {
         super(operator);
@@ -208,36 +197,25 @@ public class Join extends AbstractCondition {
 
         // Validate the entity before the condition policy so that a null/blank entity is reported as such
         // rather than as a missing (or unexpected) join predicate.
-        final String validatedJoinEntity = checkSingleJoinEntity(joinEntity);
+        checkJoinFragment(joinEntity, "joinEntity");
         final Condition validatedJoinCondition = validateJoinConditionPolicy(operator, joinCondition);
-        checkNoTopLevelJoinConnector(validatedJoinEntity, "joinEntity");
+        checkNoTopLevelJoinConnector(joinEntity, "joinEntity");
 
-        this.joinEntities = Collections.singletonList(validatedJoinEntity);
+        this.joinEntities = Collections.singletonList(joinEntity);
         this.condition = validatedJoinCondition;
     }
 
-    /**
-     * Validates the entity of a single-entity constructor up front, so that the rejection names {@code joinEntity}
-     * rather than an element of the internal single-element {@code joinEntities} list.
-     *
-     * @param joinEntity the table or entity to join with
-     * @return {@code joinEntity}, unchanged
-     * @throws IllegalArgumentException if {@code joinEntity} is {@code null}, empty, blank, or comment-only, or contains an unterminated block comment
-     */
-    private static String checkSingleJoinEntity(final String joinEntity) {
-        if (isBlankOrControlOrSpace(joinEntity)) {
-            throw new IllegalArgumentException("joinEntity must not be null, empty, or blank");
+    /** Both the table reference and each side of an ON comparison must survive comment removal. */
+    static void checkJoinFragment(final String fragment, final String argName) {
+        switch (sqlFragmentProblem(fragment)) {
+            case BLANK_SQL_FRAGMENT -> throw new IllegalArgumentException(argName + " must not be null, empty, or blank");
+            case COMMENT_ONLY_SQL_FRAGMENT -> throw new IllegalArgumentException(argName + " must not consist only of SQL comments: " + fragment);
+            case UNTERMINATED_COMMENT_SQL_FRAGMENT -> throw new IllegalArgumentException(
+                    argName + " must not contain an unterminated block comment: " + fragment);
+            default -> {
+                // Valid fragment.
+            }
         }
-
-        if (isEmptyLiteral(joinEntity)) {
-            throw new IllegalArgumentException("joinEntity must not consist only of SQL comments: " + joinEntity);
-        }
-
-        if (QueryUtil.hasUnterminatedBlockComment(joinEntity)) {
-            throw new IllegalArgumentException("joinEntity must not contain an unterminated block comment: " + joinEntity);
-        }
-
-        return joinEntity;
     }
 
     /**
@@ -270,7 +248,7 @@ public class Join extends AbstractCondition {
      *                                  or if {@code joinCondition} is or contains a {@link Criteria}, a null operator, a SQL clause,
      *                                  an {@link SqlExpression} whose text begins
      *                                  with {@code ON} or {@code USING}, a nested ON/USING connector, an {@code ANY}/{@code ALL}/{@code SOME}
-     *                                  quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery}, or a blank or comment-only {@link SqlExpression}
+     *                                  quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     public Join(final Collection<String> joinEntities, final Condition joinCondition) {
         this(Operator.JOIN, joinEntities, joinCondition);
@@ -305,7 +283,7 @@ public class Join extends AbstractCondition {
      *                                  a SQL clause, an {@link SqlExpression} whose text begins with {@code ON} or {@code USING},
      *                                  a nested ON/USING connector, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery
      *                                  operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted),
-     *                                  a standalone {@link SubQuery}, or a blank or comment-only {@link SqlExpression}
+     *                                  a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     protected Join(final Operator operator, final Collection<String> joinEntities, final Condition joinCondition) {
         super(operator);
@@ -347,9 +325,19 @@ public class Join extends AbstractCondition {
         }
 
         // A non-ASCII space glued to a keyword (an NBSP between "o" and "ON") would otherwise hide it inside one token.
-        final String text = containsNonAsciiSpace(joinEntity) ? replaceUnquotedNonAsciiSpaces(joinEntity) : joinEntity;
+        final String text = "FROM " + normalizeSpacesForTokenChecks(joinEntity);
         // The synthetic FROM context reads a leading #temp name as SQL Server does instead of as a MySQL hash comment.
-        final List<String> tokens = SqlParser.tokenize("FROM " + text);
+        checkJoinTokens(joinEntity, argName, text);
+        // A nested comment can contain a line comment opener after its first closer.
+        // Check the connector under both comment conventions.
+        final String nested = withoutNestedComments(text);
+        if (nested != text) {
+            checkJoinTokens(joinEntity, argName, nested);
+        }
+    }
+
+    private static void checkJoinTokens(final String joinEntity, final String argName, final String text) {
+        final List<String> tokens = SqlParser.tokenize(text);
         int depth = 0;
 
         for (int i = 1, size = tokens.size(); i < size; i++) {
@@ -361,7 +349,8 @@ public class Join extends AbstractCondition {
                 if (depth > 0) {
                     depth--;
                 }
-            } else if (depth == 0 && isOnOrUsing(token)) {
+            } else if (depth == 0 && isOnOrUsing(keywordPart(token))) {
+                // The tokenizer keeps ON"alias" or ON[column] together as one token.
                 throw new IllegalArgumentException(argName + " must not contain a top-level ON or USING connector; pass the join predicate as the join"
                         + " condition (a nested join must be parenthesized): " + joinEntity);
             }
@@ -404,19 +393,7 @@ public class Join extends AbstractCondition {
         List<String> copy = null;
 
         for (final String joinEntity : joinEntities) {
-            if (isBlankOrControlOrSpace(joinEntity)) {
-                throw new IllegalArgumentException("joinEntity in joinEntities must not be null, empty, or blank");
-            }
-
-            if (isEmptyLiteral(joinEntity)) {
-                throw new IllegalArgumentException("joinEntity in joinEntities must not consist only of SQL comments: " + joinEntity);
-            }
-
-            // appendJoinEntitiesTo(StringBuilder) terminates only line comments; an open "/*" would comment out the ON/USING
-            // predicate and everything appended after the join.
-            if (QueryUtil.hasUnterminatedBlockComment(joinEntity)) {
-                throw new IllegalArgumentException("joinEntity in joinEntities must not contain an unterminated block comment: " + joinEntity);
-            }
+            checkJoinFragment(joinEntity, "joinEntity in joinEntities");
 
             if (single == null && copy == null) {
                 single = joinEntity;
@@ -447,7 +424,7 @@ public class Join extends AbstractCondition {
      * connector is unwrapped to the condition it carries, and the result must not be or contain a
      * non-predicate component (a {@link Criteria}, a SQL clause, a nested ON/USING connector, an
      * {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery}, or a
-     * blank or comment-only {@link SqlExpression}).
+     * {@link SqlExpression} with no SQL tokens or an unterminated block comment).
      *
      * @param joinCondition the join condition; may be {@code null} (CROSS/NATURAL joins)
      * @return the validated join condition, or {@code null} when none was supplied
@@ -455,16 +432,15 @@ public class Join extends AbstractCondition {
      */
     private static Condition validateJoinCondition(final Condition joinCondition) {
         if (joinCondition != null) {
-            // An On or Using created by its own constructor already validated the predicate it carries; re-walking it would
-            // repeat that work for every join. Subclasses (which may override condition()) and uninitialized serialization
-            // instances (null operator or condition) still take the walk below.
-            if ((joinCondition.getClass() == On.class && joinCondition.operator() == Operator.ON
-                    || joinCondition.getClass() == Using.class && joinCondition.operator() == Operator.USING) && ((Cell) joinCondition).condition() != null) {
-                return joinCondition;
-            }
-
             final Condition predicate = ((joinCondition instanceof On && joinCondition.operator() == Operator.ON)
                     || (joinCondition instanceof Using && joinCondition.operator() == Operator.USING)) ? ((Cell) joinCondition).condition() : joinCondition;
+
+            // Even an exact On may contain a custom predicate whose operator or children have
+            // changed since construction. Reuse the earlier check only for a stable operand.
+            if (predicate != null && predicate != joinCondition && (joinCondition.getClass() == On.class || joinCondition.getClass() == Using.class)
+                    && hasStablePredicateShape(predicate)) {
+                return joinCondition;
+            }
 
             if (containsNonPredicateComponent(predicate)) {
                 throw new IllegalArgumentException("Join condition type " + joinCondition.getClass().getName()
@@ -717,7 +693,7 @@ public class Join extends AbstractCondition {
      * <pre>{@code
      * Join a = new Join("orders o", new On("a.id", "b.id"));
      * Join b = new Join("orders o", new On("a.id", "b.id"));
-     * a.hashCode() == b.hashCode();   // true (same operator, entities, and condition)
+     * boolean sameHash = a.hashCode() == b.hashCode();   // true (same operator, entities, and condition)
      * }</pre>
      *
      * @return hash code based on operator, join entities, and condition

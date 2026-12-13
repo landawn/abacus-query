@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -14,6 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.lang.reflect.Array;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.sql.Timestamp;
 import java.util.AbstractCollection;
 import java.util.AbstractMap;
 import java.util.ArrayList;
@@ -192,9 +194,9 @@ public class AbstractConditionTest extends TestBase {
         void testClauseKeywordColumnFollowedByExtendedPredicateOperatorIsNotAClause() {
             for (final String predicate : new String[] { "offset <=> 5", "offset == 5", "offset ^= 5", "offset !< 5", "offset !> 5", "offset ~ 'x'",
                     "minus ~'x'", "offset !~ 'x'", "offset ~* 'x'", "offset !~* 'x'", "offset REGEXP 'x'", "offset rlike 'x'", "minus GLOB 'x*'",
-                    "offset REGEXP col2", "offset SIMILAR TO 'x'", "offset similar to'x'", "offset NOT REGEXP 'x'", "offset NOT RLIKE 'x'",
-                    "offset NOT GLOB 'x'", "offset NOT SIMILAR TO 'x'", "offset LIKE'x%'", "offset ILIKE'x%'", "offset REGEXP'x'", "offset BETWEEN'1' AND '2'",
-                    "offset NOT LIKE'x%'", "offset IN(1, 2)", "offset /* c */ <=> 5" }) {
+                    "offset REGEXP col2", "offset REGEXP patternColumn", "offset SIMILAR TO 'x'", "offset similar to'x'", "offset NOT REGEXP 'x'",
+                    "offset NOT RLIKE 'x'", "offset NOT GLOB 'x'", "offset NOT SIMILAR TO 'x'", "offset LIKE'x%'", "offset ILIKE'x%'", "offset REGEXP'x'",
+                    "offset BETWEEN'1' AND '2'", "offset NOT LIKE'x%'", "offset IN(1, 2)", "offset /* c */ <=> 5" }) {
                 assertFalse(AbstractCondition.isClause(Filters.expr(predicate)), predicate);
             }
 
@@ -329,6 +331,20 @@ public class AbstractConditionTest extends TestBase {
             assertFalse(AbstractCondition.isClause("L\u0130MIT"));
             assertFalse(AbstractCondition.isClause("L\u0131MIT"));
             assertFalse(AbstractCondition.isClause("ORDER B\u017F"));
+        }
+
+        @Test
+        void testPredicateKeywordLookaheadIsStackSafeAndAsciiOnly() {
+            // Each ambiguous operator requires looking ahead to decide if it is a column name.
+            final String sequence = "offset " + "glob ".repeat(20_000);
+            assertTrue(AbstractCondition.isClause(Filters.expr(sequence + "value")));
+            assertFalse(AbstractCondition.isClause(Filters.expr(sequence + "not rlike 'abc'")));
+            assertTrue(AbstractCondition.isClause(Filters.expr("offset l\u0131ke 'abc'")));
+            assertTrue(AbstractCondition.isClause(Filters.expr("offset \u0131s null")));
+            assertFalse(AbstractCondition.isClause(Filters.expr("offset LiKe 'abc'")));
+
+            // A quote in a skipped comment must not conceal the non-ASCII space that separates ORDER from BY.
+            assertTrue(AbstractCondition.isClause(Filters.expr("/* ' */ ORDER\u00a0BY id")));
         }
 
         @Test
@@ -833,6 +849,17 @@ public class AbstractConditionTest extends TestBase {
     @Nested
     class Snapshots {
         @Test
+        void testArrayBindingsUseJavaDeepContentSemanticsAcrossComponentTypes() {
+            final Object[] a = { new String[] { "x" }, new Object[0], new int[][] { { 1 }, { 2 } }, null, new double[] { Double.NaN } };
+            final Object[] b = { new Object[] { "x" }, new Integer[0], new Object[] { new int[] { 1 }, new int[] { 2 } }, null, new double[] { Double.NaN } };
+            assertEquals(Arrays.deepHashCode(a), ConditionValues.hash(a, 0));
+            assertEquals(new Equal("x", a), new Equal("x", b));
+            assertEquals(new Equal("x", a).hashCode(), new Equal("x", b).hashCode());
+            b[1] = new Integer[] { 1 };
+            assertFalse(new Equal("x", a).equals(new Equal("x", b)));
+        }
+
+        @Test
         void testArraySnapshotsRejectDirectAndIndirectCycles() {
             final Object[] direct = new Object[1];
             direct[0] = direct;
@@ -863,6 +890,74 @@ public class AbstractConditionTest extends TestBase {
                     }
                 }
             }
+        }
+
+        @Test
+        void testDateAndTimestampBindingsCompareSymmetrically() {
+            final Date date = new Date(1_000L);
+            final Timestamp timestamp = new Timestamp(date.getTime());
+
+            for (final boolean array : new boolean[] { false, true }) {
+                final List<Condition> dates = bindingPredicates(array ? new Date[] { date } : date);
+                final List<Condition> timestamps = bindingPredicates(array ? new Timestamp[] { timestamp } : timestamp);
+
+                for (int i = 0; i < dates.size(); i++) {
+                    assertNotEquals(dates.get(i), timestamps.get(i));
+                    assertNotEquals(timestamps.get(i), dates.get(i));
+                }
+            }
+
+            final Equal first = new Equal("data", timestamp);
+            final Equal copy = new Equal("data", new Timestamp(date.getTime()));
+            assertEquals(first, copy);
+            assertEquals(first.hashCode(), copy.hashCode());
+            timestamp.setNanos(1);
+            assertNotEquals(first, new Equal("data", timestamp));
+        }
+
+        @Test
+        void testDeepArrayBindingsStayIsolatedAndComparableAcrossPredicates() {
+            final int depth = 10_000;
+            final byte[] leaf = { 1, 2 };
+            Object[] first = { leaf, null };
+            Object[] copy = { new byte[] { 1, 2 }, null };
+            for (int i = 0; i < depth; i++) {
+                first = new Object[] { first, i };
+                copy = new Object[] { copy, i };
+            }
+
+            final List<Condition> predicates = bindingPredicates(first);
+            final List<Condition> equivalent = bindingPredicates(copy);
+            leaf[0] = 9;
+            final List<Condition> different = bindingPredicates(first);
+
+            for (int i = 0; i < predicates.size(); i++) {
+                final Condition predicate = predicates.get(i);
+                final int hash = predicate.hashCode();
+                Object[] binding = (Object[]) predicate.parameters().get(0);
+                for (int level = depth; level > 0; level--) {
+                    binding = (Object[]) binding[0];
+                }
+                assertArrayEquals(new byte[] { 1, 2 }, (byte[]) binding[0]);
+                ((byte[]) binding[0])[0] = 3;
+                assertEquals(equivalent.get(i), predicate);
+                assertEquals(hash, equivalent.get(i).hashCode());
+                assertEquals(hash, predicate.hashCode());
+                assertFalse(predicate.equals(different.get(i)));
+            }
+        }
+
+        @Test
+        void testDeepArrayCycleIsReportedAsAnInvalidValue() {
+            final Object[] root = new Object[1];
+            Object[] tail = root;
+            for (int i = 0; i < 10_000; i++) {
+                final Object[] next = new Object[1];
+                tail[0] = next;
+                tail = next;
+            }
+            tail[0] = root;
+            assertThrows(IllegalArgumentException.class, () -> new Equal("data", root));
         }
 
         @Test
@@ -1026,6 +1121,13 @@ public class AbstractConditionTest extends TestBase {
                     assertThrows(IllegalArgumentException.class, () -> new OrderBy(propNames, SortDirection.DESC)).getMessage());
             assertEquals("propNames must not be empty",
                     assertThrows(IllegalArgumentException.class, () -> new GroupBy(propNames, SortDirection.ASC)).getMessage());
+        }
+
+        private static List<Condition> bindingPredicates(final Object value) {
+            final List<?> values = List.of(value);
+            return List.of(new Equal("data", value), new Between("data", value, 7), new In("data", values), new Binary("data", Operator.NOT_IN, values),
+                    new In(List.of("data", "id"), List.of(List.of(value, 7))), new SubQuery("SELECT ?", values),
+                    Dsl.PSC.select("id").from("items").where(new Equal("data", value)).toSubQuery());
         }
 
         @Test

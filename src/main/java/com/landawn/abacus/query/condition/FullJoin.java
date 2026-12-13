@@ -128,7 +128,7 @@ public class FullJoin extends Join {
      *                                  {@link Criteria}, a null operator, a SQL clause, an {@link SqlExpression} whose text begins with
      *                                  {@code ON} or {@code USING},
      *                                  a nested ON/USING connector, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted),
-     *                                  a standalone {@link SubQuery}, or a blank or comment-only {@link SqlExpression}
+     *                                  a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     public FullJoin(final String joinEntity, final Condition joinCondition) {
         super(Operator.FULL_JOIN, joinEntity, joinCondition);
@@ -163,7 +163,7 @@ public class FullJoin extends Join {
      *                                  or if {@code joinCondition} is or contains a {@link Criteria}, a null operator, a SQL clause,
      *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING},
      *                                  a nested ON/USING connector, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted),
-     *                                  a standalone {@link SubQuery}, or a blank or comment-only {@link SqlExpression}
+     *                                  a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     public FullJoin(final Collection<String> joinEntities, final Condition joinCondition) {
         super(Operator.FULL_JOIN, joinEntities, joinCondition);

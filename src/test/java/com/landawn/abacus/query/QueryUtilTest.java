@@ -2,10 +2,12 @@ package com.landawn.abacus.query;
 
 import static com.landawn.abacus.query.Dsl.PSC;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -13,12 +15,16 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
+import java.lang.invoke.MethodHandles;
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadInfo;
 import java.lang.ref.Reference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.Proxy;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -634,6 +640,32 @@ public class QueryUtilTest extends TestBase {
     @Nested
     class FragmentScanning {
         @Test
+        void testAppendRawExpressionConvertsColumnsAfterStandaloneMarkers() {
+            assertEquals("${selectedTable}.first_name::numeric", SqlExpression.of("${selectedTable}.firstName::numeric").toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("${selectedTable}.readName(first_name)", SqlExpression.of("${selectedTable}.readName(firstName)").toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("#{item, jdbcType=VARCHAR}.user_name", QueryUtil.convertPropName("#{item, jdbcType=VARCHAR}.userName", NamingPolicy.SNAKE_CASE));
+            assertEquals("${table}.day_counts[row_id][col_id]", QueryUtil.convertPropName("${table}.dayCounts[rowId][colId]", NamingPolicy.SNAKE_CASE));
+            assertEquals("${table}.\"firstName\"", QueryUtil.convertPropName("${table}.\"firstName\"", NamingPolicy.SNAKE_CASE));
+
+            final SqlParser.Tokenizer tokenizer = SqlParser.tokenizer();
+            final StringBuilder output = new StringBuilder();
+            final String expr = "${table}.columnName + columnName";
+            QueryUtil.appendRawExpression(output, expr, tokenizer.tokenize(expr), tokenizer, false, word -> "t." + word, word -> word);
+            assertEquals("${table}.columnName + t.columnName", output.toString());
+        }
+
+        @Test
+        void testAppendRawExpressionConvertsUnicodeColumnNamesInsideExpressions() {
+            for (final String name : List.of("ÅgeValue", "名字Value", "\uD801\uDC00fooBar")) {
+                final String converted = QueryUtil.convertIdentifier(name, NamingPolicy.SNAKE_CASE);
+                assertEquals(converted, SqlExpression.of(name).toSql(NamingPolicy.SNAKE_CASE));
+                assertEquals("F(" + converted + ")", SqlExpression.of("F(" + name + ")").toSql(NamingPolicy.SNAKE_CASE));
+                assertEquals("\"t\"." + converted, SqlExpression.of("\"t\"." + name).toSql(NamingPolicy.SNAKE_CASE));
+                assertEquals(name + "(first_name)", SqlExpression.of(name + "(firstName)").toSql(NamingPolicy.SNAKE_CASE));
+            }
+        }
+
+        @Test
         void testBlankOrControlOrSpaceOnlyAndSqlTokenOutsideCommentsContracts() {
             for (final String blank : new String[] { null, "", "   ", "\u00A0", "\u2007\u202F", "\u3000", "\u0001\u0000", "\t\r\n", "\u007F",
                     " \u007F\u0001 " }) {
@@ -729,6 +761,19 @@ public class QueryUtilTest extends TestBase {
         }
 
         @Test
+        void testBlockCommentAfterH2LineCommentOrOracleAlternativeLiteral() {
+            for (final String fragment : List.of("a // it's\n/* x 'y'", "a // it's\r/* x 'y'", "n = q'[it's]' /* x '", "n = NQ'!it's!' /* x '")) {
+                assertTrue(QueryUtil.hasUnterminatedBlockComment(fragment), fragment);
+                assertFalse(QueryUtil.hasUnterminatedBlockComment(fragment + " */"), fragment);
+                assertThrows(IllegalArgumentException.class, () -> DynamicQuery.builder().where().append(fragment), fragment);
+            }
+
+            assertFalse(QueryUtil.hasUnterminatedBlockComment("link = 'https://example.org/*'"));
+            assertFalse(QueryUtil.hasUnterminatedBlockComment("n = q'[text /* here]'"));
+            assertFalse(QueryUtil.hasUnterminatedBlockComment("n = q'[text]' /* complete */"));
+        }
+
+        @Test
         void testCommentAndEscapeConstructsDoNotHideColumnQualifiers() {
             final ImmutableMap<String, QueryUtil.ColumnInfo> map = QueryUtil.propToColumnInfoMap(LexicalColumnNames.class, NamingPolicy.NO_CHANGE);
 
@@ -787,6 +832,7 @@ public class QueryUtilTest extends TestBase {
             assertEquals(13, QueryUtil.nestedBlockCommentEnd("/* a /* b */ */ c", 2));
             assertEquals(-1, QueryUtil.nestedBlockCommentEnd("/* a /* b */", 2));
             assertEquals(-1, QueryUtil.nestedBlockCommentEnd("ab", 5));
+            assertEquals(-1, QueryUtil.nestedBlockCommentEnd("/* a */", Integer.MAX_VALUE));
 
             assertTrue(assertThrows(IllegalArgumentException.class, () -> QueryUtil.nestedBlockCommentEnd(null, 0)).getMessage().contains(cs.sql));
             assertThrows(IndexOutOfBoundsException.class, () -> QueryUtil.nestedBlockCommentEnd("", -1));
@@ -949,6 +995,32 @@ public class QueryUtilTest extends TestBase {
             assertTrue(QueryUtil.hasUnterminatedBlockComment("$$a$$ [b] # c\r/* /* open */"));
         }
 
+        @Test
+        void testLiteralKeywordsUseAsciiCaseFolding() {
+            for (final String name : List.of("FaL\u017fE", "Un\u212anown")) {
+                assertFalse(QueryUtil.isSqlLiteralKeyword(name));
+                final String converted = QueryUtil.convertIdentifier(name, NamingPolicy.SNAKE_CASE);
+                assertEquals("f(" + converted + ")", SqlExpression.of("f(" + name + ")").toSql(NamingPolicy.SNAKE_CASE));
+                assertEquals("SELECT " + converted + " AS n FROM t", PSC.select(name + " AS n").from("t").build().query());
+            }
+            for (final String keyword : List.of("nUlL", "tRue", "FaLsE", "UnKnoWn")) {
+                assertTrue(QueryUtil.isSqlLiteralKeyword(keyword));
+                assertEquals(keyword, SqlExpression.of(keyword).toSql(NamingPolicy.SNAKE_CASE));
+            }
+            assertFalse(QueryUtil.isSqlLiteralKeyword(null));
+        }
+
+        @Test
+        void testMixedQuoteEscapeRulesCanExposeAnOpenBlockComment() {
+            // PostgreSQL can honor backslashes just in E strings. MySQL honors them in string
+            // literals but leaves a backtick identifier ending in a backslash closed.
+            for (final String text : List.of("E'\\'' \"a\\\" /* \" '", "'\\'' `a\\` /* ` '", "e'\\'' 'a\\' /* ' '")) {
+                assertTrue(QueryUtil.hasUnterminatedBlockComment(text), text);
+                assertFalse(QueryUtil.hasUnterminatedBlockComment(text + " */"), text);
+                assertThrows(IllegalArgumentException.class, () -> DynamicQuery.builder().from().append(text));
+            }
+        }
+
         // Regression: QueryUtil.terminateLineComment (used by every condition renderer) missed a comment after a dollar-quoted
         // string holding a quote, so "(b = $$'$$ -- c) AND (id = ?)" commented out the rest of the WHERE clause.
         @Test
@@ -974,7 +1046,7 @@ public class QueryUtilTest extends TestBase {
             }
 
             for (final String sql : List.of("", "SELECT 1", "SELECT '-- quoted'", "SELECT '# quoted'", "SELECT [-- quoted]", "SELECT 1 /* tail */",
-                    "SELECT 1 -- tail\n", "SELECT 1 # tail\r\n")) {
+                    "SELECT [value] [-- alias]", "SELECT [i] + [a--b]", "SELECT [#tag -- label]", "SELECT 1 -- tail\n", "SELECT 1 # tail\r\n")) {
                 assertSame(sql, QueryUtil.terminateLineComment(sql), sql);
             }
 
@@ -1015,6 +1087,16 @@ public class QueryUtilTest extends TestBase {
             String placeholders = QueryUtil.placeholders(3);
             assertEquals("?, ?, ?", placeholders);
             assertEquals("INSERT INTO users (name, email, age) VALUES (?, ?, ?)", "INSERT INTO users (name, email, age) VALUES (" + placeholders + ")");
+        }
+
+        @Test
+        void testPlaceholdersRejectLengthsThatCannotFitAString() {
+            // Exercise the last admissible length arithmetically, without allocating a multi-GB buffer.
+            assertEquals(Integer.MAX_VALUE - 8, QueryUtil.checkPlaceholderLength(715_827_880, 1));
+            assertThrows(IllegalArgumentException.class, () -> QueryUtil.checkPlaceholderLength(715_827_880, 2));
+            assertThrows(IllegalArgumentException.class, () -> QueryUtil.checkPlaceholderLength(715_827_883, 0));
+            assertThrows(IllegalArgumentException.class, () -> QueryUtil.placeholders(Integer.MAX_VALUE));
+            assertThrows(IllegalArgumentException.class, () -> QueryUtil.placeholders(715_827_884));
         }
 
         @ParameterizedTest(name = "negative placeholder count: {0}")
@@ -1415,8 +1497,16 @@ public class QueryUtilTest extends TestBase {
     class TableMetadata {
         @Test
         void testGetTableAlias() {
-            String alias = QueryUtil.tableAlias(Account.class);
-            assertEquals("acc", alias);
+            assertEquals("acc", QueryUtil.tableAlias(Account.class));
+            for (final String name : List.of("[team]", "\"my team\"", "`my team`", "'my team'")) {
+                assertEquals(name, QueryUtil.tableQualifier("AS" + name));
+                assertEquals(name, QueryUtil.tableQualifier("as  " + name));
+            }
+
+            // Normalizing Unicode spaces must not erase a line break before the builder can reject it.
+            final SqlBuilder query = PSC.select("id");
+            assertThrows(IllegalArgumentException.class, () -> query.from(BrokenAliasEntity.class));
+            assertEquals("SELECT id FROM t", query.from("t").build().query());
         }
 
         @Test
@@ -1424,6 +1514,18 @@ public class QueryUtilTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> {
                 QueryUtil.tableAlias(null);
             });
+        }
+
+        @Test
+        void testGetTableAliasRejectsIncompleteOrMultilineDeclarations() {
+            for (final Class<?> type : List.of(BrokenAliasEntity.class, PaddedLineBreakAlias.class, MissingAliasIdentifier.class)) {
+                assertThrows(IllegalArgumentException.class, () -> QueryUtil.tableAlias(type));
+                assertThrows(IllegalArgumentException.class, () -> QueryUtil.tableNameAndAlias(type));
+                assertThrows(IllegalArgumentException.class, () -> PSC.selectFrom(type));
+                final SqlBuilder builder = PSC.select("id").from("t");
+                assertThrows(IllegalArgumentException.class, () -> builder.join(type));
+                assertEquals("SELECT id FROM t", builder.build().query());
+            }
         }
 
         @Test
@@ -1526,6 +1628,19 @@ public class QueryUtilTest extends TestBase {
     @Nested
     class LexicalBoundaries {
         @Test
+        void testCheckRenderedSortItemsRejectsEmptyTopLevelItems() {
+            for (final String valid : List.of("COALESCE(a, b), id", "'a,,b', [c,d]", "$q$a,,b$q$, c", "firstName /* , */, lastName")) {
+                assertDoesNotThrow(() -> QueryUtil.checkRenderedSortItems(valid), valid);
+            }
+
+            for (final String invalid : List.of("", "\u00a0", ",id", "id,", "a, ,b", "id, /* missing */", "a, /* a /* b */ c */, b", "id, -- omitted",
+                    "-- Keep comments\nid, -- omitted")) {
+                assertThrows(IllegalArgumentException.class, () -> QueryUtil.checkRenderedSortItems(invalid), invalid);
+            }
+            assertThrows(IllegalArgumentException.class, () -> QueryUtil.checkRenderedSortItems(null));
+        }
+
+        @Test
         void testGluedColonScannerSkipsQuotedMarkersAndNestedSubscripts() throws Exception {
             final var scan = QueryUtil.class.getDeclaredMethod("containsGluedColon", String.class, int.class);
             scan.setAccessible(true);
@@ -1568,6 +1683,23 @@ public class QueryUtilTest extends TestBase {
         }
 
         @Test
+        void testQuotedRegionsPreserveBoundariesAndValidateOffsets() {
+            final String literal = "q'[it's ?]'";
+            final String typed = "q'ordinary'";
+            final String escaped = "E'it\\'s'";
+            final String text = String.join(", ", literal, typed, escaped, "'unfinished");
+            final QueryUtil.QuotedRegions quotes = new QueryUtil.QuotedRegions(text);
+            assertEquals(literal.length() - 1, quotes.closingIndex(1, false, true));
+            assertEquals(literal.indexOf("'s"), quotes.closingIndex(1, false, false));
+            assertEquals(text.indexOf(typed) + typed.length() - 1, quotes.closingIndex(text.indexOf(typed) + 1, false, true));
+            assertEquals(text.indexOf(escaped) + escaped.length() - 1, quotes.closingIndex(text.indexOf(escaped) + 1, false, true));
+            assertEquals(text.length(), quotes.closingIndex(text.indexOf("'unfinished"), false, true));
+            assertThrows(IllegalArgumentException.class, () -> new QueryUtil.QuotedRegions(null));
+            assertThrows(IllegalArgumentException.class, () -> quotes.closingIndex(0, false, true));
+            assertThrows(IndexOutOfBoundsException.class, () -> quotes.closingIndex(text.length(), false, true));
+        }
+
+        @Test
         void testRawExpressionFallsBackWhenDollarQuotedTokensCannotBeLocated() {
             final SqlParser.Tokenizer tokenizer = SqlParser.tokenizer();
             final String sql = "firstName = $$unclosed";
@@ -1578,11 +1710,51 @@ public class QueryUtilTest extends TestBase {
         }
 
         @Test
+        void testRawTokenAlignmentAfterHashCommentAndAdjacentMarker() {
+            final int[] from = new int[1];
+            final String prefix = "firstName # ignored\n ##{bindName} + ";
+            assertEquals("first_name ##{bindName} + 'a'\n'b'", renderRaw(prefix + "'a'\n'b'", false, from));
+            assertEquals("first_name ##{bindName} + $$a  b$$ + last_name", renderRaw(prefix + "$$a  b$$ + lastName", false, from));
+            assertEquals("first_name ##{bindName} + 'x\\'y' AND lastName", renderRaw(prefix + "'x\\'y' AND lastName", false, from));
+            assertEquals(prefix.length(), from[0]);
+        }
+
+        @Test
         void testRawTokenAlignmentMarksTheRemainingTokensUnlocated() throws Exception {
-            final var offsets = QueryUtil.class.getDeclaredMethod("tokenSourceOffsets", String.class, List.class, int.class);
+            final var offsets = QueryUtil.class.getDeclaredMethod("tokenSourceOffsets", String.class, List.class, int.class, boolean.class);
             offsets.setAccessible(true);
-            assertArrayEquals(new int[] { 0, -1, -1 }, (int[]) offsets.invoke(null, "a", List.of("a", "b", "c"), 2));
-            assertArrayEquals(new int[] { 0, -1 }, (int[]) offsets.invoke(null, "a /* unfinished", List.of("a", "b"), 1));
+            for (final boolean hashComments : new boolean[] { true, false }) {
+                assertArrayEquals(new int[] { 0, -1, -1 }, (int[]) offsets.invoke(null, "a", List.of("a", "b", "c"), 2, hashComments));
+                assertArrayEquals(new int[] { 0, -1 }, (int[]) offsets.invoke(null, "a /* unfinished", List.of("a", "b"), 1, hashComments));
+            }
+        }
+
+        @Test
+        void testSingleTokenAlignmentPreservesVerbatimSuffixAfterSkippedComment() {
+            final int[] verbatimFrom = new int[1];
+            final String expr = "firstName /* note */ = 'a\\'b' AND lastName = 'c'";
+            assertEquals("first_name = 'a\\'b' AND lastName = 'c'", renderRaw(expr, false, verbatimFrom));
+            assertEquals(expr.indexOf("'a"), verbatimFrom[0]);
+            assertEquals("first_name + last_name", renderRaw("firstName + lastName -- note", false, verbatimFrom));
+            assertEquals(-1, verbatimFrom[0]);
+        }
+
+        @Test
+        void testSqlKeywordsAreImmutableAndCaseSensitive() {
+            final Set<String> keywords = QueryUtil.sqlKeywords();
+            assertTrue(keywords.contains("CURRENT_USER"));
+            assertFalse(keywords.contains("current_user"));
+            assertThrows(UnsupportedOperationException.class, () -> keywords.add("MY_KEYWORD"));
+        }
+
+        @Test
+        void testStripControlAndSpacePaddingPreservesInternalSpaces() {
+            assertNull(QueryUtil.stripControlAndSpacePadding(null));
+            assertEquals("", QueryUtil.stripControlAndSpacePadding("\u007f\u2007\t"));
+            assertEquals("AS t", QueryUtil.stripControlAndSpacePadding("\u00a0AS t\t"));
+            assertEquals("a\u2007b", QueryUtil.stripControlAndSpacePadding("\u001fa\u2007b\u202f"));
+            final String name = "firstName";
+            assertSame(name, QueryUtil.stripControlAndSpacePadding(name));
         }
 
         @Test
@@ -1617,6 +1789,16 @@ public class QueryUtilTest extends TestBase {
             assertEquals("arr[1:matrix[row_idx][col_idx][depth_idx]]", renderRaw("arr[1:matrix[rowIdx][colIdx][depthIdx]]", false, verbatimFrom));
             assertEquals("arr[1:t.[colName]]", renderRaw("arr[1:t.[colName]]", false, verbatimFrom));
             assertEquals("arr[1:tag_count]", renderRaw("arr[1:tagCount]", false, verbatimFrom));
+        }
+
+        @Test
+        void testTokenizeExpressionKeepsNestedCommentsAndFollowingTokensSeparate() {
+            final String comment = "/* outer /* inner */ -- :hidden */";
+            assertEquals(List.of("price", "+", "tax"), QueryUtil.tokenizeExpression("price+tax"));
+            assertEquals(List.of("a", comment, "+", "b"), QueryUtil.tokenizeExpression("a" + comment + "+b"));
+            assertFalse(QueryUtil.hasSqlTokenOutsideComments(comment));
+            assertTrue(QueryUtil.hasSqlTokenOutsideComments(comment + "a"));
+            assertThrows(IllegalArgumentException.class, () -> QueryUtil.tokenizeExpression(null));
         }
 
         @Test
@@ -1779,6 +1961,53 @@ public class QueryUtilTest extends TestBase {
         }
 
         @Test
+        void testHiddenAndSiblingClassesDoNotAccumulateMetadataTokens() throws Exception {
+            final Class<?> hidden;
+            try (var bytecode = ConcurrentMetadataBase.class.getResourceAsStream("QueryUtilTest$ConcurrentMetadataBase.class")) {
+                hidden = MethodHandles.lookup().defineHiddenClass(bytecode.readAllBytes(), false).lookupClass();
+            }
+
+            // Load the cache separately from the parent, sibling and descendant entity types.
+            final URL location = QueryUtil.class.getProtectionDomain().getCodeSource().getLocation();
+            try (var plugin = new URLClassLoader(new URL[] { location }, QueryUtil.class.getClassLoader()) {
+                @Override
+                protected synchronized Class<?> loadClass(final String name, final boolean resolve) throws ClassNotFoundException {
+                    if (!name.equals(QueryUtil.class.getName()) && !name.startsWith(QueryUtil.class.getName() + "$")) {
+                        return super.loadClass(name, resolve);
+                    }
+                    final Class<?> loaded = findLoadedClass(name);
+                    final Class<?> result = loaded == null ? findClass(name) : loaded;
+                    if (resolve) {
+                        resolveClass(result);
+                    }
+                    return result;
+                }
+            };
+                 var peer = new URLClassLoader(new URL[0], plugin.getParent());
+                 var child = new URLClassLoader(new URL[0], plugin)) {
+                final Class<?> util = plugin.loadClass(QueryUtil.class.getName());
+                final var metadata = util.getDeclaredMethod("metadataFor", Class.class);
+                metadata.setAccessible(true);
+                final Field cache = util.getDeclaredField("PARENT_METADATA");
+                cache.setAccessible(true);
+                final Map<?, ?> tokens = (Map<?, ?>) cache.get(null);
+                assertSame(metadata.invoke(null, ConcurrentMetadataBase.class), metadata.invoke(null, ConcurrentMetadataBase.class));
+                final int retained = tokens.size();
+                metadata.invoke(null, hidden);
+                metadata.invoke(null, hidden.arrayType().arrayType());
+
+                // Proxy classes belong to the requested loader. This checks the lifetime rule without
+                // depending on actual garbage collection or the VM's class-unloading schedule.
+                final Class<?> sibling = Proxy.newProxyInstance(peer, new Class<?>[] { Runnable.class }, (target, method, args) -> null).getClass();
+                final Class<?> descendant = Proxy.newProxyInstance(child, new Class<?>[] { Runnable.class }, (target, method, args) -> null).getClass();
+                assertNotSame(metadata.invoke(null, sibling), metadata.invoke(null, sibling));
+                assertNotSame(metadata.invoke(null, sibling.arrayType()), metadata.invoke(null, sibling.arrayType()));
+                assertSame(metadata.invoke(null, descendant), metadata.invoke(null, descendant));
+                assertEquals(retained, tokens.size());
+            }
+        }
+
+        @Test
         void testMapClassesDoNotBecomeColumnInfoCacheKeys() throws Exception {
             for (final NamingPolicy policy : NamingPolicy.values()) {
                 assertSame(ImmutableMap.empty(), QueryUtil.propToColumnInfoMap(UnmappedMap.class, policy));
@@ -1786,6 +2015,23 @@ public class QueryUtilTest extends TestBase {
             assertSame(ImmutableMap.empty(), QueryUtil.propToColumnInfoMap(UnmappedMap.class, null));
             assertTrue(isUnpublished(metadataSlot(UnmappedMap.class, "propColumnInfoMaps")), "A Map class has no mapping to cache");
             assertThrows(IllegalArgumentException.class, () -> QueryUtil.propToColumnInfoMap(null, null));
+        }
+
+        @Test
+        void testParentLoadedTypesRetainOnlyLibraryIndependentTokens() throws Exception {
+            final Field field = QueryUtil.class.getDeclaredField("CLASS_METADATA");
+            field.setAccessible(true);
+            final ClassValue<?> slots = (ClassValue<?>) field.get(null);
+            // A bootstrap-loaded type outlives a reloadable copy of this library. Inspect its slot
+            // directly so this regression does not depend on GC or class-unloading schedules.
+            assertEquals(Object.class, slots.get(String.class).getClass());
+            assertNotSame(slots.get(String.class), slots.get(Integer.class));
+            assertSame(metadataSlot(String.class, "idPropInfos"), metadataSlot(String.class, "idPropInfos"));
+            assertNotSame(metadataSlot(String.class, "idPropInfos"), metadataSlot(Integer.class, "idPropInfos"));
+            assertSame(metadataSlot(String.class, "propertyNames"), QueryUtil.propertyNamesSlot(String.class));
+            assertSame(metadataSlot(String.class, "subEntityNames"), QueryUtil.subEntityNamesSlot(String.class));
+            assertSame(AbstractQueryBuilder.loadPropNamesByClass(Account.class), QueryUtil.propertyNamesSlot(Account.class).get());
+            assertSame(AbstractQueryBuilder.getSubEntityPropNames(Account.class), QueryUtil.subEntityNamesSlot(Account.class).get());
         }
 
         // R13-5: the per-class metadata lives in a ClassValue holder attached to the class itself. No static map keyed by Class
@@ -1838,14 +2084,37 @@ public class QueryUtilTest extends TestBase {
                 register.invoke(null, first, Account.class);
                 assertSame(Account.class, QueryUtil.beanInfoForColumnInfoMap(first).clazz);
 
-                // Enqueue the weak reference directly so the test does not depend on garbage collection timing.
+                // Simulate collection of the map before its owner is drained. A cleared key retains
+                // its hash and is equal only to itself, including when both references are cleared.
+                final Reference<?> stored = (Reference<?>) owners.keySet().stream().filter(firstKey::equals).findFirst().orElseThrow();
+                final Reference<?> other = (Reference<?>) keyConstructor.newInstance(first);
+                assertSame(first, stored.get());
+                assertEquals(other, stored);
+                final int hash = stored.hashCode();
                 final Reference<?> owner = (Reference<?>) owners.get(firstKey);
+                stored.clear();
+                other.clear();
+                assertEquals(hash, stored.hashCode());
+                assertTrue(stored.equals(stored));
+                assertNotEquals(stored, other);
+                assertNotEquals(stored, firstKey);
                 assertTrue(owner.enqueue());
                 register.invoke(null, second, Account.class);
 
+                assertFalse(owners.containsKey(stored));
                 assertFalse(owners.containsKey(firstKey));
                 assertNull(QueryUtil.beanInfoForColumnInfoMap(first));
                 assertSame(Account.class, QueryUtil.beanInfoForColumnInfoMap(second).clazz);
+
+                // A hidden parent class may stay live while one of its uncached maps is collected.
+                // The key's own notification must remove that entry without waiting for class unloading.
+                final Reference<?> secondStored = (Reference<?>) owners.keySet().stream().filter(secondKey::equals).findFirst().orElseThrow();
+                final Reference<?> liveOwner = (Reference<?>) owners.get(secondKey);
+                assertTrue(secondStored.enqueue());
+                register.invoke(null, first, Account.class);
+                assertSame(Account.class, liveOwner.get());
+                assertFalse(owners.containsKey(secondStored));
+                assertSame(Account.class, QueryUtil.beanInfoForColumnInfoMap(first).clazz);
             } finally {
                 owners.remove(firstKey);
                 owners.remove(secondKey);
@@ -1976,6 +2245,25 @@ public class QueryUtilTest extends TestBase {
     @Nested
     class NestedExclusionLookup {
         @Test
+        void testLargeExclusionsHonorSortedComparatorsAndMatchIdentitySetEntriesBySpelling() {
+            final Set<String> insensitive = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+            insensitive.addAll(exclusionMisses(32));
+            insensitive.add("CHILD");
+            assertEquals(List.of("visible", "childish"), QueryUtil.selectPropNames(ExclusionRoot.class, true, insensitive));
+
+            final Set<String> identities = Collections.newSetFromMap(new IdentityHashMap<>());
+            identities.addAll(exclusionMisses(32));
+            identities.add(new String("child.firstName"));
+            identities.add(new String("child.firstName"));
+            identities.add(null);
+            assertEquals(List.of("visible", "childish", "child.lastName"), QueryUtil.selectPropNames(ExclusionRoot.class, true, identities));
+
+            insensitive.remove("CHILD");
+            insensitive.add("child");
+            assertEquals(List.of("visible", "childish"), QueryUtil.selectPropNames(ExclusionRoot.class, true, insensitive));
+        }
+
+        @Test
         void testLargeExclusionsPreservePathBoundariesNullsAndOrder() {
             final Set<String> exclusions = exclusionMisses(32);
             exclusions.addAll(Arrays.asList(null, "", "chil", "child.", "child.first", "childish."));
@@ -1993,26 +2281,6 @@ public class QueryUtilTest extends TestBase {
         }
 
         @Test
-        void testLargeExclusionsUseExactStringsForComparatorAndIdentitySets() {
-            final Set<String> insensitive = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
-            insensitive.addAll(exclusionMisses(32));
-            insensitive.add("CHILD");
-            assertEquals(List.of("visible", "childish", "child.firstName", "child.lastName"),
-                    QueryUtil.selectPropNames(ExclusionRoot.class, true, insensitive));
-
-            final Set<String> identities = Collections.newSetFromMap(new IdentityHashMap<>());
-            identities.addAll(exclusionMisses(32));
-            identities.add(new String("child.firstName"));
-            identities.add(new String("child.firstName"));
-            identities.add(null);
-            assertEquals(List.of("visible", "childish", "child.lastName"), QueryUtil.selectPropNames(ExclusionRoot.class, true, identities));
-
-            insensitive.remove("CHILD");
-            insensitive.add("child");
-            assertEquals(List.of("visible", "childish"), QueryUtil.selectPropNames(ExclusionRoot.class, true, insensitive));
-        }
-
-        @Test
         void testLargeExclusionsVisitIrrelevantCallerEntriesOnlyLinearly() {
             final CountingExclusions exclusions = new CountingExclusions(exclusionMisses(64));
             assertEquals(List.of("visible", "childish", "child.firstName", "child.lastName"), QueryUtil.selectPropNames(ExclusionRoot.class, true, exclusions));
@@ -2020,11 +2288,17 @@ public class QueryUtilTest extends TestBase {
         }
 
         @Test
-        void testSmallExclusionsRetainExactStringSemantics() {
+        void testSmallExclusionsHonorSortedComparatorsAtEveryPathBoundary() {
             final Set<String> insensitive = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+            insensitive.add("VISIBLE");
+            assertEquals(List.of("childish"), QueryUtil.selectPropNames(ExclusionRoot.class, false, insensitive));
+            assertEquals(List.of("childish", "child.firstName", "child.lastName"), QueryUtil.selectPropNames(ExclusionRoot.class, true, insensitive));
+            insensitive.add("CHILD.FIRSTNAME");
+            assertEquals(List.of("childish", "child.lastName"), QueryUtil.selectPropNames(new ExclusionRoot(), true, insensitive));
             insensitive.add("CHILD");
+            assertEquals(List.of("childish"), QueryUtil.selectPropNames(ExclusionRoot.class, true, insensitive));
             assertEquals(List.of("visible", "childish", "child.firstName", "child.lastName"),
-                    QueryUtil.selectPropNames(ExclusionRoot.class, true, insensitive));
+                    QueryUtil.selectPropNames(ExclusionRoot.class, true, Set.of("CHILD")));
             assertEquals(List.of("visible", "childish"), QueryUtil.selectPropNames(ExclusionRoot.class, true, Set.of("child")));
             assertEquals(List.of("visible", "childish", "child.firstName", "child.lastName"),
                     QueryUtil.selectPropNames(ExclusionRoot.class, true, Collections.singleton(null)));
@@ -2148,6 +2422,79 @@ public class QueryUtilTest extends TestBase {
 
             // A '#' the tokenizer keeps still renders through the token loop.
             assertEquals("COALESCE(nick_name, '#N/A') > 5", Filters.gt("COALESCE(nickName, '#N/A')", 5).toSql(snake));
+        }
+    }
+
+    @Nested
+    class RawExpressionSubscripts {
+        @Test
+        void testChainedSubscriptsKeepQuotedBracketsAndSpaces() {
+            final Dsl postgres = Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of("PostgreSQL")).build());
+            for (final String literal : List.of("'a]  as  b'", "E'a]  as  b'", "'a'']  as  b'", "\"a]  as  b\"")) {
+                final String item = "arr[1][[" + literal + "]] AS outputAlias";
+                for (final Dsl dsl : List.of(PSC, postgres)) {
+                    assertEquals("SELECT " + item + " FROM t", dsl.select(item).from("t").build().query(), item);
+                }
+            }
+        }
+
+        @Test
+        void testCustomSeparatorRetainsItsLeadingSpaceAfterANestedBracket() {
+            final SqlParser.Tokenizer tokenizer = SqlParser.tokenizer(SqlParser.TokenizerConfig.builder().withSeparator(" +").build());
+            for (final String gap : List.of(" + ", "  + ", "+")) {
+                final String expression = "arr[['a]  as  b']" + gap + "col]";
+                final StringBuilder result = new StringBuilder();
+                QueryUtil.appendRawExpression(result, expression, tokenizer.tokenize(expression), tokenizer, false, String::toUpperCase, String::toUpperCase);
+                assertEquals("ARR[['a]  as  b']" + gap + "COL]", result.toString());
+            }
+        }
+
+        @Test
+        void testMixedTypedAndAlternativeLiteralsRespectEachQuoteConvention() {
+            for (final int count : List.of(1, 128)) {
+                final String prefix = "arr[" + "q'ordinary', ".repeat(count) + "q'[it\\'s]', ";
+                final int[] verbatimFrom = new int[1];
+                assertEquals(prefix + "first_name] + last_name", renderRaw(prefix + "firstName] + lastName", false, verbatimFrom));
+                assertEquals(-1, verbatimFrom[0]);
+            }
+
+            // An unclosed punctuation delimiter still permits the conservative ordinary-string check.
+            final String ambiguous = "q'[can\\'t close";
+            final int[] verbatimFrom = new int[1];
+            assertEquals(ambiguous, renderRaw(ambiguous, false, verbatimFrom));
+            assertEquals(0, verbatimFrom[0]);
+        }
+
+        @Test
+        void testNestedBracketsKeepAdjacentColumnMappings() {
+            final int[] verbatimFrom = new int[1];
+            for (final String expression : List.of("myArray[['a]  as  b'] + firstName]", "myArray[firstName + ['a]  as  b']]",
+                    "myArray[1][['a]  as  b'] + firstName + ['x]  as  y']][colName]", "myArray[otherArray[['a]  as  b']][colName] + firstName]",
+                    "ARRAY[['a]  as  b', 'x]  as  y'], ['c]  as  d', 'e']]")) {
+                final String expected = expression.replace("myArray", "my_array")
+                        .replace("firstName", "first_name")
+                        .replace("colName", "col_name")
+                        .replace("otherArray", "other_array");
+                assertEquals(expected, renderRaw(expression, false, verbatimFrom), expression);
+                assertEquals(-1, verbatimFrom[0], expression);
+            }
+        }
+
+        @Test
+        void testOracleAlternativeQuotesKeepLiteralAndFollowingColumn() {
+            final Dsl oracle = Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of("Oracle")).build());
+            for (final String literal : List.of("q'[it's ]  as  b]'", "NQ'!don't ]  as  b!'", "Q'{isn't /* a comment */ ]  as  b}'", "q'[it's \u3000  as  b]'",
+                    "q'!it\\'s ]  as  b!'")) {
+                for (final String expression : List.of("arr[" + literal + " || firstName]", "arr[1][" + literal + " || firstName]",
+                        "arr[1][[" + literal + "] || firstName]")) {
+                    final String expected = expression.replace("firstName", "first_name");
+                    assertEquals(expected, renderRaw(expression, false, new int[1]), expression);
+                    for (final Dsl dsl : List.of(PSC, oracle)) {
+                        assertEquals("SELECT " + expected + " AS outputAlias FROM t", dsl.select(expression + " AS outputAlias").from("t").build().query(),
+                                expression);
+                    }
+                }
+            }
         }
     }
 
@@ -2366,9 +2713,9 @@ public class QueryUtilTest extends TestBase {
 
     /** The value of the per-class metadata slot {@code slotName} that QueryUtil keeps for {@code type}, read reflectively. */
     private static Object metadataSlot(final Class<?> type, final String slotName) throws Exception {
-        final Field holderField = QueryUtil.class.getDeclaredField("CLASS_METADATA");
-        holderField.setAccessible(true);
-        final Object metadata = ((ClassValue<?>) holderField.get(null)).get(type);
+        final var resolve = QueryUtil.class.getDeclaredMethod("metadataFor", Class.class);
+        resolve.setAccessible(true);
+        final Object metadata = resolve.invoke(null, type);
         final Field slotField = metadata.getClass().getDeclaredField(slotName);
         slotField.setAccessible(true);
         return slotField.get(metadata);
@@ -2938,6 +3285,18 @@ public class QueryUtilTest extends TestBase {
         public void setId(final int id) {
             this.id = id;
         }
+    }
+
+    @Table(name = "broken_alias_table", alias = "AS\u00a0\r\n bad")
+    static class BrokenAliasEntity extends AliasOnlyEntity {
+    }
+
+    @Table(name = "padded_line_break", alias = "\r\n AS e\t")
+    static class PaddedLineBreakAlias extends AliasOnlyEntity {
+    }
+
+    @Table(name = "incomplete_alias", alias = "aS\u00a0")
+    static class MissingAliasIdentifier extends AliasOnlyEntity {
     }
 
     static class CaseDistinctColumns {

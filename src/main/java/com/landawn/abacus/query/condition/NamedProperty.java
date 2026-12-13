@@ -38,6 +38,11 @@ import com.landawn.abacus.util.N;
  * {@code startsWith}, {@code endsWith}, and {@code contains} add {@code %} wildcards but do not
  * escape {@code %} or {@code _} supplied by the caller; those characters retain SQL LIKE semantics.</p>
  *
+ * <p>Use {@link Filters#expr(String)} to refer to another column in a comparison. Passing a
+ * {@code NamedProperty} as a value is rejected. Numeric values are retained for binding, including
+ * non-finite floating-point values. Rendering an unsupported numeric literal with
+ * {@link Condition#toSql(com.landawn.abacus.util.NamingPolicy)} throws {@link IllegalArgumentException}.</p>
+ *
  * <p>Key features:</p>
  * <ul>
  *   <li>Fluent API for creating various SQL conditions</li>
@@ -175,11 +180,10 @@ public class NamedProperty {
      * @param value the value to compare against. Can be of any type compatible with the property;
      *              {@code null} renders as {@code IS NULL}.
      * @return an Equal condition for this property
-     * @throws IllegalArgumentException if {@code value} is a blank or comment-only {@link SqlExpression}, a {@link Condition} (other than an
+     * @throws IllegalArgumentException if {@code value} is a {@link SqlExpression} with no SQL tokens or an unterminated block comment, a {@link Condition} (other than an
      *                                  {@link SqlExpression}, a scalar {@link SubQuery} or a direct {@link All}/{@link Any}/{@link Some}
      *                                  operand), a structured {@link SubQuery} whose known, non-wildcard projection does not
-     *                                  contain exactly one column, a cyclic object array, or a {@link Float} or {@link Double}
-     *                                  that is {@code NaN} or infinite or another {@link Number} whose text is not a valid numeric literal
+     *                                  contain exactly one column, a cyclic object array, or a {@link NamedProperty}
      * @see Equal
      * @see Filters#equal(String, Object)
      */
@@ -199,11 +203,10 @@ public class NamedProperty {
      *
      * @param value the value to compare against; {@code null} renders as {@code IS NULL}
      * @return an Equal condition for this property
-     * @throws IllegalArgumentException if {@code value} is a blank or comment-only {@link SqlExpression}, a {@link Condition} (other than an
+     * @throws IllegalArgumentException if {@code value} is a {@link SqlExpression} with no SQL tokens or an unterminated block comment, a {@link Condition} (other than an
      *                                  {@link SqlExpression}, a scalar {@link SubQuery} or a direct {@link All}/{@link Any}/{@link Some}
      *                                  operand), a structured {@link SubQuery} whose known, non-wildcard projection does not
-     *                                  contain exactly one column, a cyclic object array, or a {@link Float} or {@link Double}
-     *                                  that is {@code NaN} or infinite or another {@link Number} whose text is not a valid numeric literal
+     *                                  contain exactly one column, a cyclic object array, or a {@link NamedProperty}
      * @see #equal(Object)
      */
     @Beta
@@ -237,11 +240,10 @@ public class NamedProperty {
      *               {@code byte[]}, which stays one binary value) is treated as the value list itself, as by
      *               {@link #equalsAny(Collection)}.
      * @return an Or condition containing multiple Equal conditions
-     * @throws IllegalArgumentException if {@code values} is {@code null} or empty, or if an element is a blank or comment-only {@link SqlExpression},
+     * @throws IllegalArgumentException if {@code values} is {@code null} or empty, or if an element is a {@link SqlExpression} with no SQL tokens or an unterminated block comment,
      *                                  a {@link Condition} (other than an {@link SqlExpression}, a scalar {@link SubQuery} or a direct
      *                                  {@link All}/{@link Any}/{@link Some} operand), a structured {@link SubQuery} whose known,
-     *                                  non-wildcard projection does not contain exactly one column, a cyclic object array, or a {@link Float} or {@link Double}
-     *                                  that is {@code NaN} or infinite or another {@link Number} whose text is not a valid numeric literal
+     *                                  non-wildcard projection does not contain exactly one column, a cyclic object array, or a {@link NamedProperty}
      * @see Or
      * @see Equal
      * @see com.landawn.abacus.query.Filters#anyEqual(java.util.Map)
@@ -467,7 +469,7 @@ public class NamedProperty {
      *
      * @param values primitive float values to check. Must not be {@code null} or empty.
      * @return an Or condition containing multiple Equal conditions
-     * @throws IllegalArgumentException if {@code values} is {@code null} or empty, or contains a {@code NaN} or infinite value
+     * @throws IllegalArgumentException if {@code values} is {@code null} or empty
      * @see Or
      * @see Equal
      */
@@ -495,7 +497,7 @@ public class NamedProperty {
      *
      * @param values primitive double values to check. Must not be {@code null} or empty.
      * @return an Or condition containing multiple Equal conditions
-     * @throws IllegalArgumentException if {@code values} is {@code null} or empty, or contains a {@code NaN} or infinite value
+     * @throws IllegalArgumentException if {@code values} is {@code null} or empty
      * @see Or
      * @see Equal
      */
@@ -531,11 +533,10 @@ public class NamedProperty {
      *               Must not be {@code null} or empty, and must still yield at least one element when iterated.
      * @return an Or condition containing multiple Equal conditions
      * @throws IllegalArgumentException if {@code values} is {@code null} or empty, or yields no elements when iterated, or if an
-     *                                  element is a blank or comment-only {@link SqlExpression}, a {@link Condition} (other than an {@link SqlExpression},
+     *                                  element is a {@link SqlExpression} with no SQL tokens or an unterminated block comment, a {@link Condition} (other than an {@link SqlExpression},
      *                                  a scalar {@link SubQuery} or a direct {@link All}/{@link Any}/{@link Some} operand), a
      *                                  structured {@link SubQuery} whose known, non-wildcard projection does not contain exactly one column,
-     *                                  a cyclic object array, or a {@link Float} or {@link Double}
-     *                                  that is {@code NaN} or infinite or another {@link Number} whose text is not a valid numeric literal
+     *                                  a cyclic object array, or a {@link NamedProperty}
      * @see Or
      * @see Equal
      */
@@ -567,11 +568,10 @@ public class NamedProperty {
      *
      * @param value the value to compare against. Can be of any type compatible with the property.
      * @return a NotEqual condition for this property ({@code null} renders as {@code IS NOT NULL})
-     * @throws IllegalArgumentException if {@code value} is a blank or comment-only {@link SqlExpression}, a {@link Condition} (other than an
+     * @throws IllegalArgumentException if {@code value} is a {@link SqlExpression} with no SQL tokens or an unterminated block comment, a {@link Condition} (other than an
      *                                  {@link SqlExpression}, a scalar {@link SubQuery} or a direct {@link All}/{@link Any}/{@link Some}
      *                                  operand), a structured {@link SubQuery} whose known, non-wildcard projection does not
-     *                                  contain exactly one column, a cyclic object array, or a {@link Float} or {@link Double}
-     *                                  that is {@code NaN} or infinite or another {@link Number} whose text is not a valid numeric literal
+     *                                  contain exactly one column, a cyclic object array, or a {@link NamedProperty}
      * @see NotEqual
      * @see Filters#notEqual(String, Object)
      */
@@ -591,11 +591,10 @@ public class NamedProperty {
      *
      * @param value the value to compare against
      * @return a NotEqual condition for this property ({@code null} renders as {@code IS NOT NULL})
-     * @throws IllegalArgumentException if {@code value} is a blank or comment-only {@link SqlExpression}, a {@link Condition} (other than an
+     * @throws IllegalArgumentException if {@code value} is a {@link SqlExpression} with no SQL tokens or an unterminated block comment, a {@link Condition} (other than an
      *                                  {@link SqlExpression}, a scalar {@link SubQuery} or a direct {@link All}/{@link Any}/{@link Some}
      *                                  operand), a structured {@link SubQuery} whose known, non-wildcard projection does not
-     *                                  contain exactly one column, a cyclic object array, or a {@link Float} or {@link Double}
-     *                                  that is {@code NaN} or infinite or another {@link Number} whose text is not a valid numeric literal
+     *                                  contain exactly one column, a cyclic object array, or a {@link NamedProperty}
      * @see #notEqual(Object)
      */
     @Beta
@@ -616,11 +615,10 @@ public class NamedProperty {
      * @param value the value to compare against. Can be numeric, date, string, or any comparable type.
      * @return a GreaterThan condition for this property
      * @throws IllegalArgumentException if {@code value} is {@code null} (use {@code isNull()}/{@code isNotNull()} instead),
-     *                                  a blank or comment-only {@link SqlExpression}, a {@link Condition} (other than an {@link SqlExpression},
+     *                                  a {@link SqlExpression} with no SQL tokens or an unterminated block comment, a {@link Condition} (other than an {@link SqlExpression},
      *                                  a scalar {@link SubQuery} or a direct {@link All}/{@link Any}/{@link Some} operand), a
      *                                  structured {@link SubQuery} whose known, non-wildcard projection does not contain exactly one column,
-     *                                  a cyclic object array, or a {@link Float} or {@link Double}
-     *                                  that is {@code NaN} or infinite or another {@link Number} whose text is not a valid numeric literal
+     *                                  a cyclic object array, or a {@link NamedProperty}
      * @see GreaterThan
      * @see Filters#greaterThan(String, Object)
      */
@@ -641,11 +639,10 @@ public class NamedProperty {
      * @param value the value to compare against
      * @return a GreaterThan condition for this property
      * @throws IllegalArgumentException if {@code value} is {@code null} (use {@code isNull()}/{@code isNotNull()} instead),
-     *                                  a blank or comment-only {@link SqlExpression}, a {@link Condition} (other than an {@link SqlExpression},
+     *                                  a {@link SqlExpression} with no SQL tokens or an unterminated block comment, a {@link Condition} (other than an {@link SqlExpression},
      *                                  a scalar {@link SubQuery} or a direct {@link All}/{@link Any}/{@link Some} operand), a
      *                                  structured {@link SubQuery} whose known, non-wildcard projection does not contain exactly one column,
-     *                                  a cyclic object array, or a {@link Float} or {@link Double}
-     *                                  that is {@code NaN} or infinite or another {@link Number} whose text is not a valid numeric literal
+     *                                  a cyclic object array, or a {@link NamedProperty}
      * @see #greaterThan(Object)
      */
     @Beta
@@ -666,11 +663,10 @@ public class NamedProperty {
      * @param value the value to compare against. Can be numeric, date, string, or any comparable type.
      * @return a GreaterThanOrEqual condition for this property
      * @throws IllegalArgumentException if {@code value} is {@code null} (use {@code isNull()}/{@code isNotNull()} instead),
-     *                                  a blank or comment-only {@link SqlExpression}, a {@link Condition} (other than an {@link SqlExpression},
+     *                                  a {@link SqlExpression} with no SQL tokens or an unterminated block comment, a {@link Condition} (other than an {@link SqlExpression},
      *                                  a scalar {@link SubQuery} or a direct {@link All}/{@link Any}/{@link Some} operand), a
      *                                  structured {@link SubQuery} whose known, non-wildcard projection does not contain exactly one column,
-     *                                  a cyclic object array, or a {@link Float} or {@link Double}
-     *                                  that is {@code NaN} or infinite or another {@link Number} whose text is not a valid numeric literal
+     *                                  a cyclic object array, or a {@link NamedProperty}
      * @see GreaterThanOrEqual
      * @see Filters#greaterThanOrEqual(String, Object)
      */
@@ -691,11 +687,10 @@ public class NamedProperty {
      * @param value the value to compare against
      * @return a GreaterThanOrEqual condition for this property
      * @throws IllegalArgumentException if {@code value} is {@code null} (use {@code isNull()}/{@code isNotNull()} instead),
-     *                                  a blank or comment-only {@link SqlExpression}, a {@link Condition} (other than an {@link SqlExpression},
+     *                                  a {@link SqlExpression} with no SQL tokens or an unterminated block comment, a {@link Condition} (other than an {@link SqlExpression},
      *                                  a scalar {@link SubQuery} or a direct {@link All}/{@link Any}/{@link Some} operand), a
      *                                  structured {@link SubQuery} whose known, non-wildcard projection does not contain exactly one column,
-     *                                  a cyclic object array, or a {@link Float} or {@link Double}
-     *                                  that is {@code NaN} or infinite or another {@link Number} whose text is not a valid numeric literal
+     *                                  a cyclic object array, or a {@link NamedProperty}
      * @see #greaterThanOrEqual(Object)
      */
     @Beta
@@ -716,11 +711,10 @@ public class NamedProperty {
      * @param value the value to compare against. Can be numeric, date, string, or any comparable type.
      * @return a LessThan condition for this property
      * @throws IllegalArgumentException if {@code value} is {@code null} (use {@code isNull()}/{@code isNotNull()} instead),
-     *                                  a blank or comment-only {@link SqlExpression}, a {@link Condition} (other than an {@link SqlExpression},
+     *                                  a {@link SqlExpression} with no SQL tokens or an unterminated block comment, a {@link Condition} (other than an {@link SqlExpression},
      *                                  a scalar {@link SubQuery} or a direct {@link All}/{@link Any}/{@link Some} operand), a
      *                                  structured {@link SubQuery} whose known, non-wildcard projection does not contain exactly one column,
-     *                                  a cyclic object array, or a {@link Float} or {@link Double}
-     *                                  that is {@code NaN} or infinite or another {@link Number} whose text is not a valid numeric literal
+     *                                  a cyclic object array, or a {@link NamedProperty}
      * @see LessThan
      * @see Filters#lessThan(String, Object)
      */
@@ -741,11 +735,10 @@ public class NamedProperty {
      * @param value the value to compare against
      * @return a LessThan condition for this property
      * @throws IllegalArgumentException if {@code value} is {@code null} (use {@code isNull()}/{@code isNotNull()} instead),
-     *                                  a blank or comment-only {@link SqlExpression}, a {@link Condition} (other than an {@link SqlExpression},
+     *                                  a {@link SqlExpression} with no SQL tokens or an unterminated block comment, a {@link Condition} (other than an {@link SqlExpression},
      *                                  a scalar {@link SubQuery} or a direct {@link All}/{@link Any}/{@link Some} operand), a
      *                                  structured {@link SubQuery} whose known, non-wildcard projection does not contain exactly one column,
-     *                                  a cyclic object array, or a {@link Float} or {@link Double}
-     *                                  that is {@code NaN} or infinite or another {@link Number} whose text is not a valid numeric literal
+     *                                  a cyclic object array, or a {@link NamedProperty}
      * @see #lessThan(Object)
      */
     @Beta
@@ -766,11 +759,10 @@ public class NamedProperty {
      * @param value the value to compare against. Can be numeric, date, string, or any comparable type.
      * @return a LessThanOrEqual condition for this property
      * @throws IllegalArgumentException if {@code value} is {@code null} (use {@code isNull()}/{@code isNotNull()} instead),
-     *                                  a blank or comment-only {@link SqlExpression}, a {@link Condition} (other than an {@link SqlExpression},
+     *                                  a {@link SqlExpression} with no SQL tokens or an unterminated block comment, a {@link Condition} (other than an {@link SqlExpression},
      *                                  a scalar {@link SubQuery} or a direct {@link All}/{@link Any}/{@link Some} operand), a
      *                                  structured {@link SubQuery} whose known, non-wildcard projection does not contain exactly one column,
-     *                                  a cyclic object array, or a {@link Float} or {@link Double}
-     *                                  that is {@code NaN} or infinite or another {@link Number} whose text is not a valid numeric literal
+     *                                  a cyclic object array, or a {@link NamedProperty}
      * @see LessThanOrEqual
      * @see Filters#lessThanOrEqual(String, Object)
      */
@@ -791,11 +783,10 @@ public class NamedProperty {
      * @param value the value to compare against
      * @return a LessThanOrEqual condition for this property
      * @throws IllegalArgumentException if {@code value} is {@code null} (use {@code isNull()}/{@code isNotNull()} instead),
-     *                                  a blank or comment-only {@link SqlExpression}, a {@link Condition} (other than an {@link SqlExpression},
+     *                                  a {@link SqlExpression} with no SQL tokens or an unterminated block comment, a {@link Condition} (other than an {@link SqlExpression},
      *                                  a scalar {@link SubQuery} or a direct {@link All}/{@link Any}/{@link Some} operand), a
      *                                  structured {@link SubQuery} whose known, non-wildcard projection does not contain exactly one column,
-     *                                  a cyclic object array, or a {@link Float} or {@link Double}
-     *                                  that is {@code NaN} or infinite or another {@link Number} whose text is not a valid numeric literal
+     *                                  a cyclic object array, or a {@link NamedProperty}
      * @see #lessThanOrEqual(Object)
      */
     @Beta
@@ -962,11 +953,10 @@ public class NamedProperty {
      * @param minValue the minimum value (inclusive). Can be numeric, date, string, or any comparable type.
      * @param maxValue the maximum value (inclusive). Can be numeric, date, string, or any comparable type.
      * @return a Between condition for this property
-     * @throws IllegalArgumentException if {@code minValue} or {@code maxValue} is {@code null}, a blank or comment-only {@link SqlExpression},
+     * @throws IllegalArgumentException if {@code minValue} or {@code maxValue} is {@code null}, a {@link SqlExpression} with no SQL tokens or an unterminated block comment,
      *                                  a {@link Condition} (other than an {@link SqlExpression} or a scalar {@link SubQuery}), a
      *                                  structured {@link SubQuery} whose known, non-wildcard projection does not contain exactly one column,
-     *                                  a cyclic object array, or a {@link Float} or {@link Double}
-     *                                  that is {@code NaN} or infinite or another {@link Number} whose text is not a valid numeric literal
+     *                                  a cyclic object array, or a {@link NamedProperty}
      * @see Between
      * @see Filters#between(String, Object, Object)
      */
@@ -989,11 +979,10 @@ public class NamedProperty {
      * @param maxValue the upper bound of the excluded range (this boundary is excluded when the bounds are ordered).
      *                 Can be numeric, date, string, or any comparable type.
      * @return a NotBetween condition for this property
-     * @throws IllegalArgumentException if {@code minValue} or {@code maxValue} is {@code null}, a blank or comment-only {@link SqlExpression},
+     * @throws IllegalArgumentException if {@code minValue} or {@code maxValue} is {@code null}, a {@link SqlExpression} with no SQL tokens or an unterminated block comment,
      *                                  a {@link Condition} (other than an {@link SqlExpression} or a scalar {@link SubQuery}), a
      *                                  structured {@link SubQuery} whose known, non-wildcard projection does not contain exactly one column,
-     *                                  a cyclic object array, or a {@link Float} or {@link Double}
-     *                                  that is {@code NaN} or infinite or another {@link Number} whose text is not a valid numeric literal
+     *                                  a cyclic object array, or a {@link NamedProperty}
      * @see NotBetween
      * @see Filters#notBetween(String, Object, Object)
      */
@@ -1181,10 +1170,9 @@ public class NamedProperty {
      *            {@link com.landawn.abacus.query.Filters#in(String, Object...)}
      * @return an In condition for this property
      * @throws IllegalArgumentException if {@code values} is {@code null} or empty, or contains a {@code null} element, a
-     *                                  {@link Condition} (other than a {@link SqlExpression} containing a SQL token or a scalar {@link SubQuery}),
+     *                                  {@link Condition} (other than a {@link SqlExpression} containing a SQL token and no unterminated block comment or a scalar {@link SubQuery}),
      *                                  a structured {@link SubQuery} whose known, non-wildcard projection does not contain exactly
-     *                                  one column, a cyclic object array, or a {@link Float} or {@link Double}
-     *                                  that is {@code NaN} or infinite or another {@link Number} whose text is not a valid numeric literal
+     *                                  one column, a cyclic object array, or a {@link NamedProperty}
      * @see In
      * @see Filters#in(String, Object[])
      */
@@ -1317,7 +1305,7 @@ public class NamedProperty {
      *
      * @param values primitive float values to check membership against. Must not be {@code null} or empty.
      * @return an In condition for this property
-     * @throws IllegalArgumentException if {@code values} is {@code null} or empty, or contains a {@code NaN} or infinite value
+     * @throws IllegalArgumentException if {@code values} is {@code null} or empty
      * @see In
      * @see Filters#in(String, float[])
      */
@@ -1336,7 +1324,7 @@ public class NamedProperty {
      *
      * @param values primitive double values to check membership against. Must not be {@code null} or empty.
      * @return an In condition for this property
-     * @throws IllegalArgumentException if {@code values} is {@code null} or empty, or contains a {@code NaN} or infinite value
+     * @throws IllegalArgumentException if {@code values} is {@code null} or empty
      * @see In
      * @see Filters#in(String, double[])
      */
@@ -1363,10 +1351,9 @@ public class NamedProperty {
      * @param values collection of values to check membership against (must not be {@code null} or empty)
      * @return an In condition for this property
      * @throws IllegalArgumentException if {@code values} is {@code null} or empty, or contains a {@code null} element, a
-     *                                  {@link Condition} (other than a {@link SqlExpression} containing a SQL token or a scalar {@link SubQuery}),
+     *                                  {@link Condition} (other than a {@link SqlExpression} containing a SQL token and no unterminated block comment or a scalar {@link SubQuery}),
      *                                  a structured {@link SubQuery} whose known, non-wildcard projection does not contain exactly
-     *                                  one column, a cyclic object array, or a {@link Float} or {@link Double}
-     *                                  that is {@code NaN} or infinite or another {@link Number} whose text is not a valid numeric literal
+     *                                  one column, a cyclic object array, or a {@link NamedProperty}
      * @see In
      * @see Filters#in(String, Collection)
      */
@@ -1416,10 +1403,9 @@ public class NamedProperty {
      *            {@link com.landawn.abacus.query.Filters#notIn(String, Object...)}
      * @return a NotIn condition for this property
      * @throws IllegalArgumentException if {@code values} is {@code null} or empty, or contains a {@code null} element, a
-     *                                  {@link Condition} (other than a {@link SqlExpression} containing a SQL token or a scalar {@link SubQuery}),
+     *                                  {@link Condition} (other than a {@link SqlExpression} containing a SQL token and no unterminated block comment or a scalar {@link SubQuery}),
      *                                  a structured {@link SubQuery} whose known, non-wildcard projection does not contain exactly
-     *                                  one column, a cyclic object array, or a {@link Float} or {@link Double}
-     *                                  that is {@code NaN} or infinite or another {@link Number} whose text is not a valid numeric literal
+     *                                  one column, a cyclic object array, or a {@link NamedProperty}
      * @see NotIn
      * @see Filters#notIn(String, Object[])
      */
@@ -1552,7 +1538,7 @@ public class NamedProperty {
      *
      * @param values primitive float values to check non-membership against. Must not be {@code null} or empty.
      * @return a NotIn condition for this property
-     * @throws IllegalArgumentException if {@code values} is {@code null} or empty, or contains a {@code NaN} or infinite value
+     * @throws IllegalArgumentException if {@code values} is {@code null} or empty
      * @see NotIn
      * @see Filters#notIn(String, float[])
      */
@@ -1571,7 +1557,7 @@ public class NamedProperty {
      *
      * @param values primitive double values to check non-membership against. Must not be {@code null} or empty.
      * @return a NotIn condition for this property
-     * @throws IllegalArgumentException if {@code values} is {@code null} or empty, or contains a {@code NaN} or infinite value
+     * @throws IllegalArgumentException if {@code values} is {@code null} or empty
      * @see NotIn
      * @see Filters#notIn(String, double[])
      */
@@ -1598,10 +1584,9 @@ public class NamedProperty {
      * @param values collection of values to check non-membership against (must not be {@code null} or empty)
      * @return a NotIn condition for this property
      * @throws IllegalArgumentException if {@code values} is {@code null} or empty, or contains a {@code null} element, a
-     *                                  {@link Condition} (other than a {@link SqlExpression} containing a SQL token or a scalar {@link SubQuery}),
+     *                                  {@link Condition} (other than a {@link SqlExpression} containing a SQL token and no unterminated block comment or a scalar {@link SubQuery}),
      *                                  a structured {@link SubQuery} whose known, non-wildcard projection does not contain exactly
-     *                                  one column, a cyclic object array, or a {@link Float} or {@link Double}
-     *                                  that is {@code NaN} or infinite or another {@link Number} whose text is not a valid numeric literal
+     *                                  one column, a cyclic object array, or a {@link NamedProperty}
      * @see NotIn
      * @see Filters#notIn(String, Collection)
      */
@@ -1640,9 +1625,9 @@ public class NamedProperty {
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
-     * NamedProperty.of("age").hashCode();                                         // returns "age".hashCode()
-     * NamedProperty.of("age").hashCode() == NamedProperty.of("age").hashCode();   // true (same name)
-     * NamedProperty.of("age").hashCode() == NamedProperty.of("Age").hashCode();   // false — hash codes of "age" and "Age" differ (case-sensitive)
+     * int hash = NamedProperty.of("age").hashCode();                                  // "age".hashCode()
+     * boolean sameName = hash == NamedProperty.of("age").hashCode();                  // true (same name)
+     * boolean sameHashAfterCaseChange = hash == NamedProperty.of("Age").hashCode();   // false (different case)
      * }</pre>
      *
      * @return hash code of the property name

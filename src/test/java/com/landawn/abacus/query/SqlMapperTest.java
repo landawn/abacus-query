@@ -21,6 +21,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -34,6 +35,44 @@ import com.landawn.abacus.util.ImmutableMap;
 import com.landawn.abacus.util.ImmutableSet;
 
 public class SqlMapperTest extends TestBase {
+
+    @Test
+    @SuppressWarnings({ "rawtypes", "unchecked" })
+    void malformedAttributeEntriesAreRejectedBeforePublication() {
+        final SqlMapper mapper = new SqlMapper();
+        final Map raw = Map.of(42, "value");
+        assertThrows(IllegalArgumentException.class, () -> mapper.add("id", "SELECT 1", raw));
+        final Map<String, String> bad = new java.util.AbstractMap<>() {
+            @Override
+            public Set<Entry<String, String>> entrySet() {
+                return java.util.Collections.singleton(null);
+            }
+        };
+        assertThrows(IllegalArgumentException.class, () -> mapper.add("id", ParsedSql.parse("SELECT 1"), bad));
+        assertEquals(0, mapper.size());
+    }
+
+    @Test
+    void saveUsesTheSnapshotTakenBeforeTheFirstWrite() {
+        final SqlMapper mapper = new SqlMapper();
+        mapper.add("first", "SELECT 1");
+        mapper.add("second", "SELECT 2");
+        final ByteArrayOutputStream output = new ByteArrayOutputStream() {
+            @Override
+            public synchronized void write(final byte[] bytes, final int offset, final int length) {
+                if (size() == 0) {
+                    mapper.remove("second");
+                    mapper.add("later", "SELECT 3");
+                }
+                super.write(bytes, offset, length);
+            }
+        };
+        mapper.saveTo(output);
+        assertNotNull(mapper.get("later"));
+        final String xml = output.toString(StandardCharsets.UTF_8);
+        assertTrue(xml.contains("SELECT 1") && xml.contains("SELECT 2"));
+        assertFalse(xml.contains("SELECT 3"));
+    }
 
     @TempDir
     File tempDir;
@@ -236,6 +275,24 @@ public class SqlMapperTest extends TestBase {
             });
         }
 
+        @Test
+        void testAttributeSnapshotCannotOverwriteAReentrantRegistration() {
+            final SqlMapper mapper = new SqlMapper();
+            final Map<String, String> attributes = new java.util.AbstractMap<>() {
+                @Override
+                public Set<Entry<String, String>> entrySet() {
+                    if (!mapper.containsId("q")) {
+                        mapper.add("q", "SELECT 1", Map.of("timeout", "10"));
+                    }
+                    return Set.of(Map.entry("timeout", "20"));
+                }
+            };
+
+            assertThrows(IllegalArgumentException.class, () -> mapper.add("q", "SELECT 2", attributes));
+            assertEquals("SELECT 1", mapper.get("q").originalSql());
+            assertEquals(Map.of("timeout", "10"), mapper.attributes("q"));
+        }
+
         // R13-02: attribute names are validated through one shared DOM document instead of a parser per call, and the
         // loader skips that validation for names the XML parser already accepted; every rejection and the stored
         // content/order must be unchanged.
@@ -291,6 +348,19 @@ public class SqlMapperTest extends TestBase {
         }
 
         @Test
+        void testDuplicateXmlAttributeNamesCannotBeCollapsedByTheSnapshot() {
+            final Map<String, String> attributes = new IdentityHashMap<>();
+            attributes.put(new String("timeout"), "10");
+            attributes.put(new String("timeout"), "20");
+            final SqlMapper mapper = new SqlMapper();
+
+            assertThrows(IllegalArgumentException.class, () -> mapper.add("text", "SELECT 1", attributes));
+            assertThrows(IllegalArgumentException.class, () -> mapper.add("parsed", ParsedSql.parse("SELECT 2"), attributes));
+            assertThrows(IllegalArgumentException.class, () -> mapper.add("wrapped", "SELECT 3", ImmutableMap.wrap(attributes)));
+            assertTrue(mapper.isEmpty());
+        }
+
+        @Test
         void testInvalidXmlAttributeNameIsRejectedWithoutMutation() {
             SqlMapper mapper = new SqlMapper();
 
@@ -317,6 +387,34 @@ public class SqlMapperTest extends TestBase {
             assertEquals("100", retrieved.get(SqlMapper.FETCH_SIZE));
             assertEquals("60", retrieved.get(SqlMapper.TIMEOUT));
             assertEquals("SCROLL_INSENSITIVE", retrieved.get(SqlMapper.RESULT_SET_TYPE));
+        }
+
+        @Test
+        void testPublicAddsSnapshotEvenWrappedMaps() {
+            final SqlMapper mapper = new SqlMapper();
+            final Map<String, String> mutable = new LinkedHashMap<>();
+            mutable.put("timeout", "10");
+            final ImmutableMap<String, String> view = ImmutableMap.wrap(mutable);
+            mapper.add("text", "SELECT 1", view);
+            mapper.add("parsed", ParsedSql.parse("SELECT 2"), view);
+            mutable.put("timeout", "20");
+            mutable.put("id", "reserved");
+
+            assertEquals(Map.of("timeout", "10"), mapper.attributes("text"));
+            assertEquals(Map.of("timeout", "10"), mapper.attributes("parsed"));
+            final ByteArrayOutputStream output = new ByteArrayOutputStream();
+            mapper.saveTo(output);
+            assertEquals(mapper, SqlMapper.loadFrom(new ByteArrayInputStream(output.toByteArray())));
+        }
+
+        @Test
+        @SuppressWarnings({ "rawtypes", "unchecked" })
+        void testRawAttributeValueRejectedBeforeRegistration() {
+            final SqlMapper mapper = new SqlMapper();
+            final Map attributes = Map.of("timeout", 10);
+            assertThrows(IllegalArgumentException.class, () -> mapper.add("q", "SELECT 1", attributes));
+            assertFalse(mapper.containsId("q"));
+            assertNull(mapper.attributes("q"));
         }
 
         @Test
@@ -373,6 +471,31 @@ public class SqlMapperTest extends TestBase {
             assertNotNull(retrievedAttrs);
             assertEquals("100", retrievedAttrs.get("batchSize"));
             assertEquals("30", retrievedAttrs.get("timeout"));
+        }
+
+        @Test
+        void testSupplementaryIdLengthUsesUtf16Units() {
+            final SqlMapper mapper = new SqlMapper();
+            final String id = "\uD83D\uDE00".repeat(SqlMapper.MAX_ID_LENGTH / 2);
+            mapper.add(id, "SELECT 1");
+            assertTrue(mapper.containsId(id));
+            assertThrows(IllegalArgumentException.class, () -> mapper.add(id + "a", "SELECT 2"));
+            final ByteArrayOutputStream output = new ByteArrayOutputStream();
+            mapper.saveTo(output);
+            assertEquals(mapper, SqlMapper.loadFrom(new ByteArrayInputStream(output.toByteArray())));
+        }
+
+        @Test
+        void testUnicodeWhitespaceInIdRejectedConsistently() {
+            final SqlMapper mapper = new SqlMapper();
+            for (final char space : new char[] { '\u0085', '\u00A0', '\u2007', '\u202F' }) {
+                final String id = "find" + space + "all";
+                assertThrows(IllegalArgumentException.class, () -> mapper.add(id, "SELECT 1"));
+                assertThrows(IllegalArgumentException.class, () -> mapper.add(id, ParsedSql.parse("SELECT 1")));
+                final String xml = "<sqlMapper><sql id=\"" + id + "\">SELECT 1</sql></sqlMapper>";
+                assertThrows(IllegalArgumentException.class, () -> SqlMapper.loadFrom(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8))));
+            }
+            assertTrue(mapper.isEmpty());
         }
     }
 
@@ -805,6 +928,49 @@ public class SqlMapperTest extends TestBase {
 
             assertFalse(err.toString(StandardCharsets.UTF_8).contains("[Fatal Error]"), err.toString(StandardCharsets.UTF_8));
             assertTrue(e.getMessage().startsWith("Failed to parse SQL mapper XML from: input stream: line 1, column "), e.getMessage());
+        }
+
+        @Test
+        void testLoadKeepsCallerOwnedInputOpenEvenOnMalformedXml() throws IOException {
+            for (final String xml : Arrays.asList("<sqlMapper/>", "<sqlMapper>")) {
+                final boolean[] closed = { false };
+                try (InputStream input = new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)) {
+                    @Override
+                    public void close() throws IOException {
+                        closed[0] = true;
+                        super.close();
+                    }
+                }) {
+                    if (xml.endsWith("/>")) {
+                        assertTrue(SqlMapper.loadFrom(input).isEmpty());
+                    } else {
+                        assertThrows(com.landawn.abacus.exception.ParsingException.class, () -> SqlMapper.loadFrom(input));
+                    }
+                    assertFalse(closed[0]);
+                }
+                assertTrue(closed[0]);
+            }
+        }
+
+        @Test
+        void testLoadUsesValidatedFilesEvenWhenReadingAnEarlierFileChangesTheArray() throws IOException {
+            final File[] files = new File[2];
+            final File first = new File(tempDir, "first.xml");
+            final File second = new File(tempDir, "second.xml");
+            java.nio.file.Files.writeString(first.toPath(), "<sqlMapper><sql id=\"one\">SELECT 1</sql></sqlMapper>");
+            java.nio.file.Files.writeString(second.toPath(), "<sqlMapper><sql id=\"two\">SELECT 2</sql></sqlMapper>");
+            files[0] = new File(first.getPath()) {
+                @Override
+                public String getPath() {
+                    files[1] = null;
+                    return super.getPath();
+                }
+            };
+            files[1] = second;
+
+            final SqlMapper mapper = SqlMapper.loadFrom(files);
+            assertNull(files[1]);
+            assertEquals(Set.of("one", "two"), mapper.ids());
         }
 
         @Test
@@ -1423,7 +1589,7 @@ public class SqlMapperTest extends TestBase {
                 final ByteArrayOutputStream output = new ByteArrayOutputStream() {
                     @Override
                     public void flush() throws IOException {
-                        // Transformer providers can flush repeatedly; target the mapper's final flush.
+                        // Target the final flush even when a writer implementation flushes more than once.
                         if (++flushes == flushCount[0]) {
                             if (alreadyWrapped) {
                                 throw unchecked;
@@ -1518,6 +1684,38 @@ public class SqlMapperTest extends TestBase {
                 }
             }
 
+        }
+
+        @Test
+        void testSaveTo_EmptyMapperRoundTrip() {
+            final ByteArrayOutputStream output = new ByteArrayOutputStream();
+            new SqlMapper().saveTo(output);
+
+            assertTrue(SqlMapper.loadFrom(new ByteArrayInputStream(output.toByteArray())).isEmpty());
+        }
+
+        @Test
+        void testSaveTo_EscapesTextAndSortedAttributesAcrossBufferBoundaries() {
+            final SqlMapper mapper = new SqlMapper();
+            final String id = "q\"<&'一";
+            final String text = "x".repeat(8191) + "\uD83D\uDE80]]><a>&amp;\r\n\t\"";
+            final String sql = "SELECT '" + text.repeat(3) + "'";
+            final Map<String, String> attributes = new LinkedHashMap<>();
+            attributes.put("zeta", text);
+            attributes.put("alpha", "");
+            attributes.put("beta", "\t\n\r");
+            mapper.add(id, sql, attributes);
+            mapper.add("last", "SELECT 2");
+
+            final ByteArrayOutputStream output = new ByteArrayOutputStream();
+            mapper.saveTo(output);
+            final String xml = output.toString(StandardCharsets.UTF_8);
+            assertTrue(xml.contains("<sql alpha=\"\" beta=\"&#9;&#10;&#13;\" id=\"q&quot;&lt;&amp;'一\" zeta=\""));
+
+            final SqlMapper loaded = SqlMapper.loadFrom(new ByteArrayInputStream(output.toByteArray()));
+            assertEquals(Arrays.asList(id, "last"), new ArrayList<>(loaded.ids()));
+            assertEquals(attributes, loaded.attributes(id));
+            assertEquals(sql, loaded.get(id).originalSql());
         }
 
         @Test
@@ -1707,7 +1905,7 @@ public class SqlMapperTest extends TestBase {
 
             final IOException inner = new IOException("inner io");
 
-            // (a) raised inside the transformer: UncheckedException <- TransformerException <- UncheckedIOException
+            // Preserve the caller's unchecked exception during both write and flush.
             OutputStream failingWrite = new OutputStream() {
                 @Override
                 public void write(int b) {
@@ -1720,7 +1918,6 @@ public class SqlMapperTest extends TestBase {
             assertEquals("custom wrapper message", e.getMessage());
             assertSame(inner, e.getCause());
 
-            // (b) raised outside the transformer, at flush time: caught directly as the UncheckedException subclass
             OutputStream failingFlush = new OutputStream() {
                 @Override
                 public void write(int b) {
@@ -1777,9 +1974,7 @@ public class SqlMapperTest extends TestBase {
 
         @Test
         void testSaveToOutputStream_writeFailureIsUncheckedIOException() {
-            // Regression (2026-09-20): XmlUtil.transform wraps a serializer failure as
-            // UncheckedException(TransformerException <- SAXException <- IOException), so an I/O failure on the target
-            // stream used to escape as UncheckedException instead of the documented UncheckedIOException.
+            // Failures of the caller's output stream have a specific documented exception type.
             SqlMapper mapper = new SqlMapper();
             mapper.add("q", "SELECT 1");
 
@@ -1839,6 +2034,26 @@ public class SqlMapperTest extends TestBase {
                     assertFalse(newFile.getParentFile().exists());
                 }
             }
+        }
+
+        @Test
+        void testSaveToRetainsValidatedDefinitionsWhenOpeningFileChangesMapper() {
+            final SqlMapper mapper = new SqlMapper();
+            mapper.add("q", "SELECT 1", Map.of("timeout", "10"));
+            final File file = new File(tempDir, "reentrant.xml") {
+                @Override
+                public File getParentFile() {
+                    mapper.remove("q");
+                    mapper.add("q", "SELECT '\u0001'");
+                    return super.getParentFile();
+                }
+            };
+
+            mapper.saveTo(file);
+            final SqlMapper saved = SqlMapper.loadFrom(file);
+            assertEquals("SELECT 1", saved.get("q").originalSql());
+            assertEquals(Map.of("timeout", "10"), saved.attributes("q"));
+            assertEquals("SELECT '\u0001'", mapper.get("q").originalSql());
         }
 
         @Test

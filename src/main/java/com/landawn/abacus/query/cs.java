@@ -42,7 +42,7 @@ package com.landawn.abacus.query;
  * <pre>{@code
  * public static Not not(final Condition condition) {
  *     N.checkArgNotNull(condition, cs.condition);
- *     // ...
+ *     return new Not(condition);
  * }
  * }</pre>
  */

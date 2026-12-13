@@ -175,7 +175,7 @@ public abstract class ComposableCell extends ComposableCondition {
      */
     @Override
     public ImmutableList<Object> parameters() {
-        final Condition cond = condition();
+        final Condition cond = Not.unwrap(condition());
         return (cond == null) ? ImmutableList.empty() : cond.parameters();
     }
 
@@ -187,7 +187,7 @@ public abstract class ComposableCell extends ComposableCondition {
      */
     @Override
     protected void appendParametersTo(final List<Object> out) {
-        appendParametersOf(condition(), out);
+        appendParametersOf(Not.unwrap(condition()), out);
     }
 
     /**
@@ -243,7 +243,7 @@ public abstract class ComposableCell extends ComposableCondition {
      * <pre>{@code
      * Not a = new Not(Filters.eq("status", "active"));
      * Not b = new Not(Filters.eq("status", "active"));
-     * a.hashCode() == b.hashCode();   // true (same operator and condition)
+     * boolean sameHash = a.hashCode() == b.hashCode();   // true (same operator and condition)
      * }</pre>
      *
      * @return hash code based on operator and wrapped condition

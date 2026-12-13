@@ -4900,6 +4900,19 @@ public class SqlBuilderTest extends TestBase {
         }
 
         @Test
+        void testManyPositionalBindingsAcrossPlaceholderBlocks() {
+            final List<String> columns = new ArrayList<>();
+            final List<Integer> values = new ArrayList<>();
+            for (int i = 0; i < 1_005; i++) {
+                columns.add("c" + i);
+                values.add(i);
+            }
+            final String markers = String.join(", ", Collections.nCopies(columns.size(), "?"));
+            assertSql("INSERT INTO t (" + String.join(", ", columns) + ") VALUES (" + markers + ")", List.of(), PSC.insert(columns).into("t").build());
+            assertSql("SELECT id FROM t WHERE id IN (" + markers + ")", values, PSC.select("id").from("t").where(Filters.in("id", values)).build());
+        }
+
+        @Test
         void testMinus() {
             SqlBuilder query1 = PSC.select("id", "name").from("users");
             SqlBuilder query2 = PSC.select("id", "name").from("customers");

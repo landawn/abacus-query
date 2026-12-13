@@ -88,7 +88,6 @@ import com.landawn.abacus.util.EntityId;
 import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.N;
 import com.landawn.abacus.util.SK;
-import com.landawn.abacus.util.Strings;
 
 /**
  * Factory class for creating SQL {@link Condition} objects used in query construction.
@@ -311,8 +310,8 @@ public final class Filters {
      *             condition with a {@code null} operator, a Criteria, a clause
      *             (for example {@code WHERE}, {@code HAVING}, or {@code ORDER BY}), an {@code ON}/{@code USING} connector,
      *             an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as
-     *             {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery}, or a blank or comment-only
-     *             {@link SqlExpression}
+     *             {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens
+     *             or an unterminated block comment
      * @see Not
      * @see Condition
      */
@@ -368,7 +367,7 @@ public final class Filters {
      *                                  is not a non-empty {@link Collection}, a non-empty array, or a {@link Condition}, or the
      *                                  collection or array contains a {@code null} element; if a condition-valued operand is
      *                                  any other {@link Condition} (an ordinary predicate, Criteria, clause, JOIN or
-     *                                  {@code ON}/{@code USING} connector) or a blank or comment-only {@link SqlExpression}; or if an
+     *                                  {@code ON}/{@code USING} connector) or a {@link SqlExpression} with no SQL tokens or an unterminated block comment; or if an
      *                                  {@link All}/{@link Any}/{@link Some} operand is used anywhere other than the direct
      *                                  RHS of a compatible scalar comparison; or if {@code propValue}, or an element of an
      *                                  {@code IN}/{@code NOT_IN} collection or array, is a cyclic object array
@@ -437,7 +436,7 @@ public final class Filters {
      * @return an {@link Equal} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
      *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code propValue}
-     *                                  is a blank or comment-only {@link SqlExpression}, or if {@code propValue} is any other {@link Condition}
+     *                                  is a {@link SqlExpression} with no SQL tokens or an unterminated block comment, or if {@code propValue} is any other {@link Condition}
      *                                  (an ordinary predicate, Criteria, clause, JOIN or {@code ON}/{@code USING} connector, or a
      *                                  nested {@link All}/{@link Any}/{@link Some} operand); or if {@code propValue} is a cyclic
      *                                  object array
@@ -481,7 +480,7 @@ public final class Filters {
      * @return an {@link Equal} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
      *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code propValue}
-     *                                  is a blank or comment-only {@link SqlExpression}, or if {@code propValue} is any other {@link Condition}
+     *                                  is a {@link SqlExpression} with no SQL tokens or an unterminated block comment, or if {@code propValue} is any other {@link Condition}
      *                                  (an ordinary predicate, Criteria, clause, JOIN or {@code ON}/{@code USING} connector, or a
      *                                  nested {@link All}/{@link Any}/{@link Some} operand); or if {@code propValue} is a cyclic
      *                                  object array
@@ -574,13 +573,13 @@ public final class Filters {
         N.checkArgument(!(entity instanceof Map), "entity must be a bean object; use anyEqual(Map) for maps");
 
         final List<String> propNames = selectablePropNames(entity.getClass());
-        return or(equalConditions(entity, checkReadableProperties(entity.getClass(), propNames), propNames));
+        return or(equalConditions(entity, checkReadableProperties(entity.getClass(), propNames)));
     }
 
     /**
      * Creates an {@code OR} condition from an entity object using only the specified properties.
-     * Each property forms an equality check in the {@code OR} condition
-     * across <b>different</b> columns/properties.
+     * Each property contributes one equality check. Names and nested paths are resolved as described in
+     * {@link #allEqual(Object, Collection)}.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -595,7 +594,7 @@ public final class Filters {
      * @return an {@link Or} condition
      * @throws IllegalArgumentException if {@code entity} is {@code null} or is a map, or if
      *                                  {@code includedPropNames} is {@code null}, empty, or contains a
-     *                                  {@code null}, empty, blank, or unreadable name; if the class of
+     *                                  null, blank, unreadable or non-scalar property path, or if the class of
      *                                  {@code entity} is not a bean class (declares no bean property);
      *                                  if a condition-valued entry is invalid as a scalar operand, including a structured
      *                                  {@link SubQuery} whose known, non-wildcard projection contains more than one column;
@@ -704,14 +703,19 @@ public final class Filters {
      *                                  {@link #equal(String, Object)}
      */
     private static List<Condition> equalConditions(final Map<?, ?> props, final String emptyErrorMessage) {
-        if (N.isEmpty(props)) {
+        // AbstractMap implements both isEmpty() and size() via entrySet(). Capture that view just
+        // once so a changing map cannot supply different entries to validation and rendering.
+        return equalConditionsForEntries(props == null ? null : props.entrySet(), emptyErrorMessage);
+    }
+
+    private static List<Condition> equalConditionsForEntries(final Collection<? extends Map.Entry<?, ?>> entries, final String emptyErrorMessage) {
+        if (entries == null) {
             throw new IllegalArgumentException(emptyErrorMessage);
         }
 
-        final List<Condition> conditions = new ArrayList<>(props.size());
+        final List<Condition> conditions = new ArrayList<>(entries.size());
 
-        // Read each entry once so live maps cannot desynchronize branch selection, allocation and iteration.
-        for (final Map.Entry<?, ?> prop : props.entrySet()) {
+        for (final Map.Entry<?, ?> prop : entries) {
             N.checkArgument(prop != null, "Map entries must not be null");
             final Object propName = prop.getKey();
             N.checkArgument(propName instanceof String, "Map keys must be non-null String values: %s", propName);
@@ -758,13 +762,20 @@ public final class Filters {
         N.checkArgument(!(entity instanceof Map), "entity must be a bean object; use allEqual(Map) for maps");
 
         final List<String> propNames = selectablePropNames(entity.getClass());
-        return and(equalConditions(entity, checkReadableProperties(entity.getClass(), propNames), propNames));
+        return and(equalConditions(entity, checkReadableProperties(entity.getClass(), propNames)));
     }
 
     /**
      * Creates an {@code AND} condition from an entity object using only the specified properties.
-     * Each property forms an equality check in the {@code AND} condition
-     * across <b>different</b> columns/properties.
+     * The condition uses each resolved bean property name, so an entity-aware builder can apply its
+     * column mapping even when a supplied name has a different spelling. To specify literal column
+     * names instead, use {@link #allEqual(Map)}.
+     *
+     * <p>A nested path must follow sub-entities and end at a scalar property, for example {@code "child.age"}.
+     * A bean stored in one {@code @Column} is a scalar value and can only be selected as a whole. An absent
+     * intermediate bean produces {@code IS NULL}, including for a primitive leaf. For a collection
+     * within a path, the first element supplies the nested bean. An empty collection counts as absent.
+     * The query must include the tables referenced by the selected properties.</p>
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -779,7 +790,7 @@ public final class Filters {
      * @return an {@link And} condition
      * @throws IllegalArgumentException if {@code entity} is {@code null} or is a map, or if
      *                                  {@code includedPropNames} is {@code null}, empty, or contains a
-     *                                  {@code null}, empty, blank, or unreadable name; if the class of
+     *                                  null, blank, unreadable or non-scalar property path, or if the class of
      *                                  {@code entity} is not a bean class (declares no bean property);
      *                                  if a condition-valued entry is invalid as a scalar operand, including a structured
      *                                  {@link SubQuery} whose known, non-wildcard projection contains more than one column;
@@ -794,8 +805,7 @@ public final class Filters {
 
     /**
      * Builds one {@link Equal} condition per requested property of the given entity bean, reading each
-     * property value from the bean. This is the shared implementation behind the entity-based
-     * {@code anyEqual}/{@code allEqual}/{@code anyOfAllEqual} overloads.
+     * property value from the bean. Used by the single-entity {@code anyEqual} and {@code allEqual} overloads.
      *
      * @param entity the bean whose property values are read (must not be {@code null} or a {@link Map})
      * @param includedPropNames the property names to read (must not be {@code null} or empty)
@@ -803,7 +813,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code entity} is {@code null} or a {@link Map}, if
      *                                  {@code includedPropNames} is {@code null} or empty, if the class of
      *                                  {@code entity} is not a bean class, if {@code includedPropNames} contains a
-     *                                  {@code null}, empty, blank, or unreadable name, or if a property value is
+     *                                  null, blank, unreadable or non-scalar property path, or if a property value is
      *                                  rejected by {@link #equal(String, Object)}
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
      *         for a {@code LocalDate} or {@code LocalTime} property
@@ -812,80 +822,113 @@ public final class Filters {
     private static List<Condition> equalConditions(final Object entity, final Collection<String> includedPropNames) {
         N.checkArgNotNull(entity, cs.entity);
         N.checkArgument(!(entity instanceof Map), "entity must be a bean object; use the map overload for maps");
-        N.checkArgNotEmpty(includedPropNames, cs.includedPropNames);
+        final List<String> propNameSnapshot = snapshotIncludedPropNames(includedPropNames);
+
+        return equalConditions(entity, checkReadableProperties(entity.getClass(), propNameSnapshot));
+    }
+
+    /** Check the names before resolving bean metadata or invoking any caller-supplied getters. */
+    private static List<String> snapshotIncludedPropNames(final Collection<String> includedPropNames) {
+        N.checkArgNotNull(includedPropNames, cs.includedPropNames);
         final List<String> propNameSnapshot = new ArrayList<>(includedPropNames);
         N.checkArgNotEmpty(propNameSnapshot, cs.includedPropNames);
 
         for (final String propName : propNameSnapshot) {
-            N.checkArgument(!Strings.isBlank(propName), "Property name must not be null, empty, or blank");
+            N.checkArgument(!QueryUtil.isBlankOrControlOrSpaceOnly(propName), "Property name must not be null, empty, or blank");
         }
 
-        return equalConditions(entity, checkReadableProperties(entity.getClass(), propNameSnapshot), propNameSnapshot);
+        return propNameSnapshot;
     }
 
-    /**
-     * Resolved bean metadata and direct {@link PropInfo} slots for a fixed property-name list;
-     * a slot is {@code null} when the corresponding property name is a nested path that must be
-     * read through {@link BeanInfo#getPropValue(Object, String)}.
-     */
-    private record ResolvedEntityProps(BeanInfo beanInfo, PropInfo[] propInfos) {
+    /** Keep the common direct-property path to one array per class. Dotted paths are resolved once per batch. */
+    private record ResolvedEntityProps(PropInfo[] direct, NestedProperty[] nested) {
+        String name(final int index) {
+            final PropInfo prop = direct[index];
+            return prop == null ? nested[index].name : prop.name;
+        }
+
+        Object read(final Object entity, final int index) {
+            final PropInfo prop = direct[index];
+            return prop == null ? nested[index].read(entity) : prop.getPropValue(entity);
+        }
     }
 
-    /**
-     * Builds one {@link Equal} condition per property from an entity whose property names were
-     * already validated by {@link #checkReadableProperties(Class, List)}.
-     *
-     * @param entity the non-null bean whose property values are read
-     * @param resolvedProps the resolved entity metadata returned by {@code checkReadableProperties}
-     * @param propNames the non-empty, already-resolved property names to read
-     * @return a non-empty list of {@link Equal} conditions, one per property name
-     * @throws IllegalArgumentException if a property value is rejected by {@link #equal(String, Object)}
-     * @throws RuntimeException if reading a selected bean property or invoking its getter fails
-     */
-    private static List<Condition> equalConditions(final Object entity, final ResolvedEntityProps resolvedProps, final List<String> propNames) {
-        final int size = propNames.size();
-        final List<Condition> conditions = new ArrayList<>(size);
-        final BeanInfo entityInfo = resolvedProps.beanInfo;
-        final PropInfo[] propInfos = resolvedProps.propInfos;
+    private record NestedProperty(String name, List<PropInfo> chain) {
+        Object read(final Object entity) {
+            Object value = entity;
 
-        for (int i = 0; i < size; i++) {
-            final String propName = propNames.get(i);
-            final PropInfo propInfo = propInfos[i];
-            final Object propValue = propInfo != null ? propInfo.getPropValue(entity) : entityInfo.getPropValue(entity, propName);
-            conditions.add(equal(propName, propValue));
+            for (int i = 0, last = chain.size() - 1; i <= last; i++) {
+                final PropInfo step = chain.get(i);
+                value = step.getPropValue(value);
+
+                // Follow BeanInfo's first-element convention, but stop at a missing parent.
+                // BeanInfo.getPropValue would otherwise supply the primitive leaf's default (e.g. 0).
+                if (i < last && step.type.isCollection() && value != null) {
+                    value = N.firstOrNullIfEmpty((Collection<?>) value);
+                }
+
+                if (value == null) {
+                    return null;
+                }
+            }
+
+            return value;
+        }
+    }
+
+    private static List<Condition> equalConditions(final Object entity, final ResolvedEntityProps resolved) {
+        return equalConditions(entity, resolved, resolved);
+    }
+
+    private static List<Condition> equalConditions(final Object entity, final ResolvedEntityProps columns, final ResolvedEntityProps readers) {
+        final List<Condition> conditions = new ArrayList<>(columns.direct.length);
+
+        for (int i = 0; i < columns.direct.length; i++) {
+            conditions.add(equal(columns.name(i), readers.read(entity, i)));
         }
 
         return conditions;
     }
 
-    /**
-     * Resolves every requested property for {@code entityClass} before any bean getter is invoked.
-     *
-     * @param entityClass the non-null entity class whose metadata is inspected
-     * @param propNames the non-null, nonblank property names to resolve
-     * @return the resolved entity metadata and direct {@link PropInfo} slots used to read the properties
-     * @throws IllegalArgumentException if the entity class has invalid bean metadata or a property name cannot be resolved
-     * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
-     *         for a {@code LocalDate} or {@code LocalTime} property
-     */
+    /** Resolve every property before invoking a getter, including scalar leaves of dotted paths. */
     private static ResolvedEntityProps checkReadableProperties(final Class<?> entityClass, final List<String> propNames) {
         final BeanInfo entityInfo = ParserUtil.getBeanInfo(entityClass);
         final int size = propNames.size();
-        final PropInfo[] propInfos = new PropInfo[size];
+        final PropInfo[] direct = new PropInfo[size];
+        NestedProperty[] nested = null;
 
         for (int i = 0; i < size; i++) {
             final String propName = propNames.get(i);
-            final PropInfo propInfo = entityInfo.getPropInfo(propName);
+            final PropInfo prop = entityInfo.getPropInfo(propName);
+            final PropInfo leaf;
 
-            if (propInfo == null) {
-                N.checkArgument(!entityInfo.getPropInfoChain(propName).isEmpty(), "No getter method found with property name: %s in class: %s", propName,
-                        entityInfo.canonicalClassName);
+            if (prop != null) {
+                direct[i] = prop;
+                leaf = prop;
+            } else {
+                final List<PropInfo> chain = entityInfo.getPropInfoChain(propName);
+                N.checkArgument(!chain.isEmpty(), "No getter method found with property name: %s in class: %s", propName, entityInfo.canonicalClassName);
+                leaf = chain.getLast();
+
+                if (nested == null) {
+                    nested = new NestedProperty[size];
+                }
+
+                // BeanInfo accepts column names and alternate spellings. The builder maps the actual bean path.
+                final StringBuilder path = new StringBuilder(chain.getFirst().name);
+                for (int j = 1; j < chain.size(); j++) {
+                    // BeanInfo can also traverse a bean stored in a single @Column. Its members
+                    // have no separate SQL mapping and would be mistaken for qualified columns.
+                    N.checkArgument(chain.get(j - 1).isSubEntity, "Property path '%s' crosses a scalar column", propName);
+                    path.append('.').append(chain.get(j).name);
+                }
+                nested[i] = new NestedProperty(path.toString(), chain);
             }
 
-            propInfos[i] = propInfo;
+            N.checkArgument(!leaf.isSubEntity, "Property '%s' is a sub-entity. Select a scalar property within it", propName);
         }
 
-        return new ResolvedEntityProps(entityInfo, propInfos);
+        return new ResolvedEntityProps(direct, nested);
     }
 
     /**
@@ -952,8 +995,9 @@ public final class Filters {
      * with {@code OR}; this is literally "any-of-{@code allEqual}".
      *
      * <p>If the first non-null element is a {@link Map}, all non-null elements must be maps with non-null
-     * {@link String} keys. Otherwise, every non-null element must be an entity rather than a map, and all
-     * properties selected from the first entity's class are used; as with {@link #allEqual(Object)}, a
+     * {@link String} keys. Otherwise, every non-null element must be an entity. The first non-null entity's
+     * selectable properties determine the SQL columns for every row. Each entity supplies its values through
+     * its own class's property mappings. As with {@link #allEqual(Object)}, a
      * {@code null} property value renders as {@code propName IS NULL} and an unset primitive property contributes
      * its default value, so every selected property constrains its row. {@code null} elements are skipped. The
      * outer collection is snapshotted before its element kind is determined.</p>
@@ -1000,25 +1044,26 @@ public final class Filters {
     @Beta
     public static Or anyOfAllEqual(final Collection<?> entitiesOrPropMaps) {
         N.checkArgNotNull(entitiesOrPropMaps, cs.entitiesOrPropMaps);
-        final ArrayList<?> elements = new ArrayList<>(entitiesOrPropMaps);
-        N.checkArgNotEmpty(elements, cs.entitiesOrPropMaps);
+        final Object[] rows = entitiesOrPropMaps.toArray();
+        N.checkArgNotEmpty(rows, cs.entitiesOrPropMaps);
+        final int count = compactRows(rows);
+        N.checkArgument(count > 0, "All specified entities/maps are null.");
 
-        final Object firstNonNull = N.firstNonNull(elements).orElseThrow(() -> new IllegalArgumentException("All specified entities/maps are null."));
+        if (rows[0] instanceof Map) {
+            final List<Condition> condList = new ArrayList<>(count);
 
-        if (firstNonNull instanceof Map) {
-            final List<Condition> condList = new ArrayList<>(elements.size());
-
-            for (final Object entityOrMap : elements) {
-                if (entityOrMap != null) {
-                    N.checkArgument(entityOrMap instanceof Map, "All non-null elements must be Map when the first non-null element is Map");
-                    condList.add(and(equalConditions((Map<?, ?>) entityOrMap, "Map elements of entitiesOrPropMaps must not be empty")));
-                }
+            for (int i = 0; i < count; i++) {
+                N.checkArgument(rows[i] instanceof Map, "All non-null elements must be Map when the first non-null element is Map");
+                condList.add(and(equalConditions((Map<?, ?>) rows[i], "Map elements of entitiesOrPropMaps must not be empty")));
             }
 
             return or(condList);
         }
 
-        return anyOfAllEqualSnapshot(elements, selectablePropNames(firstNonNull.getClass()), true);
+        final List<String> propNames = selectablePropNames(rows[0].getClass());
+        checkEntityRows(rows, count,
+                "All non-null elements must be entity objects when the first non-null element is an entity; property maps and entities cannot be mixed");
+        return anyOfAllEqualSnapshot(rows, count, propNames);
     }
 
     /**
@@ -1041,7 +1086,9 @@ public final class Filters {
      * Creates an {@code OR} of per-row {@code AND}-of-equals conditions &mdash; a "match any row" filter &mdash; using only the
      * specified properties of each entity. Each non-null entity contributes one {@code AND} of {@code column = value} equalities
      * over {@code includedPropNames}, and those per-entity {@code AND} groups are combined with {@code OR}. This is the
-     * property-restricted form of {@link #anyOfAllEqual(Collection)}.
+     * property-restricted form of {@link #anyOfAllEqual(Collection)}. The first non-null entity determines the
+     * canonical property paths used for SQL. Each entity resolves the requested names against its own class
+     * to read values, following {@link #allEqual(Object, Collection)} for nested paths and missing parent beans.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -1057,7 +1104,7 @@ public final class Filters {
      * @return an {@link Or} condition
      * @throws IllegalArgumentException if {@code entities} or {@code includedPropNames} is {@code null} or empty,
      *                                  all entities are null, an element is a map, an entity's class is not a bean class,
-     *                                  or a property name is {@code null}, empty, blank, or not readable;
+     *                                  or a property path is blank, unreadable, crosses a scalar column or ends at a sub-entity,
      *                                  if a condition-valued entry is invalid as a scalar operand, including a structured
      *                                  {@link SubQuery} whose known, non-wildcard projection contains more than one column;
      *                                  or if a value is a cyclic object array
@@ -1070,71 +1117,52 @@ public final class Filters {
     @Beta
     public static Or anyOfAllEqual(final Collection<?> entities, final Collection<String> includedPropNames) {
         N.checkArgNotNull(entities, cs.entities);
-        final ArrayList<?> entitySnapshot = new ArrayList<>(entities);
+        final Object[] rows = entities.toArray();
+        N.checkArgNotEmpty(rows, cs.entities);
+        final int count = compactRows(rows);
+        N.checkArgument(count > 0, "All specified entities are null.");
+        checkEntityRows(rows, count,
+                "All non-null elements must be entity objects; maps require the map overload anyOfAllEqual(Collection), which takes no includedPropNames");
 
-        return anyOfAllEqualSnapshot(entitySnapshot, includedPropNames, false);
+        return anyOfAllEqualSnapshot(rows, count, snapshotIncludedPropNames(includedPropNames));
     }
 
-    /**
-     * Builds the entity form from an owned snapshot, so the single-argument overload need not copy its snapshot again.
-     * All row metadata is validated before reading any values, including when rows have different runtime classes.
-     *
-     * @param <T> the row type captured from the owned snapshot
-     * @param entitySnapshot the non-null, privately owned list of rows; surviving rows are compacted into its prefix
-     * @param includedPropNames requested names, snapshotted after validating the rows unless {@code trustedPropNames} is {@code true}
-     * @param trustedPropNames {@code true} when {@code includedPropNames} is an already-validated immutable list from {@link #selectablePropNames(Class)}
-     * @return the OR of the non-null rows' equality groups
-     */
-    private static <T> Or anyOfAllEqualSnapshot(final ArrayList<T> entitySnapshot, final Collection<String> includedPropNames, final boolean trustedPropNames) {
-        N.checkArgNotEmpty(entitySnapshot, cs.entities);
+    private static int compactRows(final Object[] rows) {
+        // The no-arg toArray() gives us a private snapshot. Compact in place so sparse map and bean
+        // inputs allocate condition lists only for rows that actually contribute a predicate.
+        int count = 0;
 
-        int nonNullCount = 0;
-
-        for (int i = 0, size = entitySnapshot.size(); i < size; i++) {
-            final T entity = entitySnapshot.get(i);
-
-            if (entity != null) {
-                if (entity instanceof Map) {
-                    // trustedPropNames is set only by anyOfAllEqual(Collection), which got here because its first non-null
-                    // element is an entity; that overload accepts property maps, just not mixed with entities.
-                    throw new IllegalArgumentException(trustedPropNames
-                            ? "All non-null elements must be entity objects when the first non-null element is an entity; property maps and entities cannot be mixed"
-                            : "All non-null elements must be entity objects; maps require the map overload anyOfAllEqual(Collection), which takes no includedPropNames");
+        for (int i = 0; i < rows.length; i++) {
+            if (rows[i] != null) {
+                if (i != count) {
+                    rows[count] = rows[i];
                 }
-
-                // Only previously read positions are overwritten; the private list preserves row order for later passes.
-                if (nonNullCount != i) {
-                    entitySnapshot.set(nonNullCount, entity);
-                }
-
-                nonNullCount++;
+                count++;
             }
         }
 
-        N.checkArgument(nonNullCount > 0, "All specified entities are null.");
+        return count;
+    }
 
-        final List<String> propNameSnapshot;
-
-        if (trustedPropNames) {
-            propNameSnapshot = (List<String>) includedPropNames;
-        } else {
-            N.checkArgNotNull(includedPropNames, cs.includedPropNames);
-            propNameSnapshot = new ArrayList<>(includedPropNames);
-            N.checkArgNotEmpty(propNameSnapshot, cs.includedPropNames);
-
-            for (final String propName : propNameSnapshot) {
-                N.checkArgument(!Strings.isBlank(propName), "Property name must not be null, empty, or blank");
+    private static void checkEntityRows(final Object[] rows, final int count, final String errorMessage) {
+        for (int i = 0; i < count; i++) {
+            if (rows[i] instanceof Map) {
+                throw new IllegalArgumentException(errorMessage);
             }
         }
+    }
+
+    /** Validate all row metadata before reading any values, even for heterogeneous runtime classes. */
+    private static Or anyOfAllEqualSnapshot(final Object[] rows, final int nonNullCount, final List<String> propNameSnapshot) {
 
         // Fast-path homogeneous collections with a single cached (Class, ResolvedEntityProps),
         // falling back to a per-class map only when rows have multiple runtime classes.
-        final Class<?> firstClass = entitySnapshot.get(0).getClass();
+        final Class<?> firstClass = rows[0].getClass();
         final ResolvedEntityProps firstResolved = checkReadableProperties(firstClass, propNameSnapshot);
         Map<Class<?>, ResolvedEntityProps> resolvedByClass = null;
 
         for (int i = 1; i < nonNullCount; i++) {
-            final Class<?> entityClass = entitySnapshot.get(i).getClass();
+            final Class<?> entityClass = rows[i].getClass();
 
             if (entityClass != firstClass) {
                 if (resolvedByClass == null) {
@@ -1152,12 +1180,14 @@ public final class Filters {
 
         if (resolvedByClass == null) {
             for (int i = 0; i < nonNullCount; i++) {
-                condList.add(and(equalConditions(entitySnapshot.get(i), firstResolved, propNameSnapshot)));
+                condList.add(and(equalConditions(rows[i], firstResolved)));
             }
         } else {
+            // An alias can resolve to differently named Java properties on different classes.
+            // Keep the first row's SQL paths while reading each row through its own accessors.
             for (int i = 0; i < nonNullCount; i++) {
-                final T entity = entitySnapshot.get(i);
-                condList.add(and(equalConditions(entity, resolvedByClass.get(entity.getClass()), propNameSnapshot)));
+                final Object entity = rows[i];
+                condList.add(and(equalConditions(entity, firstResolved, resolvedByClass.get(entity.getClass()))));
             }
         }
 
@@ -1183,7 +1213,7 @@ public final class Filters {
      * @return an {@link And} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
      *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code minValue}
-     *                                  or {@code maxValue} is {@code null} or a blank or comment-only {@link SqlExpression}, or if either is any other
+     *                                  or {@code maxValue} is {@code null} or a {@link SqlExpression} with no SQL tokens or an unterminated block comment, or if either is any other
      *                                  {@link Condition} (an ordinary predicate, Criteria, clause, JOIN or {@code ON}/{@code USING}
      *                                  connector, or a nested {@link All}/{@link Any}/{@link Some} operand); or if either is a
      *                                  cyclic object array
@@ -1232,7 +1262,7 @@ public final class Filters {
      * @return an {@link And} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
      *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code minValue}
-     *                                  or {@code maxValue} is {@code null} or a blank or comment-only {@link SqlExpression}, or if either is any other
+     *                                  or {@code maxValue} is {@code null} or a {@link SqlExpression} with no SQL tokens or an unterminated block comment, or if either is any other
      *                                  {@link Condition} (an ordinary predicate, Criteria, clause, JOIN or {@code ON}/{@code USING}
      *                                  connector, or a nested {@link All}/{@link Any}/{@link Some} operand); or if either is a
      *                                  cyclic object array
@@ -1281,7 +1311,7 @@ public final class Filters {
      * @return an {@link And} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
      *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code minValue}
-     *                                  or {@code maxValue} is {@code null} or a blank or comment-only {@link SqlExpression}, or if either is any other
+     *                                  or {@code maxValue} is {@code null} or a {@link SqlExpression} with no SQL tokens or an unterminated block comment, or if either is any other
      *                                  {@link Condition} (an ordinary predicate, Criteria, clause, JOIN or {@code ON}/{@code USING}
      *                                  connector, or a nested {@link All}/{@link Any}/{@link Some} operand); or if either is a
      *                                  cyclic object array
@@ -1330,7 +1360,7 @@ public final class Filters {
      * @return an {@link And} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
      *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code minValue}
-     *                                  or {@code maxValue} is {@code null} or a blank or comment-only {@link SqlExpression}, or if either is any other
+     *                                  or {@code maxValue} is {@code null} or a {@link SqlExpression} with no SQL tokens or an unterminated block comment, or if either is any other
      *                                  {@link Condition} (an ordinary predicate, Criteria, clause, JOIN or {@code ON}/{@code USING}
      *                                  connector, or a nested {@link All}/{@link Any}/{@link Some} operand); or if either is a
      *                                  cyclic object array
@@ -1369,27 +1399,20 @@ public final class Filters {
      * EntityId id = EntityId.of("companyId", 1, "userId", 100);
      * And condition = Filters.idToCond(id);
      * // SQL fragment: ((companyId = 1) AND (userId = 100))
-     * // (EntityId orders its keys by natural, case-sensitive String order, regardless of insertion order)
+     * // EntityId.of orders its keys by natural, case-sensitive String order.
      * }</pre>
      *
      * @param entityId the {@link EntityId} containing key-value pairs (must not be {@code null}). Entries are
-     *                 consumed once as key/value pairs during this call
+     *                 consumed once in the iteration order of {@link EntityId#entrySet()}
      * @return an {@link And} condition
-     * @throws IllegalArgumentException if {@code entityId} is {@code null} or contains no keys, or if a key/value pair
-     *                                  is rejected by {@link #equal(String, Object)} (for example an empty or blank key,
+     * @throws IllegalArgumentException if {@code entityId} is {@code null}, has no keys, contains a null entry
+     *                                  or a non-string key, or has a key/value pair rejected by
+     *                                  {@link #equal(String, Object)} (for example an empty or blank key,
      *                                  or a value that is invalid as a scalar operand or is a cyclic object array)
      */
     public static And idToCond(final EntityId entityId) {
         N.checkArgNotNull(entityId, cs.entityId);
-
-        final List<Condition> conditions = new ArrayList<>(entityId.size());
-
-        for (final Map.Entry<String, Object> entry : entityId.entrySet()) {
-            conditions.add(equal(entry.getKey(), entry.getValue()));
-        }
-
-        N.checkArgNotEmpty(conditions, cs.entityId);
-        return and(conditions);
+        return and(equalConditionsForEntries(entityId.entrySet(), "'entityId' cannot be null or empty"));
     }
 
     /**
@@ -1472,7 +1495,7 @@ public final class Filters {
      * @return a {@link NotEqual} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
      *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code propValue}
-     *                                  is a blank or comment-only {@link SqlExpression}, or if {@code propValue} is any other {@link Condition}
+     *                                  is a {@link SqlExpression} with no SQL tokens or an unterminated block comment, or if {@code propValue} is any other {@link Condition}
      *                                  (an ordinary predicate, Criteria, clause, JOIN or {@code ON}/{@code USING} connector, or a
      *                                  nested {@link All}/{@link Any}/{@link Some} operand); or if {@code propValue} is a cyclic
      *                                  object array
@@ -1516,7 +1539,7 @@ public final class Filters {
      * @return a {@link NotEqual} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
      *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code propValue}
-     *                                  is a blank or comment-only {@link SqlExpression}, or if {@code propValue} is any other {@link Condition}
+     *                                  is a {@link SqlExpression} with no SQL tokens or an unterminated block comment, or if {@code propValue} is any other {@link Condition}
      *                                  (an ordinary predicate, Criteria, clause, JOIN or {@code ON}/{@code USING} connector, or a
      *                                  nested {@link All}/{@link Any}/{@link Some} operand); or if {@code propValue} is a cyclic
      *                                  object array
@@ -1560,7 +1583,7 @@ public final class Filters {
      * @return a {@link GreaterThan} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
      *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code propValue}
-     *                                  is {@code null} or a blank or comment-only {@link SqlExpression}, or if {@code propValue} is any other
+     *                                  is {@code null} or a {@link SqlExpression} with no SQL tokens or an unterminated block comment, or if {@code propValue} is any other
      *                                  {@link Condition} (an ordinary predicate, Criteria, clause, JOIN or {@code ON}/{@code USING}
      *                                  connector, or a nested {@link All}/{@link Any}/{@link Some} operand); or if {@code propValue}
      *                                  is a cyclic object array
@@ -1604,7 +1627,7 @@ public final class Filters {
      * @return a {@link GreaterThan} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
      *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code propValue}
-     *                                  is {@code null} or a blank or comment-only {@link SqlExpression}, or if {@code propValue} is any other
+     *                                  is {@code null} or a {@link SqlExpression} with no SQL tokens or an unterminated block comment, or if {@code propValue} is any other
      *                                  {@link Condition} (an ordinary predicate, Criteria, clause, JOIN or {@code ON}/{@code USING}
      *                                  connector, or a nested {@link All}/{@link Any}/{@link Some} operand); or if {@code propValue}
      *                                  is a cyclic object array
@@ -1648,7 +1671,7 @@ public final class Filters {
      * @return a {@link GreaterThanOrEqual} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
      *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code propValue}
-     *                                  is {@code null} or a blank or comment-only {@link SqlExpression}, or if {@code propValue} is any other
+     *                                  is {@code null} or a {@link SqlExpression} with no SQL tokens or an unterminated block comment, or if {@code propValue} is any other
      *                                  {@link Condition} (an ordinary predicate, Criteria, clause, JOIN or {@code ON}/{@code USING}
      *                                  connector, or a nested {@link All}/{@link Any}/{@link Some} operand); or if {@code propValue}
      *                                  is a cyclic object array
@@ -1692,7 +1715,7 @@ public final class Filters {
      * @return a {@link GreaterThanOrEqual} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
      *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code propValue}
-     *                                  is {@code null} or a blank or comment-only {@link SqlExpression}, or if {@code propValue} is any other
+     *                                  is {@code null} or a {@link SqlExpression} with no SQL tokens or an unterminated block comment, or if {@code propValue} is any other
      *                                  {@link Condition} (an ordinary predicate, Criteria, clause, JOIN or {@code ON}/{@code USING}
      *                                  connector, or a nested {@link All}/{@link Any}/{@link Some} operand); or if {@code propValue}
      *                                  is a cyclic object array
@@ -1736,7 +1759,7 @@ public final class Filters {
      * @return a {@link LessThan} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
      *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code propValue}
-     *                                  is {@code null} or a blank or comment-only {@link SqlExpression}, or if {@code propValue} is any other
+     *                                  is {@code null} or a {@link SqlExpression} with no SQL tokens or an unterminated block comment, or if {@code propValue} is any other
      *                                  {@link Condition} (an ordinary predicate, Criteria, clause, JOIN or {@code ON}/{@code USING}
      *                                  connector, or a nested {@link All}/{@link Any}/{@link Some} operand); or if {@code propValue}
      *                                  is a cyclic object array
@@ -1780,7 +1803,7 @@ public final class Filters {
      * @return a {@link LessThan} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
      *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code propValue}
-     *                                  is {@code null} or a blank or comment-only {@link SqlExpression}, or if {@code propValue} is any other
+     *                                  is {@code null} or a {@link SqlExpression} with no SQL tokens or an unterminated block comment, or if {@code propValue} is any other
      *                                  {@link Condition} (an ordinary predicate, Criteria, clause, JOIN or {@code ON}/{@code USING}
      *                                  connector, or a nested {@link All}/{@link Any}/{@link Some} operand); or if {@code propValue}
      *                                  is a cyclic object array
@@ -1824,7 +1847,7 @@ public final class Filters {
      * @return a {@link LessThanOrEqual} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
      *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code propValue}
-     *                                  is {@code null} or a blank or comment-only {@link SqlExpression}, or if {@code propValue} is any other
+     *                                  is {@code null} or a {@link SqlExpression} with no SQL tokens or an unterminated block comment, or if {@code propValue} is any other
      *                                  {@link Condition} (an ordinary predicate, Criteria, clause, JOIN or {@code ON}/{@code USING}
      *                                  connector, or a nested {@link All}/{@link Any}/{@link Some} operand); or if {@code propValue}
      *                                  is a cyclic object array
@@ -1868,7 +1891,7 @@ public final class Filters {
      * @return a {@link LessThanOrEqual} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
      *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code propValue}
-     *                                  is {@code null} or a blank or comment-only {@link SqlExpression}, or if {@code propValue} is any other
+     *                                  is {@code null} or a {@link SqlExpression} with no SQL tokens or an unterminated block comment, or if {@code propValue} is any other
      *                                  {@link Condition} (an ordinary predicate, Criteria, clause, JOIN or {@code ON}/{@code USING}
      *                                  connector, or a nested {@link All}/{@link Any}/{@link Some} operand); or if {@code propValue}
      *                                  is a cyclic object array
@@ -1912,7 +1935,7 @@ public final class Filters {
      * @return a {@link Between} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
      *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if either bound is
-     *                                  {@code null} or a blank or comment-only {@link SqlExpression}, or if either bound is any other {@link Condition}
+     *                                  {@code null} or a {@link SqlExpression} with no SQL tokens or an unterminated block comment, or if either bound is any other {@link Condition}
      *                                  than an {@link SqlExpression} or a scalar {@link SubQuery} (an ordinary predicate, Criteria,
      *                                  clause, JOIN or {@code ON}/{@code USING} connector, or an {@link All}/{@link Any}/{@link Some} operand);
      *                                  or if either bound is a cyclic object array
@@ -1956,7 +1979,7 @@ public final class Filters {
      * @return a {@link NotBetween} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
      *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if either bound is
-     *                                  {@code null} or a blank or comment-only {@link SqlExpression}, or if either bound is any other {@link Condition}
+     *                                  {@code null} or a {@link SqlExpression} with no SQL tokens or an unterminated block comment, or if either bound is any other {@link Condition}
      *                                  than an {@link SqlExpression} or a scalar {@link SubQuery} (an ordinary predicate, Criteria,
      *                                  clause, JOIN or {@code ON}/{@code USING} connector, or an {@link All}/{@link Any}/{@link Some} operand);
      *                                  or if either bound is a cyclic object array
@@ -2017,7 +2040,7 @@ public final class Filters {
      * @return a {@link Like} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
      *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code propValue} is
-     *                                  {@code null}, a blank or comment-only {@link SqlExpression}, or an {@link All}/{@link Any}/{@link Some} operand, or if
+     *                                  {@code null}, a {@link SqlExpression} with no SQL tokens or an unterminated block comment, or an {@link All}/{@link Any}/{@link Some} operand, or if
      *                                  {@code propValue} is any other {@link Condition} (an ordinary predicate, Criteria, clause,
      *                                  JOIN or {@code ON}/{@code USING} connector); or if {@code propValue} is a cyclic object array
      */
@@ -2077,7 +2100,7 @@ public final class Filters {
      * @return a {@link NotLike} condition
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
      *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code propValue} is
-     *                                  {@code null}, a blank or comment-only {@link SqlExpression}, or an {@link All}/{@link Any}/{@link Some} operand, or if
+     *                                  {@code null}, a {@link SqlExpression} with no SQL tokens or an unterminated block comment, or an {@link All}/{@link Any}/{@link Some} operand, or if
      *                                  {@code propValue} is any other {@link Condition} (an ordinary predicate, Criteria, clause,
      *                                  JOIN or {@code ON}/{@code USING} connector); or if {@code propValue} is a cyclic object array
      */
@@ -2464,7 +2487,7 @@ public final class Filters {
      *                  naming the SQL keyword
      * @return an {@link Is} condition
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code propValue}
-     *                                  is a blank or comment-only {@link SqlExpression} or is not {@code null}, a {@code Boolean}, or an {@link SqlExpression}
+     *                                  is a {@link SqlExpression} with no SQL tokens or an unterminated block comment or is not {@code null}, a {@code Boolean}, or an {@link SqlExpression}
      */
     public static Is is(final String propName, final Object propValue) {
         return new Is(propName, propValue);
@@ -2532,7 +2555,7 @@ public final class Filters {
      *                  {@link SqlExpression} naming the SQL keyword
      * @return an {@link IsNot} condition
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code propValue}
-     *                                  is a blank or comment-only {@link SqlExpression} or is not {@code null}, a {@code Boolean}, or an {@link SqlExpression}
+     *                                  is a {@link SqlExpression} with no SQL tokens or an unterminated block comment or is not {@code null}, a {@code Boolean}, or an {@link SqlExpression}
      */
     public static IsNot isNot(final String propName, final Object propValue) {
         return new IsNot(propName, propValue);
@@ -2560,7 +2583,7 @@ public final class Filters {
      *             {@code ON}/{@code USING} connector, an
      *             {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as
      *             {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery},
-     *             or a blank or comment-only {@link SqlExpression}
+     *             or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     public static Or or(final Condition... conditions) {
         return new Or(conditions);
@@ -2588,7 +2611,7 @@ public final class Filters {
      *             {@code ON}/{@code USING} connector, an
      *             {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as
      *             {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery},
-     *             or a blank or comment-only {@link SqlExpression}
+     *             or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     public static Or or(final Collection<? extends Condition> conditions) {
         return new Or(conditions);
@@ -2616,7 +2639,7 @@ public final class Filters {
      *             {@code ON}/{@code USING} connector, an
      *             {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as
      *             {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery},
-     *             or a blank or comment-only {@link SqlExpression}
+     *             or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     public static And and(final Condition... conditions) {
         return new And(conditions);
@@ -2644,7 +2667,7 @@ public final class Filters {
      *             {@code ON}/{@code USING} connector, an
      *             {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as
      *             {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery},
-     *             or a blank or comment-only {@link SqlExpression}
+     *             or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     public static And and(final Collection<? extends Condition> conditions) {
         return new And(conditions);
@@ -2674,7 +2697,7 @@ public final class Filters {
      *             {@code ON}/{@code USING} connector, an
      *             {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as
      *             {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery},
-     *             or a blank or comment-only {@link SqlExpression}
+     *             or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     @Beta
     public static Junction junction(final Operator operator, final Condition... conditions) {
@@ -2703,7 +2726,7 @@ public final class Filters {
      *             {@code ON}/{@code USING} connector, an
      *             {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as
      *             {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery},
-     *             or a blank or comment-only {@link SqlExpression}
+     *             or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     @Beta
     public static Junction junction(final Operator operator, final Collection<? extends Condition> conditions) {
@@ -2721,7 +2744,7 @@ public final class Filters {
      *
      * @param condition the condition for the {@code WHERE} clause (must not be {@code null})
      * @return a {@link Where} clause
-     * @throws IllegalArgumentException if {@code condition} is {@code null}, has a null operator, is or contains a Criteria, is a standalone {@link SubQuery} or another clause, contains an {@code ON}/{@code USING} condition or an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), or is a blank or comment-only {@link SqlExpression} — none of which can be nested inside a clause
+     * @throws IllegalArgumentException if {@code condition} is {@code null}, has a null operator, is or contains a Criteria, is a standalone {@link SubQuery} or another clause, contains an {@code ON}/{@code USING} condition or an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), or is a {@link SqlExpression} with no SQL tokens or an unterminated block comment — none of which can be nested inside a clause
      */
     public static Where where(final Condition condition) {
         return new Where(condition);
@@ -3028,7 +3051,7 @@ public final class Filters {
      *
      * @param condition the grouping condition (must not be {@code null})
      * @return a {@link GroupBy} clause
-     * @throws IllegalArgumentException if {@code condition} is {@code null}, has a null operator, is or contains a Criteria, is a standalone {@link SubQuery} or another clause, contains an {@code ON}/{@code USING} condition or an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), or is a blank or comment-only {@link SqlExpression} — none of which can be nested inside a clause
+     * @throws IllegalArgumentException if {@code condition} is {@code null}, has a null operator, is or contains a Criteria, is a standalone {@link SubQuery} or another clause, contains an {@code ON}/{@code USING} condition or an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), or is a {@link SqlExpression} with no SQL tokens or an unterminated block comment — none of which can be nested inside a clause
      */
     public static GroupBy groupBy(final Condition condition) {
         return new GroupBy(condition);
@@ -3046,7 +3069,7 @@ public final class Filters {
      *
      * @param condition the condition for the {@code HAVING} clause (must not be {@code null})
      * @return a {@link Having} clause
-     * @throws IllegalArgumentException if {@code condition} is {@code null}, has a null operator, is or contains a Criteria, is a standalone {@link SubQuery} or another clause, contains an {@code ON}/{@code USING} condition or an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), or is a blank or comment-only {@link SqlExpression} — none of which can be nested inside a clause
+     * @throws IllegalArgumentException if {@code condition} is {@code null}, has a null operator, is or contains a Criteria, is a standalone {@link SubQuery} or another clause, contains an {@code ON}/{@code USING} condition or an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), or is a {@link SqlExpression} with no SQL tokens or an unterminated block comment — none of which can be nested inside a clause
      */
     public static Having having(final Condition condition) {
         return new Having(condition);
@@ -3413,7 +3436,7 @@ public final class Filters {
      *
      * @param condition the ordering condition (must not be {@code null})
      * @return an {@link OrderBy} clause
-     * @throws IllegalArgumentException if {@code condition} is {@code null}, has a null operator, is or contains a Criteria, is a standalone {@link SubQuery} or another clause, contains an {@code ON}/{@code USING} condition or an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), or is a blank or comment-only {@link SqlExpression} — none of which can be nested inside a clause
+     * @throws IllegalArgumentException if {@code condition} is {@code null}, has a null operator, is or contains a Criteria, is a standalone {@link SubQuery} or another clause, contains an {@code ON}/{@code USING} condition or an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), or is a {@link SqlExpression} with no SQL tokens or an unterminated block comment — none of which can be nested inside a clause
      */
     public static OrderBy orderBy(final Condition condition) {
         return new OrderBy(condition);
@@ -3435,7 +3458,7 @@ public final class Filters {
      *
      * @param condition the join condition (must not be {@code null})
      * @return an {@link On} clause
-     * @throws IllegalArgumentException if {@code condition} is {@code null}, has a {@code null} operator, or is/contains a Criteria, another clause, an {@code ON}/{@code USING} condition, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery}, or a blank or comment-only {@link SqlExpression}
+     * @throws IllegalArgumentException if {@code condition} is {@code null}, has a {@code null} operator, or is/contains a Criteria, another clause, an {@code ON}/{@code USING} condition, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     public static On on(final Condition condition) {
         return new On(condition);
@@ -3529,7 +3552,8 @@ public final class Filters {
      *
      * @param columnNames the column names used for joining
      * @return a {@link Using} clause
-     * @throws IllegalArgumentException if {@code columnNames} is {@code null}, empty, contains a {@code null}, empty, or blank element, a qualified (dotted) column name, or a name containing {@code ,}, {@code (}, or {@code )},
+     * @throws IllegalArgumentException if {@code columnNames} is {@code null} or empty, or contains a null, empty or blank element,
+     *                                  a dotted name, a name with unmatched quotes or brackets, a name containing {@code ,}, {@code (} or {@code )},
      *                                  or an unquoted name containing a SQL comment token ({@code --}, {@code #}, or {@code /*})
      */
     @Beta
@@ -3549,7 +3573,8 @@ public final class Filters {
      *
      * @param columnNames collection of column names used for joining
      * @return a {@link Using} clause
-     * @throws IllegalArgumentException if {@code columnNames} is {@code null}, empty, contains a {@code null}, empty, or blank element, a qualified (dotted) column name, or a name containing {@code ,}, {@code (}, or {@code )},
+     * @throws IllegalArgumentException if {@code columnNames} is {@code null} or empty, or contains a null, empty or blank element,
+     *                                  a dotted name, a name with unmatched quotes or brackets, a name containing {@code ,}, {@code (} or {@code )},
      *                                  or an unquoted name containing a SQL comment token ({@code --}, {@code #}, or {@code /*})
      */
     @Beta
@@ -3578,7 +3603,7 @@ public final class Filters {
      *                                  {@link com.landawn.abacus.query.condition.Criteria Criteria}, a null operator, a SQL clause,
      *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING}, a nested ON/USING
      *                                  connector, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone
-     *                                  {@link SubQuery}, or a blank or comment-only {@link SqlExpression}
+     *                                  {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     public static Join join(final String joinEntity, final Condition joinCondition) {
         return new Join(joinEntity, joinCondition);
@@ -3605,7 +3630,7 @@ public final class Filters {
      *                                  {@link com.landawn.abacus.query.condition.Criteria Criteria}, a null operator, a SQL clause,
      *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING}, a nested ON/USING
      *                                  connector, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone
-     *                                  {@link SubQuery}, or a blank or comment-only {@link SqlExpression}
+     *                                  {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     public static Join join(final Collection<String> joinEntities, final Condition joinCondition) {
         return new Join(joinEntities, joinCondition);
@@ -3632,7 +3657,7 @@ public final class Filters {
      *                                  {@link com.landawn.abacus.query.condition.Criteria Criteria}, a null operator, a SQL clause,
      *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING}, a nested ON/USING
      *                                  connector, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone
-     *                                  {@link SubQuery}, or a blank or comment-only {@link SqlExpression}
+     *                                  {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     public static LeftJoin leftJoin(final String joinEntity, final Condition joinCondition) {
         return new LeftJoin(joinEntity, joinCondition);
@@ -3659,7 +3684,7 @@ public final class Filters {
      *                                  {@link com.landawn.abacus.query.condition.Criteria Criteria}, a null operator, a SQL clause,
      *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING}, a nested ON/USING
      *                                  connector, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone
-     *                                  {@link SubQuery}, or a blank or comment-only {@link SqlExpression}
+     *                                  {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     public static LeftJoin leftJoin(final Collection<String> joinEntities, final Condition joinCondition) {
         return new LeftJoin(joinEntities, joinCondition);
@@ -3686,7 +3711,7 @@ public final class Filters {
      *                                  {@link com.landawn.abacus.query.condition.Criteria Criteria}, a null operator, a SQL clause,
      *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING}, a nested ON/USING
      *                                  connector, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone
-     *                                  {@link SubQuery}, or a blank or comment-only {@link SqlExpression}
+     *                                  {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     public static RightJoin rightJoin(final String joinEntity, final Condition joinCondition) {
         return new RightJoin(joinEntity, joinCondition);
@@ -3713,7 +3738,7 @@ public final class Filters {
      *                                  {@link com.landawn.abacus.query.condition.Criteria Criteria}, a null operator, a SQL clause,
      *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING}, a nested ON/USING
      *                                  connector, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone
-     *                                  {@link SubQuery}, or a blank or comment-only {@link SqlExpression}
+     *                                  {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     public static RightJoin rightJoin(final Collection<String> joinEntities, final Condition joinCondition) {
         return new RightJoin(joinEntities, joinCondition);
@@ -3777,7 +3802,7 @@ public final class Filters {
      *                                  {@link com.landawn.abacus.query.condition.Criteria Criteria}, a null operator, a SQL clause,
      *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING}, a nested ON/USING
      *                                  connector, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone
-     *                                  {@link SubQuery}, or a blank or comment-only {@link SqlExpression}
+     *                                  {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     public static FullJoin fullJoin(final String joinEntity, final Condition joinCondition) {
         return new FullJoin(joinEntity, joinCondition);
@@ -3804,7 +3829,7 @@ public final class Filters {
      *                                  {@link com.landawn.abacus.query.condition.Criteria Criteria}, a null operator, a SQL clause,
      *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING}, a nested ON/USING
      *                                  connector, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone
-     *                                  {@link SubQuery}, or a blank or comment-only {@link SqlExpression}
+     *                                  {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     public static FullJoin fullJoin(final Collection<String> joinEntities, final Condition joinCondition) {
         return new FullJoin(joinEntities, joinCondition);
@@ -3831,7 +3856,7 @@ public final class Filters {
      *                                  {@link com.landawn.abacus.query.condition.Criteria Criteria}, a null operator, a SQL clause,
      *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING}, a nested ON/USING
      *                                  connector, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone
-     *                                  {@link SubQuery}, or a blank or comment-only {@link SqlExpression}
+     *                                  {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     public static InnerJoin innerJoin(final String joinEntity, final Condition joinCondition) {
         return new InnerJoin(joinEntity, joinCondition);
@@ -3858,7 +3883,7 @@ public final class Filters {
      *                                  {@link com.landawn.abacus.query.condition.Criteria Criteria}, a null operator, a SQL clause,
      *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING}, a nested ON/USING
      *                                  connector, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone
-     *                                  {@link SubQuery}, or a blank or comment-only {@link SqlExpression}
+     *                                  {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     public static InnerJoin innerJoin(final Collection<String> joinEntities, final Condition joinCondition) {
         return new InnerJoin(joinEntities, joinCondition);
@@ -4050,7 +4075,7 @@ public final class Filters {
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
-     * In condition = Filters.in("status", new String[] {"active", "pending", "approved"});
+     * In condition = Filters.in("status", new Object[] {"active", "pending", "approved"});
      * // SQL fragment: status IN ('active', 'pending', 'approved')
      * }</pre>
      *
@@ -4065,7 +4090,7 @@ public final class Filters {
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
      *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code values} is
      *                                  {@code null}, empty, or contains {@code null}, or if any element is a {@link Condition} other than a
-     *                                  {@link SqlExpression} containing a SQL token or a scalar {@link SubQuery} (predicates, clauses, JOIN/ON/USING connectors and
+     *                                  {@link SqlExpression} containing a SQL token and no unterminated block comment or a scalar {@link SubQuery} (predicates, clauses, JOIN/ON/USING connectors and
      *                                  {@link All}/{@link Any}/{@link Some} operands are all rejected); or if an element of {@code values}
      *                                  is a cyclic object array
      */
@@ -4289,7 +4314,7 @@ public final class Filters {
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
      *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code values} is
      *                                  {@code null}, empty, or contains {@code null}, or if any element is a {@link Condition} other than a
-     *                                  {@link SqlExpression} containing a SQL token or a scalar {@link SubQuery} (predicates, clauses, JOIN/ON/USING connectors and
+     *                                  {@link SqlExpression} containing a SQL token and no unterminated block comment or a scalar {@link SubQuery} (predicates, clauses, JOIN/ON/USING connectors and
      *                                  {@link All}/{@link Any}/{@link Some} operands are all rejected); or if an element of {@code values}
      *                                  is a cyclic object array
      */
@@ -4305,6 +4330,9 @@ public final class Filters {
      * {@link Iterable}, an object array, a {@link Map} (looked up by property name) or a bean (read by
      * property name). Every requested map key or bean property must exist, and every resolved tuple
      * element must be non-{@code null}.</p>
+     *
+     * <p>Bean lookup supplies values without rewriting the SQL tuple names in {@code propNames}.
+     * Use canonical property names to apply the query entity's column mappings.</p>
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -4326,7 +4354,7 @@ public final class Filters {
      *                                  if {@code valueRows} is {@code null} or empty, if any row is {@code null} or of an
      *                                  unsupported type, if a positional row's width does not match {@code propNames.size()},
      *                                  if a map key or bean property is missing/unreadable, or if a row element is {@code null},
-     *                                  or if any row element is a {@link Condition} other than a {@link SqlExpression} containing a SQL token
+     *                                  or if any row element is a {@link Condition} other than a {@link SqlExpression} containing a SQL token and no unterminated block comment
      *                                  or a scalar {@link SubQuery} (predicates, clauses, JOIN/ON/USING connectors and
      *                                  {@link All}/{@link Any}/{@link Some} operands are all rejected); or if a row element
      *                                  is a cyclic object array
@@ -4531,7 +4559,7 @@ public final class Filters {
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
-     * NotIn condition = Filters.notIn("role", new String[] {"guest", "banned"});
+     * NotIn condition = Filters.notIn("role", new Object[] {"guest", "banned"});
      * // SQL fragment: role NOT IN ('guest', 'banned')
      * }</pre>
      *
@@ -4546,7 +4574,7 @@ public final class Filters {
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
      *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code values} is
      *                                  {@code null}, empty, or contains {@code null}, or if any element is a {@link Condition} other than a
-     *                                  {@link SqlExpression} containing a SQL token or a scalar {@link SubQuery} (predicates, clauses, JOIN/ON/USING connectors and
+     *                                  {@link SqlExpression} containing a SQL token and no unterminated block comment or a scalar {@link SubQuery} (predicates, clauses, JOIN/ON/USING connectors and
      *                                  {@link All}/{@link Any}/{@link Some} operands are all rejected); or if an element of {@code values}
      *                                  is a cyclic object array
      */
@@ -4570,7 +4598,7 @@ public final class Filters {
      * @throws IllegalArgumentException if a scalar subquery operand has a known, non-wildcard projection
      *                                  with more than one column; if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code values} is
      *                                  {@code null}, empty, or contains {@code null}, or if any element is a {@link Condition} other than a
-     *                                  {@link SqlExpression} containing a SQL token or a scalar {@link SubQuery} (predicates, clauses, JOIN/ON/USING connectors and
+     *                                  {@link SqlExpression} containing a SQL token and no unterminated block comment or a scalar {@link SubQuery} (predicates, clauses, JOIN/ON/USING connectors and
      *                                  {@link All}/{@link Any}/{@link Some} operands are all rejected); or if an element of {@code values}
      *                                  is a cyclic object array
      */
@@ -4586,6 +4614,9 @@ public final class Filters {
      * {@link Iterable}, an object array, a {@link Map} (looked up by property name) or a bean (read by
      * property name). Every requested map key or bean property must exist, and every resolved tuple
      * element must be non-{@code null}.</p>
+     *
+     * <p>Bean lookup supplies values without rewriting the SQL tuple names in {@code propNames}.
+     * Use canonical property names to apply the query entity's column mappings.</p>
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -4607,7 +4638,7 @@ public final class Filters {
      *                                  if {@code valueRows} is {@code null} or empty, if any row is {@code null} or of an
      *                                  unsupported type, if a positional row's width does not match {@code propNames.size()},
      *                                  if a map key or bean property is missing/unreadable, or if a row element is {@code null},
-     *                                  or if any row element is a {@link Condition} other than a {@link SqlExpression} containing a SQL token
+     *                                  or if any row element is a {@link Condition} other than a {@link SqlExpression} containing a SQL token and no unterminated block comment
      *                                  or a scalar {@link SubQuery} (predicates, clauses, JOIN/ON/USING connectors and
      *                                  {@link All}/{@link Any}/{@link Some} operands are all rejected); or if a row element
      *                                  is a cyclic object array
@@ -4861,10 +4892,9 @@ public final class Filters {
     }
 
     /**
-     * Creates a SubQuery from an entity class with selected properties and condition.
-     * If {@code condition} is not already a {@link com.landawn.abacus.query.condition.Criteria Criteria}
-     * or a clause (such as {@link Where}), it is automatically wrapped in a {@code WHERE} clause at
-     * construction time; {@code condition()} on the returned subquery returns the wrapping {@link Where}.
+     * Creates a structured subquery for an entity class with the supplied projection.
+     * An ordinary predicate is wrapped in a {@link Where} clause. An explicit clause or a non-empty
+     * {@link com.landawn.abacus.query.condition.Criteria Criteria} retains its own clause structure.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -4875,28 +4905,28 @@ public final class Filters {
      * }</pre>
      *
      * @param entityClass the entity class representing the table (must not be {@code null})
-     * @param propNames collection of property names to select (must not be {@code null} or empty, and must not contain
-     *                  {@code null}, empty, or blank elements)
-     * @param condition the WHERE condition for the subquery; may be {@code null} for no WHERE clause.
+     * @param propNames nonempty collection of property names or SQL expressions. The subquery separates
+     *                  unambiguous top-level comma lists. Supply one item per entry for dialect-specific quoting.
+     * @param condition optional predicate, clause, or criteria. Pass {@code null} to omit the trailing condition.
      *                  A blank {@link SqlExpression} or an empty {@link com.landawn.abacus.query.condition.Criteria Criteria}
      *                  is likewise treated as no filter; an empty {@link Junction} is preserved as its Boolean identity
      *                  (for example {@code WHERE 1 = 1})
      * @return a {@link SubQuery}
-     * @throws IllegalArgumentException if {@code entityClass} is {@code null}, if {@code propNames} is
-     *         {@code null} or empty, contains a {@code null}, empty, or blank element, if {@code condition}
-     *         uses an {@code ON}/{@code USING} operator, if {@code condition} is a
+     * @throws IllegalArgumentException if {@code entityClass} is {@code null}, if {@code propNames} is {@code null} or empty,
+     *         if a projection item is {@code null}, blank, comment-only or contains an unterminated block comment,
+     *         if {@code condition} uses an {@code ON}/{@code USING} operator, if {@code condition} is a
      *         {@link com.landawn.abacus.query.condition.Criteria Criteria} carrying a SELECT modifier
      *         (e.g. {@code DISTINCT}), or if {@code condition} is an {@code ANY}/{@code ALL}/{@code SOME}
      *         quantified-subquery operand or a standalone {@link SubQuery}
      *         (neither of which can be nested inside the generated {@code WHERE} clause), or if a nonblank
-     *         {@code condition} expression contains only SQL comments
+     *         {@code condition} expression contains only SQL comments or an unterminated block comment
      */
     public static SubQuery subQuery(final Class<?> entityClass, final Collection<String> propNames, final Condition condition) {
         return new SubQuery(entityClass, propNames, condition);
     }
 
     /**
-     * Creates a structured single-property subquery for an entity class.
+     * Creates a structured subquery for an entity class with a single expression or a projection list.
      *
      * <p>An ordinary predicate is wrapped in a {@link Where} clause. A clause or non-empty
      * {@link com.landawn.abacus.query.condition.Criteria Criteria} is retained as supplied, and
@@ -4909,17 +4939,19 @@ public final class Filters {
      * }</pre>
      *
      * @param entityClass the entity class (must not be {@code null})
-     * @param propName the property to select (must not be {@code null}, empty, or blank)
+     * @param propName the projection, for example {@code "id, name AS displayName"}. The subquery separates
+     *                 unambiguous top-level items and preserves commas inside expressions such as function calls.
      * @param condition the optional query condition; may be {@code null} (a blank {@link SqlExpression} or an empty
      *                  {@link com.landawn.abacus.query.condition.Criteria Criteria} is likewise treated as no filter)
      * @return a structured subquery
-     * @throws IllegalArgumentException if {@code entityClass} is {@code null}, if {@code propName} is
-     *         {@code null}, empty, or blank, if {@code condition} uses an {@code ON}/{@code USING} operator, if
+     * @throws IllegalArgumentException if {@code entityClass} is {@code null}, if a projection item is {@code null},
+     *         blank, comment-only or contains an unterminated block comment,
+     *         if {@code condition} uses an {@code ON}/{@code USING} operator, if
      *         {@code condition} is a {@link com.landawn.abacus.query.condition.Criteria Criteria} carrying a SELECT
      *         modifier (e.g. {@code DISTINCT}), or if {@code condition} is an {@code ANY}/{@code ALL}/{@code SOME}
      *         quantified-subquery operand or a standalone {@link SubQuery}
      *         (neither of which can be nested inside the generated {@code WHERE} clause), or if a nonblank
-     *         {@code condition} expression contains only SQL comments
+     *         {@code condition} expression contains only SQL comments or an unterminated block comment
      */
     public static SubQuery subQuery(final Class<?> entityClass, final String propName, final Condition condition) {
         return new SubQuery(entityClass, propName, condition);
@@ -4941,16 +4973,18 @@ public final class Filters {
      * }</pre>
      *
      * @param entityClass the entity class representing the table (must not be {@code null})
-     * @param propNames collection of property names to select (must not be {@code null} or empty, and must not contain
-     *                  {@code null}, empty, or blank elements)
+     * @param propNames nonempty collection of property names or SQL expressions. The subquery separates
+     *                  unambiguous top-level comma lists. Supply one item per entry for dialect-specific quoting.
      * @param expr the WHERE condition as a raw SQL string (must not be {@code null}; may be empty or blank for no filter
      *             condition; text that itself begins with a clause keyword such as {@code WHERE ...} or {@code ORDER BY ...}
-     *             is appended verbatim rather than wrapped in {@code WHERE})
+     *             is appended verbatim. In a nested query, such text must contain no parameter markers.
+     *             Use typed clauses or {@link com.landawn.abacus.query.condition.Criteria Criteria} for set-operation operands.)
      * @return a {@link SubQuery}
-     * @throws IllegalArgumentException if {@code entityClass} is {@code null},
-     *         if {@code propNames} is {@code null} or empty, contains a {@code null}, empty, or blank element,
+     * @throws IllegalArgumentException if {@code entityClass} is {@code null}, if {@code propNames} is {@code null} or empty,
+     *         if a projection item is {@code null}, blank, comment-only or contains an unterminated block comment,
      *         or if {@code expr} is {@code null}, or if {@code expr} begins with an {@code ON}/{@code USING} keyword
      *         (not a valid subquery filter), or if a nonblank {@code expr} contains only SQL comments
+     *         or an unterminated block comment
      * @see #subQuery(String, Collection, String)
      */
     public static SubQuery subQuery(final Class<?> entityClass, final Collection<String> propNames, final String expr) {
@@ -4962,10 +4996,9 @@ public final class Filters {
     }
 
     /**
-     * Creates a SubQuery from an entity name with selected properties and condition.
-     * If {@code condition} is not already a {@link com.landawn.abacus.query.condition.Criteria Criteria}
-     * or a clause (such as {@link Where}), it is automatically wrapped in a {@code WHERE} clause at
-     * construction time; {@code condition()} on the returned subquery returns the wrapping {@link Where}.
+     * Creates a structured subquery for an entity name with the supplied projection.
+     * An ordinary predicate is wrapped in a {@link Where} clause. An explicit clause or a non-empty
+     * {@link com.landawn.abacus.query.condition.Criteria Criteria} retains its own clause structure.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -4976,28 +5009,28 @@ public final class Filters {
      * }</pre>
      *
      * @param entityName the entity/table name (must not be {@code null}, empty, or blank)
-     * @param propNames collection of property names to select (must not be {@code null} or empty, and must not contain
-     *                  {@code null}, empty, or blank elements)
-     * @param condition the WHERE condition for the subquery; may be {@code null} for no WHERE clause.
+     * @param propNames nonempty collection of property names or SQL expressions. The subquery separates
+     *                  unambiguous top-level comma lists. Supply one item per entry for dialect-specific quoting.
+     * @param condition optional predicate, clause, or criteria. Pass {@code null} to omit the trailing condition.
      *                  A blank {@link SqlExpression} or an empty {@link com.landawn.abacus.query.condition.Criteria Criteria}
      *                  is likewise treated as no filter; an empty {@link Junction} is preserved as its Boolean identity
      *                  (for example {@code WHERE 1 = 1})
      * @return a {@link SubQuery}
-     * @throws IllegalArgumentException if {@code entityName} is {@code null}, empty, or blank, if
-     *         {@code propNames} is {@code null} or empty, contains a {@code null}, empty, or blank element,
+     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, if the entity name or a
+     *         projection item is {@code null}, blank, comment-only or contains an unterminated block comment,
      *         if {@code condition} uses an {@code ON}/{@code USING} operator, if {@code condition} is a
      *         {@link com.landawn.abacus.query.condition.Criteria Criteria} carrying a SELECT modifier
      *         (e.g. {@code DISTINCT}), or if {@code condition} is an {@code ANY}/{@code ALL}/{@code SOME}
      *         quantified-subquery operand or a standalone {@link SubQuery}
      *         (neither of which can be nested inside the generated {@code WHERE} clause), or if a nonblank
-     *         {@code condition} expression contains only SQL comments
+     *         {@code condition} expression contains only SQL comments or an unterminated block comment
      */
     public static SubQuery subQuery(final String entityName, final Collection<String> propNames, final Condition condition) {
         return new SubQuery(entityName, propNames, condition);
     }
 
     /**
-     * Creates a structured single-property subquery for an entity name.
+     * Creates a structured subquery for an entity name with a single expression or a projection list.
      *
      * <p>An ordinary predicate is wrapped in a {@link Where} clause. A clause or non-empty
      * {@link com.landawn.abacus.query.condition.Criteria Criteria} is retained as supplied, and
@@ -5010,17 +5043,19 @@ public final class Filters {
      * }</pre>
      *
      * @param entityName the entity/table name (must not be {@code null}, empty, or blank)
-     * @param propName the property to select (must not be {@code null}, empty, or blank)
+     * @param propName the projection, for example {@code "id, name AS displayName"}. The subquery separates
+     *                 unambiguous top-level items and preserves commas inside expressions such as function calls.
      * @param condition the optional query condition; may be {@code null} (a blank {@link SqlExpression} or an empty
      *                  {@link com.landawn.abacus.query.condition.Criteria Criteria} is likewise treated as no filter)
      * @return a structured subquery
-     * @throws IllegalArgumentException if {@code entityName} or {@code propName} is {@code null}, empty,
-     *         or blank, if {@code condition} uses an {@code ON}/{@code USING} operator, if {@code condition} is a
+     * @throws IllegalArgumentException if the entity name or a projection item is {@code null}, blank,
+     *         comment-only or contains an unterminated block comment,
+     *         if {@code condition} uses an {@code ON}/{@code USING} operator, if {@code condition} is a
      *         {@link com.landawn.abacus.query.condition.Criteria Criteria} carrying a SELECT modifier
      *         (e.g. {@code DISTINCT}), or if {@code condition} is an {@code ANY}/{@code ALL}/{@code SOME}
      *         quantified-subquery operand or a standalone {@link SubQuery}
      *         (neither of which can be nested inside the generated {@code WHERE} clause), or if a nonblank
-     *         {@code condition} expression contains only SQL comments
+     *         {@code condition} expression contains only SQL comments or an unterminated block comment
      */
     public static SubQuery subQuery(final String entityName, final String propName, final Condition condition) {
         return new SubQuery(entityName, propName, condition);
@@ -5042,16 +5077,18 @@ public final class Filters {
      * }</pre>
      *
      * @param entityName the entity/table name (must not be {@code null}, empty, or blank)
-     * @param propNames collection of property names to select (must not be {@code null} or empty, and must not contain
-     *                  {@code null}, empty, or blank elements)
+     * @param propNames nonempty collection of property names or SQL expressions. The subquery separates
+     *                  unambiguous top-level comma lists. Supply one item per entry for dialect-specific quoting.
      * @param expr the WHERE condition as a raw SQL string (must not be {@code null}; may be empty or blank for no filter
      *             condition; text that itself begins with a clause keyword such as {@code WHERE ...} or {@code ORDER BY ...}
-     *             is appended verbatim rather than wrapped in {@code WHERE})
+     *             is appended verbatim. In a nested query, such text must contain no parameter markers.
+     *             Use typed clauses or {@link com.landawn.abacus.query.condition.Criteria Criteria} for set-operation operands.)
      * @return a {@link SubQuery}
-     * @throws IllegalArgumentException if {@code entityName} is {@code null}, empty, or blank,
-     *         if {@code propNames} is {@code null} or empty, contains a {@code null}, empty, or blank element,
+     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, if the entity name or a
+     *         projection item is {@code null}, blank, comment-only or contains an unterminated block comment,
      *         or if {@code expr} is {@code null}, or if {@code expr} begins with an {@code ON}/{@code USING} keyword
      *         (not a valid subquery filter), or if a nonblank {@code expr} contains only SQL comments
+     *         or an unterminated block comment
      */
     public static SubQuery subQuery(final String entityName, final Collection<String> propNames, final String expr) {
         // Validate the earlier arguments first: expr(null) would otherwise fail before them, naming its internal 'literal' parameter.
@@ -5157,7 +5194,8 @@ public final class Filters {
      *         block comment; a named ({@code :name}) or MyBatis {@code #{...}} marker is present; the placeholder and binding counts differ;
      *         the SQL is not a statement {@link ParsedSql} recognizes (a query such as {@code SELECT}, {@code WITH},
      *         {@code VALUES} or {@code TABLE}, or a DML statement) but contains a {@code ?} outside quoted text and comments;
-     *         an object-array binding contains a direct or indirect cycle; a binding is a {@link SqlExpression} that is
+     *         an object-array binding contains a direct or indirect cycle; a binding is a {@link NamedProperty};
+     *         a binding is a {@link SqlExpression} that is
      *         blank, comment-only, or contains parameter markers of its own (such as {@link #QME}); or a binding is any
      *         other {@link Condition} (a predicate, or a structured or builder-backed subquery)
      */
@@ -5223,7 +5261,8 @@ public final class Filters {
      * {@code OFFSET ... ROWS FETCH NEXT ... ROWS ONLY}; on {@code LIMIT}-style dialects MySQL's comma form
      * {@code LIMIT 20, 99999999999} is rendered as {@code LIMIT 99999999999 OFFSET 20}, and on MySQL/MariaDB and
      * SQLite, which have no {@code FETCH} clause, a {@code FETCH}-form expression is rendered as
-     * {@code LIMIT count [OFFSET offset]}; every other unresolved form is emitted verbatim.</p>
+     * {@code LIMIT count [OFFSET offset]}. On UPDATE and DELETE, an explicit zero offset is
+     * treated as absent even when the count exceeds the {@code int} range.</p>
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code

@@ -28,7 +28,7 @@ import com.landawn.abacus.util.OperationType;
 
 class QueryBuilderSelectionTuningTest {
     @Test
-    void testCustomCollectionMembershipKeepsTheGeneralPath() throws Exception {
+    void testCustomCollectionMembershipIsRespected() {
         final List<String> custom = new ArrayList<>(Collections.nCopies(32, "id")) {
             @Override
             public boolean contains(final Object value) {
@@ -201,7 +201,7 @@ class QueryBuilderSelectionTuningTest {
     }
 
     @Test
-    void testWideProjectionKeepsTheSmallProjectionRootSemanticsAndOrder() throws Exception {
+    void testWideProjectionKeepsTheSmallProjectionRootSemanticsAndOrder() {
         final BeanInfo info = ParserUtil.getBeanInfo(WideRoot.class);
         assertTrue(info.subEntityPropNameList.size() >= 8);
         final List<String> candidates = Arrays.asList("id", "left", " left ", "LEFT", "left.id", "LEFT.id", "right", "RIGHT", "right.id", "right.id.deep",
@@ -250,9 +250,8 @@ class QueryBuilderSelectionTuningTest {
                 Dsl.PSC.selectFrom(Selection.builder(WideRoot.class).includedPropNames(projected).build()).build().query());
     }
 
-    private static Map<?, ?> listedRoots(final BeanInfo info, final Collection<String> selections, final NamingPolicy policy) throws Exception {
-        return (Map<?, ?>) method("listedSubEntityProps", Class.class, BeanInfo.class, Collection.class, Collection.class, NamingPolicy.class, String.class)
-                .invoke(null, WideRoot.class, info, info.subEntityPropNameList, selections, policy, null);
+    private static Map<String, Class<?>> listedRoots(final BeanInfo info, final Collection<String> selections, final NamingPolicy policy) {
+        return AbstractQueryBuilder.listedSubEntityProps(WideRoot.class, info, info.subEntityPropNameList, selections, policy, null, Dsl.PSC.sqlDialect());
     }
 
     private static String fromClause(final String item) {

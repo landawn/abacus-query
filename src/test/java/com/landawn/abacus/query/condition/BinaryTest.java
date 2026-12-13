@@ -1540,6 +1540,27 @@ public class BinaryTest extends TestBase {
             assertEquals(left, right);
             assertEquals(left.hashCode(), right.hashCode());
         }
+
+        @Test
+        void testSubclassReportingScalarOperatorProtectsOwnedMembershipElements() {
+            final Binary scalar = new Binary("payload", Operator.IN, List.of(new byte[] { 1 })) {
+                @Override
+                public Operator operator() {
+                    return Operator.EQUAL;
+                }
+            };
+
+            final int hash = scalar.hashCode();
+            for (final Object exposed : List.of(scalar.propValue(), scalar.propValueAs(List.class), scalar.parameters().get(0),
+                    new And(scalar).parameters().get(0))) {
+                final List<?> values = (List<?>) exposed;
+                assertArrayEquals(new byte[] { 1 }, (byte[]) values.get(0));
+                ((byte[]) values.get(0))[0] = 9;
+            }
+
+            assertArrayEquals(new byte[] { 1 }, (byte[]) scalar.propValueAs(List.class).get(0));
+            assertEquals(hash, scalar.hashCode());
+        }
     }
 
     // R13-1: an expression property name was converted as one identifier ("count(distinct_user_id) > 5"); only its

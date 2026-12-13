@@ -19,7 +19,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumSet;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
 
@@ -205,8 +204,8 @@ public class Binary extends ComposableCondition {
      *                                  {@code null} for an operator other than {@code =}, {@code !=}, {@code <>}, {@code IS},
      *                                  or {@code IS NOT}, or an {@code IN}/{@code NOT IN} element is {@code null}; if
      *                                  {@code IS}/{@code IS NOT} receives a value other than {@code null}, a Boolean, or a
-     *                                  {@link SqlExpression}; if a condition-valued operand is an ordinary predicate or query clause or a blank or comment-only
-     *                                  {@link SqlExpression}; or if an {@link All}/{@link Any}/{@link Some} operand is used
+     *                                  {@link SqlExpression}; if a condition-valued operand is an ordinary predicate or query clause or a {@link SqlExpression} with no SQL tokens
+     *                                  or an unterminated block comment; or if an {@link All}/{@link Any}/{@link Some} operand is used
      *                                  anywhere other than the direct RHS of a compatible scalar comparison; if a
      *                                  scalar {@link SubQuery} has a known, non-wildcard projection with multiple columns;
      *                                  or if {@code propValue}, or an element of an {@code IN}/{@code NOT IN} membership
@@ -414,7 +413,7 @@ public class Binary extends ComposableCondition {
         if (propValue instanceof Condition) {
             appendParametersOf((Condition) propValue, out);
         } else {
-            out.add(rebuildParametersPerCall ? snapshotMutableValue(propValue) : propValue);
+            out.add(rebuildParametersPerCall ? copyPropValueForExposure(propValue) : propValue);
         }
     }
 
@@ -463,7 +462,7 @@ public class Binary extends ComposableCondition {
         if (propValue instanceof Condition) {
             return ((Condition) propValue).parameters();
         } else {
-            return ImmutableList.of(snapshotMutableValue(propValue));
+            return ImmutableList.of(copyPropValueForExposure(propValue));
         }
     }
 
@@ -622,9 +621,9 @@ public class Binary extends ComposableCondition {
      * @return the validated value
      * @throws IllegalArgumentException if {@code propValue} is {@code null} for an operator other than {@code =},
      *         {@code !=}, {@code <>}, {@code IS}, or {@code IS NOT}; if {@code IS}/{@code IS NOT} receives a value other
-     *         than {@code null}, a Boolean, or a {@link SqlExpression} containing a SQL token; if a quantified operand is used with an
+     *         than {@code null}, a Boolean, or a {@link SqlExpression} containing a SQL token and no unterminated block comment; if a quantified operand is used with an
      *         incompatible operator; if the operand is any other unsupported condition (an ordinary predicate or query
-     *         clause, a blank or comment-only {@link SqlExpression}, or a structured {@link SubQuery} with a known multi-column
+     *         clause, a {@link SqlExpression} with no SQL tokens or an unterminated block comment, or a structured {@link SubQuery} with a known multi-column
      *         projection); or if the value is a cyclic object array
      */
     private static Object validateScalarValueOperand(final Operator op, final Object propValue) {
@@ -667,7 +666,9 @@ public class Binary extends ComposableCondition {
 
     /** Returns a safe public view while preserving identity for immutable and application-defined values. */
     private Object copyPropValueForExposure(final Object value) {
-        if (isCollectionOperator(operator()) && value instanceof final Collection<?> values) {
+        // The constructor owns an IN list's mutable elements even if a subclass reports a scalar operator
+        // and binds that list as one value. A shallow list view would let callers mutate the stored snapshot.
+        if (value instanceof final Collection<?> values && (isCollectionOperator(operator) || isCollectionOperator(operator()))) {
             // Reuse only membership lists owned by the constructor. A subclass can override operator()
             // to report IN for a scalar collection that still belongs to the caller.
             // The shared parameter-cache flag conservatively excludes nested conditions from reuse as well.
@@ -772,7 +773,7 @@ public class Binary extends ComposableCondition {
         h = (h * 31) + ((op == null) ? 0 : op.hashCode());
         // Only membership operands are ordered value lists. A scalar Collection remains one bound
         // value and must retain its own equality/hash contract (notably order-independent Set equality).
-        h = (h * 31) + (isCollectionOperator(op) ? deepPropValueHashCode(propValue) : N.deepHashCode(propValue));
+        h = (h * 31) + ConditionValues.hash(propValue, isCollectionOperator(op) ? 1 : 0);
 
         return h == 0 ? 1 : h;
     }
@@ -820,61 +821,6 @@ public class Binary extends ComposableCondition {
         final Binary other = (Binary) obj;
         final Operator op = operator();
         return N.equals(propName, other.propName) && N.equals(op, other.operator())
-                && (isCollectionOperator(op) ? deepPropValueEquals(propValue, other.propValue) : N.deepEquals(propValue, other.propValue));
-    }
-
-    /**
-     * Deep equality for the RHS value. Collections (IN membership lists) are compared element-wise
-     * so array members use content equality via {@link N#deepEquals(Object, Object)}, which pairs
-     * with the {@link N#deepHashCode(Object)} used by {@link #hashCode()}.
-     */
-    private static boolean deepPropValueEquals(final Object left, final Object right) {
-        if (left == right) {
-            return true;
-        }
-
-        if (left == null || right == null) {
-            return false;
-        }
-
-        if (left instanceof final Collection<?> leftValues && right instanceof final Collection<?> rightValues) {
-            if (leftValues.size() != rightValues.size()) {
-                return false;
-            }
-
-            final Iterator<?> leftIter = leftValues.iterator();
-            final Iterator<?> rightIter = rightValues.iterator();
-
-            while (leftIter.hasNext()) {
-                if (!N.deepEquals(leftIter.next(), rightIter.next())) {
-                    return false;
-                }
-            }
-
-            return true;
-        }
-
-        return N.deepEquals(left, right);
-    }
-
-    /**
-     * Deep hash for the RHS value, aligned with {@link #deepPropValueEquals}.
-     */
-    private static int deepPropValueHashCode(final Object value) {
-        if (value == null) {
-            return 0;
-        }
-
-        if (value instanceof final Collection<?> values) {
-            int h = 1;
-
-            for (final Object element : values) {
-                h = (31 * h) + N.deepHashCode(element);
-            }
-
-            return h;
-        }
-
-        return N.deepHashCode(value);
+                && ConditionValues.same(propValue, other.propValue, isCollectionOperator(op) ? 1 : 0);
     }
 }

@@ -461,6 +461,20 @@ public class JoinTest extends TestBase {
     }
 
     @Test
+    void testOnWithACustomOperandIsRecheckedAtJoinConstruction() {
+        final Operator[] role = { Operator.EQUAL };
+        final On on = new On(new Not(new Equal("id", 1) {
+            @Override
+            public Operator operator() {
+                return role[0];
+            }
+        }));
+        assertEquals("JOIN items ON NOT (id = 1)", new Join("items", on).toString());
+        role[0] = Operator.WHERE;
+        assertThrows(IllegalArgumentException.class, () -> new Join("items", on));
+    }
+
+    @Test
     void testParameters() {
         Condition condition = Filters.and(Filters.eq("status", "active"), Filters.gt("amount", 100));
         Join join = new Join("orders", condition);
@@ -861,6 +875,13 @@ public class JoinTest extends TestBase {
                 + " (a nested join must be parenthesized): orders o ON a = b", ex.getMessage());
         assertThrows(IllegalArgumentException.class, () -> new Join("orders o using (id)", on));
         assertThrows(IllegalArgumentException.class, () -> new RightJoin("orders o" + nbsp + "ON a = b", on));
+        assertThrows(IllegalArgumentException.class, () -> new LeftJoin("orders o ON\"o\".id = 1", on));
+        assertThrows(IllegalArgumentException.class, () -> new InnerJoin(List.of("a", "orders o ON[o].id = 1"), on));
+        assertThrows(IllegalArgumentException.class, () -> new CrossJoin("orders [a\\]" + nbsp + "ON" + nbsp + "x=y"));
+        assertThrows(IllegalArgumentException.class, () -> new Join("orders /* ' */ o" + nbsp + "ON x=y", on));
+
+        final String quoted = "orders [a" + nbsp + "ON" + nbsp + "b]";
+        assertEquals("JOIN " + quoted + " ON a = b", new Join(quoted, on).toString());
         assertThrows(IllegalArgumentException.class, () -> new FullJoin("orders o JOIN items i ON o.id = i.oid", on));
         assertTrue(assertThrows(IllegalArgumentException.class, () -> new InnerJoin(List.of("a", "orders o ON(a=b)"), on)).getMessage()
                 .startsWith("joinEntity in joinEntities must not contain a top-level ON or USING connector"));

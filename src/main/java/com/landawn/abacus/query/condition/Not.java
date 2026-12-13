@@ -14,11 +14,18 @@
 
 package com.landawn.abacus.query.condition;
 
+import java.util.Objects;
+
+import com.landawn.abacus.query.QueryUtil;
+import com.landawn.abacus.util.NamingPolicy;
+
 /**
  * Represents a logical NOT condition in SQL queries.
  * This class negates the result of a composable predicate, reversing its boolean logic.
  * It is a fundamental composable condition used to invert query conditions.
- * 
+ * A chain of built-in negations preserves every grouping level when rendered and delegates
+ * parameter collection to the underlying predicate. Subclasses retain their own behavior.
+ *
  * <p>The NOT operator is particularly useful for:</p>
  * <ul>
  *   <li>Negating complex conditions without rewriting them</li>
@@ -77,6 +84,9 @@ package com.landawn.abacus.query.condition;
  */
 public class Not extends ComposableCell {
 
+    // A validated NOT can skip its subtree on subsequent checks only if all predicate roles are fixed.
+    private transient boolean operandValidated;
+
     /**
      * Default constructor for serialization frameworks like Kryo.
      * This constructor creates an uninitialized Not instance and should not be used
@@ -122,11 +132,24 @@ public class Not extends ComposableCell {
      *             {@link OrderBy}, or a {@link Join}), an {@code ON}/{@code USING} connector, a {@link SqlExpression} whose text begins with a
      *             SQL clause keyword or with {@code ON}/{@code USING}, an {@code ANY}/{@code ALL}/{@code SOME}
      *             quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted),
-     *             a standalone {@link SubQuery}, or a blank or comment-only {@link SqlExpression}.
+     *             a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment.
      *             An empty {@link Junction} is accepted and negates its Boolean identity (for example {@code NOT (1 = 1)})
      */
     public Not(final Condition condition) {
         super(Operator.NOT, validateComposableOperand(condition, "not"));
+        operandValidated = hasStablePredicateShape(condition);
+    }
+
+    final boolean hasValidatedOperand() {
+        return operandValidated && getClass() == Not.class;
+    }
+
+    // Called after the wrapped condition has passed validation, including for a
+    // deserialized NOT or an internal NOT introduced by an XOR expansion.
+    final void markOperandValidated() {
+        if (getClass() == Not.class) {
+            operandValidated = hasStablePredicateShape(condition());
+        }
     }
 
     /**
@@ -140,5 +163,83 @@ public class Not extends ComposableCell {
     @SuppressWarnings("unused")
     Not(final Condition validatedCondition, final boolean marker) {
         super(Operator.NOT, validatedCondition);
+    }
+
+    // Only exact, initialized Not nodes are transparent during traversal. A subclass can override
+    // its renderer, parameters or value semantics, so it must always receive normal dispatch.
+    static boolean isStandard(final Condition condition) {
+        return condition != null && condition.getClass() == Not.class && condition.operator() == Operator.NOT && ((Not) condition).condition() != null;
+    }
+
+    static Condition unwrap(Condition operand) {
+        while (isStandard(operand)) {
+            operand = ((Not) operand).condition();
+        }
+        return operand;
+    }
+
+    // Reproduce ComposableCell.hashCode() at every level, including its zero-hash substitution.
+    static int wrapHash(int hash, final int depth) {
+        for (int i = 0; i < depth; i++) {
+            hash += 31 * (31 * 17 + Operator.NOT.hashCode());
+            if (hash == 0) {
+                hash = 1;
+            }
+        }
+        return hash;
+    }
+
+    @Override
+    public String toSql(final NamingPolicy namingPolicy) {
+        if (!isStandard(this) || !isStandard(condition())) {
+            return super.toSql(namingPolicy);
+        }
+
+        Condition operand = condition();
+        int depth = 1;
+        do {
+            operand = ((Not) operand).condition();
+            depth++;
+        } while (isStandard(operand));
+
+        final String sql = QueryUtil.terminateLineComment(String.valueOf(operand.toSql(namingPolicy == null ? NamingPolicy.NO_CHANGE : namingPolicy)));
+        return new StringBuilder(sql.length() + depth * 6).repeat("NOT (", depth).append(sql).repeat(')', depth).toString();
+    }
+
+    @Override
+    public int hashCode() {
+        if (!isStandard(this) || !isStandard(condition())) {
+            return super.hashCode();
+        }
+
+        Condition operand = condition();
+        int depth = 1;
+        do {
+            operand = ((Not) operand).condition();
+            depth++;
+        } while (isStandard(operand));
+
+        return wrapHash(Objects.hashCode(operand), depth);
+    }
+
+    @Override
+    public boolean equals(final Object obj) {
+        if (this == obj) {
+            return true;
+        }
+        if (!isStandard(this) || !isStandard(condition())) {
+            return super.equals(obj);
+        }
+
+        Condition a = this;
+        Condition b = obj instanceof final Not other ? other : null;
+        while (isStandard(a)) {
+            if (!isStandard(b)) {
+                return false;
+            }
+            a = ((Not) a).condition();
+            b = ((Not) b).condition();
+        }
+        return Objects.equals(a, b);
     }
 }

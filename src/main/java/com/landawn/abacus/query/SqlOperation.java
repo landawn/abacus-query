@@ -168,15 +168,17 @@ public enum SqlOperation {
 
     static {
         final SqlOperation[] values = SqlOperation.values();
-        final Map<String, SqlOperation> tempMap = HashMap.newHashMap(values.length * 4);
+        final Map<String, SqlOperation> tempMap = HashMap.newHashMap((values.length + 1) * 2);
         int minLength = Integer.MAX_VALUE;
         int maxLength = 0;
 
         for (final SqlOperation value : values) {
             tempMap.put(value.sqlToken, value);
             tempMap.put(value.sqlToken.toLowerCase(Locale.ROOT), value);
-            tempMap.put(value.name(), value);
-            tempMap.put(value.name().toLowerCase(Locale.ROOT), value);
+            if (!value.name().equals(value.sqlToken)) {
+                tempMap.put(value.name(), value);
+                tempMap.put(value.name().toLowerCase(Locale.ROOT), value);
+            }
 
             minLength = Math.min(minLength, Math.min(value.sqlToken.length(), value.name().length()));
             maxLength = Math.max(maxLength, Math.max(value.sqlToken.length(), value.name().length()));
@@ -189,9 +191,9 @@ public enum SqlOperation {
 
     /**
      * Retrieves the {@code SqlOperation} enum value corresponding to the given operation name.
-     * The lookup is case-insensitive and matches against both the SQL token representation
-     * and the enum constant name. Matching is otherwise exact: surrounding whitespace is not
-     * trimmed, and {@code null}, empty, blank, or unsupported input returns {@code null}.
+     * Matching ignores ASCII case for both SQL tokens and enum constant names. Surrounding
+     * whitespace is significant. Non-ASCII input, {@code null}, empty, blank and unsupported
+     * names return {@code null}.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code

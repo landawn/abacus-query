@@ -16,6 +16,7 @@ package com.landawn.abacus.query.condition;
 
 import java.util.List;
 
+import com.landawn.abacus.query.QueryUtil;
 import com.landawn.abacus.query.cs;
 import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.N;
@@ -180,7 +181,8 @@ public abstract class Cell extends AbstractCondition {
      *                     if {@code null}, {@link com.landawn.abacus.util.NamingPolicy#NO_CHANGE} is used
      * @return a SQL representation of this Cell
      * @throws IllegalArgumentException if rendering the wrapped condition rejects one of its values (for example a
-     *                                  {@code NaN} or infinite {@link Float}/{@link Double}), or if a wrapped
+     *                                  {@code NaN} or infinite {@link Float}/{@link Double}), if a hash comment
+     *                                  removes a complete GROUP BY or ORDER BY item, or if a wrapped
      *                                  {@link SubQuery} cannot be rendered, as documented for {@link SubQuery#toSql(NamingPolicy)}
      * @throws UnsupportedOperationException if a structured subquery inspects bean metadata that uses
      *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
@@ -195,7 +197,17 @@ public abstract class Cell extends AbstractCondition {
 
         // Note: unlike ComposableCell, the wrapped condition is NOT parenthesized; a null naming
         // policy is normalized to NamingPolicy.NO_CHANGE before being applied to the wrapped condition.
-        return cond == null ? opStr : opStr + SK._SPACE + cond.toSql(effectiveNamingPolicy);
+        if (cond == null) {
+            return opStr;
+        }
+        final String rendered = cond.toSql(effectiveNamingPolicy);
+        if ((op == Operator.GROUP_BY || op == Operator.ORDER_BY) && cond instanceof SqlExpression sort && sort.literal() != null
+                && sort.literal().indexOf('#') >= 0 && !sort.literal().equals(rendered)) {
+            // Construction accepts #temp for SQL Server. Only the renderer knows whether a hash
+            // actually began a comment and removed a whole key under the chosen interpretation.
+            QueryUtil.checkRenderedSortItems(sort.literal(), rendered);
+        }
+        return opStr + SK._SPACE + rendered;
     }
 
     /**
@@ -209,7 +221,7 @@ public abstract class Cell extends AbstractCondition {
      * <pre>{@code
      * Where a = new Where(Filters.eq("active", true));
      * Where b = new Where(Filters.eq("active", true));
-     * a.hashCode() == b.hashCode();   // true (same operator and condition)
+     * boolean sameHash = a.hashCode() == b.hashCode();   // true (same operator and condition)
      * }</pre>
      *
      * @return hash code based on operator and wrapped condition

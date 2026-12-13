@@ -124,9 +124,7 @@ public class Criteria extends AbstractCondition {
         super(Operator.EMPTY);
         N.checkArgNotNull(conditions, cs.conditions);
 
-        if (selectModifier != null && QueryUtil.hasUnterminatedBlockComment(selectModifier)) {
-            throw new IllegalArgumentException("selectModifier must not contain an unterminated block comment: " + selectModifier);
-        }
+        this.selectModifier = normalizeSelectModifier(selectModifier);
 
         final int size = conditions.size();
         final List<Condition> conditionsCopy = size == 0 ? Collections.emptyList()
@@ -162,11 +160,27 @@ public class Criteria extends AbstractCondition {
             conditionsCopy.sort((a, b) -> Integer.compare(clauseCategoryBit(a.operator()), clauseCategoryBit(b.operator())));
         }
 
-        // strip(), not trim(): the blank test is Strings.isBlank (Character.isWhitespace), so trim() would keep a
-        // modifier padded with EM SPACE (U+2003, above U+0020) while an all-EM-SPACE one normalizes to null.
-        this.selectModifier = Strings.isBlank(selectModifier) ? null : selectModifier.strip();
         this.conditions = conditionsCopy;
         this.clauseMask = (byte) presentClauses;
+    }
+
+    private static String normalizeSelectModifier(final String modifier) {
+        if (modifier == null) {
+            return null;
+        }
+
+        // Keep Criteria in sync with the builder's blank-fragment check, including non-breaking spaces.
+        final String stripped = QueryUtil.stripControlAndSpacePadding(modifier);
+
+        if (Strings.isEmpty(stripped)) {
+            return null;
+        }
+
+        if (QueryUtil.hasUnterminatedBlockComment(stripped)) {
+            throw new IllegalArgumentException("selectModifier must not contain an unterminated block comment: " + modifier);
+        }
+
+        return stripped;
     }
 
     /**
@@ -586,7 +600,7 @@ public class Criteria extends AbstractCondition {
      * <pre>{@code
      * Criteria c1 = Criteria.builder().where(Filters.eq("a", 1)).build();
      * Criteria c2 = Criteria.builder().where(Filters.eq("a", 1)).build();
-     * c1.hashCode() == c2.hashCode();   // returns true (equal criteria share a hash code)
+     * boolean sameHash = c1.hashCode() == c2.hashCode();   // returns true (equal criteria share a hash code)
      * }</pre>
      *
      * @return hash code based on the select modifier and the conditions list (in SQL clause order)
@@ -859,6 +873,14 @@ public class Criteria extends AbstractCondition {
 
         private final List<Condition> conditions = new ArrayList<>();
 
+        // Keep successive add(predicate) calls linear. Only build() needs to snapshot this list.
+        // An explicit WHERE replacement discards it.
+        private List<Condition> pendingWherePredicates;
+
+        // A custom operand can change its role between add() calls. Recheck just those operands
+        // so that one custom predicate doesn't require scanning all the accumulated stable ones.
+        private List<Condition> pendingPredicateChecks;
+
         /**
          * Creates a new {@code Builder} instance.
          * This constructor is package-private; use {@link Criteria#builder()} (or
@@ -957,8 +979,8 @@ public class Criteria extends AbstractCondition {
         /**
          * Sets a custom SELECT modifier.
          * This allows for database-specific modifiers not covered by other methods.
-         * An empty or blank string is treated as no modifier (normalized to {@code null}), and surrounding
-         * whitespace is stripped, so the stored modifier is not necessarily the string that was passed in:
+         * Leading and trailing ASCII controls, whitespace and Unicode spaces are stripped. An empty
+         * result clears the modifier. For example,
          * {@code selectModifier(" DISTINCT ")} is equivalent to {@link #distinct()} (same rendered SQL,
          * same {@code equals}/{@code hashCode}). Internal spacing is preserved.
          *
@@ -981,15 +1003,7 @@ public class Criteria extends AbstractCondition {
          *         would swallow every clause rendered after it
          */
         public Builder selectModifier(final String selectModifier) {
-            if (selectModifier != null && QueryUtil.hasUnterminatedBlockComment(selectModifier)) {
-                throw new IllegalArgumentException("selectModifier must not contain an unterminated block comment: " + selectModifier);
-            }
-
-            // Normalize blank to null so a Criteria built with selectModifier("") equals one built with
-            // no modifier at all -- the two already render identically and share a hash code. Surrounding
-            // whitespace is stripped so selectModifier(" DISTINCT ") renders (and compares) like distinct();
-            // strip() rather than trim() to match the Character.isWhitespace notion used by Strings.isBlank.
-            this.selectModifier = Strings.isBlank(selectModifier) ? null : selectModifier.strip();
+            this.selectModifier = normalizeSelectModifier(selectModifier);
 
             return this;
         }
@@ -1094,7 +1108,7 @@ public class Criteria extends AbstractCondition {
          *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING}, a nested
          *                                  {@code ON}/{@code USING} connector, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery
          *                                  operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted),
-         *                                  a standalone {@link SubQuery}, or a blank or comment-only {@link SqlExpression}
+         *                                  a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
          */
         public Builder join(final String joinEntity, final Condition joinCondition) {
             addValidatedCondition(new Join(joinEntity, joinCondition));
@@ -1130,7 +1144,7 @@ public class Criteria extends AbstractCondition {
          *                                  with {@code ON} or {@code USING}, a nested {@code ON}/{@code USING} connector, an
          *                                  {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one,
          *                                  such as {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery},
-         *                                  or a blank or comment-only {@link SqlExpression}
+         *                                  or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
          */
         public Builder join(final Collection<String> joinEntities, final Condition joinCondition) {
             addValidatedCondition(new Join(joinEntities, joinCondition));
@@ -1163,7 +1177,7 @@ public class Criteria extends AbstractCondition {
          *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING}, a nested
          *                                  {@code ON}/{@code USING} connector, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery
          *                                  operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted),
-         *                                  a standalone {@link SubQuery}, or a blank or comment-only {@link SqlExpression}
+         *                                  a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
          */
         public Builder innerJoin(final String joinEntity, final Condition joinCondition) {
             addValidatedCondition(new InnerJoin(joinEntity, joinCondition));
@@ -1198,7 +1212,7 @@ public class Criteria extends AbstractCondition {
          *                                  with {@code ON} or {@code USING}, a nested {@code ON}/{@code USING} connector, an
          *                                  {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one,
          *                                  such as {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery},
-         *                                  or a blank or comment-only {@link SqlExpression}
+         *                                  or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
          */
         public Builder innerJoin(final Collection<String> joinEntities, final Condition joinCondition) {
             addValidatedCondition(new InnerJoin(joinEntities, joinCondition));
@@ -1230,7 +1244,7 @@ public class Criteria extends AbstractCondition {
          *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING}, a nested
          *                                  {@code ON}/{@code USING} connector, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery
          *                                  operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted),
-         *                                  a standalone {@link SubQuery}, or a blank or comment-only {@link SqlExpression}
+         *                                  a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
          */
         public Builder leftJoin(final String joinEntity, final Condition joinCondition) {
             addValidatedCondition(new LeftJoin(joinEntity, joinCondition));
@@ -1265,7 +1279,7 @@ public class Criteria extends AbstractCondition {
          *                                  with {@code ON} or {@code USING}, a nested {@code ON}/{@code USING} connector, an
          *                                  {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one,
          *                                  such as {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery},
-         *                                  or a blank or comment-only {@link SqlExpression}
+         *                                  or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
          */
         public Builder leftJoin(final Collection<String> joinEntities, final Condition joinCondition) {
             addValidatedCondition(new LeftJoin(joinEntities, joinCondition));
@@ -1297,7 +1311,7 @@ public class Criteria extends AbstractCondition {
          *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING}, a nested
          *                                  {@code ON}/{@code USING} connector, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery
          *                                  operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted),
-         *                                  a standalone {@link SubQuery}, or a blank or comment-only {@link SqlExpression}
+         *                                  a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
          */
         public Builder rightJoin(final String joinEntity, final Condition joinCondition) {
             addValidatedCondition(new RightJoin(joinEntity, joinCondition));
@@ -1332,7 +1346,7 @@ public class Criteria extends AbstractCondition {
          *                                  with {@code ON} or {@code USING}, a nested {@code ON}/{@code USING} connector, an
          *                                  {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one,
          *                                  such as {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery},
-         *                                  or a blank or comment-only {@link SqlExpression}
+         *                                  or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
          */
         public Builder rightJoin(final Collection<String> joinEntities, final Condition joinCondition) {
             addValidatedCondition(new RightJoin(joinEntities, joinCondition));
@@ -1364,7 +1378,7 @@ public class Criteria extends AbstractCondition {
          *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING}, a nested
          *                                  {@code ON}/{@code USING} connector, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery
          *                                  operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted),
-         *                                  a standalone {@link SubQuery}, or a blank or comment-only {@link SqlExpression}
+         *                                  a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
          */
         public Builder fullJoin(final String joinEntity, final Condition joinCondition) {
             addValidatedCondition(new FullJoin(joinEntity, joinCondition));
@@ -1399,7 +1413,7 @@ public class Criteria extends AbstractCondition {
          *                                  with {@code ON} or {@code USING}, a nested {@code ON}/{@code USING} connector, an
          *                                  {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one,
          *                                  such as {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery},
-         *                                  or a blank or comment-only {@link SqlExpression}
+         *                                  or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
          */
         public Builder fullJoin(final Collection<String> joinEntities, final Condition joinCondition) {
             addValidatedCondition(new FullJoin(joinEntities, joinCondition));
@@ -1524,8 +1538,8 @@ public class Criteria extends AbstractCondition {
          *             {@link Operator#WHERE} it is added directly, otherwise it is wrapped in a {@link Where}
          * @return this Builder instance for method chaining
          * @throws IllegalArgumentException if {@code condition} is {@code null}, is a {@link Criteria},
-         *                                  uses {@code ON}/{@code USING}, is an empty predicate (a blank or comment-only
-         *                                  {@link SqlExpression}), is an {@code ANY}/{@code ALL}/{@code SOME}
+         *                                  uses {@code ON}/{@code USING}, is a {@link SqlExpression} with no SQL tokens
+         *                                  or an unterminated block comment, is an {@code ANY}/{@code ALL}/{@code SOME}
          *                                  quantified operand, is a standalone {@link SubQuery}, reports a {@code null} operator,
          *                                  reports the {@code WHERE} operator without being a {@link Where}, or is a clause condition
          *                                  with an operator other than {@code WHERE} (an {@link SqlExpression} whose literal
@@ -1563,7 +1577,8 @@ public class Criteria extends AbstractCondition {
          *
          * @param expr the WHERE condition as a string (must not be {@code null}, empty, or blank)
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, or comment-only, or if it starts with a
+         * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only, contains an unterminated block comment,
+         *                                  or starts with a
          *                                  clause keyword (e.g. {@code WHERE}, {@code ORDER BY}, {@code GROUP BY},
          *                                  {@code HAVING}, {@code LIMIT}, a JOIN or set-operation keyword) or with an
          *                                  {@code ON}/{@code USING} connector — pass only the predicate text, without
@@ -1590,7 +1605,7 @@ public class Criteria extends AbstractCondition {
          *
          * @param propOrColumnName the property or column name to group by ascending
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, or comment-only, contains an unterminated block comment
+         * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
          */
         public Builder groupByAsc(final String propOrColumnName) {
             addValidatedCondition(Filters.groupByAsc(propOrColumnName));
@@ -1655,7 +1670,7 @@ public class Criteria extends AbstractCondition {
          *
          * @param propOrColumnName the property or column name to group by descending
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, or comment-only, contains an unterminated block comment
+         * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
          */
         public Builder groupByDesc(final String propOrColumnName) {
             addValidatedCondition(Filters.groupByDesc(propOrColumnName));
@@ -1723,8 +1738,8 @@ public class Criteria extends AbstractCondition {
          *             {@link Operator#GROUP_BY} it is added directly, otherwise it is wrapped in a {@link GroupBy}
          * @return this Builder instance for method chaining
          * @throws IllegalArgumentException if {@code condition} is {@code null}, is a {@link Criteria},
-         *                                  uses {@code ON}/{@code USING}, is an empty predicate (a blank or comment-only
-         *                                  {@link SqlExpression}), is an {@code ANY}/{@code ALL}/{@code SOME}
+         *                                  uses {@code ON}/{@code USING}, is a {@link SqlExpression} with no SQL tokens
+         *                                  or an unterminated block comment, is an {@code ANY}/{@code ALL}/{@code SOME}
          *                                  quantified operand, is a standalone {@link SubQuery}, reports a {@code null} operator,
          *                                  reports the {@code GROUP_BY} operator without being a {@link GroupBy}, or is a clause condition
          *                                  with an operator other than {@code GROUP_BY} (an {@link SqlExpression} whose literal
@@ -1814,7 +1829,7 @@ public class Criteria extends AbstractCondition {
             checkSortEntry(propName2, direction2);
             checkNoDuplicatePropName(propName, propName2);
 
-            addValidatedCondition(new GroupBy(Filters.expr(formatSortPair(propName, direction) + SK.COMMA_SPACE + formatSortPair(propName2, direction2))));
+            addValidatedCondition(new GroupBy(formatSortPair(propName, direction), formatSortPair(propName2, direction2)));
 
             return this;
         }
@@ -1847,8 +1862,8 @@ public class Criteria extends AbstractCondition {
             checkSortEntry(propName3, direction3);
             checkNoDuplicatePropName(propName, propName2, propName3);
 
-            addValidatedCondition(new GroupBy(Filters.expr(formatSortPair(propName, direction) + SK.COMMA_SPACE + formatSortPair(propName2, direction2)
-                    + SK.COMMA_SPACE + formatSortPair(propName3, direction3))));
+            addValidatedCondition(
+                    new GroupBy(formatSortPair(propName, direction), formatSortPair(propName2, direction2), formatSortPair(propName3, direction3)));
 
             return this;
         }
@@ -1955,8 +1970,8 @@ public class Criteria extends AbstractCondition {
          *             {@link Operator#HAVING} it is added directly, otherwise it is wrapped in a {@link Having}
          * @return this Builder instance for method chaining
          * @throws IllegalArgumentException if {@code condition} is {@code null}, is a {@link Criteria},
-         *                                  uses {@code ON}/{@code USING}, is an empty predicate (a blank or comment-only
-         *                                  {@link SqlExpression}), is an {@code ANY}/{@code ALL}/{@code SOME}
+         *                                  uses {@code ON}/{@code USING}, is a {@link SqlExpression} with no SQL tokens
+         *                                  or an unterminated block comment, is an {@code ANY}/{@code ALL}/{@code SOME}
          *                                  quantified operand, is a standalone {@link SubQuery}, reports a {@code null} operator,
          *                                  reports the {@code HAVING} operator without being a {@link Having}, or is a clause condition
          *                                  with an operator other than {@code HAVING} (an {@link SqlExpression} whose literal
@@ -1996,7 +2011,8 @@ public class Criteria extends AbstractCondition {
          *
          * @param expr the HAVING condition as a string (must not be {@code null}, empty, or blank)
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, or comment-only, or if it starts with a
+         * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only, contains an unterminated block comment,
+         *                                  or starts with a
          *                                  clause keyword (e.g. {@code WHERE}, {@code ORDER BY}, {@code GROUP BY},
          *                                  {@code HAVING}, {@code LIMIT}, a JOIN or set-operation keyword) or with an
          *                                  {@code ON}/{@code USING} connector — pass only the predicate text, without
@@ -2023,7 +2039,7 @@ public class Criteria extends AbstractCondition {
          *
          * @param propOrColumnName the property or column name to order by ascending
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, or comment-only, contains an unterminated block comment
+         * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
          */
         public Builder orderByAsc(final String propOrColumnName) {
             addValidatedCondition(Filters.orderByAsc(propOrColumnName));
@@ -2090,7 +2106,7 @@ public class Criteria extends AbstractCondition {
          *
          * @param propOrColumnName the property or column name to order by descending
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, or comment-only, contains an unterminated block comment
+         * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
          */
         public Builder orderByDesc(final String propOrColumnName) {
             addValidatedCondition(Filters.orderByDesc(propOrColumnName));
@@ -2160,8 +2176,8 @@ public class Criteria extends AbstractCondition {
          *             {@link Operator#ORDER_BY} it is added directly, otherwise it is wrapped in an {@link OrderBy}
          * @return this Builder instance for method chaining
          * @throws IllegalArgumentException if {@code condition} is {@code null}, is a {@link Criteria},
-         *                                  uses {@code ON}/{@code USING}, is an empty predicate (a blank or comment-only
-         *                                  {@link SqlExpression}), is an {@code ANY}/{@code ALL}/{@code SOME}
+         *                                  uses {@code ON}/{@code USING}, is a {@link SqlExpression} with no SQL tokens
+         *                                  or an unterminated block comment, is an {@code ANY}/{@code ALL}/{@code SOME}
          *                                  quantified operand, is a standalone {@link SubQuery}, reports a {@code null} operator,
          *                                  reports the {@code ORDER_BY} operator without being an {@link OrderBy}, or is a clause condition
          *                                  with an operator other than {@code ORDER_BY} (an {@link SqlExpression} whose literal
@@ -2252,7 +2268,7 @@ public class Criteria extends AbstractCondition {
             checkSortEntry(propName2, direction2);
             checkNoDuplicatePropName(propName, propName2);
 
-            addValidatedCondition(new OrderBy(Filters.expr(formatSortPair(propName, direction) + SK.COMMA_SPACE + formatSortPair(propName2, direction2))));
+            addValidatedCondition(new OrderBy(formatSortPair(propName, direction), formatSortPair(propName2, direction2)));
 
             return this;
         }
@@ -2285,12 +2301,14 @@ public class Criteria extends AbstractCondition {
             checkSortEntry(propName3, direction3);
             checkNoDuplicatePropName(propName, propName2, propName3);
 
-            addValidatedCondition(new OrderBy(Filters.expr(formatSortPair(propName, direction) + SK.COMMA_SPACE + formatSortPair(propName2, direction2)
-                    + SK.COMMA_SPACE + formatSortPair(propName3, direction3))));
+            addValidatedCondition(
+                    new OrderBy(formatSortPair(propName, direction), formatSortPair(propName2, direction2), formatSortPair(propName3, direction3)));
 
             return this;
         }
 
+        // Pass these items to the string overloads. The Condition overload checks for a nested clause
+        // and would misread a leading column named "offset" as the start of an OFFSET clause.
         private static String formatSortPair(final String propName, final SortDirection direction) {
             return QueryUtil.terminateLineComment(propName) + SK.SPACE + direction;
         }
@@ -2639,8 +2657,11 @@ public class Criteria extends AbstractCondition {
          * <p>As with the dedicated clause methods, adding a {@code WHERE}, {@code GROUP_BY}, {@code HAVING},
          * {@code ORDER_BY} or {@code LIMIT} clause object (such as a {@link Where} or a {@link Limit}) <b>replaces</b>
          * any existing clause of the same kind. A plain predicate is instead <b>ANDed</b> into an existing
-         * {@code WHERE} clause, so successive {@code add(predicate)} calls accumulate filters; use
-         * {@link #where(Condition)} to replace the {@code WHERE} clause.</p>
+         * {@code WHERE} clause, so successive {@code add(predicate)} calls accumulate filters.
+         * Custom predicates are checked again when combined with another filter. A rejected
+         * addition leaves the previously accumulated filters in place.
+         * Each {@link #build()} produces an independent snapshot. Use {@link #where(Condition)} to
+         * replace the {@code WHERE} clause, including any accumulated predicates.</p>
          *
          * <p><b>Usage Examples:</b></p>
          * <pre>{@code
@@ -2658,7 +2679,7 @@ public class Criteria extends AbstractCondition {
          *         is a nested {@link Criteria}, uses an
          *         {@code ON}/{@code USING} operator, is an {@code ANY}/{@code ALL}/{@code SOME} quantified operand,
          *         is a standalone {@link SubQuery},
-         *         is an empty predicate (a blank or comment-only {@link SqlExpression}), reports a routed
+         *         is a {@link SqlExpression} with no SQL tokens or an unterminated block comment, reports a routed
          *         operator without being the corresponding clause type, or is a clause condition that cannot be
          *         routed: an {@link SqlExpression} whose literal begins with a clause keyword (for example
          *         {@code LIMIT 10}), or a non-{@link Join} condition reporting a JOIN, {@code OFFSET}, or
@@ -2744,21 +2765,63 @@ public class Criteria extends AbstractCondition {
          * @throws IllegalArgumentException if {@code predicate} cannot be the operand of a WHERE clause
          */
         private void addPredicateToWhere(final Condition predicate) {
-            // Built first, so a rejected predicate gets the same message whether or not a WHERE clause exists.
-            final Where newWhere = new Where(predicate);
-            final Condition existingWhere = findConditionByOperator(conditions, Operator.WHERE);
-
-            if (existingWhere == null) {
-                addValidatedCondition(newWhere);
+            if (pendingWherePredicates != null) {
+                Clause.validateClauseOperand(Operator.WHERE, predicate);
+                if (pendingPredicateChecks != null) {
+                    for (final Condition operand : pendingPredicateChecks) {
+                        Clause.validateClauseOperand(Operator.WHERE, operand);
+                    }
+                }
+                appendWherePredicate(predicate);
                 return;
             }
 
-            final Condition existingPredicate = ((Where) existingWhere).condition();
-            // Extend an existing And rather than nesting it, so repeated adds render ((a) AND (b) AND (c))
-            // instead of ((((a) AND (b))) AND (c)).
-            final Condition combined = existingPredicate instanceof final And and ? and.and(predicate) : Filters.and(existingPredicate, predicate);
+            final Where existing = (Where) findConditionByOperator(conditions, Operator.WHERE);
+            if (existing == null) {
+                addValidatedCondition(new Where(predicate));
+                return;
+            }
 
-            addValidatedCondition(new Where(combined));
+            // Validate before changing the builder so a failed add leaves all earlier filters intact.
+            Clause.validateClauseOperand(Operator.WHERE, predicate);
+            final Condition previous = existing.condition();
+            if (existing.getClass() != Where.class || previous instanceof And && previous.getClass() != And.class) {
+                // Custom accessors and overridden and() methods must still be honored immediately.
+                final Condition combined = previous instanceof final And and ? and.and(predicate) : Filters.and(previous, predicate);
+                addValidatedCondition(new Where(combined));
+                return;
+            }
+
+            if (!hasStablePredicateShape(previous)) {
+                Clause.validateClauseOperand(Operator.WHERE, previous);
+            }
+
+            // Flatten only the existing AND, as And.and() does. The incoming predicate is a single
+            // operand even when it is itself a junction, so its original grouping is preserved.
+            if (previous instanceof final And and) {
+                pendingWherePredicates = new ArrayList<>(and.conditions.size() + 1);
+                if (and.hasValidatedOperands()) {
+                    pendingWherePredicates.addAll(and.conditions);
+                } else {
+                    for (final Condition operand : and.conditions) {
+                        appendWherePredicate(operand);
+                    }
+                }
+            } else {
+                pendingWherePredicates = new ArrayList<>(4);
+                appendWherePredicate(previous);
+            }
+            appendWherePredicate(predicate);
+        }
+
+        private void appendWherePredicate(final Condition predicate) {
+            pendingWherePredicates.add(predicate);
+            if (!hasStablePredicateShape(predicate)) {
+                if (pendingPredicateChecks == null) {
+                    pendingPredicateChecks = new ArrayList<>(2);
+                }
+                pendingPredicateChecks.add(predicate);
+            }
         }
 
         /**
@@ -2911,12 +2974,15 @@ public class Criteria extends AbstractCondition {
          * @param cond the condition to add; assumed already validated by {@link #checkCondition(Condition)}
          */
         private void addCondition(final Condition cond) {
-            if (isSingletonClause(cond.operator())) {
-                final Operator operator = cond.operator();
-
+            final Operator operator = cond.operator();
+            if (isSingletonClause(operator)) {
                 for (int i = 0, size = conditions.size(); i < size; i++) {
                     if (conditions.get(i).operator() == operator) {
                         conditions.set(i, cond);
+                        if (operator == Operator.WHERE) {
+                            pendingWherePredicates = null;
+                            pendingPredicateChecks = null;
+                        }
                         return;
                     }
                 }
@@ -2990,9 +3056,15 @@ public class Criteria extends AbstractCondition {
          *
          * @return a new Criteria instance
          * @throws IllegalArgumentException if a stored condition reports a null or non-clause operator,
-         *         no longer matches the clause type required by its operator, or duplicates a singleton clause
+         *         no longer matches the clause type required by its operator, duplicates a singleton clause, or
+         *         a pending WHERE operand has changed and no longer represents a valid predicate
          */
         public Criteria build() {
+            if (pendingWherePredicates != null) {
+                // The public And constructor takes a compact snapshot. Replacing WHERE clears the
+                // pending list, so a later add() cannot mutate an already published criterion.
+                addValidatedCondition(new Where(new And(pendingWherePredicates)));
+            }
             return new Criteria(this.selectModifier, conditions);
         }
     }

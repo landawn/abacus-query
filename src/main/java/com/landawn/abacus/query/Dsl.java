@@ -17,7 +17,6 @@ package com.landawn.abacus.query;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -242,6 +241,14 @@ public final class Dsl {
         return new SqlBuilder(sqlDialect);
     }
 
+    /** Uses a private snapshot or a shared immutable projection, such as the one for COUNT(*). */
+    private SqlBuilder createColumnBuilder(final OperationType operation, final List<String> columns) {
+        final SqlBuilder instance = createSqlBuilderInstance();
+        instance._op = operation;
+        instance._propOrColumnNames = columns;
+        return instance;
+    }
+
     /** Copies a caller-owned column array into one mutable, exactly sized list without an intermediate array copy. */
     private static List<String> snapshotPropOrColumnNames(final String[] propOrColumnNames) {
         final List<String> snapshot = new ArrayList<>(propOrColumnNames.length);
@@ -290,13 +297,13 @@ public final class Dsl {
         // instead of only by the later from(...) call.
         for (int i = 0, size = snapshots.size(); i < size; i++) {
             Selection selection = snapshots.get(i);
-            final String tableAlias = AbstractQueryBuilder.stripControlAndSpacePadding(selection.tableAlias());
-            final String classAlias = AbstractQueryBuilder.stripControlAndSpacePadding(selection.classAlias());
+            final String tableAlias = QueryUtil.normalizeTableAlias(selection.tableAlias());
+            final String classAlias = QueryUtil.stripControlAndSpacePadding(selection.classAlias());
 
             // Strip alias padding as from(Class, String) does. Emitted verbatim, " a " qualified the select list as " a .id"
             // while the FROM-alias parser inferred "a" for the WHERE columns, and an NBSP-padded alias left the WHERE
             // columns unqualified while MySQL/PostgreSQL/SQLite read the NBSP as part of the FROM alias identifier.
-            // Identity comparison on purpose: stripControlAndSpacePadding returns its argument itself when there is nothing to strip.
+            // Both normalization helpers return the original string when it is already normalized.
             if (tableAlias != selection.tableAlias() || classAlias != selection.classAlias()) { // NOSONAR
                 selection = selection.toBuilder().tableAlias(tableAlias).classAlias(classAlias).build();
                 snapshots.set(i, selection);
@@ -308,10 +315,7 @@ public final class Dsl {
                 throw new IllegalArgumentException("A selection with a table alias requires a bean or Map entity class, but got: " + entityClass.getName());
             }
 
-            final Collection<String> selectedPropNames = N.notEmpty(selection.includedPropNames()) ? selection.includedPropNames()
-                    : QueryUtil.selectPropNames(entityClass, selection.includesSubEntityProperties(), selection.excludedPropNames());
-
-            hasSelectedProperty |= !selectedPropNames.isEmpty();
+            hasSelectedProperty |= !selection.selectedPropNames().isEmpty();
         }
 
         N.checkArgument(hasSelectedProperty, "Selections must resolve to at least one property in total");
@@ -323,37 +327,22 @@ public final class Dsl {
      * Gives each alias-less selection whose generated FROM clause lists a sub-entity table the entity's
      * {@code @Table} alias, matching {@link #selectFrom(Class, String, boolean, Set)}: the parent columns stay
      * qualified next to the (qualified) sub-entity columns, so an
-     * {@code id} shared by parent and sub-entity is not ambiguous. The SELECT list and the generated FROM clause
-     * both read the returned selections, so they stay consistent.
+     * {@code id} shared by parent and sub-entity is not ambiguous. Both the SELECT list and the generated
+     * FROM clause read the same updated selection snapshots.
      * Scalar-column collisions are resolved with this DSL's naming policy before deciding whether a fallback is needed.
      *
      * @param selectionSnapshots validated, privately owned selection snapshots (as returned by {@link #snapshotSelections(List)})
      * @param listedSubEntities the call-local memo of each snapshot's listed sub-entity tables (built over {@code selectionSnapshots})
-     * @return {@code selectionSnapshots}, mutated in place with any fallback {@code @Table} aliases applied
      * @throws IllegalArgumentException if a fallback {@code @Table} alias is not a valid table alias
      */
-    private List<Selection> withSubEntityTableAliasFallback(final List<Selection> selectionSnapshots, final SqlBuilder.ListedSubEntityMemo listedSubEntities) {
+    private static void applySubEntityTableAliasFallback(final List<Selection> selectionSnapshots, final SqlBuilder.ListedSubEntityMemo listedSubEntities) {
         for (int i = 0, size = selectionSnapshots.size(); i < size; i++) {
-            final Selection selection = selectionSnapshots.get(i);
-
-            if (Strings.isNotEmpty(selection.tableAlias()) || !SqlBuilder.listsSubEntityTable(listedSubEntities, i)) {
-                continue;
+            final Selection resolved = listedSubEntities.withTableAliasFallback(i);
+            if (resolved != selectionSnapshots.get(i)) { // NOSONAR - only a substituted alias needs validation
+                validateAlias("Table alias", resolved.entityClass().getSimpleName(), resolved.tableAlias());
+                selectionSnapshots.set(i, resolved);
             }
-
-            final String defaultTableAlias = SqlBuilder.tableAlias(selection.entityClass());
-
-            // A blank @Table alias means "not specified", as on the selectFrom(Class, ...) path.
-            if (Strings.isBlank(defaultTableAlias)) {
-                continue;
-            }
-
-            // Validate the substituted @Table alias like caller-supplied ones.
-            validateAlias("Table alias", selection.entityClass().getSimpleName(), defaultTableAlias);
-
-            selectionSnapshots.set(i, selection.toBuilder().tableAlias(defaultTableAlias).build());
         }
-
-        return selectionSnapshots;
     }
 
     /**
@@ -401,12 +390,7 @@ public final class Dsl {
     public SqlBuilder insert(final String propOrColumnName) {
         AbstractQueryBuilder.checkSqlFragmentNotBlank(propOrColumnName, "propOrColumnName");
 
-        final SqlBuilder instance = createSqlBuilderInstance();
-
-        instance._op = OperationType.ADD;
-        instance._propOrColumnNames = Collections.singletonList(propOrColumnName);
-
-        return instance;
+        return createColumnBuilder(OperationType.ADD, Collections.singletonList(propOrColumnName));
     }
 
     /**
@@ -433,12 +417,7 @@ public final class Dsl {
         final List<String> propOrColumnNameSnapshot = snapshotPropOrColumnNames(propOrColumnNames);
         AbstractQueryBuilder.checkSqlFragmentsNotBlank(propOrColumnNameSnapshot, "propOrColumnNames");
 
-        final SqlBuilder instance = createSqlBuilderInstance();
-
-        instance._op = OperationType.ADD;
-        instance._propOrColumnNames = propOrColumnNameSnapshot;
-
-        return instance;
+        return createColumnBuilder(OperationType.ADD, propOrColumnNameSnapshot);
     }
 
     /**
@@ -463,20 +442,16 @@ public final class Dsl {
         final List<String> propOrColumnNameSnapshot = new ArrayList<>(propOrColumnNames);
         AbstractQueryBuilder.checkSqlFragmentsNotBlank(propOrColumnNameSnapshot, "propOrColumnNames");
 
-        final SqlBuilder instance = createSqlBuilderInstance();
-
-        instance._op = OperationType.ADD;
-        instance._propOrColumnNames = propOrColumnNameSnapshot;
-
-        return instance;
+        return createColumnBuilder(OperationType.ADD, propOrColumnNameSnapshot);
     }
 
     /**
      * Creates an INSERT statement from a map of property names and values.
      *
-     * <p>This method generates an INSERT statement where map keys represent property names
-     * rendered according to this DSL's naming policy and values are used to generate parameter placeholders.
-     * The actual values can be retrieved using the {@code build()} method.</p>
+     * <p>The map's iteration order determines the target column and value order. The DSL's naming policy
+     * applies to the keys. Ordinary values are bound or inlined according to the SQL policy. Use
+     * {@link Filters#expr(String)} for a column reference. A structured subquery must select one column.
+     * Assignment values are checked when {@link SqlBuilder#into(String)} renders the INSERT.</p>
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -490,12 +465,12 @@ public final class Dsl {
      *
      * @param props map of property names to their values
      * @return a new SqlBuilder instance configured for INSERT operation
-     * @throws IllegalArgumentException if props is null or empty, or contains a null, empty, or blank key
+     * @throws IllegalArgumentException if props is null or empty, or contains a non-string, blank, or duplicate key
      */
     public SqlBuilder insert(final Map<String, Object> props) {
-        N.checkArgNotEmpty(props, SqlBuilder.INSERTION_PART_MSG);
-        final Map<String, Object> propsSnapshot = new LinkedHashMap<>(props);
-        AbstractQueryBuilder.checkSqlFragmentKeysNotBlank(propsSnapshot, "props");
+        final Map<String, Object> propsSnapshot = props == null ? null : QueryUtil.copyDistinctKeys(props, cs.props);
+        N.checkArgNotEmpty(propsSnapshot, SqlBuilder.INSERTION_PART_MSG);
+        AbstractQueryBuilder.checkSqlFragmentKeysNotBlank(propsSnapshot, cs.props);
 
         final SqlBuilder instance = createSqlBuilderInstance();
 
@@ -534,7 +509,7 @@ public final class Dsl {
      *
      * @param entity the entity object to insert
      * @return a new SqlBuilder instance configured for INSERT operation
-     * @throws IllegalArgumentException if entity is null; if a String entity is blank; if a Map entity is empty or has a non-String or blank key;
+     * @throws IllegalArgumentException if entity is null; if a String entity is blank; if a Map entity is empty or has a non-String, blank, or duplicate key;
      *                                  if any other entity is not a valid entity bean;
      *                                  or if a bean has no insertable value left after its {@code null} values and
      *                                  default-valued ID properties are skipped (a non-ID primitive still holding its
@@ -558,7 +533,8 @@ public final class Dsl {
      * {@code excludedPropNames} is ignored and the named column is always inserted. Null-value and
      * default-ID omission applies only to bean inputs; a {@link Map} retains explicitly supplied null
      * values for every non-excluded property. Property names and values are snapshotted before this
-     * method returns, but mutable value objects themselves are not copied.</p>
+     * method returns. The builder reuses any ID values read to determine which columns to include.
+     * Mutable value objects themselves are not copied.</p>
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -578,7 +554,7 @@ public final class Dsl {
      * @param excludedPropNames set of property names to exclude from the insert
      * @return a new SqlBuilder instance configured for INSERT operation
      * @throws IllegalArgumentException if entity is null; if a String entity is blank; if a Map entity is empty,
-     *                                  has a non-String or blank key, or has no entries left after exclusions are applied;
+     *                                  has a non-String, blank, or duplicate key, or has no entries left after exclusions are applied;
      *                                  if any other entity is not a valid entity bean;
      *                                  or if a bean has no insertable value left after exclusions are applied and its
      *                                  {@code null} values and default-valued ID properties are skipped (a non-ID
@@ -590,31 +566,18 @@ public final class Dsl {
     public SqlBuilder insert(final Object entity, final Set<String> excludedPropNames) {
         N.checkArgNotNull(entity, SqlBuilder.INSERTION_PART_MSG);
 
-        // A String specifies one column and ignores exclusions. Otherwise the set is read exactly once below (by the
-        // map's removeIf or the bean snapshot) and never retained, so it needs no defensive copy on this per-row path.
-        final Set<String> excludedPropNameSnapshot = entity instanceof String || N.isEmpty(excludedPropNames) ? Collections.emptySet() : excludedPropNames;
-        final Object entitySnapshot;
+        final Map<String, Object> props;
 
         // Validate and snapshot every form before allocating a builder backed by a pooled SQL buffer.
         // Otherwise a rejected input abandons a builder the caller never receives and therefore
         // cannot release that buffer via build().
-        if (entity instanceof String) {
-            AbstractQueryBuilder.checkSqlFragmentNotBlank((String) entity, "entity");
-            entitySnapshot = entity;
-        } else if (entity instanceof Map) {
-            final Map<String, Object> propsSnapshot = new LinkedHashMap<>((Map<String, Object>) entity);
-            N.checkArgument(!propsSnapshot.isEmpty(), "entity map must not be empty");
-            AbstractQueryBuilder.checkSqlFragmentKeysNotBlank(propsSnapshot, "entity map");
-
-            if (N.notEmpty(excludedPropNameSnapshot)) {
-                // Ask the exclusion set (it may keep a case-insensitive comparator), as for beans, rather than looking each name up in the map.
-                propsSnapshot.keySet().removeIf(excludedPropNameSnapshot::contains);
-            }
-
-            N.checkArgument(!propsSnapshot.isEmpty(), "entity map must contain at least one non-excluded property");
-            entitySnapshot = propsSnapshot;
+        if (entity instanceof final String name) {
+            AbstractQueryBuilder.checkSqlFragmentNotBlank(name, cs.entity);
+            props = null;
+        } else if (entity instanceof final Map<?, ?> values) {
+            props = AbstractQueryBuilder.insertMapValues(values, excludedPropNames);
         } else {
-            entitySnapshot = AbstractQueryBuilder.insertBeanValues(entity, excludedPropNameSnapshot);
+            props = AbstractQueryBuilder.insertBeanValues(entity, excludedPropNames);
         }
 
         final SqlBuilder instance = createSqlBuilderInstance();
@@ -623,12 +586,10 @@ public final class Dsl {
             instance._op = OperationType.ADD;
             instance.setEntityClass(entity.getClass());
 
-            // This factory owns the validated map snapshot; hand it over instead of copying it
-            // again. The protected parseInsertEntity helper still snapshots caller-owned maps.
-            if (entitySnapshot instanceof Map) {
-                instance._props = (Map<String, Object>) entitySnapshot;
+            if (props == null) {
+                instance._propOrColumnNames = Collections.singletonList((String) entity);
             } else {
-                SqlBuilder.parseInsertEntity(instance, entitySnapshot, Collections.emptySet());
+                instance._props = props;
             }
 
             return instance;
@@ -719,8 +680,8 @@ public final class Dsl {
      * @param entityClass the entity class to generate INSERT INTO for
      * @return a new SqlBuilder instance configured for INSERT operation
      * @throws IllegalArgumentException if {@code entityClass} is {@code null}, is not a valid entity bean class, declares no insertable property,
-     *                                  or resolves to a blank mapped table name (or one consisting only of control or space characters,
-     *                                  or containing an unterminated block comment)
+     *                                  or its mapped table name is blank, contains only comments, controls or spaces,
+     *                                  contains an unterminated block comment, or ends inside a line comment
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
      *         for a {@code LocalDate} or {@code LocalTime} property
      * @throws IllegalStateException if a named-parameter handler emits an empty token under {@code NAMED_SQL}
@@ -748,7 +709,8 @@ public final class Dsl {
      * @return a new SqlBuilder instance configured for INSERT operation
      * @throws IllegalArgumentException if {@code entityClass} is {@code null}, is not a valid entity bean class, no insertable property
      *                                  remains after exclusions are applied, or the class resolves to a blank mapped table name
-     *                                  (or one consisting only of control or space characters, or containing an unterminated block comment)
+     *                                  (or one containing only comments, controls or spaces, containing an unterminated block comment,
+     *                                  or ending inside a line comment)
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
      *         for a {@code LocalDate} or {@code LocalTime} property
      * @throws IllegalStateException if a named-parameter handler emits an empty token under {@code NAMED_SQL}
@@ -798,21 +760,26 @@ public final class Dsl {
      *
      * <p>The outer collection is snapshotted before the first non-null row determines whether the
      * batch contains maps or beans. Row validation and conversion use that same snapshot, so a live
-     * or weakly consistent caller collection cannot supply different rows to those two phases.</p>
+     * or weakly consistent caller collection cannot supply different rows to those two phases.
+     * All bean rows must have the same runtime class. A bean column is omitted if every value is
+     * null. Default ID values are omitted only when every row has a completely default ID, including
+     * any read-only components. A read-only ID never becomes an INSERT target. For map rows, the
+     * first non-null row sets the column order and an explicit null remains a value. Row contents
+     * are snapshotted before this method returns. Mutable value objects are retained by reference.</p>
      *
      * @param entitiesOrPropMaps collection of entities or property maps to insert; {@code null}
      *        elements are skipped, and the first non-{@code null} row determines whether the batch
      *        contains maps or beans
      * @return a new SqlBuilder instance configured for batch INSERT operation
      * @throws IllegalArgumentException if {@code entitiesOrPropMaps} is null or empty, if every element is
-     *         {@code null}; if a map is empty, contains a non-string or blank key, or does not share
+     *         {@code null}; if a map is empty, contains a non-string, blank, or duplicate key, or does not share
      *         the same key set as the other rows; if the first non-{@code null} element is neither a
      *         {@code Map} nor a valid entity bean; if elements have mixed types (some {@code Map}, some
      *         bean); if bean rows do not have the same runtime class; or if no bean column remains
      *         after columns that are null/default in every row are removed
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
      *         for a {@code LocalDate} or {@code LocalTime} property
-     * @throws RuntimeException if reading an inserted bean property or invoking its getter fails
+     * @throws RuntimeException if reading an inserted bean property or a component of its composite ID fails
      */
     @Beta
     public SqlBuilder batchInsert(final Collection<?> entitiesOrPropMaps) {
@@ -821,7 +788,7 @@ public final class Dsl {
         N.checkArgNotEmpty(entitySnapshot, SqlBuilder.INSERTION_PART_MSG);
 
         final Optional<?> first = N.firstNonNull(entitySnapshot);
-        final List<Map<String, Object>> propsList = SqlBuilder.toInsertPropsList(entitySnapshot);
+        final List<Map<String, Object>> propsList = SqlBuilder.toInsertPropsList(entitySnapshot, first, true);
         final SqlBuilder instance = createSqlBuilderInstance();
 
         try {
@@ -860,17 +827,16 @@ public final class Dsl {
      * @param tableName the name of the table to update (emitted without its leading and trailing control and space
      *        characters, Unicode spaces such as {@code U+00A0} included)
      * @return a new SqlBuilder instance configured for UPDATE operation
-     * @throws IllegalArgumentException if {@code tableName} is null, empty, or blank, consists only of control or space characters, or contains an unterminated block comment
+     * @throws IllegalArgumentException if {@code tableName} is null or empty, contains only comments, controls or spaces,
+     *         or contains an unterminated block comment
      */
     public SqlBuilder update(final String tableName) {
-        AbstractQueryBuilder.checkTableNameNotBlank(tableName, "tableName");
-        checkNoUnterminatedBlockComment(tableName);
+        final String target = checkedDmlTarget(tableName);
 
         final SqlBuilder instance = createSqlBuilderInstance();
 
         instance._op = OperationType.UPDATE;
-        // Like from(String) and into(String): not emitted with its control or Unicode-space padding (U+00A0 included).
-        instance._tableName = AbstractQueryBuilder.stripControlAndSpacePadding(tableName);
+        instance._tableName = target;
 
         return instance;
     }
@@ -897,14 +863,13 @@ public final class Dsl {
      *        characters, Unicode spaces such as {@code U+00A0} included)
      * @param entityClass the entity class for property mapping
      * @return a new SqlBuilder instance configured for UPDATE operation
-     * @throws IllegalArgumentException if {@code tableName} is null, empty, or blank, consists only of control or space characters, or contains an unterminated block
+     * @throws IllegalArgumentException if {@code tableName} is null or empty, contains only comments, controls or spaces, or contains an unterminated block
      *         comment, or {@code entityClass} is null or is not a valid entity bean class, or inspected entity metadata has invalid property mappings
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
      *         for a {@code LocalDate} or {@code LocalTime} property
      */
     public SqlBuilder update(final String tableName, final Class<?> entityClass) {
-        AbstractQueryBuilder.checkTableNameNotBlank(tableName, "tableName");
-        checkNoUnterminatedBlockComment(tableName);
+        final String target = checkedDmlTarget(tableName);
         N.checkArgNotNull(entityClass, SqlBuilder.UPDATE_PART_MSG);
         Beans.checkBeanClass(entityClass);
 
@@ -912,7 +877,7 @@ public final class Dsl {
 
         try {
             instance._op = OperationType.UPDATE;
-            instance._tableName = AbstractQueryBuilder.stripControlAndSpacePadding(tableName);
+            instance._tableName = target;
             instance.setEntityClass(entityClass);
 
             return instance;
@@ -942,7 +907,8 @@ public final class Dsl {
      * @param entityClass the entity class to update
      * @return a new SqlBuilder instance configured for UPDATE operation
      * @throws IllegalArgumentException if entityClass is null, is not a valid entity bean class, or declares no updatable property, or if its mapped table name
-     *                                  is blank, consists only of control or space characters, or contains an unterminated block comment
+     *                                  is blank, contains only comments, controls or spaces, contains an unterminated block comment,
+     *                                  or ends inside a line comment
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
      *         for a {@code LocalDate} or {@code LocalTime} property
      */
@@ -974,8 +940,8 @@ public final class Dsl {
      * @param excludedPropNames set of property names to exclude from the update
      * @return a new SqlBuilder instance configured for UPDATE operation
      * @throws IllegalArgumentException if entityClass is null, is not a valid entity bean class, or no updatable property remains after
-     *                                  exclusions are applied, or if its mapped table name is blank, consists only of control or space characters,
-     *                                  or contains an unterminated block comment
+     *                                  exclusions are applied, or if its mapped table name is blank, contains only comments,
+     *                                  controls or spaces, contains an unterminated block comment, or ends inside a line comment
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
      *         for a {@code LocalDate} or {@code LocalTime} property
      */
@@ -991,6 +957,7 @@ public final class Dsl {
 
         try {
             instance.checkEntityTableNameDoesNotEndInLineComment(tableName);
+            checkTableReference(tableName);
             instance._op = OperationType.UPDATE;
             instance.setEntityClass(entityClass);
             instance._tableName = tableName;
@@ -1021,17 +988,16 @@ public final class Dsl {
      * @param tableName the name of the table to delete from (emitted without its leading and trailing control and space
      *        characters, Unicode spaces such as {@code U+00A0} included)
      * @return a new SqlBuilder instance configured for DELETE operation
-     * @throws IllegalArgumentException if {@code tableName} is null, empty, or blank, consists only of control or space characters, or contains an unterminated block comment
+     * @throws IllegalArgumentException if {@code tableName} is null or empty, contains only comments, controls or spaces,
+     *         or contains an unterminated block comment
      */
     public SqlBuilder deleteFrom(final String tableName) {
-        AbstractQueryBuilder.checkTableNameNotBlank(tableName, "tableName");
-        checkNoUnterminatedBlockComment(tableName);
+        final String target = checkedDmlTarget(tableName);
 
         final SqlBuilder instance = createSqlBuilderInstance();
 
         instance._op = OperationType.DELETE;
-        // Like from(String) and into(String): not emitted with its control or Unicode-space padding (U+00A0 included).
-        instance._tableName = AbstractQueryBuilder.stripControlAndSpacePadding(tableName);
+        instance._tableName = target;
 
         return instance;
     }
@@ -1055,14 +1021,13 @@ public final class Dsl {
      *        characters, Unicode spaces such as {@code U+00A0} included)
      * @param entityClass the entity class for property mapping
      * @return a new SqlBuilder instance configured for DELETE operation
-     * @throws IllegalArgumentException if {@code tableName} is null, empty, or blank, consists only of control or space characters, or contains an unterminated block
+     * @throws IllegalArgumentException if {@code tableName} is null or empty, contains only comments, controls or spaces, or contains an unterminated block
      *         comment, or {@code entityClass} is null or is not a valid entity bean class, or inspected entity metadata has invalid property mappings
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
      *         for a {@code LocalDate} or {@code LocalTime} property
      */
     public SqlBuilder deleteFrom(final String tableName, final Class<?> entityClass) {
-        AbstractQueryBuilder.checkTableNameNotBlank(tableName, "tableName");
-        checkNoUnterminatedBlockComment(tableName);
+        final String target = checkedDmlTarget(tableName);
         N.checkArgNotNull(entityClass, SqlBuilder.DELETION_PART_MSG);
         Beans.checkBeanClass(entityClass);
 
@@ -1070,7 +1035,7 @@ public final class Dsl {
 
         try {
             instance._op = OperationType.DELETE;
-            instance._tableName = AbstractQueryBuilder.stripControlAndSpacePadding(tableName);
+            instance._tableName = target;
             instance.setEntityClass(entityClass);
 
             return instance;
@@ -1098,7 +1063,8 @@ public final class Dsl {
      * @param entityClass the entity class to delete from
      * @return a new SqlBuilder instance configured for DELETE operation
      * @throws IllegalArgumentException if entityClass is null or is not a valid entity bean class, or if its mapped table name
-     *                                  is blank, consists only of control or space characters, or contains an unterminated block comment
+     *                                  is blank, contains only comments, controls or spaces, contains an unterminated block comment,
+     *                                  or ends inside a line comment
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
      *         for a {@code LocalDate} or {@code LocalTime} property
      */
@@ -1113,6 +1079,7 @@ public final class Dsl {
 
         try {
             instance.checkEntityTableNameDoesNotEndInLineComment(tableName);
+            checkTableReference(tableName);
             instance._op = OperationType.DELETE;
             instance.setEntityClass(entityClass);
             instance._tableName = tableName;
@@ -1139,7 +1106,10 @@ public final class Dsl {
      * expression and the whole text is aliased as a single column (rendering
      * {@code first_name fn AS "firstName fn"}), a comma list such as {@code "firstName, lastName"} is aliased
      * as one column, and identifiers after the first top-level {@code AS} are left unconverted. Use
-     * {@link #select(String...)} or {@link #select(Collection)} for several columns.</p>
+     * {@link #select(String...)} or {@link #select(Collection)} for several columns. When {@code into(...)}
+     * derives INSERT target columns from a comma list, it renders the corresponding source items separately.
+     * In that case, each explicit {@code AS} requires a single alias. A mapped property path such as
+     * {@code p . fullName} resolves like {@code p.fullName}, including inside an expression.</p>
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -1164,11 +1134,7 @@ public final class Dsl {
     public SqlBuilder select(final String expr) {
         AbstractQueryBuilder.checkSqlFragmentNotBlank(expr, "expr");
 
-        final SqlBuilder instance = createSqlBuilderInstance();
-
-        instance._op = OperationType.QUERY;
-        instance._propOrColumnNames = Collections.singletonList(expr);
-        return instance;
+        return createColumnBuilder(OperationType.QUERY, Collections.singletonList(expr));
     }
 
     /**
@@ -1196,12 +1162,7 @@ public final class Dsl {
         final List<String> propOrColumnNameSnapshot = snapshotPropOrColumnNames(propOrColumnNames);
         AbstractQueryBuilder.checkSqlFragmentsNotBlank(propOrColumnNameSnapshot, "propOrColumnNames");
 
-        final SqlBuilder instance = createSqlBuilderInstance();
-
-        instance._op = OperationType.QUERY;
-        instance._propOrColumnNames = propOrColumnNameSnapshot;
-
-        return instance;
+        return createColumnBuilder(OperationType.QUERY, propOrColumnNameSnapshot);
     }
 
     /**
@@ -1228,12 +1189,7 @@ public final class Dsl {
         final List<String> propOrColumnNameSnapshot = new ArrayList<>(propOrColumnNames);
         AbstractQueryBuilder.checkSqlFragmentsNotBlank(propOrColumnNameSnapshot, "propOrColumnNames");
 
-        final SqlBuilder instance = createSqlBuilderInstance();
-
-        instance._op = OperationType.QUERY;
-        instance._propOrColumnNames = propOrColumnNameSnapshot;
-
-        return instance;
+        return createColumnBuilder(OperationType.QUERY, propOrColumnNameSnapshot);
     }
 
     /**
@@ -1259,13 +1215,14 @@ public final class Dsl {
      * @param propOrColumnNameAliases map of property/column names to their aliases
      * @return a new SqlBuilder instance configured for SELECT operation
      * @throws IllegalArgumentException if {@code propOrColumnNameAliases} is null or empty, if any key is null,
-     *                                  empty, or blank, or if any alias is {@code null} or blank (including Unicode space and ASCII control
+     *                                  non-string, blank, or duplicated, or if any alias is {@code null}, non-string or blank (including Unicode space and ASCII control
      *                                  characters), contains a quote character, a line break, or an SQL comment token
      */
     public SqlBuilder select(final Map<String, String> propOrColumnNameAliases) {
-        N.checkArgNotEmpty(propOrColumnNameAliases, SqlBuilder.SELECTION_PART_MSG);
-        final Map<String, String> propOrColumnNameAliasSnapshot = new LinkedHashMap<>(propOrColumnNameAliases);
-        AbstractQueryBuilder.checkSqlFragmentKeysNotBlank(propOrColumnNameAliasSnapshot, "propOrColumnNameAliases");
+        final Map<String, String> propOrColumnNameAliasSnapshot = propOrColumnNameAliases == null ? null
+                : QueryUtil.copyDistinctKeys(propOrColumnNameAliases, cs.propOrColumnNameAliases);
+        N.checkArgNotEmpty(propOrColumnNameAliasSnapshot, SqlBuilder.SELECTION_PART_MSG);
+        AbstractQueryBuilder.checkSqlFragmentKeysNotBlank(propOrColumnNameAliasSnapshot, cs.propOrColumnNameAliases);
         validateColumnAliases(propOrColumnNameAliasSnapshot);
 
         final SqlBuilder instance = createSqlBuilderInstance();
@@ -1366,8 +1323,9 @@ public final class Dsl {
     /**
      * Creates a SELECT statement for an entity class with sub-entities and exclusions.
      *
-     * <p>This method provides full control over entity property selection, allowing both
-     * inclusion of sub-entity properties and exclusion of specific properties. As with
+     * <p>Excluding a sub-entity such as {@code customer} removes all its properties. Excluding
+     * {@code customer.name} removes only that property. A {@link java.util.SortedSet} of exclusions
+     * applies its comparator to both forms. As with
      * {@link #select(Class, boolean)}, a FROM clause supplied for sub-entity properties must list the
      * sub-entity tables as well.</p>
      *
@@ -1428,10 +1386,10 @@ public final class Dsl {
      * @param entityClass the entity class to select from
      * @return a new SqlBuilder instance configured for SELECT operation
      * @throws IllegalArgumentException if {@code entityClass} is {@code null}, is not a valid entity bean class, declares no selectable property,
-     *                                  or resolves to a blank mapped table name
+     *                                  or resolves to a blank or comment-only mapped table name
      *                                  (or one consisting only of control or space characters, containing an unterminated block comment, or ending inside a line comment under this DSL's
      *                                  dialect, such as {@code t -- note}, or {@code #tmp} on MySQL), or if the entity's {@code @Table}
-     *                                  alias contains a line break or a SQL comment token
+     *                                  alias has a line break, SQL comment, incomplete {@code AS} declaration or invalid quoted identifier
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
      *         for a {@code LocalDate} or {@code LocalTime} property
      */
@@ -1443,7 +1401,8 @@ public final class Dsl {
      * Creates a SELECT FROM statement for an entity class with table alias.
      *
      * <p>This method creates a SELECT FROM statement where columns are prefixed with the table
-     * alias. This is useful for joins and disambiguating column names in complex queries.</p>
+     * alias. Both {@code "a"} and {@code "AS a"} qualify columns with {@code a.}. The optional
+     * {@code AS} keyword requires an identifier, and the alias cannot contain a line break.</p>
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -1458,10 +1417,10 @@ public final class Dsl {
      *        (the entity's {@code @Table} alias is not applied, unlike {@link #selectFrom(Class)})
      * @return a new SqlBuilder instance configured for SELECT operation
      * @throws IllegalArgumentException if {@code entityClass} is {@code null}, is not a valid entity bean class, declares no selectable property,
-     *                                  or resolves to a blank mapped table name
+     *                                  or resolves to a blank or comment-only mapped table name
      *                                  (or one consisting only of control or space characters, containing an unterminated block comment, or ending inside a line comment under this DSL's
      *                                  dialect, such as {@code t -- note}, or {@code #tmp} on MySQL), or if {@code tableAlias}
-     *                                  contains a line break or a SQL comment token
+     *                                  has a line break, SQL comment, incomplete {@code AS} declaration or invalid quoted identifier
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
      *         for a {@code LocalDate} or {@code LocalTime} property
      */
@@ -1499,12 +1458,12 @@ public final class Dsl {
      * @param includeSubEntityProperties whether to include properties of nested entity objects
      * @return a new SqlBuilder instance configured for SELECT operation
      * @throws IllegalArgumentException if {@code entityClass} is {@code null}, is not a valid entity bean class, declares no selectable property,
-     *                                  or resolves to a blank mapped table name
+     *                                  or resolves to a blank or comment-only mapped table name
      *                                  (or one consisting only of control or space characters, containing an unterminated block comment, or ending inside a line comment under this DSL's
      *                                  dialect, such as {@code t -- note}, or {@code #tmp} on MySQL; when {@code includeSubEntityProperties} is
      *                                  {@code true} and the entity declares a mapped sub-entity property, also {@code t // note} on any dialect,
      *                                  and each included sub-entity's mapped table name is checked the same way),
-     *         or if the entity's or an included sub-entity's {@code @Table} alias contains a line break or a SQL comment token,
+     *         or if the entity's or an included sub-entity's {@code @Table} alias has a line break, SQL comment, incomplete {@code AS} declaration or invalid quoted identifier,
      *         or if two included sub-entity properties would read the same table reference (same table and alias; a
      *         self-referencing sub-entity property is not expanded)
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
@@ -1543,12 +1502,12 @@ public final class Dsl {
      * @param includeSubEntityProperties whether to include properties of nested entity objects
      * @return a new SqlBuilder instance configured for SELECT operation
      * @throws IllegalArgumentException if {@code entityClass} is {@code null}, is not a valid entity bean class, declares no selectable property,
-     *                                  or resolves to a blank mapped table name
+     *                                  or resolves to a blank or comment-only mapped table name
      *                                  (or one consisting only of control or space characters, containing an unterminated block comment, or ending inside a line comment under this DSL's
      *                                  dialect, such as {@code t -- note}, or {@code #tmp} on MySQL; when {@code includeSubEntityProperties} is
      *                                  {@code true} and the entity declares a mapped sub-entity property, also {@code t // note} on any dialect,
      *                                  and each included sub-entity's mapped table name is checked the same way), or if {@code tableAlias}
-     *                                  (or the {@code @Table} alias it falls back to, or an included sub-entity's {@code @Table} alias) contains a line break or a SQL comment token,
+     *                                  (or the {@code @Table} alias it falls back to, or an included sub-entity's {@code @Table} alias) has a line break, SQL comment, incomplete {@code AS} declaration or invalid quoted identifier,
      *         or if two included sub-entity properties would read the same table reference (same table and alias; a
      *         self-referencing sub-entity property is not expanded)
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
@@ -1577,10 +1536,10 @@ public final class Dsl {
      * @param excludedPropNames set of property names to exclude from selection
      * @return a new SqlBuilder instance configured for SELECT operation
      * @throws IllegalArgumentException if {@code entityClass} is {@code null}, is not a valid entity bean class, no selectable property
-     *                                  remains after exclusions are applied, or the class resolves to a blank mapped table name
+     *                                  remains after exclusions are applied, or the class resolves to a blank or comment-only mapped table name
      *                                  (or one consisting only of control or space characters, containing an unterminated block comment, or ending inside a line comment under this DSL's
      *                                  dialect, such as {@code t -- note}, or {@code #tmp} on MySQL), or if the entity's {@code @Table}
-     *                                  alias contains a line break or a SQL comment token
+     *                                  alias has a line break, SQL comment, incomplete {@code AS} declaration or invalid quoted identifier
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
      *         for a {@code LocalDate} or {@code LocalTime} property
      */
@@ -1609,10 +1568,10 @@ public final class Dsl {
      * @param excludedPropNames set of property names to exclude from selection
      * @return a new SqlBuilder instance configured for SELECT operation
      * @throws IllegalArgumentException if {@code entityClass} is {@code null}, is not a valid entity bean class, no selectable property
-     *                                  remains after exclusions are applied, or the class resolves to a blank mapped table name
+     *                                  remains after exclusions are applied, or the class resolves to a blank or comment-only mapped table name
      *                                  (or one consisting only of control or space characters, containing an unterminated block comment, or ending inside a line comment under this DSL's
      *                                  dialect, such as {@code t -- note}, or {@code #tmp} on MySQL), or if
-     *                                  {@code tableAlias} contains a line break or a SQL comment token
+     *                                  {@code tableAlias} has a line break, SQL comment, incomplete {@code AS} declaration or invalid quoted identifier
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
      *         for a {@code LocalDate} or {@code LocalTime} property
      */
@@ -1646,12 +1605,12 @@ public final class Dsl {
      * @param excludedPropNames set of property names to exclude from selection
      * @return a new SqlBuilder instance configured for SELECT operation
      * @throws IllegalArgumentException if {@code entityClass} is {@code null}, is not a valid entity bean class, no selectable property
-     *                                  remains after exclusions are applied, or the class resolves to a blank mapped table name
+     *                                  remains after exclusions are applied, or the class resolves to a blank or comment-only mapped table name
      *                                  (or one consisting only of control or space characters, containing an unterminated block comment, or ending inside a line comment under this DSL's
      *                                  dialect, such as {@code t -- note}, or {@code #tmp} on MySQL; when {@code includeSubEntityProperties} is
      *                                  {@code true} and the entity declares a mapped sub-entity property, also {@code t // note} on any dialect,
      *                                  and each included sub-entity's mapped table name is checked the same way),
-     *         or if the entity's or an included sub-entity's {@code @Table} alias contains a line break or a SQL comment token,
+     *         or if the entity's or an included sub-entity's {@code @Table} alias has a line break, SQL comment, incomplete {@code AS} declaration or invalid quoted identifier,
      *         or if two included sub-entity properties would read the same table reference (same table and alias; a
      *         self-referencing sub-entity property is not expanded)
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
@@ -1664,8 +1623,9 @@ public final class Dsl {
     /**
      * Creates a complete SELECT FROM statement with all options.
      *
-     * <p>This method provides maximum flexibility by allowing control over table alias,
-     * sub-entity inclusion, and property exclusion.</p>
+     * <p>Exclusions follow {@link #select(Class, boolean, Set)}. For example, a case-insensitive
+     * sorted set containing {@code CUSTOMER} excludes the entire {@code customer} sub-entity
+     * and its table reference.</p>
      *
      * <p><b>&#9888;&#65039;</b> Included sub-entity tables are emitted as comma-separated table references;
      * no relationship or join predicate is inferred. A {@code JOIN} binds tighter than the comma, so the {@code ON}
@@ -1698,13 +1658,13 @@ public final class Dsl {
      * @param excludedPropNames set of property names to exclude from selection
      * @return a new SqlBuilder instance configured for SELECT operation
      * @throws IllegalArgumentException if {@code entityClass} is {@code null}, is not a valid entity bean class, no selectable property
-     *                                  remains after exclusions are applied, or the class resolves to a blank mapped table name
+     *                                  remains after exclusions are applied, or the class resolves to a blank or comment-only mapped table name
      *                                  (or one consisting only of control or space characters, containing an unterminated block comment, or ending inside a line comment under this DSL's
      *                                  dialect, such as {@code t -- note}, or {@code #tmp} on MySQL; when {@code includeSubEntityProperties} is
      *                                  {@code true} and the entity declares a mapped sub-entity property, also {@code t // note} on any dialect,
      *                                  and each included sub-entity's mapped table name is checked the same way), or if
      *                                  {@code tableAlias} (or the {@code @Table} alias it falls back to, or an included sub-entity's {@code @Table} alias)
-     *                                  contains a line break or a SQL comment token,
+     *                                  has a line break, SQL comment, incomplete {@code AS} declaration or invalid quoted identifier,
      *         or if two included sub-entity properties would read the same table reference (same table and alias; a
      *         self-referencing sub-entity property is not expanded)
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
@@ -1762,7 +1722,7 @@ public final class Dsl {
      * @param classAliasB property prefix for second entity results
      * @return a new SqlBuilder instance configured for SELECT operation
      * @throws IllegalArgumentException if either entity class is {@code null}; if a non-empty table or class alias is
-     *                                  blank (including Unicode space and ASCII control characters), quoted, or contains a line break or SQL comment token; if either entity
+     *                                  blank (including Unicode space and ASCII control characters), quoted, invalid as a qualifier, or contains a line break or SQL comment token; if either entity
      *                                  class is not a valid entity bean class; or if the two selections together resolve
      *                                  to no selectable property
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
@@ -1807,7 +1767,7 @@ public final class Dsl {
      * @param excludedPropNamesB excluded properties for second entity
      * @return a new SqlBuilder instance configured for SELECT operation
      * @throws IllegalArgumentException if either entity class is {@code null}; if a non-empty table or class alias is
-     *                                  blank (including Unicode space and ASCII control characters), quoted, or contains a line break or SQL comment token; if either entity
+     *                                  blank (including Unicode space and ASCII control characters), quoted, invalid as a qualifier, or contains a line break or SQL comment token; if either entity
      *                                  class is not a valid entity bean class; or if the two selections together resolve
      *                                  to no selectable property after exclusions are applied
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
@@ -1854,7 +1814,7 @@ public final class Dsl {
      * @param selection the selection descriptor defining the entity, aliases, and property filtering; must not be {@code null}
      * @return a new SqlBuilder instance configured for SELECT operation
      * @throws IllegalArgumentException if {@code selection} is {@code null}, has a {@code null}, empty, or blank
-     *                                  included property name, carries a blank (including Unicode space and ASCII control characters), quoted, or comment-bearing table or
+     *                                  included property name, carries a blank (including Unicode space and ASCII control characters), quoted, invalid as a qualifier, or comment-bearing table or
      *                                  class alias, resolves to no selectable property, or has an entity class that is
      *                                  not a valid entity bean class and lists no included property names (or that is
      *                                  neither a bean nor a {@code Map} type and has a table alias; otherwise the included
@@ -1886,6 +1846,10 @@ public final class Dsl {
      * {@link Selection#tableAlias() table alias}; unlike {@link #selectFrom(List)}, there is no fallback to the
      * entity's {@code @Table} alias. Give a selection that includes sub-entity properties an explicit table alias
      * matching the FROM clause, so its parent columns are not ambiguous next to the qualified sub-entity columns.
+     * Both {@code "a"} and {@code "AS a"} qualify columns with {@code a.}. The alias must identify one table.
+     * An expression in any selection can use another selection's alias, for example {@code MAX(a.devices.name)}.
+     * Include the device table in the FROM clause when using that path. Two different child properties
+     * of the same entity cannot share a table reference, even across separate selections.
      * Leading and trailing control and space characters (including Unicode spaces such as {@code U+00A0}) are
      * stripped from each table and class alias, as {@link #selectFrom(Class, String)} strips its alias.</p>
      *
@@ -1910,7 +1874,7 @@ public final class Dsl {
      * @param selections list of Selection objects defining what to select from each entity
      * @return a new SqlBuilder instance configured for SELECT operation
      * @throws IllegalArgumentException if {@code selections} is {@code null} or empty, contains a {@code null} element,
-     *                                  a {@code null}, empty, or blank included property name, or a blank (including Unicode space and ASCII control characters), quoted, or
+     *                                  a {@code null}, empty, or blank included property name, or a blank (including Unicode space and ASCII control characters), quoted, invalid as a qualifier, or
      *                                  comment-bearing table or class alias, resolves to no properties in total, or
      *                                  contains a selection whose entity class is not a valid entity bean class and that
      *                                  lists no included property names (or whose class is neither a bean nor a
@@ -1950,10 +1914,10 @@ public final class Dsl {
      * @param classAliasB property prefix for second entity
      * @return a new SqlBuilder instance with SELECT and FROM configured
      * @throws IllegalArgumentException if either entity class is {@code null}; if a non-empty table or class alias is
-     *                                  blank (including Unicode space and ASCII control characters), quoted, or contains a line break or SQL comment token; if the two
+     *                                  blank (including Unicode space and ASCII control characters), quoted, invalid as a qualifier, or contains a line break or SQL comment token; if the two
      *                                  selections together resolve to no selectable property; if either entity class
-     *                                  is not a valid entity bean class; or if the generated FROM clause is blank, or lists a mapped table
-     *                                  name that contains an unterminated block comment or ends inside a line comment (such as
+     *                                  is not a valid entity bean class; if different tables share a qualifier; or if the generated FROM clause is blank,
+     *                                  or lists a mapped table name that consists only of comments, contains an unterminated block comment or ends inside a line comment (such as
      *                                  {@code t -- note}, or {@code t // note} on any dialect) or inside one under this DSL's dialect
      *                                  (such as {@code #tmp} on MySQL)
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
@@ -1994,11 +1958,11 @@ public final class Dsl {
      * @param excludedPropNamesB excluded properties for second entity
      * @return a new SqlBuilder instance with SELECT and FROM configured
      * @throws IllegalArgumentException if either entity class is {@code null}; if a non-empty table or class alias is
-     *                                  blank (including Unicode space and ASCII control characters), quoted, or contains a line break or SQL comment token; if the two
+     *                                  blank (including Unicode space and ASCII control characters), quoted, invalid as a qualifier, or contains a line break or SQL comment token; if the two
      *                                  selections together resolve to no selectable property after exclusions are
      *                                  applied; if either entity class is not a valid entity bean class; or if the
-     *                                  generated FROM clause is blank, or lists a mapped table
-     *                                  name that contains an unterminated block comment or ends inside a line comment (such as
+     *                                  generated FROM clause is blank, assigns one qualifier to different tables, or lists a mapped table
+     *                                  name that consists only of comments, contains an unterminated block comment or ends inside a line comment (such as
      *                                  {@code t -- note}, or {@code t // note} on any dialect) or inside one under this DSL's dialect
      *                                  (such as {@code #tmp} on MySQL)
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
@@ -2046,13 +2010,13 @@ public final class Dsl {
      * @param selection the selection descriptor defining the entity, aliases, and property filtering; must not be {@code null}
      * @return a new SqlBuilder instance with SELECT and FROM configured
      * @throws IllegalArgumentException if {@code selection} is {@code null}, has a {@code null}, empty, or blank
-     *                                  included property name, carries a blank (including Unicode space and ASCII control characters), quoted, or comment-bearing table or
+     *                                  included property name, carries a blank (including Unicode space and ASCII control characters), quoted, invalid as a qualifier, or comment-bearing table or
      *                                  class alias, resolves to no selectable property, has an entity class that is
      *                                  not a valid entity bean class, or produces a blank generated FROM clause,
-     *                                  or lists a mapped table name that contains an unterminated block comment or ends inside a line comment
+     *                                  or lists a mapped table name that is comment-only, contains an unterminated block comment or ends inside a line comment
      *                                  (such as {@code t -- note}, or {@code t // note} on any dialect) or inside one under this DSL's dialect
      *                                  (such as {@code #tmp} on MySQL),
-     *                                  or an included sub-entity's {@code @Table} alias contains a line break or a SQL comment token,
+     *                                  or an included sub-entity's {@code @Table} alias has a line break, SQL comment, incomplete {@code AS} declaration or invalid quoted identifier,
      *         or if two included sub-entity properties would read the same table reference (same table and alias),
      *         or a selected sub-entity property references the entity's own class
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
@@ -2079,7 +2043,13 @@ public final class Dsl {
      * returning the Cartesian product of the tables. Use {@link #select(List)} with explicit join
      * methods when an outer join or another specific join type is needed. A sub-entity named explicitly in a
      * selection's included property names is expanded and its table listed even when the parent's column
-     * mapping excludes it from default projections.</p>
+     * mapping excludes it from default projections. A mapped path such as {@code people.homeAddress.city}
+     * adds the table supplying {@code city}. Include a column of {@code people} as well if that
+     * intermediate table is needed for a relationship predicate. Aliases are visible to all selections.
+     * For example, if one selection declares {@code a} for {@code Account}, another can select
+     * {@code MAX(a.devices.name) AS latest}. The generated FROM clause lists the device table once.
+     * Distinct child properties of the same entity cannot share a table reference, even when the
+     * properties appear in separate selections. Use explicit joins with distinct aliases in that case.</p>
      *
      * <p>A selection without a table alias whose FROM entry lists a sub-entity table falls back to the entity's
      * {@code @Table} alias (if it declares one) for both its columns and its FROM entry, exactly like
@@ -2088,6 +2058,10 @@ public final class Dsl {
      * entity declares no {@code @Table} alias either, its parent columns and the property references of later WHERE,
      * ORDER BY and ON clauses are qualified with the bare mapped table name instead
      * ({@code SELECT bfx_user.id AS "id", ... FROM bfx_user, bfx_address WHERE bfx_user.id = ?}).
+     * A table alias such as {@code "AS a"} qualifies columns with {@code a.}. The generated FROM
+     * clause keeps the first declaration when both {@code account AS a} and {@code account a} occur.
+     * Different tables must have distinct qualifiers. The optional {@code AS} may appear once
+     * and must be followed by one identifier. A table alias cannot include additional table references or a column list.
      * Leading and trailing control and space characters (including Unicode spaces such as {@code U+00A0}) are
      * stripped from each table and class alias, as {@link #selectFrom(Class, String)} strips its alias.</p>
      *
@@ -2109,14 +2083,14 @@ public final class Dsl {
      * @param selections list of Selection objects defining what to select from each entity
      * @return a new SqlBuilder instance with SELECT and FROM configured
      * @throws IllegalArgumentException if {@code selections} is {@code null} or empty, contains a {@code null} element,
-     *                                  a {@code null}, empty, or blank included property name, or a blank (including Unicode space and ASCII control characters), quoted, or
+     *                                  a {@code null}, empty, or blank included property name, or a blank (including Unicode space and ASCII control characters), quoted, invalid as a qualifier, or
      *                                  comment-bearing table or class alias, resolves to no properties in total,
      *                                  contains an entity class that is not a valid entity bean class, or produces a
-     *                                  blank generated FROM clause,
-     *                                  or lists a mapped table name that contains an unterminated block comment or ends inside a line comment
+     *                                  blank generated FROM clause, assigns one qualifier to different tables,
+     *                                  or lists a mapped table name that is comment-only, contains an unterminated block comment or ends inside a line comment
      *                                  (such as {@code t -- note}, or {@code t // note} on any dialect) or inside one under this DSL's dialect
      *                                  (such as {@code #tmp} on MySQL),
-     *                                  or an included sub-entity's {@code @Table} alias contains a line break or a SQL comment token,
+     *                                  or an included sub-entity's {@code @Table} alias has a line break, SQL comment, incomplete {@code AS} declaration or invalid quoted identifier,
      *         or if two included sub-entity properties would read the same table reference (same table and alias),
      *         or a selected sub-entity property references the entity's own class
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
@@ -2125,8 +2099,8 @@ public final class Dsl {
     public SqlBuilder selectFrom(final List<Selection> selections) {
         final List<Selection> selectionSnapshots = snapshotSelections(selections);
         // Resolve each selection's listed sub-entity tables once for the alias fallback, FROM clause and dialect checks.
-        final SqlBuilder.ListedSubEntityMemo listedSubEntities = new SqlBuilder.ListedSubEntityMemo(selectionSnapshots, namingPolicy);
-        withSubEntityTableAliasFallback(selectionSnapshots, listedSubEntities);
+        final SqlBuilder.ListedSubEntityMemo listedSubEntities = new SqlBuilder.ListedSubEntityMemo(selectionSnapshots, namingPolicy, sqlDialect);
+        applySubEntityTableAliasFallback(selectionSnapshots, listedSubEntities);
 
         final String fromClause = SqlBuilder.getFromClause(selectionSnapshots, namingPolicy, listedSubEntities);
         final SqlBuilder builder = createSelectBuilder(selectionSnapshots);
@@ -2136,7 +2110,12 @@ public final class Dsl {
             // getFromClause (duplicate sub-entity table references) and the check above covered every selection's
             // sub-entity tables, so rendering the select list need not resolve them a second time.
             builder._subEntityValidatedMultiSelects = selectionSnapshots;
-            return builder.from(fromClause);
+            builder._generatedFromMemo = listedSubEntities;
+            try {
+                return builder.from(fromClause);
+            } finally {
+                builder._generatedFromMemo = null;
+            }
         } catch (final Throwable e) { // NOSONAR - a sneakily thrown checked exception must release the builder too
             releaseFailedBuilder(builder, e);
             throw e;
@@ -2164,17 +2143,18 @@ public final class Dsl {
      *
      * @param tableName the table to count rows from
      * @return a new SqlBuilder instance configured for SELECT operation
-     * @throws IllegalArgumentException if {@code tableName} is {@code null}, empty, or blank, consists only of control or space characters, or contains an unterminated
-     *         block comment
+     * @throws IllegalArgumentException if {@code tableName} is {@code null} or empty, contains only comments, controls or spaces,
+     *         or contains an unterminated block comment
      */
     public SqlBuilder selectCountFrom(final String tableName) {
-        // Validate before select(...) allocates a builder backed by a pooled StringBuilder. If from(...)
+        // Validate before createColumnBuilder(...) allocates a builder backed by a pooled StringBuilder. If from(...)
         // were left to reject a blank name, that newly allocated builder would never be returned to the
         // caller and could therefore never be released through build().
         AbstractQueryBuilder.checkTableNameNotBlank(tableName, "tableName");
         checkNoUnterminatedBlockComment(tableName);
+        checkTableReference(tableName);
 
-        final SqlBuilder builder = select(SqlBuilder.COUNT_ALL_LIST);
+        final SqlBuilder builder = createColumnBuilder(OperationType.QUERY, SqlBuilder.COUNT_ALL_LIST);
 
         try {
             return builder.from(tableName);
@@ -2204,20 +2184,20 @@ public final class Dsl {
      * @param entityClass the entity class to count
      * @return a new SqlBuilder instance configured for SELECT operation
      * @throws IllegalArgumentException if {@code entityClass} is {@code null}, is not a valid entity bean class,
-     *                                  or resolves to a blank mapped table name
+     *                                  or resolves to a blank or comment-only mapped table name
      *                                  (or one consisting only of control or space characters, containing an unterminated block comment, or ending inside a line comment under this DSL's
      *                                  dialect, such as {@code t -- note}, or {@code #tmp} on MySQL), or if its {@code @Table} alias
-     *                                  contains a line break or a SQL comment token
+     *                                  has a line break, SQL comment, incomplete {@code AS} declaration or invalid quoted identifier
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
      *         for a {@code LocalDate} or {@code LocalTime} property
      */
     public SqlBuilder selectCountFrom(final Class<?> entityClass) {
         N.checkArgNotNull(entityClass, SqlBuilder.SELECTION_PART_MSG);
 
-        final SqlBuilder builder = select(SqlBuilder.COUNT_ALL_LIST);
+        final SqlBuilder builder = createColumnBuilder(OperationType.QUERY, SqlBuilder.COUNT_ALL_LIST);
 
         try {
-            // from(...) rejects a class without bean properties, but only after select(...) has already
+            // from(...) rejects a class without bean properties, but only after createColumnBuilder(...) has already
             // allocated a builder backed by a pooled StringBuilder; release that builder on failure so
             // the rejected call cannot leak the pooled buffer.
             return builder.from(entityClass);
@@ -2356,8 +2336,23 @@ public final class Dsl {
         }
     }
 
+    /** Check the actual text emitted by UPDATE and DELETE before borrowing a pooled builder. */
+    private String checkedDmlTarget(final String tableName) {
+        AbstractQueryBuilder.checkTableNameNotBlank(tableName, cs.tableName);
+        final String target = QueryUtil.stripControlAndSpacePadding(tableName);
+        checkNoUnterminatedBlockComment(target);
+        checkTableReference(target);
+        return target;
+    }
+
+    private void checkTableReference(final String tableName) {
+        if (!AbstractQueryBuilder.hasTableReferenceToken(tableName, sqlDialect)) {
+            throw new IllegalArgumentException("tableName must contain more than comments: " + tableName);
+        }
+    }
+
     /**
-     * Rejects an UPDATE/DELETE/COUNT target table name that opens a block comment it never closes. Checked here, before a
+     * Rejects a target table name that opens a block comment it never closes. Checked here, before a
      * builder is allocated, so the failure surfaces at the call that received the bad name and no pooled builder is
      * leaked. The builder re-checks the same text later as a backstop: {@code from(String)} for the COUNT query, and the
      * UPDATE/DELETE statement initialization for a table name set by other means.
@@ -2384,8 +2379,12 @@ public final class Dsl {
     static void validateColumnAliases(final Map<String, String> propOrColumnNameAliases) {
         N.checkArgNotNull(propOrColumnNameAliases, cs.propOrColumnNameAliases);
 
-        for (final Map.Entry<String, String> entry : propOrColumnNameAliases.entrySet()) {
-            validateColumnAlias(entry.getKey(), entry.getValue());
+        for (final Map.Entry<String, ?> entry : propOrColumnNameAliases.entrySet()) {
+            final Object alias = entry.getValue();
+            if (alias != null && !(alias instanceof String)) {
+                throw new IllegalArgumentException("Column alias for '" + entry.getKey() + "' must be a string");
+            }
+            validateColumnAlias(entry.getKey(), (String) alias);
         }
     }
 

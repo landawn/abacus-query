@@ -110,7 +110,7 @@ public abstract class Clause extends Cell {
      *         standalone {@link SubQuery} except as the required operand of a set-operation clause, is not a
      *         {@link SubQuery} when the operator is a set operation, is or contains an {@code ON}/{@code USING}
      *         condition or another non-predicate component (including a null operator), is an
-     *         {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand, or is a blank or comment-only {@link SqlExpression}
+     *         {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand, or is a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      *         — none of which can be nested inside a clause. An empty {@link Junction} is accepted and renders its
      *         Boolean identity ({@code 1 = 1} / {@code 1 = 0})
      */
@@ -136,7 +136,7 @@ public abstract class Clause extends Cell {
      *         operator; if {@code cond} is null; if a set operation does not wrap an initialized SubQuery; or if another
      *         clause wraps a condition containing a non-predicate component
      */
-    private static Condition validateClauseOperand(final Operator operator, final Condition cond) {
+    static Condition validateClauseOperand(final Operator operator, final Condition cond) {
         N.checkArgNotNull(operator, cs.operator);
 
         if (!isClause(operator)) {

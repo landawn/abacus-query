@@ -14,12 +14,8 @@
 
 package com.landawn.abacus.query.condition;
 
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
-
-import com.landawn.abacus.query.cs;
-import com.landawn.abacus.util.N;
 
 /**
  * Represents a composable OR condition that combines multiple conditions.
@@ -113,7 +109,7 @@ public class Or extends Junction {
      *             an {@code ON}/{@code USING} connector, an
      *             {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as
      *             {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery},
-     *             or a blank or comment-only {@link SqlExpression}
+     *             or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     public Or(final Condition... conditions) {
         super(Operator.OR, conditions);
@@ -152,15 +148,14 @@ public class Or extends Junction {
      *             an {@code ON}/{@code USING} connector, an
      *             {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as
      *             {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery},
-     *             or a blank or comment-only {@link SqlExpression}
+     *             or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     public Or(final Collection<? extends Condition> conditions) {
         super(Operator.OR, conditions);
     }
 
     /**
-     * Trusted package-private constructor used by fluent chaining ({@link #or(Condition)}) and
-     * package-internal composition helpers to avoid re-validating already-validated conditions.
+     * Trusted package-private constructor used by internal composition helpers to avoid repeated validation.
      * Behavior is identical to the public collection constructor; only the redundant per-element
      * re-validation is skipped. The supplied list is taken over directly (not copied), so callers
      * must pass a private, freshly created (or unmodifiable) list that they will not mutate afterwards.
@@ -170,6 +165,10 @@ public class Or extends Junction {
      */
     Or(final List<? extends Condition> validatedConditions, final boolean marker) {
         super(Operator.OR, validatedConditions, marker);
+    }
+
+    private Or(final Or previous, final Condition extra) {
+        super(previous, extra, "or");
     }
 
     /**
@@ -207,15 +206,16 @@ public class Or extends Junction {
      *
      * @param condition the condition to add to this OR. Must not be {@code null} and must be
      *             composable (i.e. must not be or contain a {@link Criteria}, a {@link Clause}, an {@code ON}/{@code USING} connector,
-     *             a bare {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand, a standalone {@link SubQuery}, or a blank or comment-only expression).
+     *             a bare {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand, a standalone {@link SubQuery},
+     *             or an expression with no SQL tokens or an unterminated block comment).
      * @return a new {@link Or} condition containing all existing conditions plus the new one
      * @throws IllegalArgumentException if {@code this} is non-composable, if {@code condition} is {@code null}, or if {@code condition} is or contains a
      *             non-composable component — a condition with a {@code null} operator, a {@link Criteria}, a {@link Clause}
      *             condition (such as {@link Where} or {@link OrderBy}), an {@code ON}/{@code USING} connector, a
      *             {@link SqlExpression} whose text begins with a SQL clause keyword or with {@code ON}/{@code USING}, an
      *             {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as
-     *             {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery}, or a blank or comment-only
-     *             {@link SqlExpression}
+     *             {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens
+     *             or an unterminated block comment
      */
     @Override
     public Or or(final Condition condition) {
@@ -225,15 +225,6 @@ public class Or extends Junction {
             return super.or(condition);
         }
 
-        N.checkArgNotNull(condition, cs.condition);
-        validateComposableOperand(condition, "or");
-
-        final List<Condition> conditionList = new ArrayList<>(this.conditions.size() + 1);
-
-        conditionList.addAll(this.conditions);
-
-        conditionList.add(condition);
-
-        return new Or(conditionList, true);
+        return new Or(this, condition);
     }
 }

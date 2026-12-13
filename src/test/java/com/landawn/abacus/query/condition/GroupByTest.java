@@ -24,6 +24,13 @@ import com.landawn.abacus.util.NamingPolicy;
 public class GroupByTest extends TestBase {
 
     @Test
+    void testAmbiguousHashCommentCannotEraseAGroupingKey() {
+        assertThrows(IllegalArgumentException.class, () -> Filters.groupBy("#tmp ## x", "b").toString());
+        assertThrows(IllegalArgumentException.class, () -> Filters.groupBy("a", "#tmp ## x", "b").toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("GROUP BY coalesce(a, '#,,'), b", Filters.groupBy("coalesce(a, '#,,')", "b").toString());
+    }
+
+    @Test
     void testCommentOnlyPropertyNameRejected() {
         // A comment-only name would be stripped at render time, leaving "GROUP BY ASC" / "GROUP BY , name".
         assertThrows(IllegalArgumentException.class, () -> new GroupBy("/* x */", SortDirection.ASC));

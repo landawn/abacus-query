@@ -293,6 +293,21 @@ public class NamedPropertyTest extends TestBase {
         }
 
         @Test
+        void testNonFiniteNumbersAreRejectedOnlyWhenRenderedAsLiterals() {
+            final NamedProperty ratio = NamedProperty.of("ratio");
+            for (final Condition condition : List.of(ratio.eq(Double.NaN), ratio.equalsAny(new float[] { Float.NEGATIVE_INFINITY }),
+                    ratio.in(new double[] { Double.POSITIVE_INFINITY }), ratio.between(0, Double.NaN))) {
+                assertFalse(condition.parameters().isEmpty());
+                assertThrows(IllegalArgumentException.class, condition::toString);
+            }
+
+            final NamedProperty other = NamedProperty.of("otherRatio");
+            assertThrows(IllegalArgumentException.class, () -> ratio.eq(other));
+            assertThrows(IllegalArgumentException.class, () -> ratio.in(List.of(other)));
+            assertEquals("ratio = otherRatio", ratio.eq(Filters.expr(other.propName())).toString());
+        }
+
+        @Test
         void testNotBetween() {
             final NamedProperty property = NamedProperty.of("age");
             final NotBetween condition = property.notBetween(18, 65);

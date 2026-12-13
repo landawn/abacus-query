@@ -34,7 +34,7 @@ import com.landawn.abacus.util.Strings;
  * Models a SQL row-limiting clause.
  *
  * <p>The numeric constructors render the internal form {@code LIMIT count [OFFSET offset]}.
- * This syntax is not supported by every database; dialect-aware query builders translate resolved limits.
+ * This syntax is not supported by every database; dialect-aware query builders translate the numeric literals.
  * The expression constructor accepts and normalizes the following forms:</p>
  * <ul>
  *   <li>{@code LIMIT count}</li>
@@ -49,8 +49,8 @@ import com.landawn.abacus.util.Strings;
  * as an unresolved expression; use {@link #isResolved()}, {@link #resolvedCount()}, and
  * {@link #resolvedOffset()} when the distinction matters.</p>
  *
- * <p>{@link #toSql(NamingPolicy)} returns this object's normalized representation. A query builder may
- * translate a resolved limit to the pagination syntax required by its SQL dialect.</p>
+ * <p>{@link #toSql(NamingPolicy)} returns this object's normalized representation. Dialect-aware builders
+ * can translate the literals even when the count or offset exceeds {@link Integer#MAX_VALUE}.</p>
  *
  * <p>All two-argument numeric APIs use {@code (count, offset)} order, including
  * {@link com.landawn.abacus.query.AbstractQueryBuilder#limit(int, int)},
@@ -276,8 +276,17 @@ public class Limit extends Clause {
     /**
      * Tests whether both the count and offset are available as {@code int} values.
      *
-     * <p>Numeric constructors and fully numeric expressions are resolved. An expression containing
-     * an out-of-range integer or an uninitialized serialization instance is unresolved.</p>
+     * <p>Numeric constructors always produce a resolved limit. For an expression, both integers
+     * must fit in an {@code int}. An uninitialized serialization instance is unresolved.</p>
+     *
+     * <p><b>Usage Examples:</b></p>
+     * <pre>{@code
+     * Limit largest = new Limit(Integer.MAX_VALUE);
+     * largest.isResolved();                              // true
+     * Limit oversized = new Limit("LIMIT 5 OFFSET 99999999999");
+     * oversized.isResolved();                           // false
+     * oversized.resolvedCount().isEmpty();              // true, even though 5 fits
+     * }</pre>
      *
      * @return {@code true} if {@link #resolvedCount()} and {@link #resolvedOffset()} are both present
      */
@@ -304,6 +313,49 @@ public class Limit extends Clause {
      */
     public OptionalInt resolvedOffset() {
         return isResolved() ? OptionalInt.of(offset) : OptionalInt.empty();
+    }
+
+    /**
+     * Returns the exact count digits, including leading zeros supplied in an expression. Unlike
+     * {@link #resolvedCount()}, this accessor also works for literals outside the {@code int} range.
+     *
+     * <p><b>Usage Examples:</b></p>
+     * <pre>{@code
+     * new Limit("LIMIT 0003, 9999999999").countLiteral();   // returns "9999999999"
+     * new Limit(5).countLiteral();                          // returns "5"
+     * }</pre>
+     *
+     * @return the count literal, or {@code null} for an uninitialized serialization instance
+     */
+    public String countLiteral() {
+        final String numbers = numericLiterals();
+        final int separator = numbers == null ? -1 : numbers.indexOf(_SPACE);
+        return separator < 0 ? numbers : numbers.substring(0, separator);
+    }
+
+    /**
+     * Returns the offset digits even when either number exceeds {@link Integer#MAX_VALUE}.
+     * Expression inputs preserve an explicit zero. Numeric constructors omit a zero offset.
+     *
+     * <p><b>Usage Examples:</b></p>
+     * <pre>{@code
+     * new Limit("LIMIT 0003, 9999999999").offsetLiteral();   // returns "0003"
+     * new Limit(5).offsetLiteral();                          // returns null
+     * }</pre>
+     *
+     * @return the offset literal, or {@code null} when absent or uninitialized
+     */
+    public String offsetLiteral() {
+        final String numbers = numericLiterals();
+        final int separator = numbers == null ? -1 : numbers.lastIndexOf(_SPACE);
+        return separator < 0 ? null : numbers.substring(separator + 1);
+    }
+
+    private String numericLiterals() {
+        // The constructor stores "count[ OFFSET offset]" in the cell. Read that validated
+        // expression directly, since a subclass can expose a different condition() view.
+        final SqlExpression numbers = (SqlExpression) super.condition();
+        return numbers == null ? null : numbers.literal();
     }
 
     /**

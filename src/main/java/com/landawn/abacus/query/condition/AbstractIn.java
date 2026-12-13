@@ -86,14 +86,15 @@ public abstract class AbstractIn extends ComposableCondition {
      */
     private final ImmutableList<Object> values;
 
+    /** Whether exposing the membership values requires defensive copies of array, Date or Calendar elements. */
+    private final boolean copyValuesOnRead;
+
+    /** A plain SQL expression occupies a membership slot but contributes no bound value. */
+    private final boolean hasExpression;
+
     /**
-     * Whether {@link #values} holds at least one array, {@code Date}, {@code Calendar} or nested
-     * {@link Condition} element (a scalar {@link SubQuery} or {@link SqlExpression}, directly or inside a row
-     * tuple). Computed once at construction because the membership list is immutable afterwards; when
-     * {@code true}, {@link #values()} and {@link #parameters()} rebuild a fresh list with defensive copies on
-     * every call instead of memoizing. A nested condition counts as mutable because its own
-     * {@code parameters()} may hand out fresh defensive copies that a memoized outer list would otherwise
-     * share across calls.
+     * A nested condition is exposed by reference in {@link #values()}, but its bindings can change on each
+     * read. Keep the parameter cache separate so a list containing expressions can reuse its immutable tuples.
      */
     private final boolean rebuildPerCall;
 
@@ -109,6 +110,8 @@ public abstract class AbstractIn extends ComposableCondition {
         propNames = ImmutableList.empty();
         values = null;
         rowValueConstructor = false;
+        copyValuesOnRead = false;
+        hasExpression = false;
         rebuildPerCall = false;
     }
 
@@ -132,7 +135,7 @@ public abstract class AbstractIn extends ComposableCondition {
      *                                  if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code values} is
      *                                  {@code null}/empty or contains {@code null}, if any element is a {@link NamedProperty}
      *                                  (use {@code Filters.expr("col")} for a column reference),
-     *                                  or if any element is a {@link Condition} other than a {@link SqlExpression} containing a SQL token
+     *                                  or if any element is a {@link Condition} other than a {@link SqlExpression} containing a SQL token and no unterminated block comment
      *                                  or a scalar {@link SubQuery} (predicates, clauses, {@link Criteria}, JOIN/ON/USING
      *                                  connectors and {@link All}/{@link Any}/{@link Some} quantified operands are all rejected),
      *                                  if a scalar {@link SubQuery} has a known, non-wildcard projection containing
@@ -146,6 +149,8 @@ public abstract class AbstractIn extends ComposableCondition {
 
         final List<Object> valuesCopy = new ArrayList<>(values.size());
         boolean hasMutable = false;
+        boolean hasDynamicCondition = false;
+        boolean hasPlainExpression = false;
         int index = 0;
 
         // Snapshot array/Date/Calendar elements like Binary.IN so the caller's later mutations cannot
@@ -157,17 +162,18 @@ public abstract class AbstractIn extends ComposableCondition {
 
             validateNonQuantifiedValueOperand(value, cs.values, index);
 
-            if (value instanceof Condition) {
+            if (isSnapshotMutableValue(value)) {
                 hasMutable = true;
-                valuesCopy.add(value);
+                valuesCopy.add(snapshotMutableValue(value));
             } else {
-                final Object snapshot = snapshotMutableValue(value);
-
-                if (!hasMutable && isSnapshotMutableValue(snapshot)) {
-                    hasMutable = true;
+                // Subclasses can override parameters(), so only the exact class is known to be parameterless.
+                if (value.getClass() == SqlExpression.class) {
+                    hasPlainExpression = true;
+                } else if (value instanceof Condition) {
+                    hasDynamicCondition = true;
                 }
 
-                valuesCopy.add(snapshot);
+                valuesCopy.add(value);
             }
 
             index++;
@@ -177,7 +183,9 @@ public abstract class AbstractIn extends ComposableCondition {
 
         this.propNames = ImmutableList.wrap(Collections.singletonList(propName));
         this.rowValueConstructor = false;
-        this.rebuildPerCall = hasMutable;
+        this.copyValuesOnRead = hasMutable;
+        this.hasExpression = hasPlainExpression;
+        this.rebuildPerCall = hasMutable || hasDynamicCondition;
         this.values = ImmutableList.wrap(valuesCopy);
     }
 
@@ -220,7 +228,7 @@ public abstract class AbstractIn extends ComposableCondition {
      *                                  unsupported type, if a positional row's width does not match {@code propNames.size()},
      *                                  if a map row is missing a requested key, if a tuple element is {@code null},
      *                                  if a bean row does not expose a requested property, if any tuple element is a
-     *                                  {@link NamedProperty} or a {@link Condition} other than a {@link SqlExpression} containing a SQL token or a scalar
+     *                                  {@link NamedProperty} or a {@link Condition} other than a {@link SqlExpression} containing a SQL token and no unterminated block comment or a scalar
      *                                  {@link SubQuery} (predicates, clauses, {@link Criteria}, JOIN/ON/USING connectors
      *                                  and {@link All}/{@link Any}/{@link Some} quantified operands are all rejected),
      *                                  if a scalar {@link SubQuery} has a known, non-wildcard projection containing
@@ -241,6 +249,8 @@ public abstract class AbstractIn extends ComposableCondition {
         final List<List<Object>> copy = new ArrayList<>(rows.length);
         BeanRowReader cachedBeanReader = null;
         boolean hasMutable = false;
+        boolean hasDynamicCondition = false;
+        boolean hasPlainExpression = false;
         int rowIndex = 0;
 
         for (final Object row : rows) {
@@ -272,18 +282,13 @@ public abstract class AbstractIn extends ComposableCondition {
 
                 validateNonQuantifiedValueOperand(element, cs.valueRows, rowIndex, i);
 
-                if (element instanceof Condition) {
+                if (isSnapshotMutableValue(element)) {
                     hasMutable = true;
-                } else {
-                    final Object snapshot = snapshotMutableValue(element);
-
-                    if (snapshot != element) {
-                        tuple.set(i, snapshot);
-                    }
-
-                    if (!hasMutable && isSnapshotMutableValue(snapshot)) {
-                        hasMutable = true;
-                    }
+                    tuple.set(i, snapshotMutableValue(element));
+                } else if (element.getClass() == SqlExpression.class) {
+                    hasPlainExpression = true;
+                } else if (element instanceof Condition) {
+                    hasDynamicCondition = true;
                 }
             }
 
@@ -296,7 +301,9 @@ public abstract class AbstractIn extends ComposableCondition {
 
         this.propNames = validatedPropNames;
         this.rowValueConstructor = true;
-        this.rebuildPerCall = hasMutable;
+        this.copyValuesOnRead = hasMutable;
+        this.hasExpression = hasPlainExpression;
+        this.rebuildPerCall = hasMutable || hasDynamicCondition;
         this.values = ImmutableList.<Object> wrap(copy);
     }
 
@@ -411,7 +418,7 @@ public abstract class AbstractIn extends ComposableCondition {
 
                 if (chain != null) {
                     if (propChains == null) {
-                        propChains = new List[arity];
+                        propChains = (List<PropInfo>[]) new List<?>[arity];
                     }
 
                     propChains[i] = chain;
@@ -422,7 +429,7 @@ public abstract class AbstractIn extends ComposableCondition {
 
                 if (getterChain != null) {
                     if (getterChains == null) {
-                        getterChains = new List[arity];
+                        getterChains = (List<Method>[]) new List<?>[arity];
                     }
 
                     getterChains[i] = getterChain;
@@ -606,18 +613,16 @@ public abstract class AbstractIn extends ComposableCondition {
      * }</pre>
      *
      * @return an immutable list of the values (or value tuples), or an empty immutable list for an uninitialized instance;
-     *         array, {@code Date} and {@code Calendar} elements in the list are defensive copies (a fresh list is
-     *         built on every call when any element is an array, {@code Date}, {@code Calendar} or nested
-     *         {@link Condition}; the stored immutable list is returned only when every element is a plain scalar), so
-     *         mutating one of these defensive copies never affects this condition. Other mutable values remain
-     *         shared by reference
+     *         arrays, {@code Date}s and {@code Calendar}s are copied on every read, including inside tuples.
+     *         Other values, including nested conditions, are shared by reference. Their bindings are obtained
+     *         separately by {@link #parameters()}.
      */
     public ImmutableList<?> values() { //NOSONAR
         if (values == null) {
             return ImmutableList.empty();
         }
 
-        if (rebuildPerCall) {
+        if (copyValuesOnRead) {
             return ImmutableList.wrap(copyValuesForExposure());
         }
 
@@ -630,14 +635,21 @@ public abstract class AbstractIn extends ComposableCondition {
 
         if (usesRowValueConstructor()) {
             for (final Object tuple : values) {
-                final Collection<?> row = (Collection<?>) tuple;
-                final List<Object> tupleCopy = new ArrayList<>(row.size());
+                final List<?> row = (List<?>) tuple;
+                List<Object> tupleCopy = null;
 
-                for (final Object value : row) {
-                    tupleCopy.add(snapshotMutableValue(value));
+                for (int i = 0, size = row.size(); i < size; i++) {
+                    final Object value = row.get(i);
+                    if (isSnapshotMutableValue(value)) {
+                        if (tupleCopy == null) {
+                            tupleCopy = new ArrayList<>(row);
+                        }
+                        tupleCopy.set(i, snapshotMutableValue(value));
+                    }
                 }
 
-                copy.add(Collections.unmodifiableList(tupleCopy));
+                // One mutable value in a large IN list need not force a copy of every other immutable row.
+                copy.add(tupleCopy == null ? row : Collections.unmodifiableList(tupleCopy));
             }
         } else {
             for (final Object value : values) {
@@ -693,10 +705,9 @@ public abstract class AbstractIn extends ComposableCondition {
      * List<Object> p2 = nums.parameters();   // [1, 2, 3]
      * }</pre>
      *
-     * <p>The result is memoized only when every membership value is a plain scalar (neither an array,
-     * {@code Date}, {@code Calendar} nor a nested {@link Condition}); otherwise a fresh list, holding fresh
-     * defensive copies of any array/{@code Date}/{@code Calendar} values (including those spliced in from a
-     * nested condition), is built on every call.</p>
+     * <p>Plain scalar values and exact {@link SqlExpression} instances allow the result to be reused.
+     * Arrays, dates, calendars, subqueries and expression subclasses require rebuilding the parameter
+     * list on every call so that defensive copies and custom parameter providers stay independent.</p>
      *
      * @return an immutable list of parameter values, or an empty immutable list for an uninitialized instance
      *         (e.g. created via the no-arg constructor for deserialization); array, {@code Date} and
@@ -732,7 +743,7 @@ public abstract class AbstractIn extends ComposableCondition {
             return;
         }
 
-        if (!usesRowValueConstructor() && !rebuildPerCall) {
+        if (!usesRowValueConstructor() && !rebuildPerCall && !hasExpression) {
             out.addAll(values);
             return;
         }
@@ -741,31 +752,29 @@ public abstract class AbstractIn extends ComposableCondition {
     }
 
     /**
-     * Builds the parameter list returned by {@link #parameters()}. The result is memoized unless a membership
-     * value is an array, {@code Date}, {@code Calendar} or a nested {@link Condition}, in which case it is
-     * rebuilt on every call so each caller receives fresh defensive copies.
+     * Builds the parameter list returned by {@link #parameters()}.
      */
     private ImmutableList<Object> computeParameters() {
         if (values == null) {
             return ImmutableList.empty();
         }
 
-        if (!usesRowValueConstructor() && !rebuildPerCall) {
-            // The rebuild flag is false only when every membership value is a non-snapshot value (no
-            // array/Date/Calendar/Condition), so the parameters are exactly the (already immutable) membership list.
+        if (!usesRowValueConstructor() && !rebuildPerCall && !hasExpression) {
             return values;
         }
 
-        final int initialCapacity;
+        final List<Object> parameters;
 
-        if (usesRowValueConstructor()) {
+        if (hasExpression) {
+            // An expression-only IN list, even a large one, needs no backing array for its parameters.
+            parameters = new ArrayList<>();
+        } else if (usesRowValueConstructor()) {
             final long total = (long) values.size() * propNames.size();
-            initialCapacity = total > Integer.MAX_VALUE - 8 ? values.size() : (int) total;
+            parameters = new ArrayList<>(total > Integer.MAX_VALUE - 8 ? values.size() : (int) total);
         } else {
-            initialCapacity = values.size();
+            parameters = new ArrayList<>(values.size());
         }
 
-        final List<Object> parameters = new ArrayList<>(initialCapacity);
         appendValuesParameters(parameters);
 
         return parameters.isEmpty() ? ImmutableList.empty() : ImmutableList.wrap(parameters);
@@ -917,7 +926,7 @@ public abstract class AbstractIn extends ComposableCondition {
         h = (h * 31) + (rowValueConstructor ? 1231 : 1237);
         // Traverse only the membership list and optional row tuples. Collections stored in scalar
         // positions retain their own contract, including order-independent Set equality and hashing.
-        h = (h * 31) + deepMembershipHashCode(values, rowValueConstructor ? 2 : 1);
+        h = (h * 31) + ConditionValues.hash(values, rowValueConstructor ? 2 : 1);
 
         return h == 0 ? 1 : h;
     }
@@ -963,63 +972,6 @@ public abstract class AbstractIn extends ComposableCondition {
 
         final AbstractIn other = (AbstractIn) obj;
         return rowValueConstructor == other.rowValueConstructor && N.equals(propNames, other.propNames) && N.equals(operator(), other.operator())
-                && deepMembershipEquals(values, other.values, rowValueConstructor ? 2 : 1);
-    }
-
-    /**
-     * Deep equality for membership values / row tuples. Collections are compared element-wise so
-     * array members use content equality ({@link N#deepEquals(Object, Object)}, aligned with the
-     * {@link N#deepHashCode(Object)} leaf in {@link #deepMembershipHashCode}) rather than reference
-     * identity from {@link List#equals(Object)}. The depth limits traversal to structural lists;
-     * scalar collection values retain their own equality contract.
-     */
-    private static boolean deepMembershipEquals(final Object left, final Object right, final int structuralDepth) {
-        if (left == right) {
-            return true;
-        }
-
-        if (left == null || right == null) {
-            return false;
-        }
-
-        if (structuralDepth > 0 && left instanceof final Collection<?> leftValues && right instanceof final Collection<?> rightValues) {
-            if (leftValues.size() != rightValues.size()) {
-                return false;
-            }
-
-            final Iterator<?> leftIter = leftValues.iterator();
-            final Iterator<?> rightIter = rightValues.iterator();
-
-            while (leftIter.hasNext()) {
-                if (!deepMembershipEquals(leftIter.next(), rightIter.next(), structuralDepth - 1)) {
-                    return false;
-                }
-            }
-
-            return true;
-        }
-
-        return N.deepEquals(left, right);
-    }
-
-    /**
-     * Deep hash for membership values / row tuples, aligned with {@link #deepMembershipEquals}.
-     */
-    private static int deepMembershipHashCode(final Object value, final int structuralDepth) {
-        if (value == null) {
-            return 0;
-        }
-
-        if (structuralDepth > 0 && value instanceof final Collection<?> values) {
-            int h = 1;
-
-            for (final Object element : values) {
-                h = (31 * h) + deepMembershipHashCode(element, structuralDepth - 1);
-            }
-
-            return h;
-        }
-
-        return N.deepHashCode(value);
+                && ConditionValues.same(values, other.values, rowValueConstructor ? 2 : 1);
     }
 }

@@ -16,9 +16,6 @@ package com.landawn.abacus.query.condition;
 
 import java.util.List;
 
-import com.landawn.abacus.query.cs;
-import com.landawn.abacus.util.N;
-
 /**
  * A {@link Condition} that supports logical composition via {@code and()}, {@code or()},
  * {@code not()}, and {@code xor()}.
@@ -36,6 +33,9 @@ import com.landawn.abacus.util.N;
  * subquery-membership conditions ({@link AbstractInSubQuery}), raw {@link SqlExpression} fragments,
  * junction conditions ({@link Junction}, {@link And}, {@link Or}), and composable-cell
  * conditions ({@link ComposableCell} and its subclasses such as {@link Not}, {@link Exists}).</p>
+ *
+ * <p>Custom wrappers may share an operand across several branches. Their accessors must return
+ * an acyclic condition tree. Composition rejects a cycle with {@link IllegalArgumentException}.</p>
  *
  * @see Condition
  * @see And
@@ -75,8 +75,8 @@ public abstract class ComposableCondition extends AbstractCondition {
      * }</pre>
      *
      * @return a new {@link Not} condition wrapping this condition
-     * @throws IllegalArgumentException if {@code this} is or contains a non-composable component — a blank or comment-only
-     *                                  {@link SqlExpression}, a {@code SqlExpression} whose text begins with a SQL clause
+     * @throws IllegalArgumentException if {@code this} is or contains a non-composable component — a {@link SqlExpression} with no SQL tokens
+     *                                  or an unterminated block comment, a {@code SqlExpression} whose text begins with a SQL clause
      *                                  keyword (such as {@code WHERE}) or with {@code ON}/{@code USING}, an
      *                                  {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping
      *                                  one, such as {@code a = ANY (subquery)}, is accepted), a condition with a {@code null}
@@ -110,11 +110,10 @@ public abstract class ComposableCondition extends AbstractCondition {
      *                                  {@code SqlExpression} whose text begins with a SQL clause keyword or with
      *                                  {@code ON}/{@code USING}, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery
      *                                  operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted),
-     *                                  a standalone {@link SubQuery}, or a blank or comment-only {@link SqlExpression}
+     *                                  a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     public And and(final Condition condition) {
         validateComposableOperand(this, "and");
-        N.checkArgNotNull(condition, cs.condition);
         validateComposableOperand(condition, "and");
 
         return new And(List.of(this, condition), true);
@@ -140,11 +139,10 @@ public abstract class ComposableCondition extends AbstractCondition {
      *                                  {@code SqlExpression} whose text begins with a SQL clause keyword or with
      *                                  {@code ON}/{@code USING}, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery
      *                                  operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted),
-     *                                  a standalone {@link SubQuery}, or a blank or comment-only {@link SqlExpression}
+     *                                  a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     public Or or(final Condition condition) {
         validateComposableOperand(this, "or");
-        N.checkArgNotNull(condition, cs.condition);
         validateComposableOperand(condition, "or");
 
         return new Or(List.of(this, condition), true);
@@ -157,7 +155,9 @@ public abstract class ComposableCondition extends AbstractCondition {
      * <p>For portability across databases, XOR is expanded to its composable definition:
      * {@code (A AND NOT B) OR (NOT A AND B)}. The object returned is the outer {@link Or} of that
      * expanded expression. An UNKNOWN operand produces an UNKNOWN result; true requires one true
-     * operand and one false operand.</p>
+     * operand and one false operand. Both branches share the input conditions. Validation reuses checks
+     * for stable built-in operands, but both branches appear in the emitted SQL and binding list.
+     * Each additional chained XOR therefore doubles the preceding expression in the rendered query.</p>
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -178,11 +178,10 @@ public abstract class ComposableCondition extends AbstractCondition {
      *                                  {@code SqlExpression} whose text begins with a SQL clause keyword or with
      *                                  {@code ON}/{@code USING}, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery
      *                                  operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted),
-     *                                  a standalone {@link SubQuery}, or a blank or comment-only {@link SqlExpression}
+     *                                  a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     public Or xor(final Condition condition) {
         validateComposableOperand(this, "xor");
-        N.checkArgNotNull(condition, cs.condition);
         validateComposableOperand(condition, "xor");
 
         // Both operands are already validated above; construct the (A AND NOT B) OR (NOT A AND B)

@@ -17,7 +17,6 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.function.IntPredicate;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -46,6 +45,16 @@ public class SqlParserTest extends TestBase {
                 assertTrue(SqlParser.isReadOnlyQuery(sql), sql);
                 assertTrue(SqlParser.isReadOrInsertQuery(sql), sql);
             }
+        }
+
+        @Test
+        void testFunctionNameAcrossCustomWhitespaceSeparators() {
+            final SqlParser.Tokenizer tokenizer = SqlParser.tokenizer(SqlParser.TokenizerConfig.builder().withSeparator("\r\n").withSeparator("  ").build());
+            final List<String> tokens = tokenizer.tokenize("SELECT COUNT\r\n  (*) FROM t");
+            assertTrue(SqlParser.isFunctionName(tokens, tokens.indexOf("COUNT")));
+            assertFalse(SqlParser.isFunctionName(tokens, tokens.indexOf("\r\n")));
+            assertFalse(SqlParser.isFunctionName(tokens, tokens.indexOf("  ")));
+            assertFalse(SqlParser.isFunctionName(List.of("COUNT", "  +", "("), 0));
         }
 
         @Test
@@ -334,6 +343,108 @@ public class SqlParserTest extends TestBase {
 
     @Nested
     class QueryClassification {
+
+        @Test
+        void testInsertOrReplaceUsesTheSameCommentModesAsInsert() {
+            final String comment = "/* outer /* inner */ text */";
+            for (final String prefix : List.of(comment + " INSERT OR REPLACE", "INSERT " + comment + " OR REPLACE", "INSERT OR " + comment + " REPLACE",
+                    "WITH x AS (SELECT 1) " + comment + " INSERT OR REPLACE")) {
+                final String sql = prefix + " INTO t VALUES (1)";
+                assertTrue(SqlParser.isInsertQuery(sql), sql);
+                assertTrue(SqlParser.isInsertOrReplaceQuery(sql), sql);
+            }
+            assertFalse(SqlParser.isInsertOrReplaceQuery("INSERT " + comment + " OR IGNORE INTO t VALUES (1)"));
+            assertFalse(SqlParser.isInsertOrReplaceQuery("INSERT /* x /* y */ OR REPLACE */ INTO t VALUES (1)"));
+        }
+
+        @Test
+        void testMoneyAndHashOperatorsPreserveTheFollowingKeywordBoundary() {
+            for (final String sql : List.of("SELECT $INTO t FROM x", "SELECT $.5INTO t FROM x", "SELECT a#1INTO t FROM x", "SELECT 2 #1INTO t",
+                    "SELECT a#1.2INTO t FROM x", "SELECT a#1e2INTO t FROM x")) {
+                assertAllReadGatesReject(sql);
+            }
+            for (final String sql : List.of("SELECT $DELETE FROM t", "SELECT $.5DELETE FROM t", "SELECT $UPDATE t SET k=1")) {
+                assertBatchGatesReject(sql);
+            }
+            for (final String sql : List.of("SELECT $into FROM t", "SELECT $into AS x FROM t", "SELECT $into + 1 FROM t", "SELECT a$into t FROM x",
+                    "SELECT price$delete FROM t", "SELECT price FROM #1temp")) {
+                assertTrue(SqlParser.isSyntacticallyReadQuery(sql), sql);
+                assertTrue(BATCHES.isSyntacticallyReadQuery(sql), sql);
+            }
+        }
+
+        @Test
+        void testMutationChecksKeepTheWholeSelectListAndLookInsideLaterArrayElements() {
+            for (final String sql : List.of("SELECT 1 AS from INTO new_t", "SELECT a IS DISTINCT\u00A0FROM b INTO new_t FROM t",
+                    "SELECT a IS NOT DISTINCT /* gap */\u00A0FROM b INTO new_t FROM t", "SELECT ARRAY[1, (SELECT MAX(a) FROM OLD TABLE (DELETE FROM t))]",
+                    "SELECT ARRAY[1, (SELECT MAX(a) FROM FINAL TABLE (UPDATE t SET a = 1))]")) {
+                assertFalse(SqlParser.isSyntacticallyReadQuery(sql), sql);
+                assertFalse(SqlParser.isReadOrInsertQuery(sql), sql);
+                assertFalse(BATCHES.isSyntacticallyReadQuery(sql), sql);
+                assertFalse(BATCHES.isReadOrInsertQuery(sql), sql);
+            }
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT ARRAY[1, (SELECT MAX(a) FROM t)]"));
+            assertTrue(BATCHES.isSyntacticallyReadQuery("SELECT [Update Date (UTC)] FROM t"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT a IS DISTINCT FROM b AS flag FROM t"));
+        }
+
+        @Test
+        void testNestedMutationsMayTargetATableNamedValue() {
+            for (final String sql : List.of("INSERT INTO x SELECT a FROM (UPDATE value SET a = 1 OUTPUT inserted.a) AS d",
+                    "INSERT INTO x SELECT a FROM (MERGE value USING s ON value.id = s.id WHEN MATCHED THEN DELETE OUTPUT deleted.a) AS d")) {
+                assertFalse(SqlParser.isReadOrInsertQuery(sql), sql);
+                assertFalse(BATCHES.isReadOrInsertQuery(sql), sql);
+            }
+            assertTrue(SqlParser.isReadOrInsertQuery("SELECT JSON_OBJECT(update VALUE 1, merge VALUE 'x') FROM t"));
+        }
+
+        @Test
+        void testOmittedTargetPartsDoNotTurnStatementVerbsIntoColumnQualifiers() {
+            for (final String name : List.of("..t", ".dbo.t", ". /* gap */ .t", ".[dbo].[t]", ".\"dbo\" . \"t\"")) {
+                assertAllReadGatesReject("SELECT a INTO " + name + " FROM source");
+                assertAllReadGatesReject("SELECT * INTO " + name + " FROM source");
+                assertAllReadGatesReject("SELECT source.* INTO " + name + " FROM source");
+                assertAllReadGatesReject("SELECT * FROM (DELETE " + name + " OUTPUT deleted.a) AS d");
+                assertAllReadGatesReject("SELECT * FROM (UPDATE " + name + " SET a = 2 OUTPUT inserted.a) AS d");
+                assertBatchGatesReject("SELECT 1 DELETE " + name + " WHERE a = 1");
+                assertBatchGatesReject("SELECT 1 EXEC " + name);
+            }
+            for (final String sql : List.of("SELECT into.x FROM t", "SELECT into.dbo.x FROM t", "SELECT t.into FROM t", "SELECT a, into.dbo.col FROM t",
+                    "SELECT b+into.dbo.c FROM t", "SELECT a FROM t GROUP BY into.dbo.col", "SELECT x FROM t WHERE into.dbo.col=1",
+                    "SELECT ALL into.dbo.col FROM t", "SELECT DISTINCT into.dbo.col FROM t", "SELECT (update.x = 1) FROM t",
+                    "SELECT (delete.schema.x = 1) FROM t")) {
+                assertTrue(SqlParser.isSyntacticallyReadQuery(sql), sql);
+                assertTrue(BATCHES.isReadOrInsertQuery(sql), sql);
+            }
+        }
+
+        @Test
+        void testOracleAlternativeQuotesInsideCtesKeepTheMainVerb() {
+            for (final String literal : List.of("q'[it's -- ]'", "Nq'{it's /* }'", "q'!it's ) UPDATE !'", "nq'<it's ) SELECT >'")) {
+                final String cte = "WITH c AS (SELECT " + literal + " AS v FROM dual) ";
+                final String select = cte + "SELECT * FROM c";
+                final String update = cte + "UPDATE x SET v = (SELECT v FROM c)";
+                assertTrue(SqlParser.isSelectQuery(select), select);
+                assertFalse(SqlParser.isUpdateQuery(select), select);
+                assertTrue(SqlParser.isUpdateQuery(update), update);
+                assertFalse(SqlParser.isSelectQuery(update), update);
+                assertTrue(SqlParser.isDeleteQuery(cte + "DELETE FROM t"), cte);
+                assertTrue(SqlParser.isInsertQuery(cte + "INSERT INTO t SELECT * FROM c"), cte);
+            }
+
+            // Ordinary quotes can also balance here and point to a different verb. Neither wins.
+            final String ambiguous = "WITH c AS (SELECT q'!it's ) UPDATE '!' AS v FROM dual) SELECT * FROM c";
+            assertFalse(SqlParser.isSelectQuery(ambiguous));
+            assertFalse(SqlParser.isUpdateQuery(ambiguous));
+
+            // A type named q or nq followed by an empty string must not open a quote that spans the verb.
+            for (final String value : List.of("q''", "nq''", "q'[x]', q''")) {
+                final String typed = "WITH c AS (SELECT " + value + " AS v) SELECT * FROM c -- '' ) DELETE";
+                assertTrue(SqlParser.isSelectQuery(typed), typed);
+                assertFalse(SqlParser.isDeleteQuery(typed), typed);
+            }
+        }
+
         // R07-1: PostgreSQL/CockroachDB/Redshift read '#' as XOR, never a comment, and still honor dollar quotes and E'...'.
         @Test
         void testPostgresHashOperatorReadingCannotHideQuotedText() {
@@ -3166,8 +3277,8 @@ public class SqlParserTest extends TestBase {
             // Regression (2026-10-13): a T-SQL name, and so a label, may start with '#', so a statement-leading "#x:" or "#:"
             // is a label and the statement after it runs under SQL Server; reading the line as a MySQL comment hid it.
             for (final String sql : new String[] { "SELECT 1; #x: DELETE FROM t", "SELECT 1; #: DELETE FROM t", "SELECT 1;#:DELETE FROM t",
-                    "SELECT 1; /* c */ #: UPDATE t SET a = 1", "SELECT 1; #: EXEC p", "SELECT 1; #x@1: DELETE FROM t", "#x: DELETE FROM t\nSELECT 1",
-                    "#: DELETE FROM t\nSELECT 1", "SELECT 1; #x: #y: DELETE FROM t", "SELECT 1; #x: SELECT a # INTO x FROM t",
+                    "SELECT 1; #x /* gap */: DELETE FROM t", "SELECT 1; /* c */ #: UPDATE t SET a = 1", "SELECT 1; #: EXEC p", "SELECT 1; #x@1: DELETE FROM t",
+                    "#x: DELETE FROM t\nSELECT 1", "#: DELETE FROM t\nSELECT 1", "SELECT 1; #x: #y: DELETE FROM t", "SELECT 1; #x: SELECT a # INTO x FROM t",
                     // '@' (and '#') may continue the label name
                     "SELECT 1; #@: DELETE FROM t", "SELECT 1; #x@: DELETE FROM t", "SELECT 1;\n#x@y: DELETE FROM t", "SELECT 1;\n#x#y: DELETE FROM t" }) {
                 assertAllReadGatesReject(sql);
@@ -3176,7 +3287,7 @@ public class SqlParserTest extends TestBase {
             // A label before a SELECT stays a read; ordinary MySQL comment lines and temp tables are unaffected.
             for (final String sql : new String[] { "SELECT 1; #x: SELECT 2", "SELECT 1; # note\nSELECT 2", "# note\nSELECT 1", "# TODO: delete later\nSELECT 1",
                     "SELECT 1; # TODO: delete later\nSELECT 2", "SELECT * FROM #t; SELECT * FROM ##g", "SELECT a FROM t # c\nWHERE b = 1", "SELECT 1\n#c\n#c\n",
-                    "SELECT 1;\n#x::int\nSELECT 2", "SELECT 1;#x::\nSELECT 2" }) {
+                    "SELECT 1;\n#x::int\nSELECT 2", "SELECT 1;#x::\nSELECT 2", "SELECT 1; #x /* gap */ : SELECT 2", "SELECT 1; #x /* no end" }) {
                 assertTrue(SqlParser.isSyntacticallyReadQuery(sql), sql);
                 assertTrue(SqlParser.isReadOrInsertQuery(sql), sql);
             }
@@ -3202,6 +3313,20 @@ public class SqlParserTest extends TestBase {
                     assertAllReadGatesReject(read + "; #last: UPDATE t SET a = 1");
                 }
             }
+        }
+
+        @Test
+        void testStatementLeadingHashNamesRespectLabelAndBatchBoundaries() {
+            for (final String gap : List.of(" ", "\t", "/**/", " /* note */ ")) {
+                assertAllReadGatesReject("SELECT 1;\n#x" + gap + ": DELETE FROM t");
+                assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT 1; #x" + gap + ": SELECT 2"));
+                assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT 1; #x" + gap + "::int\nSELECT 2"));
+            }
+            for (final String name : List.of("#@p", "#1p", "#$p", "#purge", "##global")) {
+                assertBatchGatesReject(name + " 1\nSELECT 1");
+            }
+            assertTrue(SqlParser.isSyntacticallyReadQuery("# ordinary comment\nSELECT 1"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("#x /* comment\nSELECT 1"));
         }
 
         // Regression: the subscript-bracket pass read the '#' after a consumed "@?" as part of "?#" (code, not a comment),
@@ -3785,6 +3910,144 @@ public class SqlParserTest extends TestBase {
 
     @Nested
     class Tokenization {
+
+        @Test
+        void testHashTableAfterFunctionAliasColumnList() {
+            for (final String source : List.of("dbo.rows_for(1) r(id)", "[dbo].[rows_for](1) [r](id)", "t, f(1) /* gap */ v(x)")) {
+                final String sql = "SELECT * FROM " + source + ", #temp WHERE id = :id";
+                assertEquals(sql.indexOf("#temp"), SqlParser.indexOfToken(sql, "#temp"), sql);
+                assertEquals(List.of("id"), ParsedSql.parse(sql).namedParameters(), sql);
+            }
+            assertEquals(0, ParsedSql.parse("INSERT INTO t(x) VALUES (1), #note :ignored\n (2)").parameterCount());
+        }
+
+        @Test
+        void testHashTablesWithOmittedLeadingQualifiers() {
+            for (final String sql : List.of("SELECT * FROM ..#t WHERE id = :id", "SELECT * FROM .dbo.#t WHERE id = :id",
+                    "SELECT * FROM src JOIN .#t ON src.id = :id", "SELECT * FROM src, . /* gap */ [dbo].#t WHERE id = :id", "UPDATE TOP (1) ..#t SET k = :id",
+                    "UPDATE .#t SET k = :id", "MERGE INTO .#t USING ..#s ON t.id = :id")) {
+                final ParsedSql parsed = ParsedSql.parse(sql);
+                assertEquals(List.of("id"), parsed.namedParameters(), sql);
+                assertTrue(parsed.parameterizedSql().contains("#t"), sql);
+                assertTrue(parsed.parameterizedSql().endsWith("= ?"), sql);
+            }
+            for (final String sql : List.of("SELECT x, ..#note :ignored\n y FROM t", "SELECT * FROM a JOIN b USING .#note :ignored\n (id)")) {
+                assertEquals(-1, SqlParser.indexOfToken(sql, ":ignored"), sql);
+                assertEquals(0, ParsedSql.parse(sql).parameterCount(), sql);
+            }
+        }
+
+        @Test
+        void testJsonValueColumnsStayQuotedAcrossTokenApis() {
+            for (final String separator : List.of(":", " : ", ": /* gap */ ", ": -- gap\n")) {
+                for (final String column : List.of("[:x'quote]", "[?--]", "[:x/*]", "[:x]] :hidden]")) {
+                    final String sql = "SELECT JSON_OBJECT(:key" + separator + column + ") FROM t";
+                    assertEquals(sql.indexOf("FROM"), SqlParser.indexOfToken(sql, "FROM"), sql);
+                    assertEquals(column, SqlParser.nextToken(sql, sql.indexOf('[')), sql);
+                    assertTrue(SqlParser.tokenize(sql).contains("FROM"), sql);
+                    assertEquals(-1, SqlParser.indexOfToken(sql, ":hidden"), sql);
+                }
+            }
+        }
+
+        @Test
+        void testOperatorsNeverConsumeTheHashOfAnAdjacentMybatisBinding() {
+            for (final String prefix : List.of("?", "#")) {
+                final String sql = "doc " + prefix + "#{key} FROM t";
+                final List<String> expected = List.of("doc", " ", prefix, "#{key}", " ", "FROM", " ", "t");
+                assertEquals(expected, SqlParser.tokenize(sql), sql);
+                assertEquals(expected, SqlParser.tokenizeForParameters(sql), sql);
+                assertEquals(prefix, SqlParser.nextToken(sql, 4));
+                assertEquals(5, SqlParser.nextTokenEndIndex(sql, 4));
+                assertEquals(5, SqlParser.indexOfToken(sql, "#{key}"));
+                assertEquals(-1, SqlParser.indexOfToken(sql, prefix + "#"));
+                final SqlParser.TokenCursor cursor = SqlParser.cursor(sql);
+                for (final String token : List.of("doc", prefix, "#{key}", "FROM", "t")) {
+                    assertTrue(cursor.next());
+                    assertEquals(token, cursor.token());
+                    assertEquals(token, sql.substring(cursor.startIndex(), cursor.endIndex()));
+                }
+                assertFalse(cursor.next());
+            }
+
+            final SqlParser.Tokenizer custom = SqlParser.tokenizer(SqlParser.TokenizerConfig.builder().withSeparator("@@#").build());
+            assertEquals(List.of("doc", "@@", "#{key}"), custom.tokenize("doc@@#{key}"));
+            assertEquals(List.of("doc", "@@#", "key"), custom.tokenize("doc@@#key"));
+            assertEquals(List.of("doc", "?#", "key", " ", "##", " ", "value"), SqlParser.tokenize("doc?#key ## value"));
+        }
+
+        @Test
+        void testOracleAlternativeLiteralsHaveOneSharedTokenBoundary() {
+            for (final String literal : List.of("q'[it's ? -- FROM ] still here]'", "Nq'<can't FROM /*x*/>'", "q'!it's FROM !'",
+                    "q'\uD83C\uDF15it's FROM\uD83C\uDF15'")) {
+                final String sql = "SELECT " + literal + " FROM dual";
+                assertEquals(List.of("SELECT", " ", literal, " ", "FROM", " ", "dual"), SqlParser.tokenize(sql), sql);
+                assertEquals(literal, SqlParser.nextToken(sql, 6));
+                assertEquals(7 + literal.length(), SqlParser.nextTokenEndIndex(sql, 6));
+                assertEquals(sql.lastIndexOf("FROM"), SqlParser.indexOfToken(sql, "FROM"));
+                assertEquals(7, SqlParser.indexOfToken(sql, literal));
+            }
+        }
+
+        @Test
+        void testQualificationDotsProtectBracketedNamesAcrossTrivia() {
+            for (final String gap : List.of(" ", " /* note */ ", " -- note\n", "\n")) {
+                for (final String name : List.of("[:x/*]", "[?--]", "[?]]tail]", "[:x'quote]")) {
+                    final String sql = "SELECT t." + gap + name + " FROM t";
+                    assertTrue(SqlParser.tokenize(sql).contains(name), sql);
+                    assertEquals(name, SqlParser.nextToken(sql, sql.indexOf('[')), sql);
+                    assertEquals(sql.lastIndexOf("FROM"), SqlParser.indexOfToken(sql, "FROM"), sql);
+                }
+            }
+        }
+
+        @Test
+        void testQualifiedHashIdentifiersKeepTableContextAcrossTriviaAndLists() {
+            final String table = "[tempdb] /* db */ . -- no schema\n . /* gap */ #items";
+            for (final String sql : List.of("SELECT * FROM t, " + table + " WHERE id = :id",
+                    "SELECT * FROM dbo.#first a JOIN " + table + " b ON a.id = b.id WHERE b.id = :id",
+                    "UPDATE TOP (2) " + table + " SET active = 1 WHERE id = :id",
+                    "MERGE INTO dbo.#target AS a USING " + table + " AS b ON a.id = b.id WHEN MATCHED THEN UPDATE SET id = :id")) {
+                assertEquals("#items", SqlParser.nextToken(sql, sql.indexOf("#items")), sql);
+                assertEquals(sql.indexOf("#items"), SqlParser.indexOfToken(sql, "#items"), sql);
+                final ParsedSql parsed = ParsedSql.parse(sql);
+                assertTrue(parsed.parameterizedSql().endsWith(sql.substring(sql.indexOf("#items")).replace(":id", "?")), sql);
+                assertEquals(List.of("id"), parsed.namedParameters(), sql);
+            }
+
+            final String sql = "SELECT * FROM tempdb..#first, dbo.#second AS s, #third WHERE x = ?";
+            assertTrue(SqlParser.tokenize(sql).containsAll(List.of("tempdb..#first", "dbo.#second", "#third")), sql);
+            assertEquals(sql, ParsedSql.parse(sql).parameterizedSql());
+        }
+
+        @Test
+        void testQualifiedHashScanReusesTheSameCommentContext() {
+            final String sql = "SELECT \"" + "x".repeat(20_000) + "\"." + "#comment :ignored\n".repeat(8_000) + "id FROM t WHERE id = :id";
+            assertTimeoutPreemptively(Duration.ofSeconds(5), () -> assertEquals(List.of("id"), ParsedSql.parse(sql).namedParameters()));
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = { "dbo.#t", "tempdb..#t", "tempdb.dbo.#t", "server.tempdb.dbo.#t", "[tempdb].[dbo].#t", "\"tempdb\"..#t" })
+        void testSelectFromQualifiedHashTable(final String table) {
+            assertSelectPreservesQualifiedHashTable(table);
+        }
+
+        @Test
+        void testTempTableAfterDerivedTableWithAliasColumnList() {
+            for (final String alias : List.of("AS [v]", "AS /* quoted */ \"v\"", "[v]]2]", "v", "AS v")) {
+                final String sql = "SELECT * FROM (VALUES (1)) " + alias + " /* names */ (id), #temp WHERE x = :x";
+                assertTrue(SqlParser.tokenize(sql).contains("#temp"), sql);
+                assertEquals(sql.indexOf("#temp"), SqlParser.indexOfToken(sql, "#temp"), sql);
+                assertEquals("#temp", SqlParser.nextToken(sql, sql.indexOf("#temp")), sql);
+                final ParsedSql parsed = ParsedSql.parse(sql);
+                assertTrue(parsed.parameterizedSql().endsWith(", #temp WHERE x = ?"), sql);
+                assertEquals(List.of("x"), parsed.namedParameters(), sql);
+            }
+
+            assertFalse(SqlParser.tokenize("SELECT f(x) AS [v], #note\n :id").contains("#note"));
+            assertFalse(SqlParser.tokenize("SELECT * FROM t WHERE x IN (1), #note\n :id").contains("#note"));
+        }
+
         // R06-1: a trailing WITH (...) hint, TABLESAMPLE (...) clause or alias column list does not stop the FROM-list walk.
         @Test
         void testTempTableAfterTableHintSampleOrAliasColumnsInFromList() {
@@ -3798,6 +4061,7 @@ public class SqlParserTest extends TestBase {
             }
 
             // Any other parenthesized group still ends the walk, so these '#' stay MySQL comments.
+            assertFalse(SqlParser.tokenize("/* values */ (1, 2), #old\n(3, 4)").contains("#old"));
             assertFalse(SqlParser.tokenize("INSERT INTO t VALUES (1), #c\n(2)").contains("#c"));
             assertFalse(SqlParser.tokenize("SELECT a, f(x), #c\nFROM t").contains("#c"));
             assertFalse(SqlParser.tokenize("SELECT a FROM t WHERE b IN (1), #c\n").contains("#c"));
@@ -3840,6 +4104,19 @@ public class SqlParserTest extends TestBase {
 
             expected.add("x");
             assertEquals(expected, SqlParser.tokenize("x,".repeat(count) + "x"));
+        }
+
+        @Test
+        void testDotOutsideTableContextDoesNotExposeHashComments() {
+            for (final String prefix : List.of("SELECT x.", "SELECT x, db . ", "SELECT * FROM t WHERE t.", "SELECT [x] . /* gap */ ",
+                    "SELECT * FROM t JOIN u USING db.", "UPDATE t SET a = dbo.")) {
+                final String sql = prefix + "#note :ignored\nid = :id";
+                assertEquals(-1, SqlParser.indexOfToken(sql, ":ignored"), sql);
+                assertEquals("id", SqlParser.nextToken(sql, sql.indexOf("#note")), sql);
+                final ParsedSql parsed = ParsedSql.parse(sql);
+                assertFalse(parsed.parameterizedSql().contains("#note"), sql);
+                assertEquals(List.of("id"), parsed.namedParameters(), sql);
+            }
         }
 
         @Test
@@ -3916,24 +4193,13 @@ public class SqlParserTest extends TestBase {
             }
         }
 
-        // A qualified hash target currently starts a MySQL comment before the MERGE source recognizer runs.
-        // The intended result preserves both temp tables, the full statement, and positional/named bindings.
-        @Disabled("Known open issue: qualified hash temp-table targets truncate MERGE statements and discard parameters")
+        // A qualified #target must survive the scan so MERGE can also recognize its USING #source.
         @ParameterizedTest
         @CsvSource({ "dbo.#t, #s, ?", "tempdb..#t, #s, :value", "tempdb.dbo.#t, #s, #{value}", "dbo . #t, #s, :value", "[tempdb] . . #t, ##s, #{value}" })
-        void testKnownOpenIssueMergeWithQualifiedHashTarget(final String target, final String source, final String marker) {
+        void testMergeWithQualifiedHashTarget(final String target, final String source, final String marker) {
             assertMergePreservesQualifiedHashTarget(target, source, marker);
         }
 
-        // The same classifier defect predates MERGE support and also removes a SELECT's WHERE and parameter.
-        @Disabled("Known open issue: qualified hash temp-table references truncate SELECT statements and discard parameters")
-        @ParameterizedTest
-        @ValueSource(strings = { "dbo.#t", "tempdb..#t", "tempdb.dbo.#t" })
-        void testKnownOpenIssueSelectFromQualifiedHashTable(final String table) {
-            assertSelectPreservesQualifiedHashTable(table);
-        }
-
-        // Global temp tables already survive qualification; keep these working cases enabled independently.
         @ParameterizedTest
         @CsvSource({ "dbo.##t, ?", "tempdb..##t, :value", "tempdb.dbo.##t, #{value}" })
         void testQualifiedGlobalTempTablesKeepStatementsAndBindings(final String table, final String marker) {
@@ -3984,6 +4250,15 @@ public class SqlParserTest extends TestBase {
         // comment and ParsedSql emitted the truncated "MERGE INTO t USING" without the statement's parameter.
         @Test
         void testMergeUsingHashTempTableSourceIsIdentifier() {
+            for (final String target : List.of("t@x", "dbo.t@x", "t AS a@x", "dbo.t@x WITH (HOLDLOCK) AS a@x", "@table")) {
+                final String merge = "MERGE INTO " + target + " USING #s AS s ON 1 = 1 WHEN MATCHED THEN UPDATE SET a = ?";
+                assertEquals(merge.indexOf("#s"), SqlParser.indexOfToken(merge, "#s"), merge);
+                assertEquals(merge, ParsedSql.parse(merge).parameterizedSql(), merge);
+                assertEquals(1, ParsedSql.parse(merge).parameterCount(), merge);
+            }
+            assertTrue(SqlParser.tokenize("SELECT * FROM dbo.t@x AS a@x, #tmp").contains("#tmp"));
+            assertFalse(SqlParser.tokenize("SELECT @from #comment\nFROM t").contains("#comment"));
+
             final String sql = "MERGE INTO t USING #s AS s ON t.id = s.id WHEN MATCHED THEN UPDATE SET a = ?";
             assertTrue(SqlParser.tokenize(sql).contains("#s"), SqlParser.tokenize(sql).toString());
             assertEquals(sql.indexOf("#s"), SqlParser.indexOfToken(sql, "#s"));
@@ -5110,6 +5385,7 @@ public class SqlParserTest extends TestBase {
 
     @Nested
     class TokenizerConfiguration {
+
         @Test
         void testAsciiScanningHonorsCustomWordAndWhitespaceSeparators() {
             // Preclassified ASCII characters are ordinary only in this exact immutable configuration.
@@ -5141,6 +5417,57 @@ public class SqlParserTest extends TestBase {
             // A whitespace character removed from the separators is a word character, which needs the boundary as well.
             final SqlParser.Tokenizer noTab = SqlParser.tokenizer(SqlParser.TokenizerConfig.builder().withoutSeparator('\t').build());
             assertEquals(List.of("a", " ", "\tb"), noTab.tokenize("a/**/\tb"));
+        }
+
+        @Test
+        void testChainedSubscriptWithQuotedBracketIsOneSearchTokenWithLetterSeparators() {
+            final SqlParser.Tokenizer tokenizer = SqlParser.tokenizer(SqlParser.TokenizerConfig.builder().withSeparator("order by").build());
+            final String subscript = "[']', :id]";
+            final String sql = "SELECT x[1]" + subscript + " FROM t";
+            assertEquals(sql.indexOf(subscript), tokenizer.indexOfToken(sql, subscript));
+            assertEquals(sql.indexOf(subscript), tokenizer.indexOfToken(sql, "  " + subscript + "  "));
+        }
+
+        @Test
+        void testCompositeSearchMixesSeparateAndJoinedSpellingsWithoutPartialMatches() {
+            final SqlParser.Tokenizer tokenizer = SqlParser
+                    .tokenizer(SqlParser.TokenizerConfig.builder().withSeparator("left join").withSeparator("order by").withSeparator("order by key").build());
+            for (final String sql : List.of("x left join y ORDER BY z", "x LEFT JOIN y order by z", "x left join y order /* gap */ by z")) {
+                for (final String pattern : List.of("left join y order by", "LEFT JOIN y ORDER BY", "LEFT JOIN y order by")) {
+                    assertEquals(2, tokenizer.indexOfToken(sql, pattern), sql + " / " + pattern);
+                    assertEquals(-1, tokenizer.indexOfToken(sql, pattern, 3), sql);
+                }
+            }
+            assertEquals(-1, tokenizer.indexOfToken("x left join y order by key", "LEFT JOIN y ORDER BY"));
+            assertEquals(-1, tokenizer.indexOfToken("x left join y", "JOIN y"));
+            assertEquals(2, tokenizer.indexOfToken("x left join y order\tby", "left join y order by", 0, true));
+            assertEquals(-1, tokenizer.indexOfToken("x left join y ORDER BY", "left join y order by", 0, true));
+            assertEquals(13, tokenizer.indexOfToken("x left join  join y", "JOIN y"));
+        }
+
+        @Test
+        void testCompositeSearchReusesTypedStringLookahead() {
+            // None of the repeated q-prefixed typed strings has an Oracle closing delimiter.
+            // All components can share the first failed search for that delimiter.
+            final String pattern = "q'ordinary' ".repeat(16_384) + "q'[it's here]' AS label";
+            assertTimeoutPreemptively(Duration.ofSeconds(5), () -> assertEquals(7, SqlParser.indexOfToken("SELECT " + pattern, pattern)));
+        }
+
+        @Test
+        void testCompositeSearchSkipsWhitespaceOnlySeparators() {
+            final SqlParser.Tokenizer tokenizer = SqlParser.tokenizer(SqlParser.TokenizerConfig.builder().withSeparator("\r\n").withSeparator("  ").build());
+            final String sql = "SELECT a FROM t ORDER\r\n  /* gap */ BY [first name]";
+            final int order = sql.indexOf("ORDER");
+            assertEquals(order, tokenizer.indexOfToken(sql, "order by"));
+            assertEquals(order, tokenizer.indexOfToken(sql, "ORDER  BY\r\n[first name]", order, true));
+            assertEquals(-1, tokenizer.indexOfToken(sql, "ORDER BY", order + 1));
+            assertEquals(0, tokenizer.indexOfToken("a b c d e f\r\n  g h i", "a b c d e f g h i"));
+            assertEquals(0, tokenizer.indexOfToken("a #note\n  b", "a b"));
+
+            // An explicit search or cursor still sees each complete configured separator.
+            assertEquals(sql.indexOf("\r\n"), tokenizer.indexOfToken(sql, "\r\n"));
+            assertEquals("\r\n", tokenizer.nextToken(sql, sql.indexOf("\r\n")));
+            assertEquals(sql.indexOf("  "), tokenizer.indexOfToken(sql, "  "));
         }
 
         @Test
@@ -6841,6 +7168,23 @@ public class SqlParserTest extends TestBase {
         }
 
         @Test
+        void testQualifiedTableBeforeTempTablePreservesRestOfStatement() {
+            for (final String table : List.of("db..t", "dbo . t", "[db] . /* schema */ . [t] AS a", "dbo. -- schema\n t a", "db..t WITH (NOLOCK)")) {
+                final String sql = "SELECT * FROM " + table + ", #tmp WHERE id = :id";
+                assertTrue(SqlParser.tokenize(sql).contains("#tmp"), sql);
+                assertEquals(sql.indexOf("#tmp"), SqlParser.indexOfToken(sql, "#tmp"), sql);
+                assertEquals("#tmp", SqlParser.nextToken(sql, sql.indexOf("#tmp")), sql);
+                final ParsedSql parsed = ParsedSql.parse(sql);
+                assertEquals(List.of("id"), parsed.namedParameters(), sql);
+                assertTrue(parsed.parameterizedSql().endsWith(", #tmp WHERE id = ?"), sql);
+            }
+
+            final String comment = "SELECT dbo . t, #note\n:id FROM items";
+            assertFalse(SqlParser.tokenize(comment).contains("#note"));
+            assertEquals(List.of("id"), ParsedSql.parse(comment).namedParameters());
+        }
+
+        @Test
         void testRangeScannersConsumeLineTerminatorsAndHandleEmptyTails() {
             for (final String newline : List.of("\n", "\r", "\r\n")) {
                 final String sql = "/*/ body */ -- ignored" + newline + "word/* tail */ -- done";
@@ -6914,6 +7258,24 @@ public class SqlParserTest extends TestBase {
             assertEquals(",", token2);
             String token3 = SqlParser.nextToken(sql, 14);
             assertEquals("age", token3);
+        }
+
+        @Test
+        void testSubscriptsAfterUnicodeIdentifiersAndMybatisBindings() {
+            for (final String root : List.of("cafe\u0301", "col" + Character.toString(0x10400), "#{items}")) {
+                final String first = root + "['x]y', 1]";
+                final String chained = "['z]w', 2]";
+                final String sql = "SELECT " + first + " /* gap */ " + chained + " FROM t";
+                assertEquals(List.of("SELECT", " ", first, " ", chained, " ", "FROM", " ", "t"), SqlParser.tokenize(sql), sql);
+                assertEquals(first, SqlParser.nextToken(sql, 7), sql);
+                assertEquals(sql.indexOf(chained), SqlParser.indexOfToken(sql, chained), sql);
+                final SqlParser.TokenCursor cursor = SqlParser.cursor(sql);
+                for (final String token : List.of("SELECT", first, chained, "FROM", "t")) {
+                    assertTrue(cursor.next(), sql);
+                    assertEquals(token, cursor.token(), sql);
+                }
+                assertFalse(cursor.next(), sql);
+            }
         }
 
         @Test
@@ -7752,14 +8114,12 @@ public class SqlParserTest extends TestBase {
         }
 
         @Test
-        void testInsertOrReplaceScannerRetainsItsDocumentedMalformedTextFallback() throws Exception {
+        void testInsertOrReplaceScannerRetainsItsDocumentedMalformedTextFallback() {
             assertTrue(SqlParser.isInsertOrReplaceQuery("INSERT OR REPLACE INTO t VALUES ('unfinished)"));
-            final Class<?> memoClass = Class.forName(SqlParser.class.getName() + "$HashScanMemo");
-            final var leading = SqlParser.class.getDeclaredMethod("leadingInsertOrReplace", String.class, SqlParser.TokenizerConfig.class, memoClass);
-            leading.setAccessible(true);
-            assertEquals(-1, leading.invoke(null, "-- no statement", SqlParser.defaultTokenizerConfig(), null));
-            assertEquals(0, leading.invoke(null, "SELECT 1", SqlParser.defaultTokenizerConfig(), null));
-            assertEquals(1, leading.invoke(null, "INSERT OR REPLACE INTO t VALUES (1)", SqlParser.defaultTokenizerConfig(), null));
+            // Force a full prefix scan and raw-text fallback, including all three possible outcomes.
+            assertFalse(SqlParser.isInsertOrReplaceQuery("-- no statement\n'"));
+            assertFalse(SqlParser.isInsertOrReplaceQuery("/* prefix */ SELECT 'unfinished"));
+            assertTrue(SqlParser.isInsertOrReplaceQuery("/* prefix */ INSERT OR REPLACE INTO t VALUES ('unfinished)"));
         }
 
         @Test

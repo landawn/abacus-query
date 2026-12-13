@@ -19,7 +19,6 @@ import java.util.Collections;
 import java.util.List;
 
 import com.landawn.abacus.query.QueryUtil;
-import com.landawn.abacus.query.cs;
 import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.N;
 import com.landawn.abacus.util.NamingPolicy;
@@ -80,7 +79,6 @@ public abstract class AbstractInSubQuery extends ComposableCondition {
         super(validateMembershipOperator(operator));
 
         checkPropName(propName);
-        N.checkArgNotNull(subQuery, cs.subQuery);
         validateSubQuerySelectArity(1, subQuery);
 
         this.propNames = ImmutableList.wrap(Collections.singletonList(propName));
@@ -107,7 +105,6 @@ public abstract class AbstractInSubQuery extends ComposableCondition {
         super(validateMembershipOperator(operator));
 
         final ImmutableList<String> validatedPropNames = copyAndValidateMembershipPropNames(propNames);
-        N.checkArgNotNull(subQuery, cs.subQuery);
         validateSubQuerySelectArity(validatedPropNames.size(), subQuery);
 
         this.propNames = validatedPropNames;

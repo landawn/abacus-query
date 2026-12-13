@@ -43,6 +43,8 @@ public class OnTest extends TestBase {
         // With both sides invalid, leftPropName is reported first.
         assertEquals("leftPropName must not consist only of SQL comments: -- x",
                 assertThrows(IllegalArgumentException.class, () -> new On("-- x", "/* c */")).getMessage());
+        assertEquals("leftPropName must not consist only of SQL comments: -- x",
+                assertThrows(IllegalArgumentException.class, () -> new On("-- x", " ")).getMessage());
     }
 
     @Test

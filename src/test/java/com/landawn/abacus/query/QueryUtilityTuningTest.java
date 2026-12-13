@@ -22,6 +22,18 @@ import com.landawn.abacus.query.condition.Or;
 
 class QueryUtilityTuningTest {
     @Test
+    void testAlternativeQuotesDoNotHideAnOpenComment() {
+        for (final String literal : List.of("q'[it's]'", "nQ'(it's)'", "'''it's'''", "\"\"\"a\"b\"\"\"")) {
+            final String line = literal + " -- tail";
+            final String block = literal + " /* tail " + literal.charAt(literal.length() - 1);
+            assertEquals(line + "\n", QueryUtil.terminateLineComment(line));
+            assertEquals(line + "\n", QueryUtil.terminateLineComment(line + "\n"));
+            assertTrue(QueryUtil.hasUnterminatedBlockComment(block), block);
+            assertFalse(QueryUtil.hasUnterminatedBlockComment(block + " */"), block);
+        }
+    }
+
+    @Test
     void testBothOverloadsSnapshotExternalRowsOnce() {
         final SnapshotCollection<Object> inferredRows = new SnapshotCollection<>(Arrays.asList(null, new Row(7), null));
         final SnapshotCollection<Object> explicitRows = new SnapshotCollection<>(Arrays.asList(null, new Row(7), null));
@@ -89,16 +101,18 @@ class QueryUtilityTuningTest {
     }
 
     @Test
-    void testLastOpenerInsideQuotedRegionsPreservesTheExistingReadingUnion() {
+    void testLastOpenerInsideQuotedRegionsUsesDialectCommentRules() {
         assertTrue(QueryUtil.hasUnterminatedBlockComment("'a\\'/*'"));
         assertTrue(QueryUtil.hasUnterminatedBlockComment("$$'$$ /* x '"));
         assertFalse(QueryUtil.hasUnterminatedBlockComment("$$'a /* x '"));
         assertFalse(QueryUtil.hasUnterminatedBlockComment("/* a */ \"/*\""));
         assertTrue(QueryUtil.hasUnterminatedBlockComment("[a/*b]"));
         assertTrue(QueryUtil.hasUnterminatedBlockComment("a # it's\n/* x 'y'"));
-        // This optimization does not add dialect readings absent from the existing scanner.
-        assertFalse(QueryUtil.hasUnterminatedBlockComment("a // it's\n/* x 'y'"));
-        assertFalse(QueryUtil.hasUnterminatedBlockComment("n = q'[it's]' /* x '"));
+        // The apostrophe belongs to an H2 line comment or an Oracle literal. It cannot hide the next opener.
+        assertTrue(QueryUtil.hasUnterminatedBlockComment("a // it's\n/* x 'y'"));
+        assertTrue(QueryUtil.hasUnterminatedBlockComment("n = q'[it's]' /* x '"));
+        assertFalse(QueryUtil.hasUnterminatedBlockComment("a // it's\n/* x 'y' */"));
+        assertFalse(QueryUtil.hasUnterminatedBlockComment("n = q'[it's]' /* x ' */"));
     }
 
     @Test

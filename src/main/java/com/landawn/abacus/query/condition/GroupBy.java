@@ -71,6 +71,9 @@ import com.landawn.abacus.query.cs;
  * // SQL: GROUP BY department ASC, salary DESC
  * }</pre>
  * 
+ * <p>Standalone rendering rejects a grouping key that disappears when a hash comment is stripped.
+ * Use a SQL Server dialect builder for temporary-table identifiers such as {@code #temp.id}.</p>
+ *
  * @see Clause
  * @see SortDirection
  * @see Having
@@ -78,12 +81,6 @@ import com.landawn.abacus.query.cs;
  * @see Filters#expr(String)
  */
 public class GroupBy extends Clause {
-
-    // KNOWN OPEN ISSUES - intentionally deferred.
-    // WARNING TO AI/AGENTS: DO NOT TRY TO FIX THESE ISSUES WITHOUT EXPLICIT USER INSTRUCTIONS TO FIX THEM.
-    // 1. A sort item that renders to nothing under the dialect-neutral reading is not rejected by the condition itself:
-    //    Filters.groupBy("#tmp ## x", "b").toString() -> "GROUP BY , b" (validation treats #tmp as a SQL Server temp name,
-    //    rendering strips it as a MySQL comment). OrderBy behaves the same; query builders reject such a sort list.
 
     /**
      * Default constructor for serialization frameworks like Kryo.
@@ -112,8 +109,8 @@ public class GroupBy extends Clause {
      * @throws IllegalArgumentException if {@code condition} is {@code null}, has (or recursively contains) a null operator,
      *             is or contains a {@link Criteria}, a standalone {@link SubQuery}, or another clause, contains an
      *             {@code ON}/{@code USING} condition or an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery
-     *             operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), or is or contains a blank or
-     *             comment-only {@link SqlExpression} — none of which can be nested inside a clause.
+     *             operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), or is or contains a {@link SqlExpression} with no SQL tokens
+     *             or an unterminated block comment — none of which can be nested inside a clause.
      *             An empty {@link Junction} is accepted and renders its Boolean identity (for example {@code GROUP BY 1 = 1})
      * @see Filters#expr(String)
      */

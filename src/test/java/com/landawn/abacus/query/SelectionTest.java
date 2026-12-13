@@ -29,8 +29,40 @@ import com.landawn.abacus.util.ImmutableSet;
 
 public class SelectionTest extends TestBase {
 
-    // A non-empty table alias is prefixed verbatim to every rendered column, so it is validated like the class
-    // alias: a whitespace-only alias would render " .col" and a comment token would swallow the SELECT list.
+    @Test
+    void testAliasKeywordBelongsOnlyToTheTableDeclaration() {
+        final Selection first = Selection.builder(Account.class).tableAlias(" \u00A0aS\t  a\u2007").includedPropNames(List.of("firstName")).build();
+        final String expected = "SELECT a.first_name AS \"firstName\" FROM account aS\t  a WHERE a.first_name = ?";
+        assertEquals(expected, PSC.selectFrom(first).where(Filters.eq("firstName", "x")).build().query());
+        assertEquals(expected, PSC.select(first).from("account aS\t  a").where(Filters.eq("a.firstName", "x")).build().query());
+        assertEquals(" \u00A0aS\t  a\u2007", first.tableAlias());
+
+        final Selection spaced = first.toBuilder().tableAlias("AS\u00A0a").build();
+        assertEquals("SELECT a.first_name AS \"firstName\" FROM account AS a", PSC.selectFrom(spaced).build().query());
+        assertEquals("SELECT [acct].first_name AS \"firstName\" FROM account AS[acct]",
+                PSC.selectFrom(first.toBuilder().tableAlias("AS[acct]").build()).build().query());
+        final Selection sameTable = first.toBuilder().tableAlias("a").includedPropNames(List.of("lastName")).build();
+        assertEquals("SELECT a.first_name AS \"firstName\", a.last_name AS \"lastName\" FROM account AS a",
+                PSC.selectFrom(List.of(spaced, sameTable)).build().query());
+        for (final String alias : List.of("asset", "asOf", "AS_1", "AS2", "AS名")) {
+            assertEquals("SELECT " + alias + ".first_name AS \"firstName\" FROM account " + alias,
+                    PSC.selectFrom(first.toBuilder().tableAlias(alias).build()).build().query());
+        }
+        for (final String alias : List.of("AS \"a\"", "AS\n a", "AS /*skip*/ a", "AS -- a", "AS AS a", "AS AS", "a AS", "AS (id)", "AS .a", "AS a AS b",
+                "a AS b", "(id)", "AS [a]]", "AS []", "a.b", "AS a b", "AS a;", "a,b", "AS a(id)", "[a]b", "a//x,b", "a//")) {
+            assertThrows(IllegalArgumentException.class, () -> PSC.selectFrom(first.toBuilder().tableAlias(alias).build()), alias);
+        }
+
+        final SqlBuilder staged = PSC.select(first.toBuilder().tableAlias("AS a b").build());
+        try {
+            assertThrows(IllegalArgumentException.class, () -> staged.from("account a"));
+            assertEquals("", staged._sb.toString());
+        } finally {
+            staged.releaseResources();
+        }
+    }
+
+    // Validate the complete alias declaration, including any text before the identifier.
     @Test
     void testBlankOrUnsafeTableAliasIsRejected() {
         assertThrows(IllegalArgumentException.class, () -> PSC.selectFrom(Selection.builder(Account.class).tableAlias("  ").classAlias("acc").build()));

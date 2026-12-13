@@ -97,7 +97,7 @@ public class Where extends Clause {
      *             a {@link Criteria}, a standalone {@link SubQuery}, another clause, an
      *             {@code ON}/{@code USING} condition, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery
      *             operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted),
-     *             or a blank or comment-only {@link SqlExpression} — none of which can be nested inside a clause.
+     *             or a {@link SqlExpression} with no SQL tokens or an unterminated block comment — none of which can be nested inside a clause.
      *             An empty {@link Junction} is accepted and renders its Boolean identity (for example {@code WHERE 1 = 1})
      */
     public Where(final Condition condition) {

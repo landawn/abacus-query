@@ -1,6 +1,7 @@
 package com.landawn.abacus.query;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -13,16 +14,20 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 
 import com.landawn.abacus.query.AbstractQueryBuilder.SP;
 import com.landawn.abacus.query.SqlDialect.SqlPolicy;
 import com.landawn.abacus.query.condition.Condition;
+import com.landawn.abacus.query.condition.Criteria;
 import com.landawn.abacus.query.condition.Operator;
 import com.landawn.abacus.query.condition.SubQuery;
+import com.landawn.abacus.query.entity.Account;
 import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.NamingPolicy;
+import com.landawn.abacus.util.OperationType;
 
 class QueryBuilderCompositionTuningTest {
     private static final class CountingSet extends HashSet<String> {
@@ -73,6 +78,29 @@ class QueryBuilderCompositionTuningTest {
         method.setAccessible(true);
         final Map<?, ?> result = (Map<?, ?>) method.invoke(builder);
         return result == null ? Set.of() : result.keySet();
+    }
+
+    @Test
+    void testAConsumedChildCannotChangeItsPublishedPlaceholderNames() {
+        final SqlBuilder child = Dsl.NSC.select("id").from("t").where(Filters.eq("id", 1));
+        final SubQuerySnapshot snapshot = child.buildSubQuery();
+        final SqlBuilder parent = Dsl.NSC.select("id").from("u").where(Filters.eq("name", "a"));
+        assertThrows(IllegalStateException.class, () -> parent.seedNamedParameterOccurrences(child));
+        assertThrows(IllegalArgumentException.class, () -> parent.adoptNamedParameterOccurrences(parent));
+        assertEquals(Set.of("id"), snapshot.generatedNamedParameterNames);
+        final SP result = parent.append(Criteria.builder().union(snapshot).build()).build();
+        assertEquals("SELECT id FROM u WHERE name = :name UNION SELECT id FROM t WHERE id = :id", result.query());
+        assertEquals(List.of("a", 1), result.parameters());
+    }
+
+    @Test
+    void testANestedTerminalCallCannotRecycleTheBufferOfAnActiveMutation() {
+        final SqlBuilder builder = Dsl.NSC.select("id").from("t");
+        assertThrows(IllegalStateException.class, () -> builder.mutateAtomically(() -> {
+            builder.where(Filters.eq("id", 7));
+            builder.toSubQuery();
+        }));
+        assertEquals("SELECT id FROM t WHERE id = :id", builder.where(Filters.eq("id", 9)).build().query());
     }
 
     @Test
@@ -179,6 +207,27 @@ class QueryBuilderCompositionTuningTest {
     }
 
     @Test
+    void testCustomPlaceholderTokensCannotConsistOfPaddingAlone() {
+        for (final String padding : List.of(" \t\n", "\u00a0\u2007\u202f", "\u007f")) {
+            final Dsl dsl = Dsl.forDialect(Dsl.NSC.sqlDialect().toBuilder().namedParameterHandler((sql, name) -> {
+                if ("valid".equals(name)) {
+                    sql.append(' ').append(':').append(name).append(' ');
+                } else {
+                    sql.append(padding);
+                }
+            }).build());
+            final SqlBuilder parent = dsl.select("id").from("t");
+            assertThrows(IllegalStateException.class, () -> parent.where(Filters.eq("id", 1)));
+            assertThrows(IllegalStateException.class, () -> parent.where(Filters.exists(new SubQuery("SELECT id FROM u WHERE id = ?", List.of(2)))));
+            final SubQuery child = Dsl.NSC.select("id").from("u").where(Filters.eq("id", 3)).toSubQuery();
+            assertThrows(IllegalStateException.class, () -> parent.where(Filters.exists(child)));
+            final SP result = parent.where(Filters.eq("valid", 4)).build();
+            assertEquals("SELECT id FROM t WHERE valid =  :valid ", result.query());
+            assertEquals(List.of(4), result.parameters());
+        }
+    }
+
+    @Test
     void testDecimalPointContextPreservesQualification() throws ReflectiveOperationException {
         final List<Dsl> dsls = new ArrayList<>(List.of(Dsl.PSB));
         for (final String separator : List.of(".", ". ", " . ", ". \u001c")) {
@@ -215,6 +264,18 @@ class QueryBuilderCompositionTuningTest {
         final SqlBuilder builder = Dsl.PSB.select(Map.of("coalesce(id, 0)", "resultId")).from("t").where("payload = '" + tail + "'").union("SELECT id FROM u");
         assertTrue(projectionEnd(builder) < 100);
         assertTrue(builder.orderBy("resultId").build().query().endsWith(" ORDER BY \"resultId\""));
+    }
+
+    @Test
+    void testDisjointUnionChildPublishesNamesForLaterOperands() {
+        final SP result = Dsl.NSC.select("id")
+                .from("a")
+                .where(Filters.eq("region", "US"))
+                .unionAll(Dsl.NSC.select("id").from("b").where(Filters.eq("status", 1)))
+                .unionAll(Dsl.NSC.select("id").from("c").where(Filters.eq("status", 2)))
+                .build();
+        QueryTestSupport.assertSql("SELECT id FROM a WHERE region = :region UNION ALL SELECT id FROM b WHERE status = :status"
+                + " UNION ALL SELECT id FROM c WHERE status = :status_2", List.of("US", 1, 2), result);
     }
 
     @Test
@@ -269,7 +330,7 @@ class QueryBuilderCompositionTuningTest {
     @Test
     void testFallbackProjectionPreservesCustomAndAmbiguousPrefixes() throws ReflectiveOperationException {
         final Dsl custom = Dsl
-                .forDialect(Dsl.PSB.sqlDialect().toBuilder().tokenizerConfig(SqlParser.tokenizerConfigBuilder().withSeparator(" FROM ").build()).build());
+                .forDialect(Dsl.PSB.sqlDialect().toBuilder().tokenizerConfig(SqlParser.TokenizerConfig.builder().withSeparator(" FROM ").build()).build());
         final SqlBuilder configured = custom.select(Map.of("id", "resultId")).from("t").union("SELECT id FROM u");
         assertEquals(configured._sb.length(), projectionEnd(configured));
         configured.build();
@@ -320,6 +381,24 @@ class QueryBuilderCompositionTuningTest {
     }
 
     @Test
+    void testNamedHandlerCannotConsumeBuilderDuringWhere() {
+        final AtomicReference<SqlBuilder> current = new AtomicReference<>();
+        final Dsl dsl = Dsl.forDialect(Dsl.NSC.sqlDialect().toBuilder().namedParameterHandler((sql, name) -> {
+            final SqlBuilder builder = current.getAndSet(null);
+            if (builder != null) {
+                builder.build();
+            }
+            sql.append(':').append(name);
+        }).build());
+        final SqlBuilder builder = dsl.select("id").from("t");
+        current.set(builder);
+        assertThrows(IllegalStateException.class, () -> builder.where(Filters.eq("id", 1)));
+        final SP result = builder.where(Filters.eq("id", 2)).build();
+        assertEquals("SELECT id FROM t WHERE id = :id", result.query());
+        assertEquals(List.of(2), result.parameters());
+    }
+
+    @Test
     void testOverflowFallsBackWithoutChangingNames() {
         final List<Condition> parentConditions = new ArrayList<>(List.of(Filters.eq("id", -1)));
         for (int i = 12; i >= 0; i--) {
@@ -332,6 +411,24 @@ class QueryBuilderCompositionTuningTest {
         assertTrue(result.query().contains(":id_" + (Integer.MAX_VALUE - 13)));
         assertTrue(result.query().contains(":id_" + Integer.MIN_VALUE));
         assertEquals(17, result.parameters().size());
+    }
+
+    @Test
+    void testRecursiveBuildCannotConsumeAStagedUpdate() {
+        final AtomicReference<SqlBuilder> current = new AtomicReference<>();
+        final Dsl dsl = Dsl.forDialect(Dsl.NSC.sqlDialect().toBuilder().namedParameterHandler((sql, name) -> {
+            final SqlBuilder builder = current.getAndSet(null);
+            if (builder != null) {
+                assertThrows(IllegalStateException.class, builder::build);
+            }
+            sql.append(':').append(name);
+        }).build());
+        final SqlBuilder builder = dsl.update(Account.class);
+        current.set(builder);
+        final SP result = builder.build();
+        assertNull(current.get());
+        assertEquals(Dsl.NSC.update(Account.class).build(), result);
+        assertThrows(IllegalStateException.class, builder::build);
     }
 
     @Test
@@ -361,4 +458,54 @@ class QueryBuilderCompositionTuningTest {
         assertEquals(fresh.query(), retried.query());
         assertEquals(fresh.parameters(), retried.parameters());
     }
+
+    @Test
+    void testSingleSelectionWildcardOmitsInsertTargetList() {
+        final Selection all = Selection.builder(Account.class).includedPropNames(List.of("*")).build();
+        QueryTestSupport.assertSql("INSERT INTO dst SELECT * FROM src", List.of(), Dsl.PSC.select(all).into("dst").from("src").build());
+        final Selection extra = Selection.builder(Account.class).includedPropNames(List.of("id")).build();
+        final SqlBuilder mixed = Dsl.PSC.select(List.of(all, extra));
+        assertThrows(IllegalArgumentException.class, () -> mixed.into("dst"));
+        final SP fresh = Dsl.PSC.select(List.of(all, extra)).from("src").build();
+        QueryTestSupport.assertSql("SELECT *, id AS \"id\" FROM src", List.of(), fresh);
+        assertEquals(fresh, mixed.from("src").build());
+    }
+
+    @Test
+    void testSnapshotMergesCheckGeneratedNamesInStructuredAncestors() {
+        for (final SqlPolicy policy : List.of(SqlPolicy.NAMED_SQL, SqlPolicy.IBATIS_SQL)) {
+            final Dsl dsl = Dsl.forDialect(Dsl.NSC.sqlDialect().toBuilder().sqlPolicy(policy).build());
+            final SubQuery snapshot = dsl.select("id").from("leaf").where(Filters.and(Filters.eq("id", 1), Filters.eq("id", 2))).toSubQuery();
+            final SubQuery nested = new SubQuery("mid", "id", Filters.exists(snapshot));
+            for (final boolean collision : List.of(false, true, false)) {
+                final String first = collision ? "id_2" : "flag";
+                final String second = collision ? "id_3" : "id_2";
+                final String last = collision ? "id_4" : "id_3";
+                final SP result = dsl.select("id").from("t").where(Filters.and(Filters.eq(first, 0), Filters.exists(nested), Filters.eq("id", 3))).build();
+                final String sql = "SELECT id FROM t WHERE (" + first + " = :" + first
+                        + ") AND (EXISTS (SELECT id FROM mid WHERE EXISTS (SELECT id FROM leaf WHERE (id = :id) AND (id = :" + second + ")))) AND (id = :"
+                        + last + ")";
+                assertEquals(policy == SqlPolicy.NAMED_SQL ? sql : sql.replaceAll(":([a-z_0-9]+)", "#{$1}"), result.query());
+                assertEquals(List.of(0, 1, 2, 3), result.parameters());
+            }
+        }
+    }
+
+    @Test
+    void testSubclassMetadataIsDetachedWhenASnapshotIsPublished() {
+        final SqlBuilder child = new SqlBuilder(Dsl.NSC.sqlDialect()) {
+        };
+        child._op = OperationType.QUERY;
+        child._propOrColumnNames = List.of("id");
+        final SubQuerySnapshot snapshot = child.from("u").where(Filters.eq("id", 2)).buildSubQuery();
+        final int originalHash = snapshot.hashCode();
+        child._namedParameterNameOccurrences.clear();
+        child._generatedNamedParameterNames.clear();
+        child._renderedNamedParameterTokens.put("id", "@id");
+        assertEquals(originalHash, snapshot.hashCode());
+        final SP sp = Dsl.NSC.select("id").from("t").where(Filters.and(Filters.eq("id", 1), Filters.exists(snapshot))).build();
+        assertEquals("SELECT id FROM t WHERE (id = :id) AND (EXISTS (SELECT id FROM u WHERE id = :id_2))", sp.query());
+        assertEquals(List.of(1, 2), sp.parameters());
+    }
+
 }

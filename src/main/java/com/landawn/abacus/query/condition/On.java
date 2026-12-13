@@ -18,7 +18,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
-import com.landawn.abacus.query.QueryUtil;
 import com.landawn.abacus.query.cs;
 import com.landawn.abacus.util.N;
 
@@ -102,7 +101,7 @@ public class On extends Cell {
     /**
      * Creates an ON clause with a custom condition.
      * This is the most flexible constructor, accepting any predicate that does not
-     * contain a clause, connector, quantified-subquery operand, or blank or comment-only {@link SqlExpression}. It is typically used for
+     * contain a clause, connector, quantified-subquery operand, or {@link SqlExpression} with no SQL tokens or an unterminated block comment. It is typically used for
      * complex joins that go beyond simple column equality.
      *
      * <p><b>Usage Examples:</b></p>
@@ -142,7 +141,7 @@ public class On extends Cell {
      *                                  a null operator, a SQL clause, an {@code ON}/{@code USING} connector, a standalone
      *                                  {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (one that is not
      *                                  the direct right-hand side of a comparison such as {@code a = ANY (...)}), a
-     *                                  standalone {@link SubQuery}, or a blank or comment-only {@link SqlExpression}. An empty {@link Junction}
+     *                                  standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment. An empty {@link Junction}
      *                                  is accepted and renders its Boolean identity (for example {@code ON 1 = 1})
      */
     public On(final Condition condition) {
@@ -160,7 +159,7 @@ public class On extends Cell {
      * @param cond the predicate to wrap
      * @return the validated predicate
      * @throws IllegalArgumentException if {@code cond} is null or contains a null operator, Criteria,
-     *         clause, ON/USING connector, quantified operand, standalone SubQuery, or blank or comment-only SqlExpression
+     *         clause, ON/USING connector, quantified operand, standalone SubQuery, or SqlExpression with no SQL tokens or an unterminated block comment
      */
     private static Condition validateOnCondition(final Condition cond) {
         N.checkArgNotNull(cond, cs.condition);
@@ -274,37 +273,10 @@ public class On extends Cell {
      *                                  consists only of SQL comments, or contains an unterminated block comment
      */
     static Condition createOnCondition(final String leftPropName, final String rightPropName) {
-        if (isBlankOrControlOrSpace(leftPropName)) {
-            throw new IllegalArgumentException("leftPropName must not be null, empty, or blank");
-        }
-
-        if (isBlankOrControlOrSpace(rightPropName)) {
-            throw new IllegalArgumentException("rightPropName must not be null, empty, or blank");
-        }
-
-        checkOnPropName(leftPropName, "leftPropName");
-        checkOnPropName(rightPropName, "rightPropName");
+        Join.checkJoinFragment(leftPropName, "leftPropName");
+        Join.checkJoinFragment(rightPropName, "rightPropName");
 
         return new Equal(leftPropName, SqlExpression.of(rightPropName));
-    }
-
-    /**
-     * Applies to one side of a column-equality join the checks {@code AbstractCondition.checkSortPropName} applies to a
-     * sort key: comment-only text (a SQL Server {@code #temp} reference is kept) would be stripped by the renderer, leaving
-     * a one-sided predicate, and an unterminated block comment would swallow the rest of the join predicate.
-     *
-     * @param propName the non-blank column reference
-     * @param argName the argument name used in the exception message
-     * @throws IllegalArgumentException if {@code propName} consists only of SQL comments or contains an unterminated block comment
-     */
-    private static void checkOnPropName(final String propName, final String argName) {
-        if (isEmptyLiteral(propName)) {
-            throw new IllegalArgumentException(argName + " must not consist only of SQL comments: " + propName);
-        }
-
-        if (QueryUtil.hasUnterminatedBlockComment(propName)) {
-            throw new IllegalArgumentException(argName + " must not contain an unterminated block comment: " + propName);
-        }
     }
 
     /**

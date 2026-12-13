@@ -63,11 +63,12 @@ import com.landawn.abacus.util.NamingPolicy;
  * Condition combined = Filters.and(ageCondition, statusCondition);
  *
  * // Use in queries
- * SqlBuilder builder = PSC.select("*")
+ * var query = PSC.select("*")
  *     .from("users")
- *     .where(combined);
+ *     .where(combined)
+ *     .build();
  *
- * // Get parameters for prepared statements
+ * // Inspect the condition's values in SQL order
  * ImmutableList<Object> params = combined.parameters();   // [18, "active"]
  * }</pre>
  *
@@ -103,8 +104,9 @@ public interface Condition {
     Operator operator();
 
     /**
-     * Returns the list of parameter values associated with this condition.
-     * Parameters are the actual values used in comparisons (e.g., the "John" in {@code name = 'John'}).
+     * Returns the values carried by this condition in SQL encounter order. Nested conditions
+     * contribute their own values. A plain {@link SqlExpression} contributes none, even if its
+     * text contains a placeholder. Use the built query's SQL and parameters together for execution.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -124,7 +126,9 @@ public interface Condition {
     ImmutableList<Object> parameters();
 
     /**
-     * Returns a SQL representation of this condition using the specified naming policy.
+     * Returns a diagnostic SQL representation of this condition using the specified naming policy.
+     * Standard comparisons inline their values. Raw and builder-backed subqueries can still contain
+     * placeholders, so the result may include both literals and placeholders.
      * The naming policy determines how property names are formatted in the output.
      * Standard renderers terminate trailing SQL line comments in embedded fragments with a newline
      * before appending operators, separators, or closing parentheses.

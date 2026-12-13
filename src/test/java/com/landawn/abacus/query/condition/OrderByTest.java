@@ -28,6 +28,13 @@ import com.landawn.abacus.util.NamingPolicy;
 public class OrderByTest extends TestBase {
 
     @Test
+    void testAmbiguousHashCommentCannotEraseASortKey() {
+        assertThrows(IllegalArgumentException.class, () -> Filters.orderBy("a", "#tmp ## x").toString());
+        assertThrows(IllegalArgumentException.class, () -> Filters.orderBy("#tmp ## x", "b").toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("ORDER BY a ## q , b", Filters.orderBy("a ## q", "b").toString());
+    }
+
+    @Test
     void testCommentOnlyPropertyNameRejected() {
         // A comment-only name would be stripped at render time, leaving "ORDER BY ASC" / "ORDER BY , name".
         assertThrows(IllegalArgumentException.class, () -> new OrderBy("/* x */", SortDirection.ASC));

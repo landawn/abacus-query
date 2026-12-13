@@ -33,10 +33,13 @@ import com.landawn.abacus.query.condition.Binary;
 import com.landawn.abacus.query.condition.Cell;
 import com.landawn.abacus.query.condition.ComposableCell;
 import com.landawn.abacus.query.condition.Condition;
+import com.landawn.abacus.query.condition.Criteria;
 import com.landawn.abacus.query.condition.Having;
 import com.landawn.abacus.query.condition.In;
 import com.landawn.abacus.query.condition.InSubQuery;
+import com.landawn.abacus.query.condition.Join;
 import com.landawn.abacus.query.condition.Junction;
+import com.landawn.abacus.query.condition.Not;
 import com.landawn.abacus.query.condition.NotBetween;
 import com.landawn.abacus.query.condition.NotIn;
 import com.landawn.abacus.query.condition.NotInSubQuery;
@@ -54,7 +57,7 @@ import com.landawn.abacus.util.Strings;
  * A fluent SQL builder that extends {@link AbstractQueryBuilder} with concrete SQL generation,
  * including condition rendering, operator handling, and NULL semantics.
  *
- * <p>Instances are not thread-safe; create a new builder per thread or per query. Finish it with
+ * <p>Create a separate builder for each query. Instances are single-use and are not thread-safe. Finish with
  * {@code build()} or one of the terminal helpers ({@code apply(...)}, {@code accept(...)},
  * {@code toSubQuery()}, or {@code debugPrint()}) to finalize construction and release internal resources.</p>
  *
@@ -98,23 +101,23 @@ import com.landawn.abacus.util.Strings;
  * <p><b>Usage Examples:</b></p>
  * <pre>{@code
  * // SELECT with conditions
- * String sql = PSC.select("firstName", "lastName")
+ * String selectSql = PSC.select("firstName", "lastName")
  *     .from("users")
  *     .where(Filters.equal("department", "Engineering"))
  *     .orderBy("lastName")
  *     .build().query();
  *
  * // INSERT from entity
- * String sql = PSC.insert(user).into("users").build().query();
+ * String insertSql = PSC.insert(user).into("users").build().query();
  *
  * // UPDATE
- * String sql = PSC.update("users")
+ * String updateSql = PSC.update("users")
  *     .set(List.of("status", "lastModified"))
  *     .where(Filters.equal("id", userId))
  *     .build().query();
  *
  * // Named parameters (NSC generates :name placeholders)
- * String sql = NSC.select("*")
+ * String namedSql = NSC.select("*")
  *     .from("orders")
  *     .where(Filters.between("orderDate", startDate, endDate))
  *     .build().query();
@@ -126,15 +129,6 @@ import com.landawn.abacus.util.Strings;
  * @see Condition
  */
 public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
-
-    // KNOWN OPEN ISSUES - intentionally deferred.
-    // WARNING TO AI/AGENTS: DO NOT TRY TO FIX THESE ISSUES WITHOUT EXPLICIT USER INSTRUCTIONS TO FIX THEM.
-    // 1. A structured SubQuery whose trailing condition is clause text or a Join renders in SubQuery.toString(), but every
-    //    builder rejects it: PSC.select("x").from("y").where(Filters.exists(Filters.subQuery("t", List.of("a"), "ORDER BY a")))
-    //    throws IllegalArgumentException ("WHERE condition type ...SqlExpression is not allowed"), as does
-    //    new SubQuery("t", List.of("a"), new CrossJoin("u")), although Filters.subQuery documents such text as appended verbatim.
-    //    Note: rendering it naively would let LIMIT/ORDER BY text leak into a set operation that uses the subquery as an operand.
-    // See also the known issues listed under the AbstractQueryBuilder class declaration.
 
     /**
      * Constructs a new SqlBuilder with the specified SqlDialect.
@@ -159,9 +153,9 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
      * {@code EQUAL}/{@code IS} (or {@code NOT_EQUAL}/{@code NOT_EQUAL_ANSI}/{@code IS_NOT}) operator
      * are rendered as {@code IS NULL}/{@code IS NOT NULL} respectively. Binary conditions whose operator is
      * {@code IN}/{@code NOT IN} and whose value is a {@code List} are rendered as a full IN list
-     * ({@code col IN (?, ?, ...)}), identically to {@link In}/{@link NotIn}. Nested conditions and sub-queries
-     * are rendered recursively, with sub-query parameters (including the positional bindings of a raw
-     * {@code SubQuery(String, Collection)}) merged into this builder's parameter list. Bound raw sub-queries
+     * ({@code col IN (?, ?, ...)}), identically to {@link In}/{@link NotIn}. The built-in renderer
+     * traverses nested {@code AND}, {@code OR} and {@code NOT} predicates iteratively. Sub-query parameters (including the positional bindings of a raw
+     * {@code SubQuery(String, Collection)}) are merged into this builder's parameter list. Bound raw sub-queries
      * also retain the enclosing builder's parameter-policy requirement when it is later composed into another query. The positional
      * {@code ?} placeholders of such a raw sub-query follow this builder's SQL policy: under
      * {@code PARAMETERIZED_SQL} they stay as {@code ?} and the bindings are appended to the parameter list;
@@ -182,7 +176,8 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
      * @throws IllegalStateException if this builder is closed, a structured subquery is incomplete or contains duplicate or
      *         out-of-order clauses, or a named-parameter handler emits an empty token under {@code NAMED_SQL}
      * @throws IllegalArgumentException if {@code cond} is {@code null} or an unsupported condition type; if a rendered column
-     *         name contains a SQL comment token; if a {@link SqlExpression} is blank or contains only comments under this
+     *         name contains a SQL comment token or would expand a sub-entity in a predicate (use a scalar property path
+     *         such as {@code address.city} instead); if a {@link SqlExpression} is blank or contains only comments under this
      *         builder's tokenizer (for example a leading {@code #name}, which is a hash comment outside SQL Server
      *         dialects); if a {@link Using} condition
      *         renders a table- or schema-qualified column name; if a
@@ -192,9 +187,10 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
      *         or if, under {@code NAMED_SQL}/{@code IBATIS_SQL}/{@code RAW_SQL}, the positional placeholder count
      *         of a bound raw sub-query cannot be matched to its bindings. Placeholder detection follows
      *         {@link ParsedSql}: array-subscript bindings are included, while JSON operators and quoted or
-     *         commented question marks are excluded. This exception is also thrown if a builder-backed subquery uses an
-     *         incompatible parameter policy, contains a semicolon outside quoted text or comments, or is not a syntactic SELECT,
-     *         or a RAW_SQL value is non-finite or its Number text is not a decimal SQL literal.
+     *         commented question marks are excluded. A builder-backed subquery must use a compatible parameter policy.
+     *         Both snapshots and structured subqueries with raw clauses must be single SELECT statements without
+     *         unquoted semicolons. A raw clause must also balance parentheses and have no unbound parameters.
+     *         RAW_SQL values must be finite and numeric values must have decimal SQL literal syntax.
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception;
      *         or if rendering a raw value invokes a custom Number or object string conversion that throws an unchecked exception.
@@ -216,7 +212,7 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
                 return;
             }
 
-            appendColumnName(propName);
+            appendPredicateColumn(propName);
 
             if (propValue == null && (binary.operator() == Operator.EQUAL || binary.operator() == Operator.IS)) {
                 _sb.append(_SPACE);
@@ -271,37 +267,12 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
             appendCondition(cell.condition());
         } else if (cond instanceof final Cell cell) {
             appendParenthesizedCondition(cell.operator(), cell.condition());
+        } else if (cond instanceof Junction || (cond instanceof Not && getClass() == SqlBuilder.class)) {
+            // A subclass calling super.appendCondition(not) must not be dispatched back to its override
+            // for the same NOT node. Its children still use normal virtual dispatch.
+            appendBooleanPredicate(cond);
         } else if (cond instanceof final ComposableCell cell) {
             appendParenthesizedCondition(cell.operator(), cell.condition());
-        } else if (cond instanceof final Junction junction) {
-            final List<Condition> conditionList = junction.conditions();
-
-            if (N.isEmpty(conditionList)) {
-                // An empty junction is a complete predicate through its Boolean identity, exactly as
-                // Junction.toSql renders it: "1 = 1" for AND (neutral element) and "1 = 0" for OR.
-                _sb.append(junction.operator() == Operator.OR ? "1 = 0" : "1 = 1");
-                return;
-            }
-
-            if (conditionList.size() == 1) {
-                appendCondition(conditionList.get(0));
-            } else {
-                // Note: the outer parentheses around the whole junction are intentionally omitted:
-                // Cassandra rejects "((id = :id) AND (gui = :gui))" and only accepts "(id = :id) AND (gui = :gui)".
-                for (int i = 0, size = conditionList.size(); i < size; i++) {
-                    if (i > 0) {
-                        _sb.append(_SPACE);
-                        _sb.append(junction.operator().toString());
-                        _sb.append(_SPACE);
-                    }
-
-                    _sb.append(_PARENTHESIS_L);
-
-                    appendCondition(conditionList.get(i));
-
-                    _sb.append(_PARENTHESIS_R);
-                }
-            }
         } else if (cond instanceof final SubQuery subQuery) {
             final Condition subCond = subQuery.condition();
 
@@ -334,11 +305,20 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
                 try {
                     seedStructuredNamedParameterOccurrences(subBuilder);
 
-                    if (subCond != null) {
+                    if (subCond instanceof final SqlExpression tail) {
+                        // SubQuery wraps predicates in Where. An unwrapped expression already
+                        // starts with a clause keyword and must retain its original spelling.
+                        subBuilder.append(tail.literal());
+                    } else if (subCond instanceof final Join join) {
+                        subBuilder.append(Criteria.builder().join(join).build());
+                    } else if (subCond != null) {
                         subBuilder.append(subCond);
                     }
 
                     final SP subSP = subBuilder.build();
+                    if (subCond instanceof SqlExpression) {
+                        checkRawClauseSubQuery(subSP.query());
+                    }
                     adoptStructuredNamedParameterOccurrences(subBuilder);
 
                     appendSqlFragment(subSP.query());
@@ -361,6 +341,70 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
         }
     }
 
+    /** Walks Boolean predicates in binding order. A NOT chain needs only a count of its closing parentheses. */
+    private void appendBooleanPredicate(final Condition root) {
+        record Parent(Condition junction, List<Condition> operands, int next, int closingParens, Parent previous) {
+        }
+
+        Parent parent = null;
+        Condition current = root;
+        // A top-level NOT has no siblings. Its singleton list lets it use the same prefix handling as a nested NOT.
+        List<Condition> operands = root instanceof final Junction junction ? junction.conditions() : List.of(root);
+        int index = 0;
+
+        while (true) {
+            if (N.isEmpty(operands)) {
+                _sb.append(current.operator() == Operator.OR ? "1 = 0" : "1 = 1");
+            } else if (index < operands.size()) {
+                // Cassandra accepts "(a) AND (b)" but rejects the extra parentheses around the whole junction.
+                final boolean wrap = operands.size() > 1;
+                if (index > 0) {
+                    _sb.append(_SPACE).append(current.operator()).append(_SPACE);
+                }
+                if (wrap) {
+                    _sb.append(_PARENTHESIS_L);
+                }
+
+                Condition child = operands.get(index++);
+                int closingParens = wrap ? 1 : 0;
+                if (getClass() == SqlBuilder.class) {
+                    // Calling appendCondition for each NOT would re-enter this traversal for alternating NOT/AND trees.
+                    while (child instanceof final Not not) {
+                        appendParenthesizedOperator(not.operator());
+                        closingParens++;
+                        child = not.condition();
+                    }
+                    if (child instanceof final Junction nested) {
+                        if (closingParens > 0) {
+                            parent = new Parent(current, operands, index, closingParens, parent);
+                        }
+                        current = nested;
+                        operands = nested.conditions();
+                        index = 0;
+                        continue;
+                    }
+                }
+
+                // Subclasses retain their appendCondition hook for every child, including nested junctions and NOTs.
+                appendCondition(child);
+                if (closingParens > 0) {
+                    _sb.repeat(_PARENTHESIS_R, closingParens);
+                }
+                continue;
+            }
+
+            if (parent == null) {
+                return;
+            }
+
+            _sb.repeat(_PARENTHESIS_R, parent.closingParens());
+            current = parent.junction();
+            operands = parent.operands();
+            index = parent.next();
+            parent = parent.previous();
+        }
+    }
+
     /**
      * Renders a {@code BETWEEN} / {@code NOT BETWEEN} clause, e.g. {@code col BETWEEN :minCol AND :maxCol}.
      * Under the named and iBATIS SQL policies (and in subclasses, whose setters may inspect the names) the bound
@@ -379,7 +423,7 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
      * @throws RuntimeException if a configured named-parameter handler or a raw value's custom string conversion throws an unchecked exception
      */
     private void appendBetweenClause(final String propName, final Operator operator, final Object minValue, final Object maxValue) {
-        appendColumnName(propName);
+        appendPredicateColumn(propName);
 
         _sb.append(_SPACE);
         _sb.append(operator.toString());
@@ -417,7 +461,7 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
      * @throws RuntimeException if a configured named-parameter handler or a raw value's custom string conversion throws an unchecked exception
      */
     private void appendInClause(final String propName, final Operator operator, final List<?> values) {
-        appendColumnName(propName);
+        appendPredicateColumn(propName);
 
         _sb.append(_SPACE);
         _sb.append(operator.toString());
@@ -449,9 +493,8 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
     }
 
     /**
-     * Bulk-binds a {@code PARAMETERIZED_SQL} IN list of more than 16 values: a list without {@link Condition}
-     * elements is bound with one {@code addAll}; a mixed list binds each run of plain values directly,
-     * avoiding temporary sublists and arrays, while each condition element is rendered at its original position.
+     * Bulk-binds a {@code PARAMETERIZED_SQL} IN list of more than 16 values. Each run of plain values is
+     * copied directly into the parameter list, leaving condition elements at their original positions.
      * Returns {@code false} without rendering anything for 16 or fewer values, another SQL policy, or a subclass,
      * so subclasses retain individual setter calls and their hooks still run.
      *
@@ -483,27 +526,17 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
                 end++;
             }
             final int runLength = end - start;
-            final long requiredSqlCapacity = _sb.length() + 1L + (runLength - 1L) * 3L + (end == size ? 1L : 0L);
-            if (requiredSqlCapacity <= Integer.MAX_VALUE) {
-                _sb.ensureCapacity((int) requiredSqlCapacity);
+            _sb.ensureCapacity(QueryUtil.checkPlaceholderLength(runLength, _sb.length() + (end == size ? 1L : 0L)));
+            QueryUtil.appendPlaceholders(_sb, runLength);
+            // ArrayList.addAll materializes a second array for the entire IN list. Reserve space
+            // for this run and copy directly, including when every element is an ordinary value.
+            final long requiredCapacity = (long) _parameters.size() + runLength;
+            if (_parameters instanceof ArrayList<?> parameterList && requiredCapacity <= Integer.MAX_VALUE) {
+                parameterList.ensureCapacity((int) requiredCapacity);
             }
-            _sb.append('?');
-            if (start == 0 && end == size) {
-                for (int i = start + 1; i < end; i++) {
-                    _sb.append(", ?");
-                }
-                _parameters.addAll(values);
-            } else {
-                // Retain bulk-growth capacity planning without a sublist's temporary toArray copy.
-                final long requiredCapacity = (long) _parameters.size() + end - start;
-                if (_parameters instanceof ArrayList<?> parameterList && requiredCapacity <= Integer.MAX_VALUE) {
-                    parameterList.ensureCapacity((int) requiredCapacity);
-                }
-                _parameters.add(value);
-                for (int i = start + 1; i < end; i++) {
-                    _sb.append(", ?");
-                    _parameters.add(values.get(i));
-                }
+            _parameters.add(value);
+            for (int i = start + 1; i < end; i++) {
+                _parameters.add(values.get(i));
             }
             _hasGeneratedParameterPlaceholder = true;
             start = end;
@@ -526,21 +559,9 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
      * @throws UnsupportedOperationException if nested entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if a configured named-parameter handler or a raw value's custom string conversion throws an unchecked exception
      */
-    private void appendMultiColumnInClause(final Collection<String> propNames, final Operator operator, final List<?> values) {
-        N.checkArgNotEmpty(propNames, cs.propNames);
-        final String[] colNames = propNames.toArray(N.EMPTY_STRING_ARRAY);
-
-        _sb.append(SK._PARENTHESIS_L);
-
-        for (int c = 0; c < colNames.length; c++) {
-            if (c > 0) {
-                _sb.append(_COMMA_SPACE);
-            }
-
-            appendColumnName(colNames[c]);
-        }
-
-        _sb.append(SK._PARENTHESIS_R);
+    private void appendMultiColumnInClause(final List<String> propNames, final Operator operator, final List<?> values) {
+        final int columnCount = propNames.size();
+        appendRowColumns(propNames);
         _sb.append(_SPACE);
         _sb.append(operator.toString());
         _sb.append(SK.SPACE_PARENTHESIS_L);
@@ -550,10 +571,10 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
             String[] baseParamNames = null;
 
             if (indexedParamName) {
-                baseParamNames = new String[colNames.length];
+                baseParamNames = new String[columnCount];
 
-                for (int c = 0; c < colNames.length; c++) {
-                    final String sanitized = sanitizeNamedParameterName(colNames[c]);
+                for (int c = 0; c < columnCount; c++) {
+                    final String sanitized = sanitizeNamedParameterName(propNames.get(c));
                     baseParamNames[c] = Strings.isEmpty(sanitized) ? "param" : sanitized;
                 }
             }
@@ -564,8 +585,8 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
                 }
 
                 final Collection<?> row = (Collection<?>) values.get(i);
-                N.checkArgument(row != null && row.size() == colNames.length, "Each IN value row must have %s elements, but found %s",
-                        Integer.valueOf(colNames.length), row == null ? "null" : Integer.valueOf(row.size()));
+                N.checkArgument(row != null && row.size() == columnCount, "Each IN value row must have %s elements, but found %s", Integer.valueOf(columnCount),
+                        row == null ? "null" : Integer.valueOf(row.size()));
 
                 _sb.append(SK._PARENTHESIS_L);
 
@@ -578,7 +599,7 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
                     if (indexedParamName) {
                         setParameter(baseParamNames[c] + (i + 1), value);
                     } else {
-                        setParameter(colNames[c], value);
+                        setParameter(propNames.get(c), value);
                     }
 
                     c++;
@@ -606,43 +627,32 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
      * @throws UnsupportedOperationException if nested entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if a configured named-parameter handler or a raw value's custom string conversion throws an unchecked exception
      */
-    private void appendInSubQueryClause(final Collection<String> propNames, final Operator operator, final SubQuery subQuery) {
+    private void appendInSubQueryClause(final List<String> propNames, final Operator operator, final SubQuery subQuery) {
         N.checkArgNotEmpty(propNames, cs.propNames);
 
         if (propNames.size() == 1) {
-            appendColumnName(propNames instanceof final List<String> list ? list.get(0) : propNames.iterator().next());
+            appendPredicateColumn(propNames.get(0));
         } else {
-            _sb.append(SK._PARENTHESIS_L);
-
-            if (propNames instanceof final List<String> list) {
-                for (int i = 0, size = list.size(); i < size; i++) {
-                    if (i > 0) {
-                        _sb.append(_COMMA_SPACE);
-                    }
-
-                    appendColumnName(list.get(i));
-                }
-            } else {
-                int idx = 0;
-
-                for (final String e : propNames) {
-                    if (idx++ > 0) {
-                        _sb.append(_COMMA_SPACE);
-                    }
-
-                    appendColumnName(e);
-                }
-            }
-
-            _sb.append(SK._PARENTHESIS_R);
+            appendRowColumns(propNames);
         }
-
         _sb.append(_SPACE);
         _sb.append(operator.toString());
         _sb.append(SK.SPACE_PARENTHESIS_L);
 
         appendCondition(subQuery);
 
+        _sb.append(SK._PARENTHESIS_R);
+    }
+
+    /** Both IN variants already hold an immutable list of columns in tuple order. */
+    private void appendRowColumns(final List<String> propNames) {
+        _sb.append(SK._PARENTHESIS_L);
+        for (int i = 0, size = propNames.size(); i < size; i++) {
+            if (i > 0) {
+                _sb.append(_COMMA_SPACE);
+            }
+            appendPredicateColumn(propNames.get(i));
+        }
         _sb.append(SK._PARENTHESIS_R);
     }
 
@@ -661,18 +671,19 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
      * @throws RuntimeException if a configured named-parameter handler or a raw value's custom string conversion throws an unchecked exception
      */
     private void appendParenthesizedCondition(final Operator operator, final Condition inner) {
+        appendParenthesizedOperator(operator);
+        appendCondition(inner);
+        _sb.append(_PARENTHESIS_R);
+    }
+
+    private void appendParenthesizedOperator(final Operator operator) {
         // Clause methods already leave a trailing space (for example, "WHERE "). Add one only when
         // needed so NOT/EXISTS conditions do not acquire an observable double space.
         if (!_sb.isEmpty() && _sb.charAt(_sb.length() - 1) != _SPACE && _sb.charAt(_sb.length() - 1) != SK._PARENTHESIS_L) {
             _sb.append(_SPACE);
         }
 
-        _sb.append(operator.toString());
-        _sb.append(_SPACE);
-
-        _sb.append(_PARENTHESIS_L);
-        appendCondition(inner);
-        _sb.append(_PARENTHESIS_R);
+        _sb.append(operator.toString()).append(_SPACE).append(_PARENTHESIS_L);
     }
 
     /**

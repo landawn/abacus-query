@@ -122,7 +122,7 @@ public class RightJoin extends Join {
      *                                  or if {@code joinCondition} is or contains a
      *                                  {@link Criteria}, a null operator, a SQL clause, an {@link SqlExpression} whose text begins with {@code ON} or {@code USING},
      *                                  a nested ON/USING connector, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted),
-     *                                  a standalone {@link SubQuery}, or a blank or comment-only {@link SqlExpression}
+     *                                  a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     public RightJoin(final String joinEntity, final Condition joinCondition) {
         super(Operator.RIGHT_JOIN, joinEntity, joinCondition);
@@ -157,7 +157,7 @@ public class RightJoin extends Join {
      *                                  or if {@code joinCondition} is or contains a {@link Criteria}, a null operator, a SQL clause,
      *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING},
      *                                  a nested ON/USING connector, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted),
-     *                                  a standalone {@link SubQuery}, or a blank or comment-only {@link SqlExpression}
+     *                                  a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     public RightJoin(final Collection<String> joinEntities, final Condition joinCondition) {
         super(Operator.RIGHT_JOIN, joinEntities, joinCondition);

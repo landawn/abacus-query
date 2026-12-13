@@ -30,7 +30,6 @@ import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.NamingPolicy;
 
 public class CriteriaTest extends TestBase {
-
     private static final class FakeClauseCondition extends AbstractCondition {
         FakeClauseCondition(final Operator operator) {
             super(operator);
@@ -349,6 +348,31 @@ public class CriteriaTest extends TestBase {
         }
 
         @Test
+        void testAddingToCustomPredicatesChecksTheirCurrentRoleBeforeChangingTheBuilder() {
+            final String[] text = { "id > 0" };
+            final SqlExpression custom = new SqlExpression(text[0]) {
+                @Override
+                public String literal() {
+                    return text[0];
+                }
+            };
+            final Builder first = Criteria.builder().where(custom);
+            final Builder pending = Criteria.builder().add(Filters.eq("tenant", 1)).add(custom);
+            final Builder flattened = Criteria.builder().where(Filters.and(custom, Filters.eq("base", 3))).add(custom);
+            flattened.add(Filters.eq("visible", 4));
+            text[0] = "WHERE id > 0";
+            assertThrows(IllegalArgumentException.class, () -> first.add(Filters.eq("other", 2)));
+            assertThrows(IllegalArgumentException.class, () -> pending.add(Filters.eq("other", 2)));
+            assertThrows(IllegalArgumentException.class, () -> flattened.add(Filters.eq("other", 2)));
+            // Replacing WHERE discards the retired custom predicate and its revalidation check.
+            assertEquals(List.of(5, 6), pending.where(Filters.eq("fresh", 5)).add(Filters.eq("visible", 6)).build().parameters());
+            text[0] = "id > 0";
+            assertEquals(List.of(), first.build().parameters());
+            assertEquals(List.of(3, 4), flattened.build().parameters());
+            assertEquals(List.of(7), first.add(Filters.eq("ok", 7)).build().parameters());
+        }
+
+        @Test
         void testAddJoinRoutesToJoinAndAccumulates() {
             Criteria c = Criteria.builder().add(new Join("orders", Filters.on("a", "b"))).add(new Join("payments", Filters.on("c", "d"))).build();
 
@@ -617,6 +641,59 @@ public class CriteriaTest extends TestBase {
             IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> invokeCheckCondition(Criteria.builder(), Filters.eq("id", 1)));
 
             assertTrue(error.getMessage().contains("Invalid operator"));
+        }
+
+        @Test
+        void testCustomConjunctionStillReceivesAndCalls() {
+            final And custom = new And(Filters.eq("ignored", 0)) {
+                @Override
+                public And and(final Condition condition) {
+                    return new And(Filters.eq("custom", 1), condition);
+                }
+            };
+            final Criteria criteria = Criteria.builder().where(custom).add(Filters.eq("b", 2)).add(Filters.eq("c", 3)).build();
+            assertEquals(" WHERE ((custom = 1) AND (b = 2) AND (c = 3))", criteria.toString());
+        }
+
+        @Test
+        void testPendingPredicatesPreserveGroupingAndExplicitReplacements() {
+            final Builder builder = Criteria.builder().add(Filters.eq("a", 1)).add(Filters.eq("b", 2));
+            assertThrows(IllegalArgumentException.class, () -> builder.where(Filters.on("bad", "join")));
+            builder.orderBy("a").add(Filters.or(Filters.eq("c", 3), Filters.eq("d", 4)));
+            final Criteria first = builder.build();
+            assertEquals(" WHERE ((a = 1) AND (b = 2) AND (((c = 3) OR (d = 4)))) ORDER BY a", first.toString());
+            assertEquals(List.of(1, 2, 3, 4), first.parameters());
+
+            final Criteria second = first.toBuilder().add(Filters.eq("e", 5)).build();
+            assertEquals(List.of(1, 2, 3, 4, 5), second.parameters());
+            assertEquals(List.of(1, 2, 3, 4), first.parameters());
+            assertEquals(" WHERE x > 2 ORDER BY a", builder.add(Filters.eq("z", 6)).where("x > 2").build().toString());
+        }
+
+        @Test
+        void testRepeatedAddsStayFlatAndBuilderReusePreservesPublishedSnapshots() {
+            final Builder builder = Criteria.builder().where(Filters.eq("tenantId", 7));
+            for (int i = 0; i < 10_000; i++) {
+                builder.add(Filters.eq("n", i));
+            }
+
+            assertThrows(IllegalArgumentException.class, () -> builder.add(new SubQuery("SELECT 1")));
+            final Criteria first = builder.orderBy("n").build();
+            final And original = (And) first.where().condition();
+            final List<Condition> view = original.conditions();
+            assertEquals(10_001, view.size());
+            assertEquals(7, first.parameters().getFirst());
+            assertEquals(9_999, first.parameters().getLast());
+            assertEquals(first, builder.build());
+
+            final Criteria extended = builder.add(Filters.eq("n", 10_000)).build();
+            assertEquals(10_002, extended.parameters().size());
+            assertEquals(10_000, extended.parameters().getLast());
+            assertEquals(10_001, view.size());
+            assertEquals(9_999, first.parameters().getLast());
+
+            builder.add(Filters.eq("discarded", 1)).add(new Where(Filters.eq("replacement", 3)));
+            assertEquals(" WHERE replacement = 3 ORDER BY n", builder.build().toString());
         }
 
         @Test
@@ -2209,6 +2286,17 @@ public class CriteriaTest extends TestBase {
         }
 
         @Test
+        void testSelectModifierNormalizesUnicodeSpacesAndAsciiControls() {
+            for (final String padding : List.of("\u00a0", "\u2007", "\u202f", "\u007f", "\u0001 \t\u00a0")) {
+                final Criteria cleared = Criteria.builder().distinct().selectModifier(padding).build();
+                assertNull(cleared.selectModifier());
+                assertEquals(new Criteria(padding, List.of()), cleared);
+                assertEquals(Criteria.builder().distinct().build(), Criteria.builder().selectModifier(padding + "DISTINCT" + padding).build());
+                assertEquals("TOP  10", new Criteria(padding + "TOP  10" + padding, List.of()).selectModifier());
+            }
+        }
+
+        @Test
         void testSelectModifierRejectsUnterminatedBlockComment() {
             // Regression: selectModifier("/* x") was accepted and the Criteria rendered " /* x WHERE a = 1", swallowing every
             // later clause; distinctOn(...) and the builders' selectModifier(...) already rejected it.
@@ -2530,6 +2618,16 @@ public class CriteriaTest extends TestBase {
         final List<Object> earlier = live.parameters();
         backing.set(0, 2);
         assertEquals(List.of(1), earlier);
+    }
+
+    @Test
+    void testSortPairsAcceptTheSameLeadingColumnAsSingleSorts() {
+        final SortDirection asc = SortDirection.ASC;
+        final SortDirection desc = SortDirection.DESC;
+        assertEquals(" ORDER BY offset ASC, total DESC", Criteria.builder().orderBy("offset", asc, "total", desc).build().toString());
+        assertEquals(" GROUP BY offset ASC, total DESC", Criteria.builder().groupBy("offset", asc, "total", desc).build().toString());
+        assertEquals(" ORDER BY offset DESC, total ASC, id ASC", Criteria.builder().orderBy("offset", desc, "total", asc, "id", asc).build().toString());
+        assertEquals(" GROUP BY offset DESC, total ASC, id ASC", Criteria.builder().groupBy("offset", desc, "total", asc, "id", asc).build().toString());
     }
 
     private static void invokeCheckCondition(final Criteria.Builder builder, final Condition condition) {

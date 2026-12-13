@@ -118,8 +118,8 @@
  * are rejected when composed directly.</p>
  *
  * <p>A raw {@code SqlExpression} used as a predicate or scalar value must contain a SQL token.
- * Blank text and text containing only SQL comments are rejected, because comment removal would
- * otherwise leave a missing predicate or comparison operand. Quoted comment markers are ordinary
+ * Blank text, comment-only text and unterminated block comments are rejected, because removing
+ * comments can leave an incomplete predicate or hide an operand. Quoted comment markers are ordinary
  * literal contents and do not make an expression empty. Leading {@code #name}/{@code ##name}
  * references remain accepted because they can identify SQL Server temporary tables; their
  * interpretation is deferred to the configured query builder.</p>
@@ -135,6 +135,11 @@
  * placeholders, so these methods do not promise a fully interpolated query. Use them for diagnostics;
  * parameter binding happens when a query builder renders the condition, according to the builder's
  * {@link com.landawn.abacus.query.SqlDialect}.</p>
+ *
+ * <p>Built-in junctions and negations preserve the grouping and parameter order of deeply nested
+ * predicates. Array parameters are copied, hashed, and compared without recursive descent. Cyclic
+ * arrays are rejected. When a diagnostic SQL string inlines an array, the value serializer's
+ * nesting limit still applies.</p>
  *
  * <p>When a renderer combines SQL fragments, it inserts a newline after an unterminated line comment
  * before adding an operator, clause, separator, or closing parenthesis. Raw subquery text returned

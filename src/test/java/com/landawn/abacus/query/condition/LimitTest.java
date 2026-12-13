@@ -494,6 +494,34 @@ public class LimitTest extends TestBase {
     }
 
     @Test
+    void testLiteralAccessorsPreserveValidatedDigitsForEverySyntax() {
+        final String count = "009223372036854775808";
+        for (final String expr : List.of("LIMIT " + count + " OFFSET 000", "000," + count, "offset 000 row fetch first " + count + " rows only")) {
+            final Limit limit = new Limit(expr);
+            assertFalse(limit.isResolved());
+            assertEquals(count, limit.countLiteral());
+            assertEquals("000", limit.offsetLiteral());
+        }
+        assertEquals("2", new Limit(2).countLiteral());
+        assertNull(new Limit(2).offsetLiteral());
+        assertEquals("3", new Limit(2, 3).offsetLiteral());
+        assertNull(new Limit().countLiteral());
+        assertNull(new Limit().offsetLiteral());
+    }
+
+    @Test
+    void testLiteralAccessorsUseTheConstructedLimitWithACustomConditionView() {
+        final Limit limit = new Limit("LIMIT 0003, 9999999999") {
+            @Override
+            public Condition condition() {
+                return new Equal("id", 1);
+            }
+        };
+        assertEquals("9999999999", limit.countLiteral());
+        assertEquals("0003", limit.offsetLiteral());
+    }
+
+    @Test
     void testLiteralWithoutExpression() {
         Limit limit = new Limit(10);
 

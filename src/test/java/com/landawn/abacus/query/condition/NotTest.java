@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.query.Filters;
+import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.NamingPolicy;
 
 public class NotTest extends TestBase {
@@ -78,6 +79,44 @@ public class NotTest extends TestBase {
         assertNotNull(notCondition);
         assertEquals(Operator.NOT, notCondition.operator());
         assertEquals(likeCondition, notCondition.condition());
+    }
+
+    @Test
+    void testDeeplyNestedConnectorsRemainInvalidInUncheckedTrees() {
+        Condition invalid = new Using("key");
+        final Condition sibling = new Equal("id", 1);
+        for (int i = 0; i < 10_000; i++) {
+            invalid = new Or(List.of(new Not(invalid, true), sibling), true);
+        }
+
+        final Condition tree = invalid;
+        assertTrue(AbstractCondition.containsOnOrUsing(tree));
+        assertThrows(IllegalArgumentException.class, () -> new Not(tree));
+    }
+
+    @Test
+    void testDeepNegationPreservesGroupingAndValueSemantics() {
+        final int depth = 10_000;
+        Condition first = new Equal("userId", 7);
+        Condition copy = new Equal("userId", 7);
+        int expectedHash = first.hashCode();
+
+        for (int i = 0; i < depth; i++) {
+            first = new Not(first);
+            copy = new Not(copy);
+            expectedHash = 31 * (31 * 17 + Operator.NOT.hashCode()) + expectedHash;
+            if (expectedHash == 0) {
+                expectedHash = 1;
+            }
+        }
+
+        assertEquals("NOT (".repeat(depth) + "user_id = 7" + ")".repeat(depth), first.toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals(List.of(7), first.parameters());
+        assertEquals(first, copy);
+        assertNotEquals(first, new Not(copy));
+        assertNotEquals(first, new Not(new Equal("userId", 7)));
+        assertEquals(expectedHash, first.hashCode());
+        assertFalse(AbstractCondition.containsOnOrUsing(first));
     }
 
     @Test
@@ -182,12 +221,69 @@ public class NotTest extends TestBase {
     }
 
     @Test
+    void testMixedNegationsAndJunctionsPreserveOperandOrderAtEveryDepth() {
+        final int depth = 10_000;
+        final Equal sibling = new Equal("y", 2);
+        Condition first = new Equal("x", 1);
+        Condition copy = new Equal("x", 1);
+        Condition different = new Equal("x", 3);
+
+        for (int i = 0; i < depth; i++) {
+            first = new And(new Not(first), sibling);
+            copy = new And(new Not(copy), sibling);
+            different = new And(new Not(different), sibling);
+        }
+
+        assertEquals("((NOT (".repeat(depth) + "x = 1" + ")) AND (y = 2))".repeat(depth), first.toSql(null));
+        final List<Object> bindings = Criteria.builder().where(new Not(first)).build().parameters();
+        assertEquals(depth + 1, bindings.size());
+        assertEquals(1, bindings.get(0));
+        assertEquals(2, bindings.get(depth));
+        assertEquals(first, copy);
+        assertNotEquals(first, different);
+        assertEquals(first.hashCode(), copy.hashCode());
+        assertFalse(AbstractCondition.containsOnOrUsing(first));
+    }
+
+    @Test
+    void testNegationsRespectCustomRenderingAndParameters() {
+        final Not custom = new Not(new Equal("ignored", 1)) {
+            @Override
+            public String toSql(final NamingPolicy namingPolicy) {
+                return "custom -- tail";
+            }
+
+            @Override
+            public ImmutableList<Object> parameters() {
+                return ImmutableList.of(17);
+            }
+        };
+
+        final Not twice = new Not(new Not(custom));
+        assertEquals("NOT (NOT (custom -- tail\n))", twice.toSql(null));
+        assertEquals(List.of(17), twice.parameters());
+        final And and = new And(twice, new Equal("value", 2));
+        assertEquals("((NOT (NOT (custom -- tail\n))) AND (value = 2))", and.toString());
+        assertEquals(List.of(17, 2), and.parameters());
+        assertNotEquals(and, new And(new Not(custom), new Equal("value", 2)));
+    }
+
+    @Test
     void testNestedCondition() {
         And innerAnd = new And(new Equal("status", "active"), new GreaterThan("age", 18));
         Not condition = new Not(innerAnd);
 
         List<Object> params = condition.parameters();
         assertEquals(2, params.size());
+    }
+
+    @Test
+    void testNestedNegationsPreserveTheZeroHashReplacementAtEachLevel() {
+        // Choose a leaf that would give its immediate parent the zero used for an uncached hash.
+        final int increment = 31 * (31 * 17 + Operator.NOT.hashCode());
+        final int outer = increment + 1;
+        assertEquals(1, Not.wrapHash(-increment, 1));
+        assertEquals(outer == 0 ? 1 : outer, Not.wrapHash(-increment, 2));
     }
 
     @Test

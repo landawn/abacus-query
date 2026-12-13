@@ -268,7 +268,7 @@ public class WhereTest extends TestBase {
 
     @Test
     void testWithInCondition() {
-        Condition inCondition = Filters.in("status", new String[] { "active", "pending", "approved" });
+        Condition inCondition = Filters.in("status", "active", "pending", "approved");
         Where where = Filters.where(inCondition);
 
         assertNotNull(where);

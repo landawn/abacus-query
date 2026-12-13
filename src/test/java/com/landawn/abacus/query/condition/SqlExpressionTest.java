@@ -1009,6 +1009,15 @@ public class SqlExpressionTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> new Where(Filters.expr("#\u3000tmp.id = 1")));
         }
 
+        @Test
+        void testSubscriptIndicesAfterUnicodeNamesAndBindingsUseTheNamingPolicy() {
+            for (final String name : List.of("cafe\u0301", "col" + Character.toString(0x10400), "#{myItems}", "#{myItems, jdbcType=ARRAY}")) {
+                final String root = SqlExpression.of(name).toSql(NamingPolicy.SNAKE_CASE);
+                assertEquals(root + "[sort_index][next_index]", SqlExpression.of(name + "[sortIndex][nextIndex]").toSql(NamingPolicy.SNAKE_CASE), name);
+                assertEquals(root + "['x] sortIndex']", SqlExpression.of(name + "['x] sortIndex']").toSql(NamingPolicy.SNAKE_CASE), name);
+            }
+        }
+
         /**
          * The identifier fast path in {@code toSql} and the tokenizer path must render a lone identifier
          * identically regardless of its length (the former 16-char cutoff was only a scan bound), so a bare
@@ -2329,6 +2338,33 @@ public class SqlExpressionTest extends TestBase {
             assertFalse(SqlExpression.isSqlKeyword("count(*)"));
             assertTrue(SqlExpression.isSqlKeyword("COUNT"));
             assertTrue(SqlExpression.isSqlKeyword("CURRENT_TIMESTAMP"));
+            assertTrue(SqlExpression.isSqlKeyword("UESCAPE"));
+            assertFalse(SqlExpression.isSqlKeyword("current_user"));
+            assertTrue(SqlExpression.isSqlKeyword("TrUe"));
+            assertFalse(SqlExpression.isSqlKeyword("unKnownId"));
+            assertEquals("NuLl", SqlExpression.of("NuLl").toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("is_ready = FaLsE", SqlExpression.of("isReady = FaLsE").toSql(NamingPolicy.SNAKE_CASE));
+            assertThrows(UnsupportedOperationException.class, () -> QueryUtil.sqlKeywords().add("CUSTOM_WORD"));
+            for (final String token : QueryUtil.sqlKeywords()) {
+                assertEquals(token.matches("[A-Za-z_][A-Za-z0-9_]*"), SqlExpression.isSqlKeyword(token), token);
+            }
+        }
+
+        @Test
+        void testUnterminatedBlockCommentsAreRejectedBeforeComposingConditions() {
+            final SqlExpression expression = SqlExpression.of("value /* open");
+            assertThrows(IllegalArgumentException.class, () -> new Where(expression));
+            assertThrows(IllegalArgumentException.class, () -> new Having(expression));
+            assertThrows(IllegalArgumentException.class, () -> new On(expression));
+            assertThrows(IllegalArgumentException.class, () -> new And(expression));
+            assertThrows(IllegalArgumentException.class, () -> new Not(expression));
+            assertThrows(IllegalArgumentException.class, () -> new Equal("id", expression));
+            assertThrows(IllegalArgumentException.class, () -> new Between("id", expression, 2));
+            assertThrows(IllegalArgumentException.class, () -> new In("id", List.of(expression)));
+            assertThrows(IllegalArgumentException.class, () -> new SubQuery("records", "id", Filters.expr("WHERE id = 1 /* open")));
+
+            assertEquals("id = '/*'", new Equal("id", SqlExpression.of("'/*'")).toString());
+            assertEquals("WHERE id = 1", new Where(Filters.expr("/* closed */id = 1")).toString());
         }
     }
 

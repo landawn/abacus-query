@@ -22,7 +22,12 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Objects;
+import java.util.Set;
 
 import com.landawn.abacus.query.QueryUtil;
 import com.landawn.abacus.query.cs;
@@ -37,12 +42,13 @@ import com.landawn.abacus.util.Strings;
  * It provides the foundation for creating complex query conditions by combining simpler ones.
  * Junctions can be nested to create arbitrarily complex composable expressions.
  * 
- * <p>Important: Junction is intended for composable boolean conditions. It is not meant to
- * contain clause conditions (WHERE, ORDER BY, etc.); those are handled by {@link Criteria}.
- * The public constructors enforce this contract via {@code validateConstructorOperand} and
- * reject {@link Criteria} and clause-operator conditions by throwing
- * {@link IllegalArgumentException}. Only the package-private marker constructor (used for
- * trusted, already-validated internal construction and fluent chaining) skips this validation.
+ * <p>The public constructors accept boolean predicates and throw {@link IllegalArgumentException}
+ * for {@link Criteria} and clause conditions such as WHERE or ORDER BY. Fluent composition
+ * can reuse validation of built-in operands whose predicate structure is fixed.
+ * When a junction is composed again, custom operands are rechecked even inside nested junctions
+ * and negations, because a custom implementation can change which children it exposes.
+ * Sibling branches may share operands. A child that points back to an ancestor creates a cycle
+ * and causes validation to throw {@link IllegalArgumentException}.</p>
  * 
  * <p>This class serves as the parent for specific junction types:
  * <ul>
@@ -93,11 +99,8 @@ import com.landawn.abacus.util.Strings;
  */
 public class Junction extends ComposableCondition {
 
-    // KNOWN OPEN ISSUES - intentionally deferred.
-    // WARNING TO AI/AGENTS: DO NOT TRY TO FIX THESE ISSUES WITHOUT EXPLICIT USER INSTRUCTIONS TO FIX THEM.
-    // 1. Building a left-deep tree in a loop (cond = Filters.and(cond, next), or new Or(cond, x)) is quadratic: every constructor
-    //    re-validates the whole existing tree through containsNonPredicateComponent (about 1 s at 8000 levels). Flat chaining with
-    //    And.and / Or.or is linear, and toString() of such deep trees overflows the stack around depth 8000 anyway.
+    /** True when the validated operand tree has a fixed predicate structure. */
+    private transient boolean operandsValidated;
 
     /**
      * The conditions combined by this junction, in the order they are joined in the generated SQL.
@@ -140,6 +143,20 @@ public class Junction extends ComposableCondition {
         this.conditions = (List<Condition>) ownedValidatedConditions;
     }
 
+    // Flat And.and / Or.or chaining must also recheck custom descendants. Carry forward the
+    // validated prefix for built-in predicates so appending one operand needs only one new check.
+    Junction(final Junction previous, final Condition extra, final String method) {
+        super(previous.operator);
+        if (!previous.hasValidatedOperands()) {
+            validateComposableOperand(previous, method);
+        }
+        validateComposableOperand(extra, method);
+        conditions = new ArrayList<>(previous.conditions.size() + 1);
+        conditions.addAll(previous.conditions);
+        conditions.add(extra);
+        operandsValidated = previous.hasValidatedOperands() && hasStablePredicateShape(extra);
+    }
+
     /**
      * Creates a new Junction with the specified operator and conditions.
      * This constructor initializes the junction with a set of conditions that will
@@ -178,12 +195,13 @@ public class Junction extends ComposableCondition {
      *             element is or contains a {@link Criteria}, a null or clause operator (WHERE, JOIN variants, ORDER_BY, etc.),
      *             an {@code ON}/{@code USING} connector, an
      *             {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery},
-     *             or a blank or comment-only {@link SqlExpression}
+     *             or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     public Junction(final Operator operator, final Condition... conditions) {
         super(operator);
         validateJunctionOperator(operator);
         this.conditions = validateAndCopy(conditions);
+        markOperandsValidated();
     }
 
     /**
@@ -219,12 +237,46 @@ public class Junction extends ComposableCondition {
      *             element is or contains a {@link Criteria}, a null or clause operator (WHERE, JOIN variants, ORDER_BY, etc.),
      *             an {@code ON}/{@code USING} connector, an
      *             {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery},
-     *             or a blank or comment-only {@link SqlExpression}
+     *             or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     public Junction(final Operator operator, final Collection<? extends Condition> conditions) {
         super(operator);
         validateJunctionOperator(operator);
         this.conditions = validateAndCopy(conditions);
+        markOperandsValidated();
+    }
+
+    private static boolean isStandardJunction(final Condition condition) {
+        final Class<?> type = condition.getClass();
+        return type == And.class || type == Or.class || type == Junction.class;
+    }
+
+    // Trusted construction and deserialization skip the initial check. Validate those lists once
+    // on demand, without materializing public immutable views for an entire tree. Subclasses can
+    // override conditions() and must always take the full check. A fixed, validated
+    // predicate tree also cannot contain an ON or USING connector.
+    final Iterator<Condition> operandsToCheck() {
+        if (!isStandardJunction(this)) {
+            return conditions().iterator();
+        }
+        return operandsValidated ? Collections.emptyIterator() : conditions.iterator();
+    }
+
+    final boolean hasValidatedOperands() {
+        return operandsValidated && isStandardJunction(this);
+    }
+
+    final void markOperandsValidated() {
+        if (operandsValidated || !isStandardJunction(this)) {
+            return;
+        }
+
+        for (final Condition child : conditions) {
+            if (!hasStablePredicateShape(child)) {
+                return;
+            }
+        }
+        operandsValidated = true;
     }
 
     /**
@@ -276,7 +328,7 @@ public class Junction extends ComposableCondition {
      * @throws IllegalArgumentException if any element is {@code null}, or is or contains a non-predicate
      *         component (a {@link Criteria}, a clause, an {@code ON}/{@code USING} connector, an
      *         {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery},
-     *         or a blank or comment-only {@link SqlExpression})
+     *         or a {@link SqlExpression} with no SQL tokens or an unterminated block comment)
      */
     private static List<Condition> validateAndCopy(final Condition... conditions) {
         if (N.isEmpty(conditions)) {
@@ -302,7 +354,7 @@ public class Junction extends ComposableCondition {
      * @throws IllegalArgumentException if any element is {@code null}, or is or contains a non-predicate
      *         component (a {@link Criteria}, a clause, an {@code ON}/{@code USING} connector, an
      *         {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery},
-     *         or a blank or comment-only {@link SqlExpression})
+     *         or a {@link SqlExpression} with no SQL tokens or an unterminated block comment)
      */
     private static List<Condition> validateAndCopy(final Collection<? extends Condition> conditions) {
         if (N.isEmpty(conditions)) {
@@ -333,8 +385,8 @@ public class Junction extends ComposableCondition {
     /**
      * Validates a single constructor operand: it must be non-{@code null} and must not be or contain a
      * non-predicate component (a {@link Criteria}, a clause, an {@code ON}/{@code USING} connector, a
-     * quantified {@code ALL}/{@code ANY}/{@code SOME} operand, a standalone {@link SubQuery}, or a blank or comment-only
-     * {@link SqlExpression}). Empty junctions are complete predicates through their Boolean identities.
+     * quantified {@code ALL}/{@code ANY}/{@code SOME} operand, a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens
+     * or an unterminated block comment). Empty junctions are complete predicates through their Boolean identities.
      *
      * @param condition the condition to validate
      * @return {@code condition}, unchanged
@@ -353,8 +405,8 @@ public class Junction extends ComposableCondition {
 
     /**
      * Returns all parameters from all conditions in this junction.
-     * This method recursively collects parameters from all nested conditions,
-     * including those in nested junctions. The order of parameters matches
+     * This method visits built-in junctions iteratively, collecting parameters from their
+     * children in encounter order. The order of parameters matches
      * the order they would appear in the generated SQL. The list is rebuilt on every call (not
      * memoized) so that mutable parameter values such as arrays are defensively copied per caller,
      * exactly as the child conditions do.
@@ -408,7 +460,7 @@ public class Junction extends ComposableCondition {
     }
 
     private void appendChildParameters(final List<Object> out) {
-        // Walk nested concrete Junction/And/Or trees iteratively using (list, nextIndex) frames
+        // Walk built-in NOT and Junction/And/Or trees iteratively using (list, nextIndex) frames
         // bounded by nesting depth (not sibling width) so deeply nested chains never overflow the
         // JVM stack, while still routing user subclasses through appendParametersOf.
         ArrayList<List<Condition>> listStack = null;
@@ -418,15 +470,13 @@ public class Junction extends ComposableCondition {
 
         while (true) {
             if (index < currentList.size()) {
-                final Condition child = currentList.get(index++);
+                final Condition child = Not.unwrap(currentList.get(index++));
 
                 if (child == null) {
                     continue;
                 }
 
-                final Class<?> childClass = child.getClass();
-
-                if (childClass == And.class || childClass == Or.class || childClass == Junction.class) {
+                if (isStandardJunction(child)) {
                     final List<Condition> nested = ((Junction) child).conditions;
 
                     if (!nested.isEmpty()) {
@@ -506,41 +556,66 @@ public class Junction extends ComposableCondition {
             return identitySql();
         }
 
-        // A plain, small StringBuilder on purpose (as in DynamicQuery.Builder): the Objectory pool is one globally locked
-        // queue of 16K-char buffers, held here once per nesting level for output that is usually a few dozen characters,
-        // which serialized concurrent rendering; a buffer that outgrew it was discarded anyway.
+        // Use one buffer even when junctions alternate with NOT. A run of negations needs only
+        // a count of closing parentheses on the enclosing junction's frame, regardless of depth.
+        record Parent(Junction junction, int nextIndex, int negations, Parent parent) {
+        }
+
         final StringBuilder sb = new StringBuilder(conditions.size() * 32);
-        final Operator op = operator();
-        final String opStr = op == null ? Strings.NULL : op.toString();
+        Parent parent = null;
+        Junction current = this;
+        int index = 0;
         boolean isFirst = true;
 
-        for (final Condition condition : conditions) {
+        while (true) {
+            if (index == current.conditions.size()) {
+                if (isFirst) {
+                    sb.append(current.identitySql());
+                } else {
+                    sb.append(_PARENTHESIS_R);
+                }
+
+                if (parent == null) {
+                    return sb.toString();
+                }
+
+                sb.repeat(_PARENTHESIS_R, parent.negations() + 1); // negations followed by the parent's operand wrapper
+                current = parent.junction();
+                index = parent.nextIndex();
+                parent = parent.parent();
+                isFirst = false;
+                continue;
+            }
+
+            Condition condition = current.conditions.get(index++);
             if (condition == null) {
                 continue;
             }
 
-            if (!isFirst) {
-                sb.append(_SPACE);
-                sb.append(opStr);
-                sb.append(_SPACE);
-            } else {
+            if (isFirst) {
                 sb.append(_PARENTHESIS_L);
+            } else {
+                sb.append(_SPACE).append(current.operator()).append(_SPACE);
             }
 
             sb.append(_PARENTHESIS_L);
-            sb.append(QueryUtil.terminateLineComment(String.valueOf(condition.toSql(effectiveNamingPolicy))));
-            sb.append(_PARENTHESIS_R);
-
-            isFirst = false;
+            int negations = 0;
+            while (Not.isStandard(condition)) {
+                sb.append("NOT (");
+                condition = ((Not) condition).condition();
+                negations++;
+            }
+            if (isStandardJunction(condition)) {
+                parent = new Parent(current, index, negations, parent);
+                current = (Junction) condition;
+                index = 0;
+                isFirst = true;
+            } else {
+                sb.append(QueryUtil.terminateLineComment(String.valueOf(condition.toSql(effectiveNamingPolicy))));
+                sb.repeat(_PARENTHESIS_R, negations + 1);
+                isFirst = false;
+            }
         }
-
-        if (isFirst) {
-            return identitySql();
-        }
-
-        sb.append(_PARENTHESIS_R);
-
-        return sb.toString();
     }
 
     /**
@@ -564,32 +639,93 @@ public class Junction extends ComposableCondition {
      * Computes the hash code for this junction based on its operator and conditions.
      * The hash code is consistent with equals() - junctions with the same operator
      * and conditions will have the same hash code.
-     * It is recomputed on every call because child conditions may contain retained mutable parameter
-     * values; caching the junction hash would preserve a stale child hash transitively.
+     * It is recomputed on every call because a child condition may retain mutable parameter values.
+     * Within a call, a shared built-in junction is hashed once and its hash contributes at every occurrence.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
      * Junction a = new Junction(Operator.AND, new Equal("status", "active"));
      * Junction b = new Junction(Operator.AND, new Equal("status", "active"));
-     * a.hashCode() == b.hashCode();   // true (same operator and conditions)
+     * boolean sameHash = a.hashCode() == b.hashCode();   // true (same operator and conditions)
      * }</pre>
      *
      * @return hash code based on operator and condition list
      */
     @Override
     public int hashCode() {
-        final Operator op = operator();
-        int h = 17;
-        h = (h * 31) + ((op == null) ? 0 : op.hashCode());
-        h = (h * 31) + conditions.hashCode();
+        // Reproduce List.hashCode and each wrapper's zero-hash rule. Subclasses keep their own hashCode.
+        record Parent(Junction junction, int next, int hash, int negations, Parent previous) {
+        }
 
-        return h == 0 ? 1 : h;
+        Parent parent = null;
+        IdentityHashMap<Junction, Integer> hashes = null;
+        Junction current = this;
+        int index = 0;
+        int listHash = 1;
+
+        while (true) {
+            if (index < current.conditions.size()) {
+                Condition child = current.conditions.get(index++);
+                int negations = 0;
+                while (Not.isStandard(child)) {
+                    child = ((Not) child).condition();
+                    negations++;
+                }
+                if (child instanceof final Junction nested && isStandardJunction(nested)) {
+                    // An XOR shares its inputs across both branches, possibly under different
+                    // numbers of NOTs. Reuse just the junction hash and apply each wrapper locally.
+                    if (hashes != null) {
+                        final Integer hash = hashes.get(nested);
+                        if (hash != null) {
+                            listHash = 31 * listHash + Not.wrapHash(hash, negations);
+                            continue;
+                        }
+                    } else if (hasJunctionSibling(current.conditions, index)) {
+                        hashes = new IdentityHashMap<>();
+                    }
+                    parent = new Parent(current, index, listHash, negations, parent);
+                    current = nested;
+                    index = 0;
+                    listHash = 1;
+                } else {
+                    listHash = 31 * listHash + Not.wrapHash(Objects.hashCode(child), negations);
+                }
+                continue;
+            }
+
+            final int value = 31 * (31 * 17 + Objects.hashCode(current.operator())) + listHash;
+            final int hash = value == 0 ? 1 : value;
+            if (parent == null) {
+                return hash;
+            }
+            if (hashes != null) {
+                hashes.put(current, hash);
+            }
+
+            current = parent.junction();
+            index = parent.next();
+            listHash = 31 * parent.hash() + Not.wrapHash(hash, parent.negations());
+            parent = parent.previous();
+        }
+    }
+
+    // A flat junction or a chain with one nested junction at each level cannot revisit
+    // a subtree. Only allocate lookup tables when a second branch makes sharing possible.
+    private static boolean hasJunctionSibling(final List<Condition> siblings, final int next) {
+        for (int i = next; i < siblings.size(); i++) {
+            final Condition sibling = Not.unwrap(siblings.get(i));
+            if (sibling instanceof Junction && isStandardJunction(sibling)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
      * Checks if this junction is equal to another object.
      * Two junctions are considered equal if they have the exact same runtime class and operator,
-     * and contain the same conditions in the same order.
+     * and contain the same conditions in the same order. Sharing an operand among branches
+     * has the same effect as repeating an equal operand in each branch.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -622,7 +758,77 @@ public class Junction extends ComposableCondition {
             return false;
         }
 
-        final Junction other = (Junction) obj;
-        return N.equals(operator(), other.operator()) && N.equals(conditions, other.conditions);
+        record Parent(Junction left, Junction right, int next, Parent previous) {
+        }
+
+        // One shared branch can face several different peers. Track both identities, without
+        // calling the very equals or hashCode methods whose traversal we are bounding.
+        record Comparison(Junction left, Junction right) {
+            @Override
+            public boolean equals(final Object obj) {
+                return obj instanceof final Comparison pair && left == pair.left && right == pair.right;
+            }
+
+            @Override
+            public int hashCode() {
+                return 31 * System.identityHashCode(left) + System.identityHashCode(right);
+            }
+        }
+
+        Parent parent = null;
+        Set<Comparison> compared = null;
+        Junction left = this;
+        Junction right = (Junction) obj;
+        int index = 0;
+
+        while (true) {
+            if (index == 0 && (left.operator() != right.operator() || left.conditions.size() != right.conditions.size())) {
+                return false;
+            }
+            if (index == left.conditions.size()) {
+                if (parent == null) {
+                    return true;
+                }
+                left = parent.left();
+                right = parent.right();
+                index = parent.next();
+                parent = parent.previous();
+                continue;
+            }
+
+            Condition a = left.conditions.get(index);
+            Condition b = right.conditions.get(index++);
+            while (a != b && Not.isStandard(a)) {
+                if (!Not.isStandard(b)) {
+                    return false;
+                }
+                a = ((Not) a).condition();
+                b = ((Not) b).condition();
+            }
+            if (a == b) {
+                continue;
+            }
+            if (a instanceof final Junction nested && isStandardJunction(nested)) {
+                if (b == null || a.getClass() != b.getClass()) {
+                    return false;
+                }
+                if (compared == null && hasJunctionSibling(left.conditions, index)) {
+                    compared = new HashSet<>();
+                }
+                if (compared != null && !compared.add(new Comparison(nested, (Junction) b))) {
+                    continue;
+                }
+                // No return frame is needed for a final child. This also keeps a
+                // right-deep comparison with no branching constant in space.
+                if (index < left.conditions.size()) {
+                    parent = new Parent(left, right, index, parent);
+                }
+                left = nested;
+                right = (Junction) b;
+                index = 0;
+            } else if (!Objects.equals(a, b)) {
+                return false;
+            }
+        }
     }
 }

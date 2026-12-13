@@ -16,18 +16,23 @@ package com.landawn.abacus.query;
 import java.lang.ref.Reference;
 import java.lang.ref.ReferenceQueue;
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.SortedSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicReferenceArray;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
@@ -40,10 +45,9 @@ import com.landawn.abacus.parser.ParserUtil;
 import com.landawn.abacus.parser.ParserUtil.BeanInfo;
 import com.landawn.abacus.parser.ParserUtil.PropInfo;
 import com.landawn.abacus.query.condition.SqlExpression;
-import com.landawn.abacus.type.Type;
 import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.ImmutableMap;
-import com.landawn.abacus.util.InternalUtil;
+import com.landawn.abacus.util.ImmutableSet;
 import com.landawn.abacus.util.N;
 import com.landawn.abacus.util.NamingPolicy;
 import com.landawn.abacus.util.SK;
@@ -61,25 +65,6 @@ import com.landawn.abacus.util.Strings;
  * @see NamingPolicy
  */
 public final class QueryUtil {
-
-    // KNOWN OPEN ISSUES - intentionally deferred.
-    // WARNING TO AI/AGENTS: DO NOT TRY TO FIX THESE ISSUES WITHOUT EXPLICIT USER INSTRUCTIONS TO FIX THEM.
-    // 1. hasUnterminatedBlockComment has no H2 "//" reading and no Oracle q'[...]' reading, so a quote inside such a comment
-    //    or literal can hide an unclosed "/*": hasUnterminatedBlockComment("a // it's\n/* x 'y'") and
-    //    hasUnterminatedBlockComment("n = q'[it's]' /* x '") return false, and the H2/Oracle builders accept such FROM/JOIN/append
-    //    text (the database then rejects the unterminated comment at execution).
-    // 2. hasUnterminatedBlockComment applies backslash escapes to all quote kinds at once (or to none), never per quote kind, so it
-    //    misses readings where they apply only inside E'...' (PostgreSQL standard_conforming_strings) or inside '...' and "..." but not
-    //    `...` (MySQL): hasUnterminatedBlockComment("E'\\'' \"a\\\" /* \" '") and ("'\\'' `a\\` /* ` '") (Java literals) return false,
-    //    and a PostgreSQL builder accepts from("account a, (SELECT E'\\'' AS q, 1 AS \"a\\\") b /* \" '").where(...), whose WHERE
-    //    PostgreSQL reads as comment text (the database normally rejects the unterminated comment, unless a later fragment closes it).
-    // Other open issues:
-    // 3. selectPropNames(cls, true, excludedPropNames) matches exclusions by exact String equality, while selectPropNames(cls, false, ...),
-    //    insertPropNames and updatePropNames use the set's own contains: a case-insensitive TreeSet holding "FIRSTNAME" excludes
-    //    firstName only on the latter paths (Dsl and Selection inherit the difference when sub-entity properties are included).
-    // 4. BigQuery triple-quoted strings ('''...''' and """...""") may contain lone quotes, but no reading models them:
-    //    hasUnterminatedBlockComment("'''it's''' /* y '") is false and terminateLineComment("'''it's''' -- c '") adds no line feed.
-    // See also the known issues listed under the AbstractQueryBuilder class declaration.
 
     /**
      * Describes the database column associated with a property or column lookup key.
@@ -111,11 +96,125 @@ public final class QueryUtil {
     }
 
     /**
-     * Capacity of the per-class object pools used by the query builders (for example, the
-     * property-name pools in {@code AbstractQueryBuilder}); mirrors {@code InternalUtil.POOL_SIZE}.
+     * Returns the immutable set of tokens excluded from SQL identifier conversion. Includes the
+     * public strings in {@link SK} and their upper-case forms, plus dialect-specific keywords.
+     * A lower-case identifier such as {@code current_user} can still name a real column.
+     * Renderers also recognize {@link #isSqlLiteralKeyword(String) literal keywords} in any case.
+     *
+     * <p><b>Usage Examples</b></p>
+     * <pre>{@code
+     * QueryUtil.sqlKeywords().contains("CURRENT_USER");   // true
+     * QueryUtil.sqlKeywords().contains("current_user");   // false
+     * }</pre>
+     *
+     * @return case-sensitive SQL tokens shared by the expression and query renderers
      */
-    @SuppressWarnings("deprecation")
-    static final int POOL_SIZE = InternalUtil.POOL_SIZE;
+    @Internal
+    public static Set<String> sqlKeywords() {
+        return Keywords.TOKENS;
+    }
+
+    /**
+     * Tests for a null or truth-value literal. Converting a mixed-case spelling such as
+     * {@code TrUe} to snake case would turn the literal into an identifier.
+     *
+     * <p><b>Usage Examples</b></p>
+     * <pre>{@code
+     * QueryUtil.isSqlLiteralKeyword("TrUe");        // true
+     * QueryUtil.isSqlLiteralKeyword("trueValue");   // false
+     * }</pre>
+     *
+     * @param token a single unquoted token, possibly {@code null}
+     * @return whether the token spells {@code NULL}, {@code TRUE}, {@code FALSE} or {@code UNKNOWN}, ignoring ASCII case
+     */
+    @Internal
+    public static boolean isSqlLiteralKeyword(final String token) {
+        // Java also folds the long s to S and the Kelvin sign to K. Those can be parts of column
+        // names, so only exempt ASCII spellings from identifier conversion.
+        return token != null && switch (token.length()) {
+            case 4 -> "NULL".equalsIgnoreCase(token) || "TRUE".equalsIgnoreCase(token);
+            case 5 -> "FALSE".equalsIgnoreCase(token);
+            case 7 -> "UNKNOWN".equalsIgnoreCase(token);
+            default -> false;
+        } && SqlParser.isAsciiWord(token, 0, token.length());
+    }
+
+    /** Whether a single bare token, such as {@code CURRENT_TIMESTAMP}, denotes a computed value. */
+    static boolean isSqlValueExpression(final String token) {
+        return Keywords.VALUE_EXPRESSIONS.contains(token) || isSqlLiteralKeyword(token);
+    }
+
+    // Lazy initialization keeps the reflective scan off the metadata and placeholder-only paths.
+    private static final class Keywords {
+        private static final Set<String> VALUE_EXPRESSIONS = Set.of("NULL", "TRUE", "FALSE", "UNKNOWN", "CURRENT_CATALOG", "CURRENT_DATE", "CURRENT_PATH",
+                "CURRENT_ROLE", "CURRENT_SCHEMA", "CURRENT_TIME", "CURRENT_TIMESTAMP", "CURRENT_USER", "LOCALTIME", "LOCALTIMESTAMP", "SESSION_USER",
+                "SYSTEM_USER", "UTC_DATE", "UTC_TIME", "UTC_TIMESTAMP", "BINARY_FLOAT_NAN", "BINARY_FLOAT_INFINITY", "BINARY_DOUBLE_NAN",
+                "BINARY_DOUBLE_INFINITY");
+
+        private static final Set<String> TOKENS = load();
+
+        private static Set<String> load() {
+            final Set<String> tokens = N.newHashSet(256);
+            for (final Field field : SK.class.getDeclaredFields()) {
+                final int modifiers = field.getModifiers();
+                if (field.getType() != String.class || !Modifier.isPublic(modifiers) || !Modifier.isStatic(modifiers) || !Modifier.isFinal(modifiers)) {
+                    continue;
+                }
+
+                try {
+                    for (final String part : Strings.split((String) field.get(null), ' ', true)) {
+                        tokens.add(part);
+                        tokens.add(part.toUpperCase(Locale.ROOT));
+                    }
+                } catch (final IllegalAccessException e) {
+                    throw new ExceptionInInitializerError(e);
+                }
+            }
+
+            // A naming policy would otherwise change the underscores in e.g. DAY_HOUR or CURRENT_USER.
+            tokens.addAll(VALUE_EXPRESSIONS);
+            tokens.addAll(List.of("NAN", "INFINITE", "DAY_HOUR", "DAY_MINUTE", "DAY_SECOND", "DAY_MICROSECOND", "HOUR_MINUTE", "HOUR_SECOND",
+                    "HOUR_MICROSECOND", "MINUTE_SECOND", "MINUTE_MICROSECOND", "SECOND_MICROSECOND", "YEAR_MONTH", "BINARY_DOUBLE", "BINARY_FLOAT",
+                    "TIMEZONE_HOUR", "TIMEZONE_MINUTE", "TIMEZONE_REGION", "TIMEZONE_ABBR", "CONNECT_BY_ROOT", "CONNECT_BY_ISLEAF", "CONNECT_BY_ISCYCLE"));
+            return ImmutableSet.wrap(tokens);
+        }
+    }
+
+    /**
+     * Snapshots a map in encounter order using value equality. Identity maps and maps with custom comparators
+     * can expose distinct keys with the same spelling. Silently retaining only the last value loses a binding.
+     */
+    static <V> Map<String, V> copyDistinctKeys(final Map<?, ? extends V> source, final String argName) {
+        return copyDistinctKeys(source, argName, null);
+    }
+
+    static <V> Map<String, V> copyDistinctKeys(final Map<?, ? extends V> source, final String argName, final String invalidKeyPrefix) {
+        // AbstractMap.size() can acquire a different entry view from the one being copied.
+        final Set<? extends Map.Entry<?, ? extends V>> entries = source.entrySet();
+        final Map<String, V> copy = LinkedHashMap.newLinkedHashMap(entries.size());
+
+        for (final Map.Entry<?, ? extends V> entry : entries) {
+            if (entry == null) {
+                throw new IllegalArgumentException(argName + " contains a null entry");
+            }
+            final Object rawKey = entry.getKey();
+
+            if (!(rawKey instanceof final String key)) {
+                final String message = invalidKeyPrefix == null ? argName + " keys must be non-blank strings, but found: " : invalidKeyPrefix;
+                throw new IllegalArgumentException(message + rawKey);
+            }
+
+            final int size = copy.size();
+            copy.put(key, entry.getValue());
+
+            // put() also returns null when replacing an existing null, so check the size.
+            if (copy.size() == size) {
+                throw new IllegalArgumentException(argName + " contains a duplicate key: " + key);
+            }
+        }
+
+        return copy;
+    }
 
     /**
      * Default maximum depth for expanding nested bean properties into dot-notation column mappings,
@@ -139,18 +238,25 @@ public final class QueryUtil {
      * empty slots and is rejected again on the next call.
      */
     private static final class ClassMetadata {
+        // ImmutableSet can be defined by a reloadable copy of abacus-common. Keep these
+        // snapshots under the same loader ownership policy as column metadata.
+        private final AtomicReference<ImmutableSet<String>> subEntityNames = new AtomicReference<>();
+        private final AtomicReference<Set<String>[]> propertyNames = new AtomicReference<>();
+
+        private static final int POLICY_COUNT = NamingPolicy.values().length;
+
         /** The map built by {@link QueryUtil#columnToPropNameMap(Class)}. */
         final AtomicReference<ImmutableMap<String, String>> columnToPropNameMap = new AtomicReference<>();
 
         /** The maps built by {@link QueryUtil#propToColumnNameMap(Class, NamingPolicy)}, one slot per {@code NamingPolicy.ordinal()}. */
-        final AtomicReferenceArray<ImmutableMap<String, String>> propColumnNameMaps = new AtomicReferenceArray<>(NamingPolicy.values().length);
+        final AtomicReferenceArray<ImmutableMap<String, String>> propColumnNameMaps = new AtomicReferenceArray<>(POLICY_COUNT);
 
         /**
          * The maps built by {@link QueryUtil#propToColumnInfoMap(Class, NamingPolicy)}, one slot per {@code NamingPolicy.ordinal()}:
          * warm reads are a lock-free volatile element read (a synchronized EnumMap made every builder thread contend on one
          * monitor per entity class); first builds still publish under this array's lock.
          */
-        final AtomicReferenceArray<ImmutableMap<String, ColumnInfo>> propColumnInfoMaps = new AtomicReferenceArray<>(NamingPolicy.values().length);
+        final AtomicReferenceArray<ImmutableMap<String, ColumnInfo>> propColumnInfoMaps = new AtomicReferenceArray<>(POLICY_COUNT);
 
         /**
          * The {@link PropInfo} objects of the class's ID property names (in {@link QueryUtil#idPropNames(Class)} order), so an
@@ -176,28 +282,71 @@ public final class QueryUtil {
         final AtomicReferenceArray<PropInfo[]> noExclusionInsertPropInfos = new AtomicReferenceArray<>(2);
     }
 
+    private static final Object UNCACHED_METADATA = new Object();
+
     /**
-     * The {@link ClassMetadata} of each class. A {@link ClassValue} attaches the holder to the class itself instead of
-     * keying a static map by the class: a static map kept every entity class (and its class loader) reachable forever,
-     * and needed one lookup per cache where a warm insert now resolves its one holder.
+     * Store metadata on a class only when its loader already retains this library's loader.
+     * A parent can outlive this library, for example when a server shares entities between
+     * plugins. Give it a plain JDK token and keep its metadata on the library side. Neither a
+     * plugin nor a sibling plugin may keep the other alive through this cache.
      */
-    private static final ClassValue<ClassMetadata> CLASS_METADATA = new ClassValue<>() {
+    private static final ClassValue<Object> CLASS_METADATA = new ClassValue<>() {
         @Override
-        protected ClassMetadata computeValue(final Class<?> type) {
-            return new ClassMetadata();
+        protected Object computeValue(final Class<?> type) {
+            final ClassLoader owner = type.getClassLoader();
+            final ClassLoader library = QueryUtil.class.getClassLoader();
+            if (hasLoaderInChain(owner, library)) {
+                return new ClassMetadata();
+            }
+            if (!hasLoaderInChain(library, owner)) {
+                return UNCACHED_METADATA;
+            }
+
+            // A hidden class and its array types can unload before their defining loader.
+            Class<?> component = type;
+            while (component.isArray()) {
+                component = component.getComponentType();
+            }
+            return component.isHidden() ? UNCACHED_METADATA : new Object();
         }
     };
 
+    // Include the starting loader and the bootstrap loader (null) at the end of every chain.
+    private static boolean hasLoaderInChain(ClassLoader loader, final ClassLoader target) {
+        while (loader != null && loader != target) {
+            loader = loader.getParent();
+        }
+        return loader == target;
+    }
+
+    private static final Map<Object, ClassMetadata> PARENT_METADATA = new ConcurrentHashMap<>();
+
+    private static ClassMetadata metadataFor(final Class<?> entityClass) {
+        final Object slot = CLASS_METADATA.get(entityClass);
+        if (slot instanceof final ClassMetadata metadata) {
+            return metadata;
+        }
+        // Only the published token is registered. ClassValue may discard a concurrent first computation.
+        return slot == UNCACHED_METADATA ? new ClassMetadata() : PARENT_METADATA.computeIfAbsent(slot, key -> new ClassMetadata());
+    }
+
+    static AtomicReference<ImmutableSet<String>> subEntityNamesSlot(final Class<?> type) {
+        return metadataFor(type).subEntityNames;
+    }
+
+    static AtomicReference<Set<String>[]> propertyNamesSlot(final Class<?> type) {
+        return metadataFor(type).propertyNames;
+    }
+
     /**
-     * Returns the cached immutable, no-exclusion property-name list for the given entity class and
-     * {@code SqlBuilder.loadPropNamesByClass(Class)} slot, building (and memoizing) it on first use.
-     * The cached list is a defensive immutable copy of the corresponding cached prop-name set, so a
-     * single stable instance is returned for every no-exclusion call.
+     * Returns an immutable snapshot of a property-name set from {@code SqlBuilder.loadPropNamesByClass(Class)}.
+     * The list is built once per metadata slot. Builders can recognize a cached list by reference
+     * and otherwise resolve properties by name, including for classes with independent loader lifetimes.
      *
-     * @param metadata the {@link #CLASS_METADATA} holder of {@code entityClass}
+     * @param metadata the holder returned by {@link #metadataFor(Class)} for {@code entityClass}
      * @param entityClass the entity class whose prop-name list is requested
      * @param slot the {@code loadPropNamesByClass} array index (0, 1, 2, 3, or 4)
-     * @return the memoized immutable list for that (class, slot)
+     * @return the immutable list for this metadata slot
      * @throws IllegalArgumentException if {@code entityClass} is not a valid entity bean class
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
      *         for a {@code LocalDate} or {@code LocalTime} property
@@ -235,7 +384,7 @@ public final class QueryUtil {
             return null;
         }
 
-        final ClassMetadata metadata = CLASS_METADATA.get(entityClass);
+        final ClassMetadata metadata = metadataFor(entityClass);
         final AtomicReferenceArray<ImmutableList<String>> namesCache = metadata.noExclusionPropNames;
         final int slot = namesCache.get(2) == propNames ? 0 : namesCache.get(3) == propNames ? 1 : -1;
 
@@ -325,7 +474,7 @@ public final class QueryUtil {
 
         final NamingPolicy effectiveNamingPolicy = namingPolicy == null ? NamingPolicy.SNAKE_CASE : namingPolicy;
         final int slot = effectiveNamingPolicy.ordinal();
-        final ClassMetadata metadata = CLASS_METADATA.get(entityClass);
+        final ClassMetadata metadata = metadataFor(entityClass);
         final AtomicReferenceArray<ImmutableMap<String, ColumnInfo>> namingPropColumnInfoMap = metadata.propColumnInfoMaps;
         ImmutableMap<String, ColumnInfo> result = namingPropColumnInfoMap.get(slot);
 
@@ -366,50 +515,67 @@ public final class QueryUtil {
 
     /**
      * The entity class of each non-empty map published by {@link #propToColumnInfoMap(Class, NamingPolicy)}, keyed by
-     * map identity, for {@link #beanInfoForColumnInfoMap(Map)}. The class is held weakly: this map is a static root, and
-     * a strong reference (or one to the class's {@code BeanInfo}) would keep every entity class and its class loader
-     * reachable forever. An entry whose class has been unloaded is removed on a later registration.
+     * map identity, for {@link #beanInfoForColumnInfoMap(Map)}. Hold both class and column map weakly.
+     * The class metadata owns the column map during normal use. After unloading, the potentially large
+     * map can be reclaimed even if no new class is registered to drain the queue.
      */
     private static final Map<IdentityMapKey, ColumnInfoMapOwner> columnInfoMapOwners = new ConcurrentHashMap<>();
 
-    /** Receives each {@link ColumnInfoMapOwner} whose class has been unloaded. */
-    private static final ReferenceQueue<Class<?>> unloadedColumnInfoMapOwners = new ReferenceQueue<>();
+    /** Either referent can disappear first, especially when a hidden class outlives an uncached map. */
+    private static final ReferenceQueue<Object> retiredColumnInfo = new ReferenceQueue<>();
 
     /** A weak reference to the entity class of a {@link ColumnInfo} map, which knows its own key for removal. */
     private static final class ColumnInfoMapOwner extends WeakReference<Class<?>> {
         final IdentityMapKey key;
 
         ColumnInfoMapOwner(final Class<?> entityClass, final IdentityMapKey key) {
-            super(entityClass, unloadedColumnInfoMapOwners);
+            super(entityClass, retiredColumnInfo);
             this.key = key;
         }
     }
 
     private static void registerColumnInfoMapOwner(final ImmutableMap<String, ColumnInfo> columnInfoMap, final Class<?> entityClass) {
-        for (Reference<? extends Class<?>> unloaded; (unloaded = unloadedColumnInfoMapOwners.poll()) != null;) {
-            final ColumnInfoMapOwner owner = (ColumnInfoMapOwner) unloaded;
-            columnInfoMapOwners.remove(owner.key, owner);
+        for (Reference<?> retired; (retired = retiredColumnInfo.poll()) != null;) {
+            if (retired instanceof final ColumnInfoMapOwner owner) {
+                columnInfoMapOwners.remove(owner.key, owner);
+            } else {
+                // A cleared key only matches itself. Its identity hash remains stable after collection.
+                columnInfoMapOwners.remove(retired);
+            }
         }
 
-        final IdentityMapKey key = new IdentityMapKey(columnInfoMap);
+        final IdentityMapKey key = new IdentityMapKey(columnInfoMap, retiredColumnInfo);
         columnInfoMapOwners.put(key, new ColumnInfoMapOwner(entityClass, key));
+        // Do not let a concurrent drain consume either notification before publication.
+        Reference.reachabilityFence(columnInfoMap);
+        Reference.reachabilityFence(entityClass);
     }
 
-    private static final class IdentityMapKey {
-        final Map<String, ColumnInfo> map;
+    private static final class IdentityMapKey extends WeakReference<Map<String, ColumnInfo>> {
+        private final int hash;
 
         IdentityMapKey(final Map<String, ColumnInfo> map) {
-            this.map = map;
+            this(map, null); // A temporary lookup key never needs a queue notification.
+        }
+
+        IdentityMapKey(final Map<String, ColumnInfo> map, final ReferenceQueue<Object> queue) {
+            super(map, queue);
+            hash = System.identityHashCode(map);
         }
 
         @Override
         public int hashCode() {
-            return System.identityHashCode(map);
+            return hash;
         }
 
         @Override
         public boolean equals(final Object obj) {
-            return obj instanceof IdentityMapKey other && other.map == map;
+            if (this == obj) {
+                return true; // The queue must still remove this exact key after it has been cleared.
+            }
+
+            final Map<String, ColumnInfo> map = get();
+            return map != null && obj instanceof final IdentityMapKey other && other.refersTo(map);
         }
     }
 
@@ -423,6 +589,8 @@ public final class QueryUtil {
         }
 
         final ColumnInfoMapOwner owner = columnInfoMapOwners.get(new IdentityMapKey(columnInfoMap));
+        // The temporary lookup key is also weak. Keep its referent live through the table lookup.
+        Reference.reachabilityFence(columnInfoMap);
         final Class<?> entityClass = owner == null ? null : owner.get();
 
         // Looked up rather than retained: a BeanInfo kept here would outlive ParserUtil's own (evicting) pool.
@@ -676,17 +844,44 @@ public final class QueryUtil {
     private static final int BLOCK_SCAN_NESTED_COMMENTS = 16;
     private static final int BLOCK_SCAN_MYSQL_DASH_COMMENTS = 32;
     private static final int BLOCK_SCAN_DOLLAR_QUOTES = 64;
+    private static final int BLOCK_SCAN_ESCAPE_STRINGS = 128;
+    private static final int BLOCK_SCAN_SINGLE_ESCAPES = 256;
+    private static final int BLOCK_SCAN_DOUBLE_ESCAPES = 512;
+    private static final int BLOCK_SCAN_H2 = 1024;
+    private static final int BLOCK_SCAN_ORACLE_QUOTES = 2048;
+    private static final int BLOCK_SCAN_TRIPLE_QUOTES = 4096;
+    private static final int BLOCK_SCAN_BYTE_STRINGS = 8192;
+
+    private static final int ORACLE_READING = BLOCK_SCAN_ORACLE_QUOTES | BLOCK_SCAN_CR_ENDS_LINE_COMMENT;
+    private static final int POSTGRES_READING = BLOCK_SCAN_ESCAPE_STRINGS | BLOCK_SCAN_CR_ENDS_LINE_COMMENT | BLOCK_SCAN_NESTED_COMMENTS
+            | BLOCK_SCAN_DOLLAR_QUOTES;
+    private static final int TRIPLE_QUOTE_READING = BLOCK_SCAN_TRIPLE_QUOTES | BLOCK_SCAN_BACKSLASH_ESCAPES | BLOCK_SCAN_HASH_COMMENTS
+            | BLOCK_SCAN_CR_ENDS_LINE_COMMENT;
+    private static final int BYTE_STRING_READING = BLOCK_SCAN_BYTE_STRINGS | BLOCK_SCAN_ESCAPE_STRINGS | BLOCK_SCAN_NESTED_COMMENTS | BLOCK_SCAN_DOLLAR_QUOTES;
+
+    private enum ScanEnd {
+        TEXT, QUOTE, LINE_COMMENT, BLOCK_COMMENT
+    }
 
     /**
-     * Reports whether {@code sql} opens a {@code /*} block comment that is never closed under any of its plausible lexical
-     * readings: string literals with or without backslash escapes, a {@code --} comment ended by any line break or, as in
+     * Reports whether at least one plausible lexical reading of {@code sql} leaves a {@code /*} block comment open.
+     * The scanner accounts for string literals with or without backslash escapes, a {@code --} comment ended by any line break or, as in
      * MySQL and SQLite, only by {@code '\n'}, a {@code #} that starts a line comment (MySQL) or not, {@code [...]} as a
      * quoted identifier (SQL Server) or not, block comments that nest (PostgreSQL, SQL Server, H2) or not, a {@code --}
      * that starts a comment wherever it occurs or, as in MySQL and MariaDB, only before whitespace, a control character or
      * the end of the text (there the {@code /*} of {@code t --/*} opens a block comment), and PostgreSQL dollar-quoted
      * strings ({@code $$...$$}, {@code $tag$...$tag$}) or none (in {@code $$'$$ /* x '} only the dollar-quote reading
-     * leaves the comment open). Each extra reading can only add a {@code true} answer, so the check fails closed.
+     * leaves the comment open). It also checks PostgreSQL escape strings and MySQL string literals separately
+     * from quoted identifiers. Additional readings recognize H2 {@code //} comments, Oracle alternative quotes,
+     * BigQuery triple-quoted literals and CockroachDB byte strings.
      * The scan is linear in the length of {@code sql} for each reading.
+     *
+     * <p><b>Usage Examples</b></p>
+     * <pre>{@code
+     * String close = "*" + "/";
+     * QueryUtil.hasUnterminatedBlockComment("/* outer /* inner " + close);   // true
+     * QueryUtil.hasUnterminatedBlockComment("SELECT '/*'");                  // false
+     * }</pre>
      *
      * @param sql the text to scan (must not be {@code null})
      * @return {@code true} if text appended after {@code sql} could continue an open block comment
@@ -695,7 +890,11 @@ public final class QueryUtil {
     @Internal
     public static boolean hasUnterminatedBlockComment(final String sql) {
         N.checkArgNotNull(sql, cs.sql);
+        return hasUnterminatedBlockComment(sql, true);
+    }
 
+    /** A dialect without bracket identifiers cannot end a quoted array key at a literal {@code ]}. */
+    static boolean hasUnterminatedBlockComment(final String sql, final boolean bracketIdentifiers) {
         final int firstBlockCommentStart = sql.indexOf("/*");
 
         if (firstBlockCommentStart < 0) {
@@ -705,11 +904,15 @@ public final class QueryUtil {
         final int lastBlockCommentStart = sql.lastIndexOf("/*");
 
         // Only readings that can differ for this text are run: a reading flag is irrelevant without its trigger character.
-        final boolean hasBackslashInQuote = sql.indexOf('\\') >= 0 && (sql.indexOf('\'') >= 0 || sql.indexOf('"') >= 0 || sql.indexOf('`') >= 0);
+        final boolean hasBackslash = sql.indexOf('\\') >= 0;
+        final boolean escapedSingle = hasBackslash && sql.contains("\\'");
+        final boolean escapedDouble = hasBackslash && sql.contains("\\\"");
+        final boolean escapedBacktick = hasBackslash && sql.contains("\\`");
+        final boolean hasBackslashInQuote = escapedSingle || escapedDouble || escapedBacktick;
         final boolean hasHash = sql.indexOf('#') >= 0;
         final boolean hasLoneCrInLineComment = (hasHash || sql.indexOf("--") >= 0) && hasLoneCarriageReturn(sql, lastBlockCommentStart);
         final int relevant = (hasBackslashInQuote ? BLOCK_SCAN_BACKSLASH_ESCAPES : 0) | (hasLoneCrInLineComment ? BLOCK_SCAN_CR_ENDS_LINE_COMMENT : 0)
-                | (hasHash ? BLOCK_SCAN_HASH_COMMENTS : 0) | (sql.indexOf('[') >= 0 ? BLOCK_SCAN_BRACKET_IDENTIFIERS : 0)
+                | (hasHash ? BLOCK_SCAN_HASH_COMMENTS : 0) | (bracketIdentifiers && sql.indexOf('[') >= 0 ? BLOCK_SCAN_BRACKET_IDENTIFIERS : 0)
                 | (firstBlockCommentStart < lastBlockCommentStart ? BLOCK_SCAN_NESTED_COMMENTS : 0)
                 | (hasDashesNotStartingMySqlComment(sql) ? BLOCK_SCAN_MYSQL_DASH_COMMENTS : 0)
                 | (SqlParser.containsDollarQuoteOpener(sql, false) ? BLOCK_SCAN_DOLLAR_QUOTES : 0);
@@ -725,33 +928,145 @@ public final class QueryUtil {
             }
         }
 
+        // Run these dialects separately, so their syntax does not multiply the number of generic readings.
+        if (sql.contains("//") && hasUnterminatedBlockComment(sql,
+                BLOCK_SCAN_H2 | BLOCK_SCAN_CR_ENDS_LINE_COMMENT | BLOCK_SCAN_NESTED_COMMENTS | BLOCK_SCAN_DOLLAR_QUOTES, lastBlockCommentStart)) {
+            return true;
+        }
+
+        if (hasDialectEnding(sql, lastBlockCommentStart, ScanEnd.BLOCK_COMMENT)) {
+            return true;
+        }
+
+        // A single "all escapes" switch can let one quote hide the next opener.
+        if (escapedSingle) {
+            final int postgres = BLOCK_SCAN_CR_ENDS_LINE_COMMENT | BLOCK_SCAN_NESTED_COMMENTS | BLOCK_SCAN_DOLLAR_QUOTES;
+            if ((sql.contains("E'") || sql.contains("e'")) && hasUnterminatedBlockComment(sql, postgres | BLOCK_SCAN_ESCAPE_STRINGS, lastBlockCommentStart)) {
+                return true;
+            }
+
+            if ((escapedDouble || escapedBacktick) && hasUnterminatedBlockComment(sql, postgres | BLOCK_SCAN_SINGLE_ESCAPES, lastBlockCommentStart)) {
+                return true;
+            }
+        }
+
+        // ANSI_QUOTES changes double-quote handling without disabling escapes in string literals.
+        if (escapedSingle && (escapedDouble || escapedBacktick) && hasUnterminatedBlockComment(sql,
+                BLOCK_SCAN_HASH_COMMENTS | BLOCK_SCAN_MYSQL_DASH_COMMENTS | BLOCK_SCAN_SINGLE_ESCAPES, lastBlockCommentStart)) {
+            return true;
+        }
+
+        if (escapedBacktick && (escapedSingle || escapedDouble)) {
+            final int mysql = BLOCK_SCAN_HASH_COMMENTS | BLOCK_SCAN_MYSQL_DASH_COMMENTS | BLOCK_SCAN_SINGLE_ESCAPES | BLOCK_SCAN_DOUBLE_ESCAPES;
+            return hasUnterminatedBlockComment(sql, mysql, lastBlockCommentStart);
+        }
+
         return false;
     }
 
-    /**
-     * Scans {@code sql} under one lexical reading (a combination of the {@code BLOCK_SCAN_*} flags). Quoted text
-     * ({@code '...'}, {@code "..."}, {@code `...`}, doubled-quote escapes, and {@code [...]} with {@code ]]} when bracket
-     * identifiers are read) and line comments are skipped. An unterminated quote is NOT taken to quote the rest of the
-     * text: another lexer may skip it (inside a {@code #} comment or an {@code [it's]} identifier), so the scan continues
-     * right after it and treats later copies of that quote character as plain text. Under the dollar-quote reading, a
-     * dollar-quoted string is skipped too, and one that is never closed holds the rest of the text.
-     *
-     * @param sql the text to scan
-     * @param reading the {@code BLOCK_SCAN_*} flags of this reading
-     * @param lastBlockCommentStart the last raw {@code /*} position, shared by all readings
-     * @return {@code true} if text appended after {@code sql} would continue an open block comment
-     */
     private static boolean hasUnterminatedBlockComment(final String sql, final int reading, final int lastBlockCommentStart) {
+        return scanComments(sql, reading, lastBlockCommentStart) == ScanEnd.BLOCK_COMMENT;
+    }
+
+    static boolean endsInDialectLineComment(final String sql) {
+        // A hash operator or an array key containing ']' can misalign later quotes when
+        // interpreted as a hash comment or bracketed identifier. Check the PostgreSQL reading too.
+        if (hasDialectEnding(sql, -1, ScanEnd.LINE_COMMENT)) {
+            return true;
+        }
+
+        // An unqualified bracket identifier such as [-- quoted] is still data. A delimiter
+        // inside a subscript can affect how a *later* dash pair is interpreted.
+        final int dash = sql.lastIndexOf("--");
+        if (dash <= 0) {
+            return false;
+        }
+        final int hash = sql.indexOf('#', 0, dash);
+        final boolean hashOnEarlierLine = hash >= 0 && containsLineBreak(sql, hash, dash);
+        // A later '[' may itself be quoted text or part of the comment. Look past it
+        // for an earlier subscript, but leave consecutive bracket identifiers alone.
+        int bracket = sql.lastIndexOf('[', dash);
+        final int close = sql.lastIndexOf(']', dash);
+        boolean bracketReading = bracket >= 0 && bracket < close;
+        while (!bracketReading && bracket > 0 && close >= 0) {
+            bracket = sql.lastIndexOf('[', bracket - 1);
+            bracketReading = bracket >= 0 && bracket < close && mayStartArrayAccess(sql, bracket);
+        }
+        return (hashOnEarlierLine || bracketReading) && scanComments(sql, POSTGRES_READING, -1) == ScanEnd.LINE_COMMENT;
+    }
+
+    static boolean hasArrayAccess(final String sql) {
+        for (int i = sql.indexOf('['); i >= 0; i = sql.indexOf('[', i + 1)) {
+            if (mayStartArrayAccess(sql, i)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static boolean mayStartArrayAccess(final String sql, final int bracket) {
+        if (SqlParser.isGluedSubscript(sql, bracket)) {
+            return true;
+        }
+        int end = bracket;
+        while (end > 0 && Character.isWhitespace(sql.charAt(end - 1))) {
+            end--;
+        }
+        return end > 0 && (sql.charAt(end - 1) == ')' || sql.charAt(end - 1) == '"' || sql.charAt(end - 1) == ']' && end == bracket
+                || end >= 5 && sql.regionMatches(true, end - 5, "ARRAY", 0, 5) && (end == 5 || !Character.isUnicodeIdentifierPart(sql.charAt(end - 6))));
+    }
+
+    static boolean endsInPostgresQuote(final String sql) {
+        return scanComments(sql, POSTGRES_READING, -1) == ScanEnd.QUOTE;
+    }
+
+    static boolean endsInPostgresLineComment(final String sql) {
+        return scanComments(sql, POSTGRES_READING, -1) == ScanEnd.LINE_COMMENT;
+    }
+
+    static boolean endsInDialectQuote(final String sql) {
+        return hasDialectEnding(sql, -1, ScanEnd.QUOTE);
+    }
+
+    /** A later fragment may introduce dialect syntax, so agreement at a merge point must include those readings too. */
+    static boolean isClosedUnderDialectReadings(final String sql) {
+        return scanComments(sql, ORACLE_READING, -1) == ScanEnd.TEXT && scanComments(sql, TRIPLE_QUOTE_READING, -1) == ScanEnd.TEXT
+                && scanComments(sql, BYTE_STRING_READING, -1) == ScanEnd.TEXT;
+    }
+
+    // The same literal boundaries must be used when checking an open block, a trailing line comment,
+    // and a quote that may be closed by the next fragment. Only run a dialect when its syntax is present.
+    private static boolean hasDialectEnding(final String sql, final int lastBlockStart, final ScanEnd expected) {
+        if ((sql.contains("q'") || sql.contains("Q'")) && scanComments(sql, ORACLE_READING, lastBlockStart) == expected) {
+            return true;
+        }
+
+        if ((sql.contains("'''") || sql.contains("\"\"\"")) && scanComments(sql, TRIPLE_QUOTE_READING, lastBlockStart) == expected) {
+            return true;
+        }
+
+        return (sql.contains("b'") || sql.contains("B'")) && sql.contains("\\'") && scanComments(sql, BYTE_STRING_READING, lastBlockStart) == expected;
+    }
+
+    /**
+     * Scans a single lexical reading. A nonnegative bound limits a block-comment check to the last possible
+     * opener. In that mode an unmatched ordinary quote is also tried as plain text, since another reading
+     * may have skipped it in an identifier or comment. A negative bound requests the actual final state.
+     */
+    private static ScanEnd scanComments(final String sql, final int reading, final int lastBlockStart) {
         final boolean backslashEscapes = (reading & BLOCK_SCAN_BACKSLASH_ESCAPES) != 0;
+        final boolean singleEscapes = backslashEscapes || (reading & BLOCK_SCAN_SINGLE_ESCAPES) != 0;
+        final boolean doubleEscapes = backslashEscapes || (reading & BLOCK_SCAN_DOUBLE_ESCAPES) != 0;
         final boolean carriageReturnEndsLineComment = (reading & BLOCK_SCAN_CR_ENDS_LINE_COMMENT) != 0;
         final boolean hashComments = (reading & BLOCK_SCAN_HASH_COMMENTS) != 0;
         final boolean bracketIdentifiers = (reading & BLOCK_SCAN_BRACKET_IDENTIFIERS) != 0;
         final boolean nestedComments = (reading & BLOCK_SCAN_NESTED_COMMENTS) != 0;
         final boolean mysqlDashComments = (reading & BLOCK_SCAN_MYSQL_DASH_COMMENTS) != 0;
         final boolean dollarQuotes = (reading & BLOCK_SCAN_DOLLAR_QUOTES) != 0;
+        final boolean h2 = (reading & BLOCK_SCAN_H2) != 0;
 
-        // Once a quote character has no closing partner from some position on, it has none from any later position
-        // either, so later copies of it are plain text: rescanning to the end for each of them would be quadratic.
+        // Treat later copies of an unterminated quote as plain text. This conservative fallback
+        // avoids rescanning the remaining text for each quote in a run of malformed literals.
         boolean singleQuoteUnclosed = false;
         boolean doubleQuoteUnclosed = false;
         boolean backtickUnclosed = false;
@@ -759,31 +1074,39 @@ public final class QueryUtil {
 
         // Once this reading has passed the last possible opener, the remaining text cannot start a block comment.
         // Skips still inspect the complete SQL: a quote or comment beginning earlier may close beyond this bound.
-        for (int i = 0, len = sql.length(); i <= lastBlockCommentStart; i++) {
+        final int limit = lastBlockStart < 0 ? sql.length() : lastBlockStart + 1;
+        for (int i = 0, len = sql.length(); i < limit; i++) {
             final char ch = sql.charAt(i);
 
-            if ((ch == '\'' && !singleQuoteUnclosed) || (ch == '"' && !doubleQuoteUnclosed) || (ch == '`' && !backtickUnclosed)
+            if (ch == '\'' && (reading & BLOCK_SCAN_ORACLE_QUOTES) != 0 && SqlParser.isOracleAlternativeQuoteStart(sql, i)) {
+                final int end = SqlParser.oracleAlternativeQuoteEnd(sql, i);
+                if (end < 0) {
+                    return ScanEnd.QUOTE;
+                }
+                i = end - 1;
+            } else if ((reading & BLOCK_SCAN_TRIPLE_QUOTES) != 0 && (ch == '\'' || ch == '"') && i + 2 < len && sql.charAt(i + 1) == ch
+                    && sql.charAt(i + 2) == ch) {
+                final int end = tripleQuoteEnd(sql, i, ch);
+                if (end < 0) {
+                    return ScanEnd.QUOTE;
+                }
+                i = end - 1;
+            } else if ((ch == '\'' && !singleQuoteUnclosed) || (ch == '"' && !doubleQuoteUnclosed) || (ch == '`' && !backtickUnclosed)
                     || (ch == '[' && bracketIdentifiers && !bracketUnclosed)) {
                 final char close = ch == '[' ? ']' : ch;
-                final boolean escapes = backslashEscapes && ch != '[';
-                int j = i + 1;
-
-                for (; j < len; j++) {
-                    final char c = sql.charAt(j);
-
-                    if (escapes && c == '\\') {
-                        j++;
-                    } else if (c == close) {
-                        if (j + 1 < len && sql.charAt(j + 1) == close) {
-                            j++;
-                        } else {
-                            break;
-                        }
-                    }
-                }
+                final boolean escapes = switch (ch) {
+                    case '\'' -> singleEscapes || ((reading & BLOCK_SCAN_ESCAPE_STRINGS) != 0 && AbstractQueryBuilder.isSqlEscapeStringPrefix(sql, i))
+                            || ((reading & BLOCK_SCAN_BYTE_STRINGS) != 0 && AbstractQueryBuilder.isSqlByteStringPrefix(sql, i));
+                    case '"' -> doubleEscapes;
+                    case '`' -> backslashEscapes;
+                    default -> false;
+                };
+                final int j = escapes ? backslashEscapedQuoteEnd(sql, i + 1, close) : skipQuotedIdentifier(sql, i + 1, close);
 
                 if (j < len) {
                     i = j;
+                } else if (lastBlockStart < 0) {
+                    return ScanEnd.QUOTE;
                 } else if (ch == '\'') { // unterminated: resume right after the quote character, as plain text from now on
                     singleQuoteUnclosed = true;
                 } else if (ch == '"') {
@@ -794,17 +1117,18 @@ public final class QueryUtil {
                     bracketUnclosed = true;
                 }
             } else if (ch == '$' && dollarQuotes) {
-                final int end = SqlParser.dollarQuoteEnd(sql, i, false);
+                final int end = SqlParser.dollarQuoteEnd(sql, i, h2);
 
                 if (end < 0) {
-                    return false; // an unterminated dollar quote: the rest of the text is its content
+                    return ScanEnd.QUOTE;
                 }
 
                 if (end > 0) {
                     i = end - 1;
                 }
             } else if ((ch == '-' && i + 1 < len && sql.charAt(i + 1) == '-' && !(mysqlDashComments && isMySqlNonCommentDashes(sql, i)))
-                    || (ch == '#' && hashComments)) {
+                    || (ch == '#' && hashComments && (lastBlockStart >= 0 || !AbstractQueryBuilder.isMyBatisBindingMarker(sql, i)))
+                    || (h2 && ch == '/' && sql.startsWith("//", i))) {
                 int lineEnd = i + 1;
 
                 // A bounded walk (not indexOf over the rest of the text) keeps many comment lines linear.
@@ -813,7 +1137,7 @@ public final class QueryUtil {
                 }
 
                 if (lineEnd >= len) {
-                    return false;
+                    return ScanEnd.LINE_COMMENT;
                 }
 
                 i = lineEnd;
@@ -821,14 +1145,27 @@ public final class QueryUtil {
                 final int commentEnd = nestedComments ? nestedBlockCommentEnd(sql, i + 2) : sql.indexOf("*/", i + 2);
 
                 if (commentEnd < 0) {
-                    return true;
+                    return ScanEnd.BLOCK_COMMENT;
                 }
 
                 i = commentEnd + 1;
             }
         }
 
-        return false;
+        return ScanEnd.TEXT;
+    }
+
+    /** BigQuery accepts single and double quote characters inside a matching triple-quoted string. */
+    private static int tripleQuoteEnd(final String sql, final int start, final char quote) {
+        for (int i = start + 3, last = sql.length() - 2; i < last; i++) {
+            if (sql.charAt(i) == '\\') {
+                i++;
+            } else if (sql.charAt(i) == quote && sql.charAt(i + 1) == quote && sql.charAt(i + 2) == quote) {
+                return i + 3;
+            }
+        }
+
+        return -1;
     }
 
     /**
@@ -849,6 +1186,64 @@ public final class QueryUtil {
         N.checkArgNotNull(sql, cs.sql);
 
         return sql.charAt(index) == '$' ? SqlParser.dollarQuoteEnd(sql, index, false) : 0;
+    }
+
+    /**
+     * Quote boundaries for one subquery fragment. Alias detection and raw binding checks use
+     * the same conventions as the builder, including escape strings and Oracle literals.
+     * Create a separate instance for each fragment and scan it on one thread.
+     */
+    @Internal
+    public static final class QuotedRegions {
+        private final String sql;
+        private final SqlParser.QuoteScanMemo quotes;
+
+        /**
+         * Starts a scan of {@code sql}.
+         *
+         * <p><b>Usage Examples</b></p>
+         * <pre>{@code
+         * QueryUtil.QuotedRegions quotes = new QueryUtil.QuotedRegions("'ok'");
+         * quotes.closingIndex(0, false, false);   // 3
+         * }</pre>
+         *
+         * @param sql the text to scan
+         * @throws IllegalArgumentException if {@code sql} is {@code null}
+         */
+        public QuotedRegions(final String sql) {
+            N.checkArgNotNull(sql, cs.sql);
+            this.sql = sql;
+            quotes = SqlParser.quoteMemoFor(sql);
+        }
+
+        /**
+         * Finds the inclusive end of a quoted region. Doubled quotes escape the delimiter,
+         * and a standalone PostgreSQL {@code E} prefix always enables backslash escapes.
+         *
+         * <p><b>Usage Examples</b></p>
+         * <pre>{@code
+         * QueryUtil.QuotedRegions quotes = new QueryUtil.QuotedRegions("q'[it's]'");
+         * quotes.closingIndex(1, false, true);    // 8, the end of the Oracle literal
+         * quotes.closingIndex(1, false, false);   // 5, the apostrophe in it's
+         * }</pre>
+         *
+         * @param open the index of an apostrophe, double quote or backtick following any prefix
+         * @param backslashEscapes whether to honor backslash escapes in ordinary quoted text
+         * @param oracleQuotes whether to recognize Oracle alternative quoting as in {@link ParsedSql}
+         * @return the closing quote index, or {@code sql.length()} for an unterminated region
+         * @throws IllegalArgumentException if the indexed character is not a supported quote
+         * @throws IndexOutOfBoundsException if {@code open} is outside the string
+         */
+        public int closingIndex(final int open, final boolean backslashEscapes, final boolean oracleQuotes) {
+            final char quote = sql.charAt(open);
+            if (quote != '\'' && quote != '"' && quote != SK._BACKTICK) {
+                throw new IllegalArgumentException("Expected an opening quote at index " + open);
+            }
+
+            final boolean escapes = backslashEscapes || quote == '\'' && AbstractQueryBuilder.isSqlEscapeStringPrefix(sql, open);
+            return oracleQuotes && quote == '\'' ? SqlParser.parameterQuotedRegionEnd(sql, open, escapes, quotes)
+                    : SqlParser.quotedTokenEndIndex(sql, open + 1, quote, escapes);
+        }
     }
 
     /**
@@ -913,7 +1308,8 @@ public final class QueryUtil {
 
         int depth = 1;
 
-        for (int i = fromIndex, len = sql.length(); i + 1 < len; i++) {
+        // A past-the-end index, even Integer.MAX_VALUE, must not overflow the lookahead check.
+        for (int i = fromIndex, last = sql.length() - 1; i < last; i++) {
             final char ch = sql.charAt(i);
 
             if (ch == '/' && sql.charAt(i + 1) == '*') {
@@ -936,9 +1332,16 @@ public final class QueryUtil {
      * Quoted text and block comments are skipped using the query builder's default lexical rules.
      * Complete fragments are checked with both standard and backslash-escaped string literals;
      * PostgreSQL {@code E'...'} literals retain their escape semantics in both readings. PostgreSQL dollar-quoted strings
-     * are read both as quoted text and as plain text ({@code $$'$$ -- c} gets a newline), while an H2 {@code //}
-     * comment is never recognized here.
+     * are read both as quoted text and as plain text ({@code $$'$$ -- c} gets a newline). Additional readings cover
+     * Oracle alternative quotes, BigQuery triple quotes, and CockroachDB byte strings. H2 {@code //} comments are
+     * only recognized by dialect-aware builders and {@link DynamicQuery}.
      * This helper does not validate the SQL or change a fragment whose final line is outside a comment under every reading.
+     *
+     * <p><b>Usage Examples</b></p>
+     * <pre>{@code
+     * QueryUtil.terminateLineComment("id -- key");   // "id -- key\n"
+     * QueryUtil.terminateLineComment("'--'");        // "'--'"
+     * }</pre>
      *
      * @param sql the non-null SQL fragment to compose with generated syntax
      * @return {@code sql}, or {@code sql} followed by a newline when it ends inside a {@code --} or {@code #} comment
@@ -1006,18 +1409,7 @@ public final class QueryUtil {
      * @return the index of the closing delimiter, or {@code text.length()} if there is none
      */
     private static int skipQuotedIdentifier(final String text, final int fromIndex, final char closingQuote) {
-        for (int i = fromIndex, len = text.length(); i < len; i++) {
-            if (text.charAt(i) == closingQuote) {
-                if (i + 1 < len && text.charAt(i + 1) == closingQuote) {
-                    i++; // an escaped delimiter: the identifier continues
-                    continue;
-                }
-
-                return i;
-            }
-        }
-
-        return text.length();
+        return SqlParser.quotedTokenEndIndex(text, fromIndex, closingQuote, false);
     }
 
     /**
@@ -1061,7 +1453,7 @@ public final class QueryUtil {
             return ImmutableMap.empty();
         }
 
-        final AtomicReference<ImmutableMap<String, String>> cache = CLASS_METADATA.get(entityClass).columnToPropNameMap;
+        final AtomicReference<ImmutableMap<String, String>> cache = metadataFor(entityClass).columnToPropNameMap;
         ImmutableMap<String, String> result = cache.get();
 
         if (result == null) {
@@ -1151,7 +1543,7 @@ public final class QueryUtil {
             return ImmutableMap.empty();
         }
 
-        return propToColumnNameMap(CLASS_METADATA.get(entityClass), entityClass, namingPolicy == null ? NamingPolicy.SNAKE_CASE : namingPolicy);
+        return propToColumnNameMap(metadataFor(entityClass), entityClass, namingPolicy == null ? NamingPolicy.SNAKE_CASE : namingPolicy);
     }
 
     /**
@@ -1212,6 +1604,7 @@ public final class QueryUtil {
         }
         final BeanInfo entityInfo = ParserUtil.getBeanInfo(entityClass);
         Map<String, String> propColumnNameMap = N.newHashMap(entityInfo.propInfoList.size() * 2);
+        Set<Class<?>> childAncestors = null;
 
         for (final PropInfo propInfo : entityInfo.propInfoList) {
             if (isNonColumn(columnFields, nonColumnFields, propInfo)) {
@@ -1220,37 +1613,43 @@ public final class QueryUtil {
 
             if (propInfo.columnName.isPresent()) {
                 propColumnNameMap.put(propInfo.name, propInfo.columnName.get());
-            } else {
-                final Type<?> propType = propInfo.type.isCollection() ? propInfo.type.elementType() : propInfo.type;
-
-                // Use isSubEntity (not propType.isBean()): a bean-typed property marked @Column is a plain
-                // (e.g. JSON/serialized) column and must map to itself, not be expanded into nested paths.
-                if (propInfo.isSubEntity) {
-                    // A cyclic path (a property of this class's own type, or of a class being expanded further up) is left
-                    // out, so self-referential entities remain queryable instead of failing fast.
-                    if (remainingNestedPropDepth <= 0 || propType.javaType() == entityClass
-                            || (registeringClasses != null && registeringClasses.contains(propType.javaType()))) {
-                        continue;
-                    }
-
-                    final Set<Class<?>> newRegisteringClasses = registeringClasses == null ? N.newLinkedHashSet() : new LinkedHashSet<>(registeringClasses);
-                    newRegisteringClasses.add(entityClass);
-
-                    final Map<String, String> subPropColumnNameMap = buildPropColumnNameMap(propType.javaType(), namingPolicy, newRegisteringClasses,
-                            remainingNestedPropDepth - 1);
-
-                    if (N.notEmpty(subPropColumnNameMap)) {
-                        final String subTableAliasOrName = SqlBuilder.tableAliasOrName(propType.javaType(), namingPolicy);
-
-                        for (final Map.Entry<String, String> entry : subPropColumnNameMap.entrySet()) {
-                            final String subColumnName = entry.getValue();
-                            propColumnNameMap.put(propInfo.name + SK.PERIOD + entry.getKey(),
-                                    isUnqualifiedColumnName(subColumnName) ? subTableAliasOrName + SK.PERIOD + subColumnName : subColumnName);
-                        }
-                    }
-                } else {
-                    propColumnNameMap.put(propInfo.name, SqlBuilder.normalizeColumnName(propInfo.name, namingPolicy));
+            } else if (propInfo.isSubEntity) {
+                // A bean marked @Column is a plain column (e.g. JSON), so only inspect types that
+                // the metadata explicitly classifies as nested entities.
+                if (remainingNestedPropDepth <= 0) {
+                    continue;
                 }
+
+                final Class<?> childClass = (propInfo.type.isCollection() ? propInfo.type.elementType() : propInfo.type).javaType();
+
+                if (childClass == entityClass || (registeringClasses != null && registeringClasses.contains(childClass))) {
+                    continue;
+                }
+
+                // All siblings have the same ancestors. Descendants extend their own copy on demand,
+                // so each level needs one set even when it expands many nested properties.
+                if (childAncestors == null) {
+                    if (registeringClasses == null) {
+                        childAncestors = Set.of(entityClass);
+                    } else {
+                        childAncestors = new HashSet<>(registeringClasses);
+                        childAncestors.add(entityClass);
+                    }
+                }
+
+                final Map<String, String> subColumns = buildPropColumnNameMap(childClass, namingPolicy, childAncestors, remainingNestedPropDepth - 1);
+
+                if (!subColumns.isEmpty()) {
+                    final String qualifier = SqlBuilder.tableAliasOrName(childClass, namingPolicy);
+
+                    for (final Map.Entry<String, String> entry : subColumns.entrySet()) {
+                        final String column = entry.getValue();
+                        propColumnNameMap.put(propInfo.name + SK.PERIOD + entry.getKey(),
+                                isUnqualifiedColumnName(column) ? qualifier + SK.PERIOD + column : column);
+                    }
+                }
+            } else {
+                propColumnNameMap.put(propInfo.name, SqlBuilder.normalizeColumnName(propInfo.name, namingPolicy));
             }
         }
 
@@ -1302,10 +1701,18 @@ public final class QueryUtil {
      */
     @Internal
     public static ImmutableList<String> insertPropNames(final Object entity, final Set<String> excludedPropNames) {
+        return insertPropNames(entity, excludedPropNames, null);
+    }
+
+    /**
+     * Optionally records the ID values read while choosing the property list, in ID metadata order. The list
+     * can be shorter than the composite ID, since one assigned component suffices to keep every component.
+     */
+    static ImmutableList<String> insertPropNames(final Object entity, final Set<String> excludedPropNames, final List<Object> readIdValues) {
         N.checkArgNotNull(entity, cs.entity);
 
         final Class<?> entityClass = entity.getClass();
-        final ClassMetadata metadata = CLASS_METADATA.get(entityClass);
+        final ClassMetadata metadata = metadataFor(entityClass);
 
         // Resolve the ID PropInfo array once per class (cached); on subsequent calls this
         // is just a value read instead of repeated reflective BeanInfo.getPropInfo lookups.
@@ -1337,12 +1744,15 @@ public final class QueryUtil {
             boolean allDefault = true;
 
             for (final PropInfo propInfo : idPropInfos) {
-                if (propInfo != null) {
-                    final Object propValue = propInfo.getPropValue(entity);
-                    if (!SqlBuilder.isDefaultIdPropValue(propValue)) {
-                        allDefault = false;
-                        break;
-                    }
+                final Object propValue = propInfo == null ? null : propInfo.getPropValue(entity);
+
+                if (readIdValues != null) {
+                    readIdValues.add(propValue);
+                }
+
+                if (!SqlBuilder.isDefaultIdPropValue(propValue)) {
+                    allDefault = false;
+                    break;
                 }
             }
 
@@ -1358,8 +1768,6 @@ public final class QueryUtil {
             return ImmutableList.wrap(N.excludeAll(val[baseSlot], excludedPropNames));
         }
 
-        // Return the memoized immutable list for this (class, slot) so both paths return an
-        // ImmutableList<String> while preserving reference identity for the builders' == fast paths.
         return getNoExclusionPropNames(metadata, entityClass, baseSlot);
     }
 
@@ -1396,9 +1804,7 @@ public final class QueryUtil {
         N.checkArgNotNull(entityClass, cs.entityClass);
 
         if (N.isEmpty(excludedPropNames)) {
-            // Return the memoized immutable list (slot 2: insert with id) so both paths return an
-            // ImmutableList<String> while preserving reference identity for the builders' == fast paths.
-            return getNoExclusionPropNames(CLASS_METADATA.get(entityClass), entityClass, 2);
+            return getNoExclusionPropNames(metadataFor(entityClass), entityClass, 2);
         }
 
         final Collection<String>[] val = SqlBuilder.loadPropNamesByClass(entityClass);
@@ -1440,8 +1846,9 @@ public final class QueryUtil {
      * @param includeSubEntityProperties {@code true} to include nested entity properties, {@code false} for top-level only
      * @param excludedPropNames set of property names to exclude (nullable). When sub-entity properties
      *        are included, excluding a root such as {@code "address"} also excludes descendants such as
-     *        {@code "address.street"}. When {@code includeSubEntityProperties} is {@code true}, {@code null}
-     *        entries in this set are ignored.
+     *        {@code "address.street"}. A {@link SortedSet} applies its ordering to both complete names and
+     *        their ancestors. Other sets match nested paths by exact spelling and ignore {@code null} entries.
+     *        Top-level-only selection uses the supplied set's {@link Set#contains(Object)} semantics.
      * @return an immutable list of property names suitable for SELECT operations
      * @throws IllegalArgumentException if {@code entityClass} is {@code null} or is not a valid entity bean class
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
@@ -1455,9 +1862,7 @@ public final class QueryUtil {
         final int slot = includeSubEntityProperties ? 0 : 1;
 
         if (N.isEmpty(excludedPropNames)) {
-            // Return the memoized immutable list for this (class, slot) so both paths return an
-            // ImmutableList<String> while preserving reference identity for the builders' == fast paths.
-            return getNoExclusionPropNames(CLASS_METADATA.get(entityClass), entityClass, slot);
+            return getNoExclusionPropNames(metadataFor(entityClass), entityClass, slot);
         }
 
         final Set<String>[] val = SqlBuilder.loadPropNamesByClass(entityClass);
@@ -1465,7 +1870,9 @@ public final class QueryUtil {
         if (includeSubEntityProperties) {
             final List<String> result = new ArrayList<>(val[slot].size());
 
-            if (excludedPropNames.size() > 8) {
+            // A sorted set can match a different spelling. Converting it to an array or hash set would
+            // silently reintroduce excluded properties when sub-entity selection is enabled.
+            if (excludedPropNames instanceof SortedSet || excludedPropNames.size() > 8) {
                 final Set<String> exclusions = nestedPropExclusions(val[slot], excludedPropNames);
 
                 outer: for (final String propName : val[slot]) {
@@ -1506,8 +1913,8 @@ public final class QueryUtil {
     }
 
     /**
-     * Uses exact String equality for nested exclusions, regardless of a caller Set's comparator or identity semantics.
-     * Ordinary hash sets already have that behavior. For other sets, index only names that can exclude a candidate
+     * Query sorted sets directly to retain their comparator. Ordinary hash sets already support efficient
+     * exact lookup. For other large sets, index only names that can exclude a candidate
      * or one of its dot-boundary ancestors; thousands of irrelevant exclusions must not create a large temporary set.
      */
     private static Set<String> nestedPropExclusions(final Set<String> propNames, final Set<String> excludedPropNames) {
@@ -1515,7 +1922,7 @@ public final class QueryUtil {
             return N.emptySet();
         }
 
-        if (excludedPropNames.getClass() == HashSet.class || excludedPropNames.getClass() == LinkedHashSet.class) {
+        if (excludedPropNames instanceof SortedSet || excludedPropNames.getClass() == HashSet.class || excludedPropNames.getClass() == LinkedHashSet.class) {
             return excludedPropNames;
         }
 
@@ -1615,9 +2022,7 @@ public final class QueryUtil {
         N.checkArgNotNull(entityClass, cs.entityClass);
 
         if (N.isEmpty(excludedPropNames)) {
-            // Return the memoized immutable list (slot 4: update) so both paths return an
-            // ImmutableList<String> while preserving reference identity for the builders' == fast paths.
-            return getNoExclusionPropNames(CLASS_METADATA.get(entityClass), entityClass, 4);
+            return getNoExclusionPropNames(metadataFor(entityClass), entityClass, 4);
         }
 
         final Collection<String>[] val = SqlBuilder.loadPropNamesByClass(entityClass);
@@ -1797,7 +2202,8 @@ public final class QueryUtil {
      *
      * @param placeholderCount the number of question marks to generate (must not be negative)
      * @return a string containing {@code placeholderCount} question marks separated by {@code ", "}, or empty string if {@code placeholderCount} is 0
-     * @throws IllegalArgumentException if {@code placeholderCount} is negative
+     * @throws IllegalArgumentException if {@code placeholderCount} is negative or the result would exceed the
+     *         conservative array length limit of {@code Integer.MAX_VALUE - 8} characters
      */
     public static String placeholders(final int placeholderCount) {
         N.checkArgNotNegative(placeholderCount, cs.placeholderCount);
@@ -1818,8 +2224,38 @@ public final class QueryUtil {
             case 1000:
                 return QM_1000;
             default:
+                checkPlaceholderLength(placeholderCount, 0);
                 return Strings.repeat("?", placeholderCount, ", ");
         }
+    }
+
+    /** Checks a positive count before allocating a buffer or writing a prefix into a clause. */
+    static int checkPlaceholderLength(final int count, final long surroundingLength) {
+        // The first marker takes one character and every additional marker takes three (", ?").
+        final long length = surroundingLength + 3L * count - 2;
+        // Reserve the same header margin as the JDK's soft array length limit. In particular,
+        // 715,827,883 markers fit in an int but require a backing array of Integer.MAX_VALUE bytes.
+        if (length > Integer.MAX_VALUE - 8) {
+            throw new IllegalArgumentException("SQL text would exceed the maximum string length for " + count + " placeholders");
+        }
+        return (int) length;
+    }
+
+    /** Appends a positive number of positional markers to a buffer sized by the caller. */
+    static void appendPlaceholders(final StringBuilder sb, final int count) {
+        if (count < QM_CACHE.length) {
+            sb.append(QM_CACHE[count]);
+            return;
+        }
+
+        // Every prefix ending on a marker is a complete sequence. Copy the final partial block
+        // straight from the cached text so large IN lists need no temporary string.
+        int remaining = count;
+        while (remaining > 1000) {
+            sb.append(QM_1000).append(", ");
+            remaining -= 1000;
+        }
+        sb.append(QM_1000, 0, 3 * remaining - 2);
     }
 
     /**
@@ -2178,12 +2614,15 @@ public final class QueryUtil {
      * after {@code ::} is part of the name.
      * When a token glues more than a name together, for example {@code scores[idx + 1]}, {@code ARRAY[1, 2]},
      * {@code unitPrice::numeric} or {@code log_${month}}, only its leading name is converted, together with a
-     * column after a glued marker and a dot (the {@code createdAt} in <code>log_${month}.createdAt</code>) and,
+     * column after a marker and a dot (the {@code createdAt} in <code>${table}.createdAt</code>
+     * or <code>log_${month}.createdAt</code>) and,
      * inside a subscript, the upper bound of a slice (the {@code hi} in {@code arr[lo:hi]}). The interior of an
      * array subscript or constructor, including each subscript of a chain ({@code matrix[i][j]}), is rendered
      * like a nested expression, unless it contains {@code #}, {@code --} or <code>/*</code> outside a quoted
-     * region, in which case it is copied as written. A column after a delimited qualifier (the
-     * {@code firstName} in {@code "T".firstName}) is also converted. Whitespace and stripped comments collapse to
+     * region, in which case it is copied as written. A nested bracket group that would otherwise split
+     * inside a literal, as in {@code arr[1][['a]  as  b']]}, stays intact. A column after a delimited qualifier or a spaced
+     * qualification dot ({@code "T".firstName}, {@code t . firstName}) is converted without adding a
+     * second qualifier. Whitespace and stripped comments collapse to
      * one space, except that a line break between two string literals ({@code 'a'} newline {@code 'b'}) is kept
      * as {@code "\n"}: standard SQL and PostgreSQL concatenate adjacent literals only across a line break. A comment
      * that ends the expression is dropped together with the whitespace before it ({@code c -- d} renders as {@code c}).
@@ -2191,6 +2630,10 @@ public final class QueryUtil {
      * does not split at, is treated as a separator and emitted as one plain space, so the words around it are
      * rendered like separately written words; quoted text, markers, subscripts, tokens starting with {@code $}
      * and the verbatim text described below keep such characters as written.</p>
+     *
+     * <p>A subscript after an identifier or braced binding can contain column references. For example,
+     * in <code>#{items}[sortIndex]</code> the binding keeps its spelling while {@code sortIndex}
+     * is converted just as it would be in {@code items[sortIndex]}.</p>
      *
      * <p>{@code tokenizer} always reads a backslash before a quote inside a quoted region as an escape (the
      * MySQL reading). Standard SQL treats the backslash as an ordinary character, so a literal such as
@@ -2219,6 +2662,16 @@ public final class QueryUtil {
      * token that depends on backslash escapes: it and the rest of {@code expr} (or of the subscript's interior) are
      * appended exactly as written.</p>
      *
+     * <p><b>Usage Example</b></p>
+     * <pre>{@code
+     * StringBuilder output = new StringBuilder();
+     * String expression = "cost+tax";
+     * SqlParser.Tokenizer tokenizer = SqlParser.tokenizer();
+     * int from = QueryUtil.appendRawExpression(output, expression, tokenizer.tokenize(expression), tokenizer,
+     *         false, String::toUpperCase, String::toUpperCase);   // -1, all tokens rendered
+     * output.toString();   // "COST+TAX"
+     * }</pre>
+     *
      * @param sb the builder to append to
      * @param expr the raw expression {@code tokens} was produced from
      * @param tokens the tokens of {@code expr}, as {@code tokenizer} returns them
@@ -2229,14 +2682,27 @@ public final class QueryUtil {
      *        no backslash escapes inside backtick identifiers, inside {@code "..."} identifiers under
      *        {@code ANSI_QUOTES}, or anywhere under {@code NO_BACKSLASH_ESCAPES}
      * @param wordConverter converts an identifier; it applies any SQL keyword exemption itself
-     * @param qualifiedPartConverter converts a name that follows a delimited qualifier (the {@code firstName} in
-     *        {@code "T".firstName}) or a glued marker (the {@code createdAt} in <code>log_${month}.createdAt</code>)
+     * @param qualifiedPartConverter converts a name following a delimited qualifier, a spaced qualification dot
+     *        or a glued marker, such as {@code "T".firstName}, {@code t . firstName} or <code>log_${month}.createdAt</code>
      * @return the index in {@code expr} from which it was appended verbatim, or {@code -1} if every token was rendered
      * @throws IllegalArgumentException if any argument is {@code null}
      */
     @Internal
     public static int appendRawExpression(final StringBuilder sb, final String expr, final List<String> tokens, final SqlParser.Tokenizer tokenizer,
             final boolean backslashEscapesOnly, final UnaryOperator<String> wordConverter, final UnaryOperator<String> qualifiedPartConverter) {
+        return appendRawExpression(sb, expr, tokens, tokenizer, backslashEscapesOnly, wordConverter, qualifiedPartConverter, null, true, false);
+    }
+
+    /** Builders can resolve a spaced path against entity metadata before converting its individual parts. */
+    static int appendRawExpression(final StringBuilder sb, final String expr, final List<String> tokens, final SqlParser.Tokenizer tokenizer,
+            final boolean backslashEscapesOnly, final UnaryOperator<String> wordConverter, final UnaryOperator<String> qualifiedPartConverter,
+            final Predicate<String> mappedPath) {
+        return appendRawExpression(sb, expr, tokens, tokenizer, backslashEscapesOnly, wordConverter, qualifiedPartConverter, mappedPath, true, false);
+    }
+
+    static int appendRawExpression(final StringBuilder sb, final String expr, final List<String> tokens, final SqlParser.Tokenizer tokenizer,
+            final boolean backslashEscapesOnly, final UnaryOperator<String> wordConverter, final UnaryOperator<String> qualifiedPartConverter,
+            final Predicate<String> mappedPath, final boolean hashComments, final boolean stopAtResultAlias) {
         N.checkArgNotNull(sb, cs.sb);
         N.checkArgNotNull(expr, cs.expr);
         N.checkArgNotNull(tokens, cs.tokens);
@@ -2250,7 +2716,7 @@ public final class QueryUtil {
 
         if (!backslashEscapesOnly && expr.indexOf('$') >= 0) {
             final int[] dollarVerbatimFrom = { -1 };
-            words = mergeDollarQuotedStrings(expr, words, dollarVerbatimFrom);
+            words = mergeDollarQuotedStrings(expr, words, dollarVerbatimFrom, hashComments);
             verbatimFrom = dollarVerbatimFrom[0];
         }
 
@@ -2262,7 +2728,7 @@ public final class QueryUtil {
             final int escapeDependentToken = firstEscapeDependentToken(words);
 
             if (escapeDependentToken >= 0) {
-                final int tokenStart = tokenSourceStart(expr, words, escapeDependentToken);
+                final int tokenStart = tokenSourceStart(expr, words, escapeDependentToken, hashComments);
                 // If the token cannot be located in expr, append all of expr as written. Never guess where the verbatim text begins.
                 renderedTokenCount = tokenStart < 0 ? 0 : escapeDependentToken;
                 verbatimFrom = Math.max(0, tokenStart);
@@ -2271,11 +2737,13 @@ public final class QueryUtil {
 
         // The tokenizer leaves a space token where it strips a trailing comment ("c -- d" arrives as "c", " "). Rendered,
         // that space would end the expression and then double the one the caller appends next ("WHERE (id = 1 ) AND").
-        if (verbatimFrom < 0 && endsWithStrippedComment(expr, words)) {
+        if (verbatimFrom < 0 && endsWithStrippedComment(expr, words, hashComments)) {
             renderedTokenCount--;
         }
 
-        appendRawExpressionTokens(sb, expr, words, renderedTokenCount, tokenizer, wordConverter, qualifiedPartConverter, 0);
+        final ExpressionRendering rendering = new ExpressionRendering(tokenizer, wordConverter, qualifiedPartConverter, mappedPath, hashComments,
+                stopAtResultAlias);
+        appendRawExpressionTokens(sb, expr, words, renderedTokenCount, rendering, 0);
 
         if (verbatimFrom >= 0) {
             sb.append(expr, verbatimFrom, expr.length());
@@ -2289,7 +2757,7 @@ public final class QueryUtil {
      * of {@code expr}: the text after the last non-blank token is not whitespace only, so it held a comment. Whitespace
      * that ends {@code expr} without a comment after it is rendered as before, and so is any token that cannot be located.
      */
-    private static boolean endsWithStrippedComment(final String expr, final List<String> tokens) {
+    private static boolean endsWithStrippedComment(final String expr, final List<String> tokens, final boolean hashComments) {
         final int size = tokens.size();
 
         if (size == 0 || !tokens.get(size - 1).isBlank() || (expr.indexOf('#') < 0 && !expr.contains("--") && !expr.contains("/*"))) {
@@ -2300,7 +2768,7 @@ public final class QueryUtil {
 
         for (int i = size - 2; i >= 0; i--) {
             if (!tokens.get(i).isBlank()) {
-                final int tokenStart = tokenSourceStart(expr, tokens, i);
+                final int tokenStart = tokenSourceStart(expr, tokens, i, hashComments);
 
                 if (tokenStart < 0) {
                     return false;
@@ -2328,7 +2796,7 @@ public final class QueryUtil {
      * receives its start in {@code expr}, or 0 (and the list is empty) if the token that opens it cannot be located.
      * Returns {@code tokens} itself if {@code expr} has no dollar-quoted string.
      */
-    private static List<String> mergeDollarQuotedStrings(final String expr, final List<String> tokens, final int[] verbatimFrom) {
+    private static List<String> mergeDollarQuotedStrings(final String expr, final List<String> tokens, final int[] verbatimFrom, final boolean hashComments) {
         final int size = tokens.size();
         List<String> result = null;
         int[] offsets = null; // aligned at the first token that opens a dollar quote
@@ -2357,7 +2825,7 @@ public final class QueryUtil {
             // text alone tells whether it can open one; its offset is needed only then.
             if (token.length() > 1 && token.charAt(0) == '$' && SqlParser.dollarQuoteEnd(token, 0, false) != 0) {
                 if (offsets == null) {
-                    offsets = tokenSourceOffsets(expr, tokens, size - 1);
+                    offsets = tokenSourceOffsets(expr, tokens, size - 1, hashComments);
                     tokenStart = offsets[i];
                 }
 
@@ -2427,13 +2895,62 @@ public final class QueryUtil {
         return false;
     }
 
+    /** The same conversion rules apply inside every nested subscript. */
+    private record ExpressionRendering(SqlParser.Tokenizer tokenizer, UnaryOperator<String> wordConverter, UnaryOperator<String> qualifiedPartConverter,
+            Predicate<String> mappedPath, boolean hashComments, boolean stopAtResultAlias) {
+    }
+
+    private record JoinedName(String token, int lastIndex) {
+    }
+
+    /**
+     * A space around a dot splits a mapped name into several tokens. Resolve the entire path
+     * before converting any prefix, since the mapped column may already carry its own qualifier.
+     * Unmapped names retain their original token boundaries. Keep the original token list for
+     * source offsets, function lookahead, and literal handling.
+     */
+    private static JoinedName joinMappedName(final List<String> tokens, final int start, final int end, final Predicate<String> mappedPath) {
+        final String first = tokens.get(start);
+        int last = start;
+        StringBuilder joined = null;
+        for (int i = start + 1; i < end; i++) {
+            final String part = tokens.get(i);
+            if (part.isBlank()) {
+                continue;
+            }
+            if (tokens.get(last).endsWith(SK.PERIOD) ? !isRawIdentifierStart(part, 0) : !part.startsWith(SK.PERIOD)) {
+                break;
+            }
+            if (joined == null) {
+                if (identifierNameEnd(first, 0) != first.length()) {
+                    return null;
+                }
+                joined = new StringBuilder(first);
+            }
+            joined.append(part);
+            last = i;
+            if (identifierNameEnd(part, 0) < part.length()) {
+                break;
+            }
+        }
+
+        if (joined == null || tokens.get(last).endsWith(SK.PERIOD)) {
+            return null;
+        }
+        final String name = joined.toString();
+        final int nameEnd = identifierNameEnd(name, 0);
+        return mappedPath.test(name.substring(0, nameEnd)) ? new JoinedName(name, last) : null;
+    }
+
     /**
      * Renders {@code tokens[0, end)} as {@link #appendRawExpression} describes. {@code expr} is the text the tokens
-     * were produced from; it is read only to find a line break between two adjacent string literals.
+     * were produced from. It also identifies possible qualified names and line breaks between adjacent string literals.
      */
     private static void appendRawExpressionTokens(final StringBuilder sb, final String expr, final List<String> tokens, final int end,
-            final SqlParser.Tokenizer tokenizer, final UnaryOperator<String> wordConverter, final UnaryOperator<String> qualifiedPartConverter,
-            final int depth) {
+            final ExpressionRendering rendering, final int depth) {
+        final UnaryOperator<String> wordConverter = rendering.wordConverter();
+        final UnaryOperator<String> qualifiedPartConverter = rendering.qualifiedPartConverter();
+        final Predicate<String> mappedPath = rendering.mappedPath() == null || expr.indexOf(SK._PERIOD) < 0 ? null : rendering.mappedPath();
         boolean inBracedPlaceholder = false;
         int lastBracedPlaceholderEnd = -2; // index of the last token closing a braced marker, -2 until first needed
         boolean afterGluedSubscript = false;
@@ -2447,8 +2964,20 @@ public final class QueryUtil {
         int typeNameState = TYPE_NAME_NONE; // the name after a "::" cast or COLLATE
 
         for (int i = 0; i < end; i++) {
-            final String token = tokens.get(i);
+            String token = tokens.get(i);
             boolean chainable = false; // a directly following "[...]" continues a subscript chain
+
+            if (token.startsWith("/*") || isRetainedHashComment(token)) {
+                sb.append(token);
+                afterGluedSubscript = false;
+                continue;
+            }
+
+            // Projection discovery visits source columns only. A result label can look exactly
+            // like a child property, while CAST(... AS type) still belongs to the expression.
+            if (rendering.stopAtResultAlias() && depth == 0 && parenLevel == 0 && !inBracedPlaceholder && "AS".equalsIgnoreCase(token)) {
+                return;
+            }
 
             if (!inBracedPlaceholder && token.length() == 1) {
                 if (token.charAt(0) == '(') {
@@ -2480,7 +3009,7 @@ public final class QueryUtil {
             }
 
             // The SQL tokenizer can split MyBatis bind names and attributes at spaces or operators.
-            // Keep the entire marker out of identifier conversion, then resume with the next SQL token.
+            // Keep the entire marker out of identifier conversion, then resume after its closing brace.
             // An unterminated marker is not a binding, so the rest of the expression is converted normally.
             boolean placeholder = inBracedPlaceholder;
 
@@ -2493,37 +3022,90 @@ public final class QueryUtil {
                 placeholder = i <= lastBracedPlaceholderEnd;
             }
 
-            final boolean typeNamePart = !placeholder && typeNameState != TYPE_NAME_NONE && isTypeNamePart(tokens, i, typeNameState);
+            final boolean typeNamePart = placeholder ? typeNameState == TYPE_NAME_PART_EXPECTED
+                    : typeNameState != TYPE_NAME_NONE && isTypeNamePart(tokens, i, typeNameState);
 
             if (placeholder) {
-                sb.append(token);
-                inBracedPlaceholder = !isBracedPlaceholderEnd(token);
+                final int close = bracedPlaceholderEnd(token);
+                inBracedPlaceholder = close < 0;
+
+                // The tokenizer keeps a subscript attached to the closing brace. Only the
+                // binding itself is opaque. Its index can refer to a mapped property.
+                final int suffix = close + 1;
+
+                if (castTypeLevel > 0 || typeNamePart) {
+                    sb.append(token);
+                } else if (!inBracedPlaceholder && suffix < token.length() && token.charAt(suffix) == '[') {
+                    sb.append(token, 0, suffix);
+                    appendGluedSuffix(sb, token, suffix, false, rendering, depth);
+                    chainable = token.endsWith("]");
+                } else if (!inBracedPlaceholder && suffix + 1 < token.length() && token.charAt(suffix) == '.' && isRawIdentifierStart(token, suffix + 1)) {
+                    // A marker can supply the entire qualifier. Never prefix its column with the entity alias again.
+                    sb.append(token, 0, suffix + 1);
+                    appendIdentifierToken(sb, token.substring(suffix + 1), SqlParser.isFunctionName(tokens, i), qualifiedPartConverter, rendering, depth);
+                    chainable = endsWithGluedSubscript(token, suffix + 1);
+                } else if (!inBracedPlaceholder && suffix < token.length()) {
+                    // A marker can be followed by another marker before the actual column.
+                    sb.append(token, 0, suffix);
+                    appendGluedSuffix(sb, token, suffix, SqlParser.isFunctionName(tokens, i), rendering, depth);
+                    chainable = token.endsWith("]");
+                } else {
+                    sb.append(token);
+                }
+
+                // A cast after a closed marker belongs to the SQL, including a spaced or qualified type.
+                if (!typeNamePart && castTypeLevel == 0) {
+                    typeNameState = !inBracedPlaceholder && suffix < token.length() && token.indexOf("::", suffix) >= 0
+                            ? typeNameStateAfter(token.substring(suffix))
+                            : TYPE_NAME_NONE;
+                }
             } else if (castTypeLevel > 0 || typeNamePart) {
                 // The type of CAST(x AS numeric(10, 2)), or a part of the name after "::" or COLLATE ("types", '.', ' ',
                 // order_status in id :: "types". order_status).
                 sb.append(token);
-            } else if (!token.isEmpty() && isRawIdentifierStart(token.charAt(0))) {
+            } else if (!token.isEmpty() && isRawIdentifierStart(token, 0)) {
                 if (isSqlVariable(tokens, i)) {
                     sb.append(token);
                 } else {
-                    appendIdentifierToken(sb, token, SqlParser.isFunctionName(tokens, i), wordConverter, tokenizer, wordConverter, qualifiedPartConverter,
-                            depth);
+                    // A space after a qualification dot can split "t. id" into separate tokens.
+                    // Applying the entity's table alias again would produce "t. t.id".
+                    final boolean qualified = i > 0 && wordConverter != qualifiedPartConverter && previousNonBlankToken(tokens, i).endsWith(SK.PERIOD);
+                    final int first = i;
+                    if (!qualified && mappedPath != null) {
+                        final JoinedName joined = joinMappedName(tokens, i, end, mappedPath);
+                        // appendIdentifierToken distinguishes a call from a cast with
+                        // type arguments, such as p . fullName::varchar(32).
+                        if (joined != null) {
+                            token = joined.token();
+                            i = joined.lastIndex();
+                        }
+                    }
+                    final int start = sb.length();
+                    appendIdentifierToken(sb, token, SqlParser.isFunctionName(tokens, i), qualified ? qualifiedPartConverter : wordConverter, rendering, depth);
+                    if (first != i && sb.length() - start == token.length() && sb.indexOf(token, start) == start) {
+                        // Joining was only for lookup. Keep the original spacing when the
+                        // mapped spelling is unchanged, including for implicit result labels.
+                        sb.setLength(start);
+                        for (int j = first; j <= i; j++) {
+                            sb.append(tokens.get(j));
+                        }
+                    }
                     chainable = endsWithGluedSubscript(token, 0);
                 }
-            } else if (token.length() > 1 && token.charAt(0) == SK._PERIOD && isRawIdentifierStart(token.charAt(1)) && i > 0
-                    && endsWithDelimiter(tokens.get(i - 1))) {
+            } else if (token.length() > 1 && token.charAt(0) == SK._PERIOD && isRawIdentifierStart(token, 1) && i > 0
+                    && (endsWithDelimiter(tokens.get(i - 1)) || tokens.get(i - 1).isBlank())) {
                 // The tokenizer ends a token at a closing delimiter, so "T".firstName arrives as "T" and .firstName.
                 // The unquoted part is still a column name, as it is in t."firstName" (one token, converted above).
                 sb.append(SK._PERIOD);
-                appendIdentifierToken(sb, token.substring(1), SqlParser.isFunctionName(tokens, i), qualifiedPartConverter, tokenizer, wordConverter,
-                        qualifiedPartConverter, depth);
+                appendIdentifierToken(sb, token.substring(1), SqlParser.isFunctionName(tokens, i), qualifiedPartConverter, rendering, depth);
                 chainable = endsWithGluedSubscript(token, 1);
-            } else if (afterGluedSubscript && token.length() > 1 && token.charAt(0) == '[' && subscriptEnd(token, 1) == token.length() - 1) {
+            } else if (afterGluedSubscript && token.length() > 1 && token.charAt(0) == '['
+                    && SqlParser.subscriptEndIndex(token, 1, false) == token.length() - 1) {
                 // The tokenizer emits matrix[rowIdx][colIdx] as matrix[rowIdx] and [colIdx]. A subscript that directly
                 // continues a chain holds column references like the first one; on its own it would be copied like a
                 // bracket-quoted identifier. The interior must close exactly at the end of the token, as a subscript does.
                 sb.append('[');
-                appendSubscriptInterior(sb, token.substring(1, token.length() - 1), tokenizer, wordConverter, qualifiedPartConverter, depth);
+                appendSubscriptInterior(sb, token.substring(1, token.length() - 1), rendering, depth);
                 sb.append(']');
                 chainable = true;
             } else {
@@ -2533,8 +3115,7 @@ public final class QueryUtil {
                     // Inside a subscript, "2:tagCount" (a slice from a number to a column) arrives as one token that starts
                     // with a digit; the bound after the ':' is a column reference, as the upper bound of tags[lo:hi] is.
                     sb.append(token, 0, colon + 1);
-                    appendIdentifierToken(sb, token.substring(colon + 1), SqlParser.isFunctionName(tokens, i), wordConverter, tokenizer, wordConverter,
-                            qualifiedPartConverter, depth);
+                    appendIdentifierToken(sb, token.substring(colon + 1), SqlParser.isFunctionName(tokens, i), wordConverter, rendering, depth);
                     // Propagate chainable so a chained subscript after the upper bound (e.g. arr[1:matrix[rowIdx][colIdx]])
                     // is recognized as continuing the subscript chain rather than copied as a bracket-quoted identifier.
                     chainable = endsWithGluedSubscript(token, colon + 1);
@@ -2546,7 +3127,8 @@ public final class QueryUtil {
                     // contained, as ParsedSql does. The next token may be the first verbatim one; its offset is still known.
                     if (sourceOffsets == null) {
                         // Empty when the text has no line break at all, so most expressions are never aligned.
-                        sourceOffsets = containsLineBreak(expr, 0, expr.length()) ? tokenSourceOffsets(expr, tokens, Math.min(end, tokens.size() - 1))
+                        sourceOffsets = containsLineBreak(expr, 0, expr.length())
+                                ? tokenSourceOffsets(expr, tokens, Math.min(end, tokens.size() - 1), rendering.hashComments())
                                 : N.EMPTY_INT_ARRAY;
                     }
 
@@ -2559,15 +3141,13 @@ public final class QueryUtil {
                 }
             }
 
-            if (placeholder) {
-                typeNameState = TYPE_NAME_NONE;
-            } else if (typeNamePart) {
-                if (!token.isBlank()) {
+            if (typeNamePart) {
+                if (!inBracedPlaceholder && !token.isBlank()) {
                     // A part may glue another cast to the name: int:: in id :: int:: my_type.
                     final int afterGluedCast = typeNameStateAfter(token);
                     typeNameState = afterGluedCast != TYPE_NAME_NONE ? afterGluedCast : token.endsWith(".") ? TYPE_NAME_PART_EXPECTED : TYPE_NAME_PART_ENDED;
                 }
-            } else if (castTypeLevel == 0) {
+            } else if (!placeholder && castTypeLevel == 0) {
                 typeNameState = typeNameStateAfter(token);
 
                 if (castCallLevels != null && castCallLevels.get(parenLevel) && "AS".equalsIgnoreCase(token)) {
@@ -2576,6 +3156,19 @@ public final class QueryUtil {
                 }
             }
 
+            // A token may end with a new opening marker, even if it just ended a previous
+            // one ("VARCHAR}#{b"). Leave the option names and values in subsequent tokens alone.
+            if (!inBracedPlaceholder && token.length() > 2 && token.indexOf('{') > 0
+                    && (placeholder || isRawIdentifierStart(token, 0) || token.charAt(0) == '.')) {
+                final int open = Math.max(token.lastIndexOf("#{"), token.lastIndexOf("${"));
+                if (open > 0 && open > token.lastIndexOf('}') && token.indexOf('\'', 0, open) < 0 && token.indexOf('"', 0, open) < 0
+                        && token.indexOf('`', 0, open) < 0 && token.indexOf('[', 0, open) < 0) {
+                    if (lastBracedPlaceholderEnd == -2) {
+                        lastBracedPlaceholderEnd = lastBracedPlaceholderEnd(tokens);
+                    }
+                    inBracedPlaceholder = i < lastBracedPlaceholderEnd;
+                }
+            }
             afterGluedSubscript = chainable;
         }
     }
@@ -2679,7 +3272,7 @@ public final class QueryUtil {
 
         final char first = token.charAt(0);
 
-        return state == TYPE_NAME_PART_EXPECTED ? isRawIdentifierStart(first) || first == SK._DOUBLE_QUOTE || first == SK._BACKTICK || first == '['
+        return state == TYPE_NAME_PART_EXPECTED ? isRawIdentifierStart(token, 0) || first == SK._DOUBLE_QUOTE || first == SK._BACKTICK || first == '['
                 : first == SK._PERIOD;
     }
 
@@ -2704,14 +3297,21 @@ public final class QueryUtil {
     /** The index just past the last {@code ::} in {@code token} outside quoted regions and subscripts, or {@code -1}. */
     private static int gluedCastTypeStart(final String token) {
         int typeStart = -1;
+        final SqlParser.QuoteScanMemo quotes = SqlParser.quoteMemoFor(token);
 
         for (int i = 0, len = token.length(); i < len; i++) {
             final char ch = token.charAt(i);
 
-            if (ch == SK._SINGLE_QUOTE || ch == SK._DOUBLE_QUOTE || ch == SK._BACKTICK) {
-                i = backslashEscapedQuoteEnd(token, i + 1, ch);
+            if ((ch == '#' || ch == '$') && i + 1 < len && token.charAt(i + 1) == '{') {
+                final int close = token.indexOf('}', i + 2);
+                if (close < 0) {
+                    break;
+                }
+                i = close;
+            } else if (ch == SK._SINGLE_QUOTE || ch == SK._DOUBLE_QUOTE || ch == SK._BACKTICK) {
+                i = SqlParser.parameterQuotedRegionEnd(token, i, true, quotes);
             } else if (ch == '[') {
-                i = subscriptEnd(token, i + 1);
+                i = SqlParser.subscriptEndIndex(token, i + 1, false, quotes);
             } else if (ch == ':' && i + 1 < len && token.charAt(i + 1) == ':') {
                 typeStart = i + 2;
                 i++;
@@ -2748,8 +3348,7 @@ public final class QueryUtil {
      * goes through {@link #appendGluedSuffix}.
      */
     private static void appendIdentifierToken(final StringBuilder sb, final String token, final boolean functionName, final UnaryOperator<String> nameConverter,
-            final SqlParser.Tokenizer tokenizer, final UnaryOperator<String> wordConverter, final UnaryOperator<String> qualifiedPartConverter,
-            final int depth) {
+            final ExpressionRendering rendering, final int depth) {
         final int nameEnd = identifierNameEnd(token, 0);
 
         if (nameEnd == token.length()) {
@@ -2781,7 +3380,7 @@ public final class QueryUtil {
         final String name = token.substring(0, nameEnd);
         sb.append(next == '[' && "ARRAY".equalsIgnoreCase(name) ? name : nameConverter.apply(name));
 
-        appendGluedSuffix(sb, token, nameEnd, functionName, tokenizer, wordConverter, qualifiedPartConverter, depth);
+        appendGluedSuffix(sb, token, nameEnd, functionName, rendering, depth);
     }
 
     /**
@@ -2871,17 +3470,20 @@ public final class QueryUtil {
     private static int indexOfSplittableWhitespace(final String token, final int from) {
         final int len = token.length();
 
-        if (from == 0 && (len == 0 || "'\"`[$".indexOf(token.charAt(0)) >= 0 || token.startsWith("--") || token.startsWith("/*"))) {
+        if (from == 0
+                && (len == 0 || "'\"`[$".indexOf(token.charAt(0)) >= 0 || token.startsWith("--") || token.startsWith("/*") || isRetainedHashComment(token))) {
             return -1;
         }
 
+        SqlParser.QuoteScanMemo quotes = null;
         int depth = 0;
 
         for (int i = from; i < len; i++) {
             final char ch = token.charAt(i);
 
             if (ch == SK._SINGLE_QUOTE || ch == SK._DOUBLE_QUOTE || ch == SK._BACKTICK) {
-                i = backslashEscapedQuoteEnd(token, i + 1, ch);
+                quotes = SqlParser.quoteMemoAt(token, i, quotes);
+                i = SqlParser.parameterQuotedRegionEnd(token, i, true, quotes);
             } else if (ch == '[') {
                 depth++;
             } else if (ch == ']') {
@@ -2914,7 +3516,7 @@ public final class QueryUtil {
             i++;
         }
 
-        return i > 0 && i + 1 < len && token.charAt(i) == ':' && isRawIdentifierStart(token.charAt(i + 1)) ? i : -1;
+        return i > 0 && i + 1 < len && token.charAt(i) == ':' && isRawIdentifierStart(token, i + 1) ? i : -1;
     }
 
     /** A Unicode space or whitespace character that the tokenizer keeps inside a word (it splits only at ASCII whitespace). */
@@ -2943,6 +3545,7 @@ public final class QueryUtil {
      */
     private static boolean containsGluedColon(final String token, final int from) {
         final int len = token.length();
+        final SqlParser.QuoteScanMemo quotes = SqlParser.quoteMemoFor(token);
 
         for (int i = from; i < len; i++) {
             final char ch = token.charAt(i);
@@ -2960,7 +3563,7 @@ public final class QueryUtil {
 
                 i = close;
             } else if (ch == '[') {
-                i = subscriptEnd(token, i + 1);
+                i = SqlParser.subscriptEndIndex(token, i + 1, false, quotes);
             }
         }
 
@@ -3012,9 +3615,9 @@ public final class QueryUtil {
      * ({@code depth > 0}), the upper bound of a slice ({@code lo:hi}).
      */
     private static void appendGluedSuffix(final StringBuilder sb, final String token, final int from, final boolean functionName,
-            final SqlParser.Tokenizer tokenizer, final UnaryOperator<String> wordConverter, final UnaryOperator<String> qualifiedPartConverter,
-            final int depth) {
+            final ExpressionRendering rendering, final int depth) {
         final int len = token.length();
+        final SqlParser.QuoteScanMemo quotes = SqlParser.quoteMemoFor(token);
         int copiedTo = from;
         int i = from;
 
@@ -3032,30 +3635,30 @@ public final class QueryUtil {
 
                 i = close + 1;
 
-                if (i + 1 < len && token.charAt(i) == SK._PERIOD && isRawIdentifierStart(token.charAt(i + 1))) {
+                if (i + 1 < len && token.charAt(i) == SK._PERIOD && isRawIdentifierStart(token, i + 1)) {
                     // A marker that completes a table name (log_${yearMonth}.createdAt, a sharded table): the name after the
                     // dot is a column of that table, converted like the column after a delimited qualifier ("T".firstName).
                     sb.append(token, copiedTo, i + 1);
-                    i = appendGluedName(sb, token, i + 1, functionName, qualifiedPartConverter);
+                    i = appendGluedName(sb, token, i + 1, functionName, rendering.qualifiedPartConverter());
                     copiedTo = i;
                 }
-            } else if (ch == ':' && depth > 0 && i + 1 < len && isRawIdentifierStart(token.charAt(i + 1))
-                    && (isSubscriptGlueChar(token.charAt(i - 1)) || token.charAt(i - 1) == ']')) {
+            } else if (ch == ':' && depth > 0 && i + 1 < len && isRawIdentifierStart(token, i + 1)
+                    && (SqlParser.isGluedSubscript(token, i) || token.charAt(i - 1) == ']')) {
                 // The upper bound of a PostgreSQL slice, myTags[firstName:lastName]. A ':' glued after a name or ']' is not a
                 // bind marker (ParsedSql reads it the same way), so the bound is a column like the lower one. A "::" cast
                 // never matches: its first ':' is followed by a ':', and its second one follows a ':'.
                 sb.append(token, copiedTo, i + 1);
-                i = appendGluedName(sb, token, i + 1, functionName, wordConverter);
+                i = appendGluedName(sb, token, i + 1, functionName, rendering.wordConverter());
                 copiedTo = i;
-            } else if (ch == '[' && isSubscriptGlueChar(token.charAt(i - 1))) {
-                final int close = subscriptEnd(token, i + 1);
+            } else if (ch == '[' && SqlParser.isGluedSubscript(token, i)) {
+                final int close = SqlParser.subscriptEndIndex(token, i + 1, false, quotes);
 
                 if (close >= len) {
                     break; // unterminated: copy the rest as written
                 }
 
                 sb.append(token, copiedTo, i).append('[');
-                appendSubscriptInterior(sb, token.substring(i + 1, close), tokenizer, wordConverter, qualifiedPartConverter, depth);
+                appendSubscriptInterior(sb, token.substring(i + 1, close), rendering, depth);
                 sb.append(']');
                 i = close + 1;
                 copiedTo = i;
@@ -3093,67 +3696,13 @@ public final class QueryUtil {
         return nameEnd;
     }
 
-    /** The characters after which the tokenizer reads {@code '['} as a glued subscript rather than a bracket-quoted identifier. */
-    private static boolean isSubscriptGlueChar(final char ch) {
-        return ch == '_' || ch == '$' || Character.isLetterOrDigit(ch);
-    }
-
-    /**
-     * Mirrors the tokenizer's subscript scan: it returns the index of the {@code ']'} that closes the subscript
-     * whose interior starts at {@code fromIndex}, or {@code text.length()} if there is none. Brackets nest, and
-     * quoted regions and comments are skipped.
-     */
-    private static int subscriptEnd(final String text, final int fromIndex) {
-        final int len = text.length();
-        int depth = 1;
-
-        for (int i = fromIndex; i < len; i++) {
-            final char ch = text.charAt(i);
-
-            if (ch == SK._SINGLE_QUOTE || ch == SK._DOUBLE_QUOTE || ch == SK._BACKTICK) {
-                i = backslashEscapedQuoteEnd(text, i + 1, ch);
-            } else if (ch == '/' && i + 1 < len && text.charAt(i + 1) == '*') {
-                final int close = nestedBlockCommentEnd(text, i + 2);
-                i = close < 0 ? len : close + 1;
-            } else if (ch == '-' && i + 1 < len && text.charAt(i + 1) == '-') {
-                while (i + 1 < len && text.charAt(i + 1) != '\n' && text.charAt(i + 1) != '\r') {
-                    i++;
-                }
-            } else if (ch == '[') {
-                depth++;
-            } else if (ch == ']' && --depth == 0) {
-                return i;
-            }
-        }
-
-        return len;
-    }
-
     /**
      * Returns the index of the quote that closes the region whose content starts at {@code fromIndex}, reading
      * it as the tokenizer does. A quote after an odd run of backslashes is escaped, and a doubled quote is an
      * escaped quote. Returns {@code text.length()} if the region is unterminated.
      */
     static int backslashEscapedQuoteEnd(final String text, final int fromIndex, final char quote) {
-        for (int close = text.indexOf(quote, fromIndex); close >= 0; close = text.indexOf(quote, close + 1)) {
-            int backslashStart = close;
-
-            while (backslashStart > fromIndex && text.charAt(backslashStart - 1) == '\\') {
-                backslashStart--;
-            }
-
-            if (((close - backslashStart) & 1) != 0) {
-                continue;
-            }
-
-            if (close + 1 < text.length() && text.charAt(close + 1) == quote) {
-                close++;
-            } else {
-                return close;
-            }
-        }
-
-        return text.length();
+        return SqlParser.quotedTokenEndIndex(text, fromIndex, quote, true);
     }
 
     /**
@@ -3170,24 +3719,95 @@ public final class QueryUtil {
      * {@link #MAX_RENDERED_SUBSCRIPT_DEPTH}. A dollar-quoted string in the interior is copied as written, and the text
      * from one that stops conversion, as at the top level of {@link #appendRawExpression}.
      */
-    private static void appendSubscriptInterior(final StringBuilder sb, final String interior, final SqlParser.Tokenizer tokenizer,
-            final UnaryOperator<String> wordConverter, final UnaryOperator<String> qualifiedPartConverter, final int depth) {
+    private static void appendSubscriptInterior(final StringBuilder sb, final String interior, final ExpressionRendering rendering, final int depth) {
         if (depth >= MAX_RENDERED_SUBSCRIPT_DEPTH || interior.isBlank() || containsUnquotedCommentOrHash(interior)) {
             sb.append(interior);
             return;
         }
 
-        List<String> interiorTokens = splitAtNonSeparatorWhitespace(tokenizer.tokenize(interior));
-        final int[] verbatimFrom = { -1 };
+        List<String> interiorTokens = splitAtNonSeparatorWhitespace(tokenizeSubscriptInterior(interior, rendering.tokenizer()));
+        int verbatimStart = -1;
 
         if (interior.indexOf('$') >= 0) {
-            interiorTokens = mergeDollarQuotedStrings(interior, interiorTokens, verbatimFrom);
+            final int[] verbatimFrom = { -1 };
+            interiorTokens = mergeDollarQuotedStrings(interior, interiorTokens, verbatimFrom, rendering.hashComments());
+            verbatimStart = verbatimFrom[0];
         }
 
-        appendRawExpressionTokens(sb, interior, interiorTokens, interiorTokens.size(), tokenizer, wordConverter, qualifiedPartConverter, depth + 1);
+        appendRawExpressionTokens(sb, interior, interiorTokens, interiorTokens.size(), rendering, depth + 1);
 
-        if (verbatimFrom[0] >= 0) {
-            sb.append(interior, verbatimFrom[0], interior.length());
+        if (verbatimStart >= 0) {
+            sb.append(interior, verbatimStart, interior.length());
+        }
+    }
+
+    /**
+     * Keeps a nested bracket group intact if removing its enclosing subscript would cause the tokenizer to
+     * stop at a quoted {@code ]}. For example, in {@code arr[['a]  as  b'] + rowIndex]} the inner group looks
+     * like a bracket-quoted name in isolation. Splitting it at the first {@code ]} changes the literal and hides
+     * {@code rowIndex}. Tokenize the surrounding expression normally, preserving its identifier conversions.
+     */
+    private static List<String> tokenizeSubscriptInterior(final String interior, final SqlParser.Tokenizer tokenizer) {
+        if (interior.indexOf('[') < 0
+                || interior.indexOf(SK._SINGLE_QUOTE) < 0 && interior.indexOf(SK._DOUBLE_QUOTE) < 0 && interior.indexOf(SK._BACKTICK) < 0) {
+            return tokenizer.tokenize(interior);
+        }
+
+        final int len = interior.length();
+        final SqlParser.QuoteScanMemo quotes = SqlParser.quoteMemoFor(interior);
+        List<String> tokens = null;
+        int start = 0;
+
+        for (int i = 0; i < len; i++) {
+            final char ch = interior.charAt(i);
+
+            if (ch == SK._SINGLE_QUOTE || ch == SK._DOUBLE_QUOTE || ch == SK._BACKTICK) {
+                i = SqlParser.parameterQuotedRegionEnd(interior, i, true, quotes);
+            } else if (ch == '[') {
+                final int close = SqlParser.subscriptEndIndex(interior, i + 1, false, quotes);
+
+                if (!SqlParser.isGluedSubscript(interior, i) && needsNestedBracketToken(interior, i, close)) {
+                    if (i == 0 && close == len - 1) {
+                        return List.of(interior);
+                    }
+
+                    if (tokens == null) {
+                        tokens = new ArrayList<>();
+                    }
+
+                    appendSubscriptTokens(tokens, interior, start, i, tokenizer);
+                    tokens.add(interior.substring(i, close + 1));
+                    start = close + 1;
+                }
+
+                i = close;
+            }
+        }
+
+        if (tokens == null) {
+            return tokenizer.tokenize(interior);
+        }
+
+        appendSubscriptTokens(tokens, interior, start, len, tokenizer);
+        return tokens;
+    }
+
+    private static boolean needsNestedBracketToken(final String interior, final int open, final int close) {
+        // Leave ordinary bracket-quoted names and unquoted nested groups to the configured tokenizer.
+        return close < interior.length() && interior.indexOf(']', open + 1) < close && (interior.indexOf(SK._SINGLE_QUOTE, open + 1, close) >= 0
+                || interior.indexOf(SK._DOUBLE_QUOTE, open + 1, close) >= 0 || interior.indexOf(SK._BACKTICK, open + 1, close) >= 0);
+    }
+
+    private static void appendSubscriptTokens(final List<String> tokens, final String interior, final int start, final int end,
+            final SqlParser.Tokenizer tokenizer) {
+        if (start < end) {
+            final String segment = interior.substring(start, end);
+            final List<String> words = tokenizer.tokenize(segment);
+            // Keep the gap after a retained bracket token unless a custom separator already includes it.
+            if (start > 0 && SqlParser.isTokenWhitespace(segment.charAt(0)) && (words.isEmpty() || !segment.startsWith(words.get(0)))) {
+                tokens.add(SK.SPACE);
+            }
+            tokens.addAll(words);
         }
     }
 
@@ -3195,7 +3815,8 @@ public final class QueryUtil {
      * Whether {@code interior} has a {@code '#'}, {@code --} or <code>/*</code> that its own tokenization would read
      * as a comment, that is one outside the quoted regions (read with backslash escapes, as the tokenizer reads
      * them). Quotes inside a bracket-quoted identifier are plain characters, so from a {@code '['} that is not glued
-     * to a name, and could open one, the answer is conservatively {@code true}.
+     * to a name, and could open one, the answer is conservatively {@code true} unless the complete group is
+     * preserved by {@link #tokenizeSubscriptInterior}.
      */
     private static boolean containsUnquotedCommentOrHash(final String interior) {
         if (interior.indexOf('#') < 0 && !interior.contains("--") && !interior.contains("/*")) {
@@ -3203,16 +3824,22 @@ public final class QueryUtil {
         }
 
         final int len = interior.length();
+        final SqlParser.QuoteScanMemo quotes = SqlParser.quoteMemoFor(interior);
 
         for (int i = 0; i < len; i++) {
             final char ch = interior.charAt(i);
             final char next = i + 1 < len ? interior.charAt(i + 1) : 0;
 
             if (ch == SK._SINGLE_QUOTE || ch == SK._DOUBLE_QUOTE || ch == SK._BACKTICK) {
-                i = backslashEscapedQuoteEnd(interior, i + 1, ch);
-            } else if (ch == '#' || (ch == '-' && next == '-') || (ch == '/' && next == '*')
-                    || (ch == '[' && (i == 0 || !isSubscriptGlueChar(interior.charAt(i - 1))))) {
+                i = SqlParser.parameterQuotedRegionEnd(interior, i, true, quotes);
+            } else if (ch == '#' || (ch == '-' && next == '-') || (ch == '/' && next == '*')) {
                 return true;
+            } else if (ch == '[' && !SqlParser.isGluedSubscript(interior, i)) {
+                final int close = SqlParser.subscriptEndIndex(interior, i + 1, false, quotes);
+                if (!needsNestedBracketToken(interior, i, close)) {
+                    return true;
+                }
+                i = close;
             }
         }
 
@@ -3232,14 +3859,15 @@ public final class QueryUtil {
         return last == SK._DOUBLE_QUOTE || last == SK._BACKTICK || last == ']';
     }
 
-    /** Leading character of a convertible identifier: an ASCII letter or an underscore. */
-    private static boolean isRawIdentifierStart(final char ch) {
-        return Strings.isAsciiAlpha(ch) || ch == '_';
+    /** A convertible identifier starts with an underscore or a Unicode identifier start code point. */
+    private static boolean isRawIdentifierStart(final String token, final int index) {
+        final char ch = token.charAt(index);
+        return ch < 128 ? Strings.isAsciiAlpha(ch) || ch == '_' : Character.isUnicodeIdentifierStart(token.codePointAt(index));
     }
 
-    /** Whether {@code token} closes a braced MyBatis marker: it contains a {@code '}'} and is not a quoted literal. */
-    private static boolean isBracedPlaceholderEnd(final String token) {
-        return token.indexOf('}') >= 0 && !token.startsWith("'") && !token.startsWith("\"");
+    /** Index of the closing brace of a MyBatis marker, or -1 for a quoted literal or a token with no closing brace. */
+    private static int bracedPlaceholderEnd(final String token) {
+        return token.startsWith("'") || token.startsWith("\"") ? -1 : token.indexOf('}');
     }
 
     /**
@@ -3248,7 +3876,7 @@ public final class QueryUtil {
      */
     private static int lastBracedPlaceholderEnd(final List<String> tokens) {
         for (int i = tokens.size() - 1; i >= 0; i--) {
-            if (isBracedPlaceholderEnd(tokens.get(i))) {
+            if (bracedPlaceholderEnd(tokens.get(i)) >= 0) {
                 return i;
             }
         }
@@ -3301,14 +3929,26 @@ public final class QueryUtil {
      */
     private static boolean containsBackslashEscapedQuote(final String token) {
         final int len = token.length();
+        final SqlParser.QuoteScanMemo quotes = SqlParser.quoteMemoFor(token);
+        boolean oracleQuotes = true;
 
         for (int i = 0; i < len; i++) {
             final char ch = token.charAt(i);
 
             if (ch == SK._SINGLE_QUOTE || ch == SK._DOUBLE_QUOTE || ch == SK._BACKTICK) {
+                if (oracleQuotes && ch == SK._SINGLE_QUOTE) {
+                    final int after = SqlParser.parameterAlternativeQuoteEnd(token, i, true, quotes);
+                    if (after > 0) {
+                        i = after - 1;
+                        continue;
+                    }
+                    // Retry an unterminated alternative literal as ordinary quoted text just once.
+                    // A typed string returns zero and leaves later complete q/nq literals enabled.
+                    oracleQuotes = after == 0;
+                }
+
                 // An E'...' string: E or e directly before the quote, not as the end of a longer name.
-                final boolean escapeString = ch == SK._SINGLE_QUOTE && i > 0 && (token.charAt(i - 1) == 'E' || token.charAt(i - 1) == 'e')
-                        && (i == 1 || !isIdentifierNameChar(token.charAt(i - 2)));
+                final boolean escapeString = ch == SK._SINGLE_QUOTE && AbstractQueryBuilder.isSqlEscapeStringPrefix(token, i);
 
                 for (i++; i < len; i++) {
                     final char c = token.charAt(i);
@@ -3346,33 +3986,34 @@ public final class QueryUtil {
     /**
      * Returns the index in {@code expr} where {@code tokens[index]} starts, or {@code -1} if it cannot be located.
      *
-     * @see #tokenSourceOffsets(String, List, int)
+     * @see #tokenSourceOffsets(String, List, int, boolean)
      */
-    private static int tokenSourceStart(final String expr, final List<String> tokens, final int index) {
-        return tokenSourceOffsets(expr, tokens, index)[index];
+    private static int tokenSourceStart(final String expr, final List<String> tokens, final int index, final boolean hashComments) {
+        return alignTokens(expr, tokens, index, null, hashComments);
+    }
+
+    private static int[] tokenSourceOffsets(final String expr, final List<String> tokens, final int last, final boolean hashComments) {
+        final int[] offsets = new int[last + 1];
+        alignTokens(expr, tokens, last, offsets, hashComments);
+        return offsets;
     }
 
     /**
-     * Returns the index in {@code expr} where each of {@code tokens[0, last]} starts. The entry is {@code -1} for a
-     * blank token, for a retained block comment, and for every token from the first one that cannot be located.
-     * Tokens are copies of the source text, in source order. Only whitespace and comments separate them,
-     * including comments retained as tokens, which are skipped here like any other comment. So one linear walk
-     * matches each token at the next position that is not whitespace or a comment. The walk gives up as soon as
-     * the text does not fit that shape. A {@code --} or a block comment always starts a comment for the tokenizer,
-     * so it is skipped before the match is tried. A {@code '#'} where the expected token does not start must have
-     * been read as a hash comment, because the tokenizer emitted no token there.
+     * Returns the source position of the last requested token and optionally records all positions.
+     * Locating one escape-dependent token or the token before a trailing comment needs no offset array.
      */
-    private static int[] tokenSourceOffsets(final String expr, final List<String> tokens, final int last) {
-        final int[] offsets = new int[last + 1];
+    private static int alignTokens(final String expr, final List<String> tokens, final int last, final int[] offsets, final boolean hashComments) {
         final int len = expr.length();
         int position = 0;
 
         for (int i = 0; i <= last; i++) {
             final String token = tokens.get(i);
 
-            if (token.isBlank() || token.startsWith("/*")) {
-                offsets[i] = -1;
-                continue; // collapsed whitespace or a retained block comment, both skipped as gap text below
+            if (token.isBlank()) {
+                if (offsets != null) {
+                    offsets[i] = -1;
+                }
+                continue; // Match collapsed whitespace through the gap before the next token.
             }
 
             while (true) {
@@ -3385,12 +4026,16 @@ public final class QueryUtil {
 
                 if (ch == '-' && next == '-') {
                     position = lineEnd(expr, position + 2);
+                } else if (ch == '/' && next == '*' && token.startsWith("/*") && expr.startsWith(token, position)) {
+                    break; // A retained nested comment is one token, even across inner closers.
                 } else if (ch == '/' && next == '*') {
                     final int close = expr.indexOf("*/", position + 2);
                     position = close < 0 ? len : close + 2;
-                } else if (expr.regionMatches(true, position, token, 0, token.length())) {
+                } else if (expr.regionMatches(true, position, token, 0, token.length())
+                        && (!hashComments || !"#".equals(token) || expr.startsWith("##{", position))) {
+                    // Only the '#' in '##{key}' is a separate token. A preceding hash comment was discarded.
                     break; // configured letter separators can match case-insensitively, the rest is copied text
-                } else if (ch == '#') {
+                } else if (hashComments && ch == '#') {
                     position = lineEnd(expr, position + 1);
                 } else if (Character.isWhitespace(ch) || Character.isSpaceChar(ch)) {
                     position++;
@@ -3399,20 +4044,25 @@ public final class QueryUtil {
                 }
             }
 
-            offsets[i] = position;
+            if (offsets != null) {
+                offsets[i] = position;
+            }
+            if (i == last) {
+                return position;
+            }
             position += token.length();
         }
 
-        return offsets;
+        return -1; // the requested token was blank
     }
 
-    /** Sets every offset from {@code from} on to {@code -1} (not located) and returns {@code offsets}. */
-    private static int[] markUnlocated(final int[] offsets, final int from) {
-        for (int i = from; i < offsets.length; i++) {
-            offsets[i] = -1;
+    /** Marks the unlocated suffix when the caller requested all positions. */
+    private static int markUnlocated(final int[] offsets, final int from) {
+        if (offsets != null) {
+            java.util.Arrays.fill(offsets, from, offsets.length, -1);
         }
 
-        return offsets;
+        return -1;
     }
 
     /** Returns the index of the first line terminator at or after {@code fromIndex}, or {@code text.length()} if there is none. */
@@ -3427,8 +4077,11 @@ public final class QueryUtil {
     }
 
     /**
-     * Returns the table alias from the {@code @Table} annotation on the entity class.
-     * The alias can be used in SQL queries to reference the table with a shorter name.
+     * Returns the column qualifier from the entity's {@code @Table} alias. For example, both
+     * {@code alias = "u"} and {@code alias = "AS u"} return {@code "u"}. The optional {@code AS}
+     * is retained in {@link #tableNameAndAlias(Class)}. Leading and trailing ASCII controls and
+     * Unicode spaces are stripped, as for an explicit builder alias. A line break anywhere in the
+     * declaration is invalid, and an unquoted {@code AS} must be followed by an identifier.
      *
      * <p>If no {@code @Table} annotation exists, this method returns {@code null}. If {@code @Table} is present
      * but the alias attribute is not specified, or is blank (whitespace only), this method returns an empty string,
@@ -3452,26 +4105,156 @@ public final class QueryUtil {
      * @param entityClass the entity class to check (must not be {@code null})
      * @return the table alias if defined in {@code @Table} annotation, empty string if {@code @Table} is present but alias is not set
      *         (or is blank), or {@code null} if no {@code @Table} annotation exists
-     * @throws IllegalArgumentException if {@code entityClass} is {@code null}
+     * @throws IllegalArgumentException if {@code entityClass} is {@code null}, or its alias contains a
+     *         line break or lacks an identifier after a single optional {@code AS}
      */
     @Internal
     public static String tableAlias(final Class<?> entityClass) {
+        return tableQualifier(tableAliasDeclaration(entityClass));
+    }
+
+    /** The complete alias text used after a table name in FROM or JOIN. */
+    static String tableAliasDeclaration(final Class<?> entityClass) {
         N.checkArgNotNull(entityClass, cs.entityClass);
 
         final Table anno = entityClass.getAnnotation(Table.class);
 
-        if (anno == null) {
+        return anno == null ? null : normalizeTableAlias(anno.alias());
+    }
+
+    /** Normalize explicit alias declarations before rendering and deriving their column qualifiers. */
+    static String normalizeTableAlias(final String alias) {
+        // Check before stripping padding so an @Table alias follows the same rule as an explicit alias.
+        if (alias != null && (alias.indexOf('\n') >= 0 || alias.indexOf('\r') >= 0)) {
+            throw new IllegalArgumentException("Table alias must not contain a line break: " + alias);
+        }
+
+        final String declaration = stripControlAndSpacePadding(alias);
+        if (declaration == null || declaration.isEmpty()) {
+            return declaration;
+        }
+
+        final int start = tableQualifierStart(declaration);
+        // Validate the declaration before deriving the qualifier. Neither a second AS nor a
+        // column list can supply the identifier used in a qualified column reference.
+        final int end = aliasIdentifierEnd(declaration, start);
+        if (end < 0 || isAliasKeyword(declaration, start, false) || isAliasKeyword(declaration, skipAliasPadding(declaration, end), false)) {
+            throw new IllegalArgumentException("Table alias requires an identifier after an optional AS: " + alias);
+        }
+
+        for (int i = 2; i < start; i++) {
+            // Several databases read a no-break space as part of an identifier. Keep ordinary
+            // spaces and tabs verbatim, but separate AS and its identifier with a SQL space here.
+            if (declaration.charAt(i) != ' ' && declaration.charAt(i) != '\t') {
+                return declaration.substring(0, 2) + " " + declaration.substring(start);
+            }
+        }
+        return declaration;
+    }
+
+    /** Extracts the identifier from a normalized declaration without changing its case or delimiter. */
+    static String tableQualifier(final String declaration) {
+        final int start = tableQualifierStart(declaration);
+        return start == 0 ? declaration : declaration.substring(start);
+    }
+
+    /** Match the two ASCII letters only. The caller checks the surrounding token boundaries. */
+    static boolean startsWithAs(final String text, final int offset) {
+        return offset < text.length() - 1 && (text.charAt(offset) == 'A' || text.charAt(offset) == 'a')
+                && (text.charAt(offset + 1) == 'S' || text.charAt(offset + 1) == 's');
+    }
+
+    /** MySQL reads AS#comment as a keyword and comment. SQL Server permits '#' within an identifier. */
+    static boolean isAliasKeyword(final String text, final int start, final boolean hashComments) {
+        return start >= 0 && startsWithAs(text, start)
+                && (start + 2 == text.length() || !isAliasIdentifierChar(text.charAt(start + 2)) || hashComments && text.charAt(start + 2) == '#');
+    }
+
+    /** The exclusive end of a nonempty identifier in a dialect-neutral alias, or -1 for a missing identifier. */
+    static int aliasIdentifierEnd(final String text, final int start) {
+        final char first = text.charAt(start);
+        if (first == '"' || first == '`' || first == '\'' || first == '[') {
+            final int close = skipQuotedIdentifier(text, start + 1, first == '[' ? ']' : first);
+            return close == text.length() || close == start + 1 ? -1 : close + 1;
+        }
+        return unquotedAliasEnd(text, start);
+    }
+
+    static int unquotedAliasEnd(final String text, final int start) {
+        int end = start;
+        while (end < text.length() && isAliasIdentifierChar(text.charAt(end))) {
+            end++;
+        }
+        return end == start ? -1 : end;
+    }
+
+    /** Preserve combining marks and surrogate pairs when finding the boundaries of an unquoted alias. */
+    static boolean isAliasIdentifierChar(final char ch) {
+        return (ch >= 0x80 && !Character.isWhitespace(ch) && !Character.isSpaceChar(ch)) || ch == '_' || ch == '$' || ch == '@' || ch == '#'
+                || Character.isLetterOrDigit(ch);
+    }
+
+    private static int tableQualifierStart(final String declaration) {
+        if (declaration == null || !isAliasKeyword(declaration, 0, false)) {
+            return 0;
+        }
+
+        // AS must be a separate keyword. Aliases such as asset, asOf and AS_1 are complete names.
+        final int start = skipAliasPadding(declaration, 2);
+        // A bare AS would leave an unfinished FROM/JOIN clause and qualify columns with the keyword.
+        if (start == declaration.length()) {
+            throw new IllegalArgumentException("Table alias requires an identifier after AS");
+        }
+        return start;
+    }
+
+    private static int skipAliasPadding(final String text, int index) {
+        while (index < text.length() && isControlOrSpaceChar(text.charAt(index))) {
+            index++;
+        }
+        return index;
+    }
+
+    /**
+     * Removes leading and trailing characters that {@link #isBlankOrControlOrSpaceOnly(String)} treats as
+     * blank, including ASCII controls, DEL and nonbreaking spaces. Used for table names, aliases and modifiers.
+     *
+     * <p><b>Usage Examples</b></p>
+     * <pre>{@code
+     * QueryUtil.stripControlAndSpacePadding("\u00a0AS t\t");   // "AS t"
+     * QueryUtil.stripControlAndSpacePadding(null);             // null
+     * }</pre>
+     *
+     * @param str the text to strip, possibly {@code null}
+     * @return the stripped text, or the original reference if it is {@code null} or has no padding
+     */
+    @Internal
+    public static String stripControlAndSpacePadding(final String str) {
+        if (str == null) {
             return null;
         }
 
-        // A blank, Unicode-space-only, or control-only alias is no alias: kept, join(Class) / SubQuery rendered it as padding ("JOIN child   ON ...").
-        return isBlankOrControlOrSpaceOnly(anno.alias()) ? "" : anno.alias();
+        int start = 0;
+        int end = str.length();
+        while (start < end && isControlOrSpaceChar(str.charAt(start))) {
+            start++;
+        }
+        while (end > start && isControlOrSpaceChar(str.charAt(end - 1))) {
+            end--;
+        }
+        return str.substring(start, end);
     }
 
     /**
      * Returns whether {@code str} is {@code null}, empty, or consists solely of ASCII control characters
      * ({@code <= ' '} and {@code DEL}, {@code U+007F}), Java whitespace ({@link Character#isWhitespace(char)}), or Unicode
      * space characters ({@link Character#isSpaceChar(char)}, including {@code U+00A0}, {@code U+2007}, and {@code U+202F}).
+     *
+     * <p><b>Usage Examples:</b></p>
+     * <pre>{@code
+     * QueryUtil.isBlankOrControlOrSpaceOnly(" \u00a0\t");   // true
+     * QueryUtil.isBlankOrControlOrSpaceOnly(" id ");        // false
+     * }</pre>
      *
      * @param str the text to inspect; may be {@code null}
      * @return {@code true} if {@code str} is {@code null}, empty, or contains only such characters
@@ -3502,10 +4285,37 @@ public final class QueryUtil {
     }
 
     /**
+     * Tokenizes a condition for rendering with the default separators, keeping nested block comments
+     * intact so an internal quote or line comment cannot hide the following predicate.
+     *
+     * <p><b>Usage Examples</b></p>
+     * <pre>{@code
+     * QueryUtil.tokenizeExpression("price+tax");   // ["price", "+", "tax"]
+     * }</pre>
+     *
+     * @param sql the expression to render
+     * @return tokens in source order
+     * @throws IllegalArgumentException if {@code sql} is {@code null}
+     */
+    @Internal
+    public static List<String> tokenizeExpression(final String sql) {
+        N.checkArgNotNull(sql, cs.sql);
+        return SqlParser.tokenizeExpression(sql, SqlParser.tokenizer(), false);
+    }
+
+    /**
      * Returns whether {@code sql} contains at least one non-whitespace, non-Unicode-space SQL token outside line,
-     * hash, and block comments (including under the {@code "-- Keep comments"} marker), using the default tokenizer.
+     * hash, and block comments (including nested comments and the {@code "-- Keep comments"} marker), using the default tokenizer.
      * Unlike most public helpers, a {@code null} {@code sql} is accepted and reported as having no token, because
      * callers such as {@code distinctOn(null)} treat absent text exactly like blank text.
+     *
+     * <p><b>Usage Examples</b></p>
+     * <pre>{@code
+     * String close = "*" + "/";
+     * String comment = "/* outer /* inner " + close + " ignored " + close;
+     * QueryUtil.hasSqlTokenOutsideComments(comment);           // false
+     * QueryUtil.hasSqlTokenOutsideComments(comment + " id");   // true
+     * }</pre>
      *
      * @param sql the SQL text to inspect; may be {@code null}
      * @return {@code true} if {@code sql} has a token outside comments; {@code false} if it is {@code null}, blank,
@@ -3518,8 +4328,15 @@ public final class QueryUtil {
 
     /**
      * Returns whether {@code sql} contains at least one non-whitespace, non-Unicode-space SQL token outside line,
-     * hash, and block comments (including under the {@code "-- Keep comments"} marker), using {@code tokenizer}.
+     * hash, and block comments (including nested comments and the {@code "-- Keep comments"} marker), using {@code tokenizer}.
      * A {@code null} {@code sql} is accepted and reported as having no token (see {@link #hasSqlTokenOutsideComments(String)}).
+     *
+     * <p><b>Usage Examples</b></p>
+     * <pre>{@code
+     * SqlParser.Tokenizer tokenizer = SqlParser.tokenizer();
+     * QueryUtil.hasSqlTokenOutsideComments(tokenizer, "'--'");     // true
+     * QueryUtil.hasSqlTokenOutsideComments(tokenizer, "-- old");   // false
+     * }</pre>
      *
      * @param tokenizer the tokenizer whose comment rules apply (must not be {@code null})
      * @param sql the SQL text to inspect; may be {@code null}
@@ -3535,6 +4352,12 @@ public final class QueryUtil {
             return false;
         }
 
+        // The ordinary token cursor stops at the first closing delimiter. A word between
+        // two closers cannot supply an otherwise missing predicate on a nesting dialect.
+        if (SqlParser.containsNestedBlockCommentOpener(sql)) {
+            return containsSqlToken(SqlParser.tokenizeForContent(sql, tokenizer));
+        }
+
         final SqlParser.TokenCursor cursor = tokenizer.cursor(sql);
 
         while (cursor.next()) {
@@ -3548,6 +4371,129 @@ public final class QueryUtil {
         }
 
         return false;
+    }
+
+    static boolean containsSqlToken(final List<String> tokens) {
+        for (final String token : tokens) {
+            if (!token.startsWith("/*") && !isBlankOrControlOrSpaceOnly(token)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Checks that stripping comments did not leave an empty item or a direction without a sort key.
+     * Quoted commas, including those in dollar-quoted strings, and commas inside functions belong to the item.
+     *
+     * <p><b>Usage Examples</b></p>
+     * <pre>{@code
+     * QueryUtil.checkRenderedSortItems("COALESCE(a, b), id");   // two valid sort items
+     * QueryUtil.checkRenderedSortItems("a, ,b");                // throws IllegalArgumentException
+     * }</pre>
+     *
+     * @param rendered the rendered sort or grouping expression
+     * @throws IllegalArgumentException if {@code rendered} is {@code null} or any top-level item has no key
+     */
+    @Internal
+    public static void checkRenderedSortItems(final String rendered) {
+        checkRenderedSortItems(null, rendered);
+    }
+
+    /**
+     * Validates sort items affected by hash comment removal. A direction-like column in a
+     * different item must keep its meaning when a literal or an operator contains a hash.
+     *
+     * @param source original sort list, or {@code null} to check every item
+     * @param rendered sort list after comment removal
+     * @throws IllegalArgumentException if a checked item has no key
+     */
+    @Internal
+    public static void checkRenderedSortItems(final String source, final String rendered) {
+        N.checkArgNotNull(rendered, "rendered");
+        if (source != null && countHashes(source) <= countHashes(rendered)) {
+            return;
+        }
+
+        int depth = 0;
+        int item = 0;
+        final BitSet affected = source == null ? null : sortItemsWithHashes(source);
+        boolean hasContent = false;
+        boolean direction = false;
+        final List<String> tokens = SqlParser.tokenizeForParameters(rendered);
+        for (int i = 0; i < tokens.size(); i++) {
+            final String token = tokens.get(i);
+            if (isSortTrivia(token)) {
+                continue;
+            }
+            if (depth == 0 && ",".equals(token)) {
+                if (!hasContent) {
+                    break;
+                }
+                item++;
+                direction = false;
+                hasContent = false;
+            } else {
+                // A lone FIRST or LAST may itself be a key. Only NULLS FIRST/LAST forms a modifier.
+                if (!hasContent && depth == 0 && (affected == null || affected.get(item))) {
+                    if (!direction && ("ASC".equalsIgnoreCase(token) || "DESC".equalsIgnoreCase(token))) {
+                        direction = true;
+                        continue;
+                    }
+                    if ("NULLS".equalsIgnoreCase(token)) {
+                        int next = i + 1;
+                        while (next < tokens.size() && isSortTrivia(tokens.get(next))) {
+                            next++;
+                        }
+                        if (next < tokens.size() && ("FIRST".equalsIgnoreCase(tokens.get(next)) || "LAST".equalsIgnoreCase(tokens.get(next)))) {
+                            i = next;
+                            continue;
+                        }
+                    }
+                }
+                hasContent = true;
+                if ("(".equals(token)) {
+                    depth++;
+                } else if (depth > 0 && ")".equals(token)) {
+                    depth--;
+                }
+            }
+        }
+        if (!hasContent) {
+            throw new IllegalArgumentException("Each GROUP BY or ORDER BY item must contain more than comments: " + rendered);
+        }
+    }
+
+    private static boolean isRetainedHashComment(final String token) {
+        return token.startsWith("#") && containsLineBreak(token, 1, token.length());
+    }
+
+    private static boolean isSortTrivia(final String token) {
+        return isBlankOrControlOrSpaceOnly(token) || token.startsWith("/*") || token.startsWith("--");
+    }
+
+    private static BitSet sortItemsWithHashes(final String source) {
+        final BitSet items = new BitSet();
+        final List<String> tokens = SqlParser.tokenizeForParameters(source);
+        final int[] offsets = tokenSourceOffsets(source, tokens, tokens.size() - 1, true);
+        int start = 0;
+        int depth = 0;
+        int item = 0;
+        for (int i = 0; i < tokens.size(); i++) {
+            final String token = tokens.get(i);
+            if (depth == 0 && ",".equals(token)) {
+                final int comma = offsets[i];
+                if (comma < start) {
+                    // Unaligned custom tokens cannot reliably identify the affected item.
+                    return null;
+                }
+                items.set(item++, source.indexOf('#', start, comma) >= 0);
+                start = comma + 1;
+            }
+            depth += "(".equals(token) ? 1 : depth > 0 && ")".equals(token) ? -1 : 0;
+        }
+        items.set(item, source.indexOf('#', start) >= 0);
+        return items;
     }
 
     /**
@@ -3671,7 +4617,8 @@ public final class QueryUtil {
      *
      * @param entityClass the entity class to analyze (must not be {@code null})
      * @return the table name, optionally followed by space and alias
-     * @throws IllegalArgumentException if {@code entityClass} is {@code null} or is not a valid entity bean class
+     * @throws IllegalArgumentException if {@code entityClass} is {@code null} or is not a valid entity bean class,
+     *         or its alias contains a line break or lacks an identifier after a single optional {@code AS}
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
      *         for a {@code LocalDate} or {@code LocalTime} property
      * @see #tableNameAndAlias(Class, NamingPolicy)
@@ -3687,7 +4634,8 @@ public final class QueryUtil {
      * annotation ({@link Table#name() name} or its deprecated {@code value()} alias) or a JPA
      * {@code javax.persistence}/{@code jakarta.persistence} {@code @Table} annotation; only when no
      * annotated name exists is the table name derived from the class name using the provided naming
-     * policy. The alias comes from {@link Table#alias()} and is appended after a space when present.
+     * policy. A nonempty alias declaration follows the table name, retaining an optional {@code AS}
+     * keyword, so {@code alias = "AS u"} produces {@code users AS u} for the table {@code users}.
      *
      * <p>Annotated names are used directly without any transformation; the naming policy is only applied
      * to a class-name-derived table name, and exactly as the query builders apply it: the class name is
@@ -3712,7 +4660,8 @@ public final class QueryUtil {
      * @param namingPolicy the naming policy used when no annotated table name exists. If {@code null},
      *        defaults to {@code NamingPolicy.SNAKE_CASE}.
      * @return the table name, optionally followed by space and alias
-     * @throws IllegalArgumentException if {@code entityClass} is {@code null} or is not a valid entity bean class
+     * @throws IllegalArgumentException if {@code entityClass} is {@code null} or is not a valid entity bean class,
+     *         or its alias contains a line break or lacks an identifier after a single optional {@code AS}
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
      *         for a {@code LocalDate} or {@code LocalTime} property
      */
@@ -3725,9 +4674,8 @@ public final class QueryUtil {
         // KEBAB_CASE and (acronym-bearing names under) UPPER_CAMEL_CASE, because the builders convert the
         // class name only for SNAKE_CASE / SCREAMING_SNAKE_CASE / CAMEL_CASE and otherwise keep it as-is.
         final String tableName = SqlBuilder.getTableName(entityClass, namingPolicy);
-        final Table anno = entityClass.getAnnotation(Table.class);
-        final String alias = anno == null ? null : anno.alias();
+        final String alias = tableAliasDeclaration(entityClass);
 
-        return isBlankOrControlOrSpaceOnly(alias) ? tableName : Strings.concat(tableName, SK.SPACE, alias);
+        return Strings.isEmpty(alias) ? tableName : Strings.concat(tableName, SK.SPACE, alias);
     }
 }

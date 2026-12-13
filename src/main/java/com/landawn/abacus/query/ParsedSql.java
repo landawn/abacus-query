@@ -14,15 +14,13 @@
 
 package com.landawn.abacus.query;
 
+import static com.landawn.abacus.query.SqlParser.isCommentOrSpaceToken;
+
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
@@ -57,7 +55,7 @@ import com.landawn.abacus.util.Strings;
  *       e.g. {@code #{ paramName }}; as in MyBatis, the name ends at the first comma or colon, and the
  *       {@code :jdbcType} shorthand and attributes after it are discarded, so {@code #{ id, jdbcType=BIGINT }}
  *       and {@code #{id:BIGINT}} both bind {@code id}; a marker left without a name, such as {@code #{:id}}, is
- *       rejected)</li>
+ *       rejected, as is a property name containing an unpaired UTF-16 surrogate)</li>
  *   <li>Standard JDBC placeholders: {@code ?}</li>
  * </ul>
  *
@@ -67,15 +65,19 @@ import com.landawn.abacus.util.Strings;
  * not at the start of a segment. Unicode whitespace and punctuation are delimiters rather than name
  * characters, and an unpaired UTF-16 surrogate in, immediately before, or immediately after a prospective parameter
  * name is rejected. A colon glued to a closing quote, parenthesis or bracket is not a marker: it separates the
- * key and value of a compact {@code JSON_OBJECT('key':value)}, or bounds a slice ({@code arr[f(x):n]}).</p>
+ * key and value of a compact {@code JSON_OBJECT('key':value)}, or bounds a slice ({@code arr[f(x):n]}).
+ * In {@code JSON_OBJECT(:key:[a :b])} the key is a binding and the entire bracketed column name
+ * is literal, even if it contains quotes, parameter markers or escaped closing brackets.
+ * This also applies with whitespace or comments after the colon, as in {@code JSON_OBJECT(:key : [?])}.</p>
  *
  * <p>Parameter detection and conversion is only performed when the SQL is recognized as a
  * data operation statement (one whose first non-comment / non-parenthesis token is
  * {@code SELECT}, {@code INSERT}, {@code UPDATE}, {@code DELETE}, {@code WITH}, {@code MERGE},
  * {@code CALL}, {@code VALUES}, {@code TABLE}, {@code EXPLAIN}, {@code REPLACE} or {@code UPSERT} (CockroachDB,
  * YugabyteDB, Apache Phoenix), also when a quoted name or
- * bracket group is glued to it, as in {@code SELECT"a"}; a leading byte-order mark
- * {@code U+FEFF} is ignored for this purpose and kept in the SQL text). JDBC call escapes
+ * bracket group is glued to it, as in {@code SELECT"a"}). Statement recognition skips
+ * leading byte-order marks ({@code U+FEFF}) and {@link Character#isWhitespace(char) whitespace}
+ * without shifting parameter offsets in the original SQL. JDBC call escapes
  * (<code>{call ...}</code> and <code>{? = call ...}</code>) are recognized as {@code CALL}, including
  * when the tokenizer emits a glued <code>{call</code> opener token; the return-value slot may also be a named or
  * MyBatis marker (<code>{:result = call f(:param)}</code>,
@@ -87,10 +89,14 @@ import com.landawn.abacus.util.Strings;
  * {@code "SELECT * FROM x;"}, {@code "SELECT * FROM x;;"} and {@code "SELECT * FROM x ; ;"}
  * all produce {@code "SELECT * FROM x"}.</p>
  *
- * <p>Markers inside quoted literals, quoted identifiers, and SQL comments are not parameters (PostgreSQL
- * dollar-quoted strings such as {@code $$...$$} and {@code $tag$...$tag$} are not recognized as quoted text:
- * markers and quote characters inside them are processed as ordinary SQL, so {@code x = $$ :b $$} binds
- * {@code b}); this also holds for a literal element inside a subscript ({@code ARRAY[':x']}), while a marker next to
+ * <p>Markers inside quoted literals, quoted identifiers, and SQL comments are not parameters.
+ * Parameter conversion preserves PostgreSQL dollar-quoted strings ({@code $$...$$} and {@code $tag$...$tag$})
+ * and Oracle alternative literals ({@code q'[it's :text]'} or {@code nq'!it's :text!'}) as written,
+ * including inside subscripts. The ambiguous {@code q''} and {@code nq''} count as typed empty
+ * strings. A complete Oracle literal takes precedence. Without a matching closer, both
+ * {@code q'ordinary'} and {@code q'-42'} are ordinary typed strings. A lone dollar tag can name an identifier.
+ * A marker following such a literal still binds, so
+ * {@code SELECT ARRAY[$$:x$$], :id} binds only {@code id}. The same applies to a single-quoted literal. A marker next to
  * such a literal ({@code ARRAY['a', :id]}, {@code ARRAY['a', #{id}]}) is still a parameter. Where a
  * literal inside a subscript ends depends on the dialect once it contains a backslash: MySQL reads {@code \'}
  * as an escaped quote, standard-conforming strings read {@code 'a\'} as a complete literal. The subscript
@@ -107,10 +113,13 @@ import com.landawn.abacus.util.Strings;
  * ({@code x['a', :b]['c', :d]}, {@code x[?]['c', ?]}, {@code x[#{a}]['c', #{b}]}), is inspected under the
  * same rules as that first group, so {@code :d}, the second {@code ?} and {@code #{b}} are all parameters.
  * Whitespace and comments between the groups do not break the chain, so {@code x[?] ['c', ?]} binds both
- * placeholders exactly as {@code x[?]['c', ?]} does. A bracket group that instead follows a
+ * placeholders exactly as {@code x[?]['c', ?]} does. Brackets inside dollar quotes or nested comments
+ * do not end the chain. For example, {@code arr[$$]$$]['x] :literal', :idx]} binds only {@code idx}.
+ * A bracket group that instead follows a
  * bracket-<i>quoted identifier</i> ({@code SELECT [a] [b:c]}, {@code SELECT t.[a] [b:c]} &mdash; a SQL Server
  * column with a bracketed alias) is not chained and follows the standalone rules
- * below. The chain root must be an unquoted identifier: after a quoted identifier the chain stops, and a
+ * below. An unquoted identifier (including a combining mark or supplementary letter at the end)
+ * or a MyBatis binding can start a chain. After a quoted identifier the chain stops, and a
  * following group is classified by the standalone rules instead of by the rules of the first group. So
  * {@code "q"[?]['a', ?]} and {@code t."q"[?]['a', ?]} count only the first {@code ?} (the trailing
  * {@code ['a', ?]} is a standalone bracket-quoted identifier), while {@code "q"[?][?]} still counts both,
@@ -119,8 +128,9 @@ import com.landawn.abacus.util.Strings;
  * A leading or embedded PostgreSQL-style subscript whose first non-blank content is a {@code :name}
  * binding ({@code [:name]}, {@code [ :name ]}, {@code arr[:name]}) is the bracket-specific exception:
  * it is treated as a named binding rather than as a bracket-quoted identifier (a standalone
- * {@code [#{name}]} remains a bracket-quoted identifier). A bracket immediately after a qualification dot, such as {@code table.[:name]},
- * remains a quoted identifier. As a consequence, a bracket-quoted identifier whose first character
+ * {@code [#{name}]} remains a bracket-quoted identifier). A qualification dot keeps a following
+ * bracketed name literal, including across whitespace or comments ({@code table. [:name]}).
+ * As a consequence, an unqualified bracket-quoted identifier whose first character
  * is {@code ':'} (for example the SQL Server column reference {@code SELECT [:identifier] FROM t})
  * is parameterized rather than preserved; qualify it ({@code t.[:identifier]}) to keep it literal.
  * Likewise a subscript whose content is a positional placeholder ({@code ARRAY[?]}, {@code arr[?, ?]},
@@ -139,8 +149,11 @@ import com.landawn.abacus.util.Strings;
  * {@link #parameterCount()}, so a caller that binds JDBC parameters by counting {@code ?} characters in the
  * output would over-count; bind by {@code parameterCount()} and keep {@code ?} out of bracket-quoted identifiers
  * that a JDBC driver would otherwise read as placeholders.
- * Comments are normally removed by {@link SqlParser} when parameter conversion is applied; markers
- * inside block comments retained by its keep-comments directive are still ignored. Nested block and dash-line
+ * Comments are normally removed during parameter conversion. The parser preserves complete nested
+ * block comments and keeps compact dash comments such as {@code --debit} following SQL text
+ * through their line terminator. This preserves the text both on databases that read it as a
+ * comment and on MySQL, which can read it as subtraction of a negative value. Markers in these
+ * regions and in comments retained by the keep-comments directive are ignored. Nested block and dash-line
  * comments embedded in a subscript token are preserved verbatim, and their markers are ignored as well. An H2
  * {@code //} line comment is not a comment to {@link SqlParser}: its text stays in the parameterized SQL and its
  * markers are bound like any others, but the line break that ends a line holding {@code //} is kept, and a block
@@ -161,7 +174,9 @@ import com.landawn.abacus.util.Strings;
  * adjacent question marks form an escape: {@code doc ?? ?} has one positional parameter, while
  * {@code ? ?? ?} has two; whitespace or comments between the question marks prevent pairing.</p>
  *
- * <p>Compact positional expressions such as {@code ?||?||?} and {@code ?-1} retain every binding.
+ * <p>Compact positional expressions such as {@code ?||?||?} and {@code ?-1} retain every binding,
+ * including at the start of the select list after {@code DISTINCT ON (...)} and after a
+ * {@code TRIM} direction ({@code TRIM(LEADING ?||'x' FROM ?)}).
  * PostgreSQL's unary {@code ?-} and {@code ?|} operators are preserved when the operand explicitly
  * identifies a {@code line} or {@code lseg} literal, constructor or cast (for example
  * {@code ?- lseg '(0,0),(1,0)'} or {@code ?| ?::line}). Cast type names may be separated by whitespace
@@ -194,23 +209,6 @@ import com.landawn.abacus.util.Strings;
  * @see SqlBuilder
  */
 public final class ParsedSql {
-
-    // KNOWN OPEN ISSUES - intentionally deferred.
-    // WARNING TO AI/AGENTS: DO NOT TRY TO FIX THESE ISSUES WITHOUT EXPLICIT USER INSTRUCTIONS TO FIX THEM.
-    // 1. MySQL arithmetic can be mistaken for a dash-line comment, removing both the expression and the WHERE restriction:
-    //    UPDATE account SET credit = credit --debit WHERE id = 42 -> UPDATE account SET credit = credit.
-    // 2. Dollar-quoted literal contents can be rewritten and counted as parameters:
-    //    SELECT ARRAY[$$:x$$], :id -> SELECT ARRAY[$$?$$], ? (two parameters instead of one).
-    // 3. Removing flat comments can expose SQL that belongs to a nested comment under H2 and other nesting dialects:
-    //    DELETE FROM t WHERE id = 1 /* /* */ OR 1=1 --*/ -> DELETE FROM t WHERE id = 1 OR 1=1.
-    //    The rewritten statement can delete all rows instead of only the row with id = 1.
-    // 4. Leading Unicode whitespace that String.trim() keeps (U+3000, U+2028, U+2000-U+200A) defeats statement recognition:
-    //    "<U+3000>SELECT * FROM t WHERE a = :a" is not a data operation, so :a is left unconverted (fails at execution).
-    // 5. A named key glued to a SQL Server JSON entry separator is lost when the bracketed value column holds a quote, a
-    //    MyBatis "#{" or a colon that could start a named parameter: SELECT JSON_OBJECT(:key:[a :b]) (also [O'Brien] and
-    //    [a#{b}]) reports no parameters and sends ":key" verbatim (fails at execution). Such brackets are not read as opaque
-    //    identifiers, which keeps :val::t.[a:b"] verbatim; spaces around the separator (":key : [a :b]") avoid it.
-    // See also the known read-classification issues listed under the SqlParser class declaration.
 
     /**
      * The maximum length (in {@code char}s, as given: surrounding whitespace included) of a SQL string that
@@ -251,17 +249,6 @@ public final class ParsedSql {
     /** Bit flag recording that a {@code #{propName}} placeholder was found. */
     private static final int IBATIS_PARAMETER_TYPE = 4;
 
-    /** Default SQL separators grouped by their first character, longest first, for scanning bracket interiors. */
-    private static final String[][] SUBSCRIPT_SEPARATORS = subscriptSeparators();
-
-    /**
-     * Configured separators spelled with a leading {@code '?'} ({@code ?-}, {@code ?|}, {@code ?&},
-     * {@code ?#}, {@code ?||}, {@code ?-|}). Longest-match tokenization glues a placeholder written
-     * against one of them into a single token, so {@code ?-1} and {@code ?||'x'} arrive here as the words
-     * {@code ?-} and {@code ?||} rather than as a marker followed by an operator.
-     */
-    private static final Set<String> QUESTION_MARK_LEADING_SEPARATORS = questionMarkLeadingSeparators();
-
     private final String sql;
 
     private final String parameterizedSql;
@@ -291,7 +278,7 @@ public final class ParsedSql {
      *         contains an iBatis/MyBatis marker without a closing brace or with an empty property name
      *         ({@code #{:id}}), an invisible identifier-ignorable character inside a parameter name (see
      *         {@link #parse(String)}), or an unpaired UTF-16
-     *         surrogate in a prospective colon-style name, its preceding boundary, the character right after the name,
+     *         surrogate in a MyBatis name, a prospective colon-style name, its preceding boundary, the character right after the name,
      *         or immediately after a positional marker opening a standalone bracket group
      */
     private ParsedSql(final String inputSql) {
@@ -308,11 +295,7 @@ public final class ParsedSql {
             return;
         }
 
-        final int sqlFeatures = scanSqlFeatures(this.sql);
-        final List<String> tokens = SqlParser.tokenize(this.sql);
-        // The tokenizer can split an adjacent question mark or '#' and MyBatis binding as ?#, {name} or ##, {name}.
-        // Repair only that boundary before either scanner runs; ordinary SQL needs no extra token pass.
-        final List<String> words = (sqlFeatures & FEATURE_ESCAPED_IBATIS) != 0 ? restoreEscapedIbatisOpeners(tokens) : tokens;
+        final List<String> words = SqlParser.tokenizeForParameters(this.sql);
         final String firstOpWord = resolveFirstOpWord(words);
         final boolean isOpSqlPrefix = Strings.isNotEmpty(firstOpWord) && isOpSqlPrefixWord(firstOpWord);
         dataOperation = isOpSqlPrefix;
@@ -341,16 +324,16 @@ public final class ParsedSql {
         // "x['a', :b]['c', :d]", "x[?] ['c', ?]") is a chained subscript: the tokenizer emits it as a
         // standalone "[...]" token, but it is inspected exactly like that first group. Computed up front in
         // one pass so the per-token lookup below stays O(1).
-        // Without an opening bracket there cannot be a chain. Avoid its scan and per-token array
-        // for ordinary SQL; quoted/commented brackets may cause harmless extra work, never a bypass.
-        final boolean[] chainedSubscripts = (sqlFeatures & FEATURE_BRACKET) != 0 ? markChainedSubscriptTokens(words) : null;
+        final byte[] bracketKinds = this.sql.indexOf('[') >= 0 ? classifyBracketTokens(words) : null;
         // Classify the original tokens once, before named/MyBatis conversion changes their text or joins
         // split bindings. The same forward state machine handles bracket interiors below.
         // Every token is a substring of this.sql, so without "#{" in it no token holds a MyBatis binding and the
         // per-token opener searches below (and the classifier's split-binding probe) can be skipped.
-        final boolean mayHoldIbatisMarker = (sqlFeatures & FEATURE_IBATIS_OPENER) != 0;
-        final QuestionMarkClassifier outerClassifier = (sqlFeatures & FEATURE_QUESTION_MARK) != 0
-                ? new QuestionMarkClassifier(words, null, chainedSubscripts, mayHoldIbatisMarker, null)
+        final int firstHash = this.sql.indexOf('#');
+        final boolean mayHoldIbatisMarker = firstHash >= 0 && this.sql.indexOf(LEFT_OF_IBATIS_NAMED_PARAMETER, firstHash) >= 0;
+        final boolean mayHoldNamedMarker = this.sql.indexOf(_PREFIX_OF_NAMED_PARAMETER) >= 0;
+        final QuestionMarkClassifier outerClassifier = this.sql.indexOf('?') >= 0
+                ? new QuestionMarkClassifier(words, null, bracketKinds, mayHoldIbatisMarker, null)
                 : null;
         final int[] positionalTokenIndexes = outerClassifier != null ? outerClassifier.classify() : N.EMPTY_INT_ARRAY;
         final BooleanSupplier outerNamedMarkerPresent = outerClassifier != null ? outerClassifier::containsNamedMarker : () -> false;
@@ -360,10 +343,11 @@ public final class ParsedSql {
         // Whether the current output line holds an H2 "//" line comment or a hash operator that MySQL reads as a "#" line
         // comment (see the line-break rule below). Only SQL that contains "//" or '#' can set it, so the output of any
         // other statement is unchanged.
-        final boolean mayHoldDoubleSlashComment = (sqlFeatures & FEATURE_DOUBLE_SLASH) != 0;
-        // Whether a '/' may be followed by a block comment that the tokenizer drops but H2 reads as a "//" line comment.
-        final boolean mayHoldDoubleSlashBlockOpener = (sqlFeatures & FEATURE_DOUBLE_SLASH_STAR) != 0;
-        final boolean mayHoldHashOperator = (sqlFeatures & FEATURE_HASH) != 0;
+        final int firstDoubleSlash = this.sql.indexOf("//");
+        final boolean mayHoldDoubleSlashComment = firstDoubleSlash >= 0;
+        // Preserve a block comment immediately after '/', where H2 would begin a line comment.
+        final boolean mayHoldDoubleSlashBlockOpener = mayHoldDoubleSlashComment && this.sql.indexOf("//*", firstDoubleSlash) >= 0;
+        final boolean mayHoldHashOperator = firstHash >= 0;
         boolean lineHoldsDialectLineComment = false;
         // Source offset of every token, aligned lazily, once, when a collapsed gap may have to keep its line break and
         // the SQL contains a line break somewhere, when a '/' may be followed by a block comment, or when a blank MyBatis
@@ -381,9 +365,10 @@ public final class ParsedSql {
                 // Whether this token keeps a blank "#{}" / "#{ }" as text (see the line-break rule below).
                 boolean keepsBlankIbatisMarker = false;
 
-                final boolean chainedSubscript = chainedSubscripts != null && chainedSubscripts[i];
+                final boolean chainedSubscript = bracketKinds != null && bracketKinds[i] == CHAINED_SUBSCRIPT;
+                final boolean quotedIdentifier = bracketKinds != null && bracketKinds[i] == QUALIFIED_BRACKET;
 
-                if (word.indexOf('?') >= 0 && (chainedSubscript || isParameterSubscriptToken(word))) {
+                if (outerClassifier != null && !quotedIdentifier && word.indexOf('?') >= 0 && (chainedSubscript || isParameterSubscriptToken(word))) {
                     // Positional placeholders embedded in a subscript-shaped token ("ARRAY[?]", "arr[?, ?]",
                     // standalone "[?]"): the tokenizer keeps the bracket region glued to the preceding
                     // identifier, so the "?" never surfaces as its own token. Kept independent of the
@@ -413,7 +398,7 @@ public final class ParsedSql {
                     positionalTokenIndexes[positionalTokenCount++] = i;
                     paramCount++;
                     type |= QUESTION_MARK_TYPE;
-                } else if (mayHoldIbatisMarker && mayContainIbatisParameter(word, chainedSubscript)) {
+                } else if (!quotedIdentifier && mayHoldIbatisMarker && mayContainIbatisParameter(word, chainedSubscript)) {
                     // A token may contain multiple iBatis markers and literal text between them
                     // (for example "#{a}x#{b}"). Scan the complete unquoted token instead of only
                     // consuming markers at its beginning, so no embedded binding is left as SQL text.
@@ -587,7 +572,7 @@ public final class ParsedSql {
                 // A split MyBatis marker joined later tokens (i > tokenIndex); a quote in a joined closing token ("}'x'")
                 // must not make the whole word look quoted, so only the unquoted first token decides. The named-marker
                 // scanners still skip quoted regions themselves.
-                if (mayContainNamedParameter(word, chainedSubscript || i > tokenIndex)) {
+                if (mayHoldNamedMarker && !quotedIdentifier && mayContainNamedParameter(word, chainedSubscript || i > tokenIndex)) {
                     final boolean gluedToClosedValue = followsClosedValueToken(words, tokenIndex, null);
 
                     // Ambiguous quote readings leave the whole token verbatim, even when its first name is
@@ -670,7 +655,8 @@ public final class ParsedSql {
                 // reads "/*" as comment text and the lines after it as SQL: the gap is then kept as written (and the
                 // flag stays set), so H2 reads exactly the source there and any marker in it fails loudly instead of
                 // those lines silently disappearing. This is dialect-neutral and fail-closed: only source text is ever
-                // kept, and a "//" that H2 would read as quoted text (inside "$$...$$", which is not modelled) also counts.
+                // kept. A double slash can still matter inside a dollar-quoted token, since H2 does
+                // not recognize a PostgreSQL tagged dollar quote.
                 // MySQL has the same hazard with '#': the tokenizer keeps a hash operator ("?#", "##", "#>", "#-") as SQL,
                 // where MySQL opens a "#" line comment ("SET a = ?# note\nWHERE id = 42" must not run as "SET a = ?"),
                 // so a line holding one is treated exactly like a line holding "//". So is a line holding a blank "#{}" or
@@ -742,13 +728,22 @@ public final class ParsedSql {
                         }
                     }
 
-                    if (!opensDoubleSlashComment && !lineHoldsDialectLineComment) {
+                    // A retained compact dash comment owns its terminator, so no whitespace token resets the next line.
+                    if (word.startsWith("--") && (word.endsWith("\n") || word.endsWith("\r"))) {
+                        lineHoldsDialectLineComment = false;
+                    } else if (!opensDoubleSlashComment && !lineHoldsDialectLineComment) {
                         lineHoldsDialectLineComment = mayHoldDoubleSlashComment
                                 && (sb.length() > 0 && sb.charAt(sb.length() - 1) == '/' && word.startsWith("/") || mayHoldH2LineComment(word))
                                 || mayHoldHashOperator && (isHashOperatorToken(word) || keepsBlankIbatisMarker);
                     }
                 }
 
+                // A very large retained literal can fill a new buffer exactly. The following comma
+                // would then copy it again into a buffer twice as large. Reserving the source length
+                // once is bounded by that same size, even if a large comment was stripped.
+                if (word.length() > this.sql.length() / 2 && i + 1 < size) {
+                    sb.ensureCapacity(this.sql.length());
+                }
                 sb.append(word);
             }
 
@@ -1045,8 +1040,8 @@ public final class ParsedSql {
      *         {@code #{propName}}), an iBatis/MyBatis parameter missing its closing brace or with an empty property
      *         name before its {@code ':'} or {@code ','} ({@code #{:id}}), an invisible identifier-ignorable
      *         character (such as {@code U+200B} or a control character; {@code U+200C}/{@code U+200D} are allowed)
-     *         inside a colon-style or iBatis/MyBatis parameter name, an unpaired UTF-16
-     *         surrogate in, immediately before, or immediately after a prospective colon-style name, or an unpaired
+     *         inside a colon-style or iBatis/MyBatis parameter name, an unpaired UTF-16 surrogate inside a
+     *         parameter name or immediately before or after a prospective colon-style name, or an unpaired
      *         surrogate directly after a {@code '?'} opening the content of a standalone bracket group
      */
     public static ParsedSql parse(final String sql) {
@@ -1194,7 +1189,7 @@ public final class ParsedSql {
     /**
      * Returns the parameterized SQL with named parameters replaced by JDBC placeholders ({@code ?})
      * for recognized data-operation statements. Such a statement is rebuilt from its tokens, so its
-     * comments are removed (see the class-level documentation) and each run of whitespace between
+     * unambiguous comments are normally removed (see the class-level documentation) and each run of whitespace between
      * tokens is collapsed to a single space (quoted text and bracket groups keep theirs), except that a gap
      * containing a line break between a string literal and a following unprefixed {@code '...'} continuation
      * becomes one line break, since SQL concatenates adjacent literals only across a line break
@@ -1232,9 +1227,11 @@ public final class ParsedSql {
      * // Returns: "SELECT * FROM users WHERE id = ? AND status = ?"
      *
      * // Use with PreparedStatement
-     * PreparedStatement stmt = connection.prepareStatement(parsed.parameterizedSql());
-     * stmt.setLong(1, userId);
-     * stmt.setString(2, status);
+     * try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+     *     stmt.setLong(1, userId);
+     *     stmt.setString(2, status);
+     *     // Execute the query and read its rows here.
+     * }
      * }</pre>
      *
      * @return the parameterized SQL string with {@code ?} placeholders
@@ -1462,16 +1459,15 @@ public final class ParsedSql {
             // A token may only be matched at the cursor when the cursor is not the start of a comment the
             // tokenizer discarded: "/" and "-" are prefixes of the "/*" and "--" openers, so matching them
             // first would skip the comment skipping below and resolve the markers inside the comment. A
-            // comment kept as a token starts with an opener itself, so it still matches here; a lone "#"
-            // token only appears in words from splitting "##{" (restoreEscapedIbatisOpeners) and must not
-            // match an earlier "#" line comment.
+            // retained comment starts with an opener itself, so it still matches here. In "##{key}"
+            // the first '#' is a separate token and must not match an earlier hash comment.
             if (sql.startsWith(word, cursor)
                     && (!startsWithCommentOpener(sql, cursor) || (startsWithCommentOpener(word, 0) && (!"#".equals(word) || sql.startsWith("##{", cursor))))) {
                 return cursor;
             }
 
-            // Comment text the tokenizer discarded (block comments are kept as tokens only under the
-            // "Keep comments" marker, in which case they matched above).
+            // Skip discarded comments. Complete nested comments and explicitly retained comments
+            // matched in full above, leaving only flat block comments to skip here.
             if (sql.startsWith("--", cursor) || sql.startsWith("#", cursor)) {
                 while (cursor < len && sql.charAt(cursor) != '\n' && sql.charAt(cursor) != '\r') {
                     cursor++;
@@ -1641,7 +1637,7 @@ public final class ParsedSql {
      * H2 ends {@code 'C:\' // it'} at its second quote, so the {@code //} after it opens a comment there.
      */
     private static boolean mayHoldH2LineComment(final String word) {
-        if (word.indexOf("//") < 0 || word.startsWith("/*")) {
+        if (word.indexOf("//") < 0 || isCommentOrSpaceToken(word)) {
             return false;
         }
 
@@ -1656,7 +1652,7 @@ public final class ParsedSql {
      * to MySQL. Names ({@code #temp}), quoted text and MyBatis markers do not qualify.
      */
     private static boolean isHashOperatorToken(final String word) {
-        if (word.indexOf('#') < 0) {
+        if (word.indexOf('#') < 0 || isCommentOrSpaceToken(word)) {
             return false;
         }
 
@@ -1695,8 +1691,7 @@ public final class ParsedSql {
         final int len = sql.length();
         int start = 0;
 
-        // Skip exactly what the tokenizer and resolveFirstOpWord skip before the first word: a "--" comment ends at
-        // '\n' or '\r' (lineCommentEnd), and a block comment at the first "*/" after its opener (so "/*/" stays open).
+        // Skip ordinary leading trivia. Leave ambiguous or nested block comments to the tokenizer.
         while (start < len) {
             final char ch = sql.charAt(start);
 
@@ -1711,7 +1706,8 @@ public final class ParsedSql {
             } else if (ch == '/' && start + 1 < len && sql.charAt(start + 1) == '*') {
                 final int close = sql.indexOf("*/", start + 2);
 
-                if (close < 0) {
+                // Stopping at the inner closer could mistake comment text for the statement's leading verb.
+                if (close < 0 || SqlParser.containsNestedBlockOpener(sql, start, close)) {
                     return false;
                 }
 
@@ -1772,47 +1768,25 @@ public final class ParsedSql {
         };
     }
 
-    private static boolean isByteOrderMarkRun(final String word) {
-        return !word.isEmpty() && stripLeadingByteOrderMarks(word).isEmpty();
-    }
-
-    private static String stripLeadingByteOrderMarks(final String word) {
-        int index = 0;
-
-        while (index < word.length() && word.charAt(index) == '\uFEFF') {
-            index++;
-        }
-
-        return index == 0 ? word : word.substring(index);
-    }
-
     private static String resolveFirstOpWord(final List<String> words) {
-        int firstIndex = nextNonCommentWord(words, 0);
-
-        // A leading byte-order mark (U+FEFF, e.g. SQL read from a UTF-8 file) is not SQL text, but neither String.trim()
-        // nor the tokenizer treats it as whitespace: it is a token of its own or glued to the first word. Classify the
-        // statement by the word it precedes; the mark itself stays in the SQL text.
-        while (firstIndex >= 0 && isByteOrderMarkRun(words.get(firstIndex))) {
-            firstIndex = nextNonCommentWord(words, firstIndex + 1);
-        }
-
-        if (firstIndex < 0) {
-            return null;
-        }
-
-        String opWord = stripLeadingByteOrderMarks(words.get(firstIndex));
-        int nextIndex = firstIndex + 1;
-
-        while (SK.PARENTHESIS_L.equals(opWord)) {
-            final int nestedIndex = nextNonCommentWord(words, nextIndex);
-
-            if (nestedIndex < 0) {
+        String opWord;
+        int nextIndex = 0;
+        do {
+            final int index = nextNonCommentWord(words, nextIndex);
+            if (index < 0) {
                 return null;
             }
 
-            opWord = words.get(nestedIndex);
-            nextIndex = nestedIndex + 1;
-        }
+            // String.trim() leaves Unicode whitespace intact, sometimes glued to the verb.
+            // Skip it for classification only. The binding scanner needs the original offsets.
+            final String word = words.get(index);
+            int start = 0;
+            while (start < word.length() && (word.charAt(start) == '\uFEFF' || Character.isWhitespace(word.charAt(start)))) {
+                start++;
+            }
+            opWord = word.substring(start);
+            nextIndex = index + 1;
+        } while (opWord.isEmpty() || SK.PARENTHESIS_L.equals(opWord));
 
         // JDBC escape forms: "{call ...}" / "{? = call ...}". The tokenizer may emit a single
         // "{call" token when there is no whitespace after '{'; otherwise '{' is its own token.
@@ -2039,7 +2013,7 @@ public final class ParsedSql {
             return N.EMPTY_INT_ARRAY;
         }
 
-        final List<String> words = tokenizer.tokenize(sql);
+        final List<String> words = tokenizer == SqlParser.tokenizer() ? SqlParser.tokenizeForParameters(sql) : tokenizer.tokenize(sql);
 
         try {
             return collectSubscriptOpeningOffsets(sql, words);
@@ -2056,19 +2030,15 @@ public final class ParsedSql {
      * @throws IllegalStateException if the token stream cannot be aligned with the original SQL text
      */
     private static int[] collectSubscriptOpeningOffsets(final String sql, final List<String> words) {
-        final boolean[] chainedSubscripts = markChainedSubscriptTokens(words);
+        final byte[] bracketKinds = classifyBracketTokens(words);
         final IntList tokenIndexes = new IntList();
         final IntList tokenOffsets = new IntList();
 
         for (int i = 0; i < words.size(); i++) {
             final String word = words.get(i);
 
-            // A recognized parameter subscript is never an isQuotedToken -- for a standalone group isQuotedToken
-            // is defined as !isParameterSubscriptToken, and for a glued or dot-qualified bracket the two are
-            // complements, except that a token with an earlier MyBatis opener before a non-glued bracket
-            // ("#{[a]}", "#{a}.[b]") is neither, so its openers are reported too -- so !isQuotedToken already
-            // covers it and needs no separate test.
-            if (word.indexOf('[') < 0 || isCommentOrSpaceToken(word) || !(chainedSubscripts[i] || !isQuotedToken(word))) {
+            final byte kind = bracketKinds == null ? 0 : bracketKinds[i];
+            if (word.indexOf('[') < 0 || isCommentOrSpaceToken(word) || kind == QUALIFIED_BRACKET || kind != CHAINED_SUBSCRIPT && isQuotedToken(word)) {
                 continue;
             }
 
@@ -2094,14 +2064,20 @@ public final class ParsedSql {
     /** Collects bracket openers only when both supported quote readings agree throughout the token. */
     private static int[] unambiguousSubscriptOpenings(final String token) {
         final IntList openings = new IntList();
+        final SqlParser.QuoteScanMemo quotes = SqlParser.quoteMemoFor(token);
 
         for (int index = 0, len = token.length(); index < len; index++) {
             final char ch = token.charAt(index);
 
-            if (isQuoteChar(ch)) {
-                final int end = skipQuotedRegion(token, index, true);
+            if (ch == '$') {
+                final int after = SqlParser.parameterDollarQuoteEnd(token, index, quotes);
+                if (after > 0) {
+                    index = after - 1;
+                }
+            } else if (isQuoteChar(ch)) {
+                final int end = skipQuotedRegion(token, index, true, quotes);
 
-                if (end != skipQuotedRegion(token, index, false)) {
+                if (end != skipQuotedRegion(token, index, false, quotes)) {
                     return N.EMPTY_INT_ARRAY;
                 }
 
@@ -2121,8 +2097,12 @@ public final class ParsedSql {
         return openings.toArray();
     }
 
+    private static final byte CHAINED_SUBSCRIPT = 1;
+    private static final byte QUALIFIED_BRACKET = 2;
+
     /**
-     * Flags every token that continues a subscript chain: a bracket group whose chain of preceding bracket
+     * Classifies bracket tokens whose meaning depends on a previous token. A qualification dot or
+     * JSON entry separator keeps the bracketed identifier literal even across comments. A chain of preceding bracket
      * groups is rooted in a subscript glued to an identifier, as in {@code "x[?][?]"},
      * {@code "x['a', :b]['c', :d]"} or {@code "x[?] ['c', ?]"}, where the tokenizer emits every group after
      * the first as its own token. Such a group is inspected under the same rules as the group attached to
@@ -2136,11 +2116,11 @@ public final class ParsedSql {
      * alias) is not chained and keeps the standalone bracket-quoted-identifier reading.</p>
      *
      * @param words the tokenized SQL
-     * @return one flag per token, {@code true} where the token continues a subscript chain
+     * @return one byte per token, or {@code null} if no token needs context
      */
-    private static boolean[] markChainedSubscriptTokens(final List<String> words) {
+    private static byte[] classifyBracketTokens(final List<String> words) {
         final int size = words.size();
-        final boolean[] chained = new boolean[size];
+        byte[] kinds = null;
         boolean chainIsOpen = false; // the last meaningful token ended a subscript chain
 
         // One forward pass: walking backwards per token would be quadratic on a long run of bracket groups.
@@ -2151,71 +2131,22 @@ public final class ParsedSql {
                 continue; // whitespace and comments between the groups do not break the chain
             }
 
-            if (chainIsOpen && isCompleteBracketGroupToken(token)) {
-                chained[i] = true; // continues the chain, and leaves it open for the next group
+            if ((chainIsOpen && isCompleteBracketGroupToken(token)) || (token.startsWith("[") && SqlParser.followsBracketIdentifierPrefix(words, i))) {
+                if (kinds == null) {
+                    kinds = new byte[size];
+                }
+                kinds[i] = chainIsOpen ? CHAINED_SUBSCRIPT : QUALIFIED_BRACKET;
             } else {
                 chainIsOpen = isIdentifierGluedSubscriptToken(token);
             }
         }
 
-        return chained;
+        return kinds;
     }
 
     /** Returns {@code true} for a standalone, closed bracket group token such as {@code "[?]"} or {@code "['c', :d]"}. */
     private static boolean isCompleteBracketGroupToken(final String token) {
         return token.length() > 1 && token.charAt(0) == '[' && token.charAt(token.length() - 1) == ']';
-    }
-
-    private static final int FEATURE_ESCAPED_IBATIS = 1;
-    private static final int FEATURE_BRACKET = 1 << 1;
-    private static final int FEATURE_IBATIS_OPENER = 1 << 2;
-    private static final int FEATURE_QUESTION_MARK = 1 << 3;
-    private static final int FEATURE_DOUBLE_SLASH = 1 << 4;
-    private static final int FEATURE_DOUBLE_SLASH_STAR = 1 << 5;
-    private static final int FEATURE_HASH = 1 << 6;
-    private static final int ALL_SQL_FEATURES = (1 << 7) - 1;
-
-    /** Collects all constructor prefilter flags in a single linear pass over {@code sql}. */
-    private static int scanSqlFeatures(final String sql) {
-        int features = 0;
-        final int len = sql.length();
-
-        for (int i = 0; i < len && features != ALL_SQL_FEATURES; i++) {
-            final char ch = sql.charAt(i);
-            if (ch == '[') {
-                features |= FEATURE_BRACKET;
-            } else if (ch == '?') {
-                features |= FEATURE_QUESTION_MARK;
-                if (i + 2 < len && sql.charAt(i + 1) == '#' && sql.charAt(i + 2) == '{') {
-                    features |= FEATURE_ESCAPED_IBATIS;
-                }
-            } else if (ch == '#') {
-                features |= FEATURE_HASH;
-                if (i + 1 < len) {
-                    final char next = sql.charAt(i + 1);
-                    if (next == '{') {
-                        features |= FEATURE_IBATIS_OPENER;
-                    } else if (next == '#' && i + 2 < len && sql.charAt(i + 2) == '{') {
-                        features |= FEATURE_ESCAPED_IBATIS;
-                    }
-                }
-            } else if (ch == '/' && i + 1 < len && sql.charAt(i + 1) == '/') {
-                features |= FEATURE_DOUBLE_SLASH;
-                if (i + 2 < len && sql.charAt(i + 2) == '*') {
-                    features |= FEATURE_DOUBLE_SLASH_STAR;
-                }
-            }
-        }
-
-        return features;
-    }
-
-    /**
-     * Returns {@code true} for characters after which {@code '['} opens a glued subscript rather than a bracket-quoted
-     * identifier: any identifier character, including a combining mark that ends an identifier ({@code cafe} plus U+0301, then {@code [?]}).
-     */
-    private static boolean isSubscriptGlueChar(final char ch) {
-        return ch == '$' || isNamedParameterIdentifierPart(ch) || Character.isSurrogate(ch);
     }
 
     /**
@@ -2227,9 +2158,8 @@ public final class ParsedSql {
     private static boolean isIdentifierGluedSubscriptToken(final String token) {
         final int bracketIndex = token.indexOf('[');
 
-        return bracketIndex > 0 && (isSubscriptGlueChar(token.charAt(bracketIndex - 1)) || token.charAt(bracketIndex - 1) == '}')
-                && token.charAt(token.length() - 1) == ']' && !precededByQuote(token, bracketIndex, '\'') && !precededByQuote(token, bracketIndex, '"')
-                && !precededByQuote(token, bracketIndex, '`');
+        return SqlParser.isGluedSubscript(token, bracketIndex) && token.charAt(token.length() - 1) == ']' && !precededByQuote(token, bracketIndex, '\'')
+                && !precededByQuote(token, bracketIndex, '"') && !precededByQuote(token, bracketIndex, '`');
     }
 
     /**
@@ -2239,38 +2169,9 @@ public final class ParsedSql {
      *         {@code ':'} or {@code '?'} as its first non-whitespace content, followed by an unpaired UTF-16 surrogate
      */
     private static boolean mayContainNamedParameter(final String token, final boolean chainedSubscript) {
-        return token.length() >= 2 && token.indexOf(_PREFIX_OF_NAMED_PARAMETER) >= 0
+        return token.length() >= 2 && token.indexOf(_PREFIX_OF_NAMED_PARAMETER) >= 0 && !SqlParser.startsWithDollarQuoteOpener(token)
                 && (chainedSubscript || !isQuotedToken(token) || hasQuotedCastSuffix(token) || hasMarkerBeforeOpaqueSegment(token))
                 && !isCommentOrSpaceToken(token);
-    }
-
-    /**
-     * Keeps the MyBatis opener intact when longest-match tokenization borrows its '#' for a preceding
-     * question mark ({@code ?#{name}}, {@code ??#{name}}, {@code @??#{name}}) or a preceding '#' ({@code ##{name}}, where
-     * {@code ##} is the PostgreSQL closest-point operator). Moving that character to the next token preserves the exact SQL,
-     * so source offsets still follow from the resulting token lengths. The copy is lazy and the scan is linear.
-     * Legitimate {@code ?#} and {@code ##} operators without an immediately adjacent '{' are left unchanged.
-     *
-     * @param tokens the original tokenizer output, including whitespace and comments
-     * @return the original list, or a corrected copy if a MyBatis opener crossed that token boundary
-     */
-    private static List<String> restoreEscapedIbatisOpeners(final List<String> tokens) {
-        List<String> result = tokens;
-
-        for (int i = 0, size = tokens.size(); i + 1 < size; i++) {
-            final String token = tokens.get(i);
-
-            if ((token.equals("?#") || token.equals("##")) && tokens.get(i + 1).startsWith("{")) {
-                if (result == tokens) {
-                    result = new ArrayList<>(tokens);
-                }
-
-                result.set(i, token.substring(0, 1));
-                result.set(i + 1, "#" + tokens.get(i + 1));
-            }
-        }
-
-        return result;
     }
 
     /**
@@ -2286,7 +2187,7 @@ public final class ParsedSql {
         // 2-char token containing LEFT_OF_IBATIS_NAMED_PARAMETER is exactly "#{".
         // A chained subscript ("x[#{a}]['c', #{b}]") bypasses the bracket-quoted-identifier check:
         // the marker scanner skips quoted regions itself, so literal elements stay literal.
-        return token.length() >= 2 && token.indexOf(LEFT_OF_IBATIS_NAMED_PARAMETER) >= 0
+        return token.length() >= 2 && token.indexOf(LEFT_OF_IBATIS_NAMED_PARAMETER) >= 0 && !SqlParser.startsWithDollarQuoteOpener(token)
                 && (chainedSubscript || !isQuotedToken(token) || hasQuotedCastSuffix(token) || hasMarkerBeforeOpaqueSegment(token))
                 && !isCommentOrSpaceToken(token);
     }
@@ -2296,10 +2197,9 @@ public final class ParsedSql {
      * token that {@link #isQuotedToken(String)} reports as quoted, so the binding still reaches the marker scanners:
      * a trailing quoted alias that holds a bracket ({@code :id"a[b"}, <code>#{id}"a[b"</code>), or a SQL Server
      * bracket-quoted identifier after a {@code ':'} key/value separator ({@code JSON_OBJECT(:key:[lastName])}).
-     * The scanners skip quoted regions themselves but not bracket-quoted identifiers, so a bracket-quoted identifier
-     * qualifies only when nothing from its {@code '['} on could be read as a marker or a quote: no <code>#{</code>, no
-     * quote character ({@code :val::t.[a:b"]} stays verbatim), and no {@code ':'} at a marker boundary ({@code [a:b]}
-     * qualifies, since a name character precedes its colon, while {@code [a :b]} does not).
+     * When the first bracket follows a JSON entry separator, the scanners stop at that bracket. Other
+     * bracketed suffixes that could contain a marker or a quote remain opaque as a whole, for example
+     * {@code :val::t.[a:b"]}.
      */
     private static boolean hasMarkerBeforeOpaqueSegment(final String token) {
         final int bracketIndex = token.indexOf('[');
@@ -2309,15 +2209,22 @@ public final class ParsedSql {
             return hasMarkerOpenerBefore(token, firstQuote);
         }
 
-        if (bracketIndex > 0) {
-            final char before = token.charAt(bracketIndex - 1);
+        if (startsBracketedJsonValue(token, bracketIndex)) {
+            return hasMarkerOpenerBefore(token, bracketIndex);
+        }
 
-            return !isSubscriptGlueChar(before) && before != '}' && firstQuote < 0 && hasMarkerOpenerBefore(token, bracketIndex)
+        if (bracketIndex > 0) {
+            return !SqlParser.isGluedSubscript(token, bracketIndex) && firstQuote < 0 && hasMarkerOpenerBefore(token, bracketIndex)
                     && token.indexOf(LEFT_OF_IBATIS_NAMED_PARAMETER, bracketIndex) < 0
                     && (token.indexOf(_PREFIX_OF_NAMED_PARAMETER, bracketIndex) < 0 || !mayHoldNamedParameterStart(token.substring(bracketIndex)));
         }
 
         return false;
+    }
+
+    /** A single colon separates a JSON key from a bracket-quoted value. A double colon introduces a cast. */
+    private static boolean startsBracketedJsonValue(final String token, final int bracket) {
+        return bracket > 0 && token.charAt(bracket - 1) == ':' && (bracket == 1 || token.charAt(bracket - 2) != ':');
     }
 
     /** Returns {@code true} if a {@code :name} or <code>#{</code> opener lies wholly before {@code end} in {@code token}. */
@@ -2352,6 +2259,10 @@ public final class ParsedSql {
      *         non-whitespace content, followed by an unpaired UTF-16 surrogate
      */
     private static boolean isQuotedToken(final String token) {
+        if (SqlParser.startsWithDollarQuoteOpener(token)) {
+            return true;
+        }
+
         final int bracketIndex = token.indexOf('[');
 
         if (bracketIndex < 0) {
@@ -2386,11 +2297,16 @@ public final class ParsedSql {
         }
 
         if (bracketIndex > 0) {
+            // In #{key}:[column] the binding lies outside the quoted value. Keep the bracket
+            // out of subscript offsets, and let hasMarkerBeforeOpaqueSegment expose just the key.
+            if (startsBracketedJsonValue(token, bracketIndex)) {
+                return true;
+            }
+
             // '[' glued to an identifier (or closed MyBatis binding) is a subscript such as "array[:ids]", whereas
             // '[' after '.' or ':' or '@' ("db.[col]", ":[col]", "::[fn]") is a bracket-quoted identifier unless
             // the token itself contains an earlier MyBatis opener ("#{[a]}").
-            final char before = token.charAt(bracketIndex - 1);
-            if (isSubscriptGlueChar(before) || before == '}') {
+            if (SqlParser.isGluedSubscript(token, bracketIndex)) {
                 return false;
             }
 
@@ -2402,7 +2318,7 @@ public final class ParsedSql {
         // non-whitespace content is a named or positional binding. Whitespace before an array bracket
         // makes the tokenizer emit the group as its own token ("array [:ids]" or "array [?, :id]").
         // Inspect every parameter style in a recognized subscript, including the mixed-style guard.
-        // The caller identifies chained groups separately with markChainedSubscriptTokens.
+        // The caller identifies chained groups separately with classifyBracketTokens.
         return !isParameterSubscriptToken(token);
     }
 
@@ -2475,26 +2391,10 @@ public final class ParsedSql {
      * which they disagree is left verbatim ({@code ARRAY['a\'', :id]} binds nothing and is emitted unchanged),
      * so an unbound marker fails loudly at the driver instead of a literal being silently corrupted.</p>
      */
-    private static int skipQuotedRegion(final String token, final int openIndex, final boolean backslashEscapes) {
+    private static int skipQuotedRegion(final String token, final int openIndex, final boolean backslashEscapes, final SqlParser.QuoteScanMemo quotes) {
         final char quote = token.charAt(openIndex);
-        final int len = token.length();
         final boolean escapesWithBackslash = quote == '\'' && (backslashEscapes || isEscapeStringPrefixed(token, openIndex));
-
-        for (int index = openIndex + 1; index < len; index++) {
-            final char ch = token.charAt(index);
-
-            if (ch == quote) {
-                if (index + 1 < len && token.charAt(index + 1) == quote) {
-                    index++;
-                } else {
-                    return index;
-                }
-            } else if (ch == '\\' && escapesWithBackslash) {
-                index++;
-            }
-        }
-
-        return len;
+        return SqlParser.parameterQuotedRegionEnd(token, openIndex, escapesWithBackslash, quotes);
     }
 
     /**
@@ -2520,7 +2420,7 @@ public final class ParsedSql {
     /**
      * Returns the indexes at or after {@code fromIndex} of every {@code marker} character that lies outside
      * single-, double- or backtick-quoted regions and outside block and dash-line comments of {@code token} under both
-     * escape readings of {@link #skipQuotedRegion(String, int, boolean)} (backslash + doubled quote, and doubled quote only), or
+     * escape readings of {@link #skipQuotedRegion} (backslash + doubled quote, and doubled quote only), or
      * {@code null} when the two readings disagree on that set. Agreement means the marker positions do not
      * depend on which dialect the literal is read under ({@code 'it''s :x', :id} and {@code 'a\\', :id} both
      * yield the {@code ':'} of {@code :id}); disagreement ({@code 'a\'', :id}: one literal under the backslash
@@ -2529,7 +2429,7 @@ public final class ParsedSql {
      * fail-safe: a leftover marker fails loudly at the driver instead of a literal being silently corrupted.
      *
      * <p>A PostgreSQL escape string carries its reading in its syntax, so it never makes a token ambiguous:
-     * {@link #skipQuotedRegion(String, int, boolean)} always reads {@code E'...'} with backslash escapes and
+     * {@link #skipQuotedRegion} always reads {@code E'...'} with backslash escapes and
      * {@code ARRAY[E'it\'s :literal', :id]} therefore binds {@code id} with the literal left intact.</p>
      */
     private static int[] findUnambiguousUnquotedMarkerIndexes(final String token, final int fromIndex, final char marker) {
@@ -2546,12 +2446,19 @@ public final class ParsedSql {
 
     private static int[] collectUnquotedMarkerIndexes(final String token, final int fromIndex, final char marker, final boolean backslashEscapes) {
         IntList indexes = null;
+        int bracketDepth = 0;
+        final SqlParser.QuoteScanMemo quotes = SqlParser.quoteMemoFor(token);
 
         for (int index = fromIndex, len = token.length(); index < len; index++) {
             final char ch = token.charAt(index);
 
-            if (isQuoteChar(ch)) {
-                index = skipQuotedRegion(token, index, backslashEscapes);
+            if (ch == '$') {
+                final int after = SqlParser.parameterDollarQuoteEnd(token, index, quotes);
+                if (after > 0) {
+                    index = after - 1;
+                }
+            } else if (isQuoteChar(ch)) {
+                index = skipQuotedRegion(token, index, backslashEscapes, quotes);
             } else if (ch == '/' && index + 1 < len && token.charAt(index + 1) == '*') {
                 final int commentEnd = QueryUtil.nestedBlockCommentEnd(token, index + 2);
                 index = commentEnd < 0 ? len : commentEnd + 1;
@@ -2559,6 +2466,15 @@ public final class ParsedSql {
                 while (index + 1 < len && token.charAt(index + 1) != '\n' && token.charAt(index + 1) != '\r') {
                     index++;
                 }
+            } else if (ch == '[') {
+                // A preceding MyBatis key may itself contain indexes. Only a top-level JSON
+                // value is a bracketed identifier, whose apparent markers are literal text.
+                if (bracketDepth == 0 && startsBracketedJsonValue(token, index)) {
+                    break;
+                }
+                bracketDepth++;
+            } else if (ch == ']' && bracketDepth > 0) {
+                bracketDepth--;
             } else if (ch == marker) {
                 if (indexes == null) {
                     indexes = new IntList();
@@ -2588,14 +2504,13 @@ public final class ParsedSql {
     private static boolean isParameterSubscriptToken(final String token) {
         final int bracketIndex = token.indexOf('[');
 
-        if (bracketIndex < 0 || isCommentOrSpaceToken(token) || precededByQuote(token, bracketIndex, '\'') || precededByQuote(token, bracketIndex, '"')
-                || precededByQuote(token, bracketIndex, '`')) {
+        if (bracketIndex < 0 || isCommentOrSpaceToken(token) || SqlParser.startsWithDollarQuoteOpener(token) || precededByQuote(token, bracketIndex, '\'')
+                || precededByQuote(token, bracketIndex, '"') || precededByQuote(token, bracketIndex, '`')) {
             return false;
         }
 
         if (bracketIndex > 0) {
-            final char before = token.charAt(bracketIndex - 1);
-            return isSubscriptGlueChar(before) || before == '}';
+            return SqlParser.isGluedSubscript(token, bracketIndex);
         }
 
         if (isNamedParameterSubscript(token, bracketIndex)) {
@@ -2782,7 +2697,7 @@ public final class ParsedSql {
 
     /** Returns {@code true} for a character that closes a quoted value or a parenthesized/bracketed group. */
     private static boolean isClosedValueEnd(final int ch) {
-        return ch == '\'' || ch == '"' || ch == '`' || ch == ')' || ch == ']';
+        return ch == '\'' || ch == '"' || ch == '`' || ch == ')' || ch == ']' || ch == '$';
     }
 
     /**
@@ -2907,6 +2822,7 @@ public final class ParsedSql {
             final boolean mayHoldIbatis, final BooleanSupplier outerNamedMarkerPresent) {
         final List<String> words = new ArrayList<>();
         final IntList wordOffsets = new IntList();
+        final SqlParser.QuoteScanMemo quotes = SqlParser.quoteMemoFor(token);
         final int length = token.length();
 
         // Start with the opening bracket itself, so the first interior word is read after "[" (operand position,
@@ -2935,8 +2851,11 @@ public final class ParsedSql {
 
             final int start = index;
 
-            if (isQuoteChar(ch)) {
-                index = Math.min(length, skipQuotedRegion(token, index, backslashEscapes) + 1);
+            final int dollarEnd = ch == '$' ? SqlParser.parameterDollarQuoteEnd(token, index, quotes) : 0;
+            if (dollarEnd > 0) {
+                index = dollarEnd;
+            } else if (isQuoteChar(ch)) {
+                index = Math.min(length, skipQuotedRegion(token, index, backslashEscapes, quotes) + 1);
             } else if (ch == '#' && index + 1 < length && token.charAt(index + 1) == '{') {
                 // MyBatis options may contain commas and spaces; the complete binding is one operand.
                 // A brace inside quoted metadata or a comment cannot end that operand: leaving the closing quote
@@ -2946,12 +2865,7 @@ public final class ParsedSql {
             } else if (ch == '[' || ch == ']') {
                 index++;
             } else {
-                // The # in ?#{...} or ##{...} starts a binding, not the ?# or ## operator. Keep its opener intact
-                // so metadata is consumed as one operand; otherwise option question marks/parentheses
-                // leak into SQL classification, including after a pgJDBC ?? escape.
-                final int separatorLength = (ch == '?' || ch == '#') && index + 2 < length && token.charAt(index + 1) == '#' && token.charAt(index + 2) == '{'
-                        ? 1
-                        : subscriptSeparatorLength(token, index);
+                final int separatorLength = SqlParser.defaultSeparatorLength(token, index);
 
                 if (separatorLength > 0) {
                     index += separatorLength;
@@ -2959,7 +2873,8 @@ public final class ParsedSql {
                     do {
                         index++;
                     } while (index < length && !Character.isWhitespace(token.charAt(index)) && !isQuoteChar(token.charAt(index)) && token.charAt(index) != '['
-                            && token.charAt(index) != ']' && subscriptSeparatorLength(token, index) == 0);
+                            && token.charAt(index) != ']' && !(token.charAt(index) == '$' && SqlParser.parameterDollarQuoteEnd(token, index, quotes) > 0)
+                            && SqlParser.defaultSeparatorLength(token, index) == 0);
                 }
             }
 
@@ -2993,20 +2908,20 @@ public final class ParsedSql {
 
         /** Memoized {@link #containsNamedMarker()} result; {@code null} until first asked. */
         private Boolean namedMarkerPresent;
-        /** The constructor's chained-subscript flags for {@link #words} (may be {@code null}), for marker detection. */
-        private final boolean[] chainedSubscripts;
+        /** Context-dependent bracket roles, or {@code null} for self-contained tokens. */
+        private final byte[] bracketKinds;
 
         /** Whether the text may hold a MyBatis opener at all; {@code false} skips the per-token split-binding probe. */
         private final boolean mayHoldIbatis;
         /** Optional outer-statement named-marker supplier so subscript classifiers observe named markers outside the brackets. */
         private final BooleanSupplier outerNamedMarkerPresent;
 
-        private QuestionMarkClassifier(final List<String> words, final IntList wordOffsets, final boolean[] chainedSubscripts, final boolean mayHoldIbatis,
+        private QuestionMarkClassifier(final List<String> words, final IntList wordOffsets, final byte[] bracketKinds, final boolean mayHoldIbatis,
                 final BooleanSupplier outerNamedMarkerPresent) {
             this.mayHoldIbatis = mayHoldIbatis;
             this.words = words;
             this.wordOffsets = wordOffsets;
-            this.chainedSubscripts = chainedSubscripts;
+            this.bracketKinds = bracketKinds;
             this.outerNamedMarkerPresent = outerNamedMarkerPresent;
         }
 
@@ -3049,8 +2964,9 @@ public final class ParsedSql {
                 boolean found = outerNamedMarkerPresent != null && outerNamedMarkerPresent.getAsBoolean();
 
                 for (int i = 0, size = words.size(); i < size && !found; i++) {
-                    found = containsNamedOrIbatisMarker(words, i, chainedSubscripts != null && chainedSubscripts[i],
-                            followsClosedValueToken(words, i, wordOffsets));
+                    final byte kind = bracketKinds == null ? 0 : bracketKinds[i];
+                    found = kind != QUALIFIED_BRACKET
+                            && containsNamedOrIbatisMarker(words, i, kind == CHAINED_SUBSCRIPT, followsClosedValueToken(words, i, wordOffsets));
                 }
 
                 namedMarkerPresent = found;
@@ -3077,7 +2993,8 @@ public final class ParsedSql {
             // it starts the select list ("SELECT DISTINCT ON (id) xor ? 'k'"). Tracked for previousWord/wordBeforePrevious.
             boolean previousClosesDistinctOn = false;
             boolean beforePreviousClosesDistinctOn = false;
-            int distinctOnDepth = 0; // depth of the open DISTINCT ON group, 0 if none
+            int distinctOnDepth = 0; // depth of the innermost DISTINCT ON group, 0 if none
+            IntList enclosingDistinctOnDepths = null;
             int depth = 0;
             int[] jsonDepths = null;
             // Parallel to jsonDepths: whether the constructor is JSON_OBJECT/JSON_OBJECTAGG, whose entries may open with KEY.
@@ -3111,7 +3028,16 @@ public final class ParsedSql {
                 if (word.equals("(") || word.equals("[")) {
                     depth++;
 
-                    if (distinctOnDepth == 0 && word.equals("(") && "ON".equalsIgnoreCase(previousWord) && "DISTINCT".equalsIgnoreCase(wordBeforePrevious)) {
+                    if (word.equals("(") && "ON".equalsIgnoreCase(previousWord) && "DISTINCT".equalsIgnoreCase(wordBeforePrevious)) {
+                        // A subquery inside a DISTINCT ON expression can have its own DISTINCT ON clause.
+                        if (distinctOnDepth > 0) {
+                            if (enclosingDistinctOnDepths == null) {
+                                enclosingDistinctOnDepths = new IntList(2);
+                            }
+
+                            enclosingDistinctOnDepths.add(distinctOnDepth);
+                        }
+
                         distinctOnDepth = depth;
                     }
 
@@ -3137,7 +3063,7 @@ public final class ParsedSql {
 
                     if (distinctOnDepth > 0 && distinctOnDepth == depth && word.equals(")")) {
                         closesDistinctOn = true;
-                        distinctOnDepth = 0;
+                        distinctOnDepth = enclosingDistinctOnDepths == null || enclosingDistinctOnDepths.isEmpty() ? 0 : enclosingDistinctOnDepths.removeLast();
                     }
 
                     depth = Math.max(0, depth - 1);
@@ -3177,8 +3103,9 @@ public final class ParsedSql {
                         // after it names a column: "'k' VALUE xor ? 'key'".
                         final boolean startsOperand = beforePreviousClosesDistinctOn
                                 || (jsonObjectScope && "XOR".equalsIgnoreCase(previousWord) && followsJsonEntryKeyword(wordBeforePrevious, i));
-                        previousIsOperand = (previousWord.equals(")") || previousWord.equals("]")
-                                || subscriptSeparatorLength(previousWord, 0) != previousWord.length())
+                        previousIsOperand = !previousClosesDistinctOn
+                                && (previousWord.equals(")") || previousWord.equals("]")
+                                        || SqlParser.defaultSeparatorLength(previousWord, 0) != previousWord.length())
                                 && (canPrecedeJsonQuestionOperator(previousWord) || "XOR".equalsIgnoreCase(previousWord))
                                 && !isContextualPlaceholderKeyword(startsOperand ? Strings.EMPTY : wordBeforePrevious, previousWord, operandWordAt(next),
                                         this::containsNamedMarker)
@@ -3281,6 +3208,8 @@ public final class ParsedSql {
          * operator applied to a column of that name. Unlike {@code isContextualPlaceholderKeyword}, these cases
          * depend on the marker's spelling, the words after it, or the constructor scope:
          * <ul>
+         *   <li>{@code BOTH}, {@code LEADING} and {@code TRAILING} introduce the trim expression immediately
+         *       inside {@code TRIM(...)}. Elsewhere they can name columns.</li>
          *   <li>The window-frame units {@code RANGE} and {@code GROUPS} lead a frame offset when the expression after
          *       the marker ends in {@code PRECEDING} or {@code FOLLOWING} ({@code RANGE ? PRECEDING},
          *       {@code GROUPS ?-1 FOLLOWING}), while {@code groups ? 'admin'} and {@code range ?& array['a']} test
@@ -3312,6 +3241,14 @@ public final class ParsedSql {
          */
         private boolean leadsMarkerAsKeyword(final String wordBeforePrevious, final String previousWord, final String marker, final int markerIndex,
                 final int next, final boolean jsonObjectScope) {
+            if (wordBeforePrevious.equals("(")
+                    && ("BOTH".equalsIgnoreCase(previousWord) || "LEADING".equalsIgnoreCase(previousWord) || "TRAILING".equalsIgnoreCase(previousWord))) {
+                final int direction = previousNonCommentWord(words, markerIndex - 1);
+                final int opening = previousNonCommentWord(words, direction - 1);
+                final int function = previousNonCommentWord(words, opening - 1);
+                return function >= 0 && "TRIM".equalsIgnoreCase(words.get(function));
+            }
+
             if ("RANGE".equalsIgnoreCase(previousWord) || "GROUPS".equalsIgnoreCase(previousWord)) {
                 return endsInFrameBoundDirection(next);
             }
@@ -3812,6 +3749,10 @@ public final class ParsedSql {
         /** Quoted type names and string literals can contain colons that are not cast delimiters. */
         private int lastUnquotedCast(final int index) {
             final String word = words.get(index);
+            if (SqlParser.startsWithDollarQuoteOpener(word)) {
+                return -1;
+            }
+            final SqlParser.QuoteScanMemo quotes = SqlParser.quoteMemoFor(word);
             final int previous = word.startsWith("'") ? previousNonCommentWord(words, index - 1) : -1;
             // The bracket lexer separates E from its literal; SqlParser retains the prefix in the token.
             final boolean backslashEscapes = previous >= 0 && "E".equalsIgnoreCase(words.get(previous));
@@ -3819,7 +3760,7 @@ public final class ParsedSql {
 
             for (int offset = 0; offset < word.length(); offset++) {
                 if (isQuoteChar(word.charAt(offset))) {
-                    offset = skipQuotedRegion(word, offset, backslashEscapes);
+                    offset = skipQuotedRegion(word, offset, backslashEscapes, quotes);
                 } else if (word.startsWith("::", offset)) {
                     cast = offset++;
                 }
@@ -3986,7 +3927,7 @@ public final class ParsedSql {
 
                 if (expectsIdentifier) {
                     if (word.charAt(offset) == '"') {
-                        final int close = skipQuotedRegion(word, offset, false);
+                        final int close = skipQuotedRegion(word, offset, false, null);
 
                         if (close >= word.length()) {
                             return -1;
@@ -4160,7 +4101,7 @@ public final class ParsedSql {
          *         first non-whitespace {@code ':'} or {@code '?'} is followed by an unpaired UTF-16 surrogate
          */
         private int splitIbatisBindingEnd(final int start) {
-            if (!mayHoldIbatis) {
+            if (!mayHoldIbatis || bracketKinds != null && bracketKinds[start] == QUALIFIED_BRACKET) {
                 return start;
             }
 
@@ -4201,19 +4142,6 @@ public final class ParsedSql {
                 || word.regionMatches(true, 0, "U&'", 0, 3);
     }
 
-    /** Collects the configured separators whose spelling starts with {@code '?'}, for the compact-operator rule. */
-    private static Set<String> questionMarkLeadingSeparators() {
-        final Set<String> result = new LinkedHashSet<>();
-
-        for (final String separator : SqlParser.defaultTokenizerConfig().separators()) {
-            if (separator.length() > 1 && separator.charAt(0) == '?') {
-                result.add(separator);
-            }
-        }
-
-        return Collections.unmodifiableSet(result);
-    }
-
     /**
      * Returns whether {@code word} is a separator spelled with a leading {@code '?'} whose marker must be
      * counted unless it stands in operator position.
@@ -4231,51 +4159,7 @@ public final class ParsedSql {
      * @return {@code true} if {@code word} is a {@code '?'}-leading compact operator
      */
     private static boolean isCompactQuestionMarkOperator(final String word) {
-        return word.length() > 1 && word.charAt(0) == '?' && QUESTION_MARK_LEADING_SEPARATORS.contains(word);
-    }
-
-    /** Builds fixed operator buckets once; each per-character lookup examines only a bounded set of SQL separators. */
-    private static String[][] subscriptSeparators() {
-        final List<String> separators = new ArrayList<>(SqlParser.defaultTokenizerConfig().separators());
-        separators.sort(Comparator.comparingInt(String::length).reversed());
-        final String[][] result = new String[128][];
-
-        for (int ch = 0; ch < result.length; ch++) {
-            final List<String> bucket = new ArrayList<>();
-
-            for (final String separator : separators) {
-                if (separator.charAt(0) == ch) {
-                    bucket.add(separator);
-                }
-            }
-
-            result[ch] = bucket.toArray(new String[0]);
-        }
-
-        return result;
-    }
-
-    private static int subscriptSeparatorLength(final String token, final int index) {
-        final char first = token.charAt(index);
-
-        if (first < SUBSCRIPT_SEPARATORS.length) {
-            for (final String separator : SUBSCRIPT_SEPARATORS[first]) {
-                if (token.startsWith(separator, index)) {
-                    // Match SqlParser's comment precedence: the '/' of ||/* and the first '-'
-                    // of ?-- belong to a comment opener, not to a longer operator. Consuming
-                    // them here would expose question marks inside the comment as bindings.
-                    final int after = index + separator.length();
-                    final char last = separator.charAt(separator.length() - 1);
-                    if (separator.length() > 1 && after < token.length()
-                            && (last == '-' && token.charAt(after) == '-' || last == '/' && token.charAt(after) == '*')) {
-                        continue;
-                    }
-                    return separator.length();
-                }
-            }
-        }
-
-        return 0;
+        return word.length() > 1 && word.charAt(0) == '?' && SqlParser.defaultTokenizerConfig().separators().contains(word);
     }
 
     /**
@@ -4373,7 +4257,7 @@ public final class ParsedSql {
 
         if ("SKIP".equalsIgnoreCase(previousWord)) {
             if ("SELECT".equalsIgnoreCase(wordBeforePrevious)) {
-                return !isStringLiteralToken(nextWord) && !startsWithDollarQuoteOpener(nextWord) && !namedMarkerPresent.getAsBoolean();
+                return !isStringLiteralToken(nextWord) && !SqlParser.startsWithDollarQuoteOpener(nextWord) && !namedMarkerPresent.getAsBoolean();
             }
 
             return wordBeforePrevious.equals(SK.QUESTION_MARK) || wordBeforePrevious.equals(")")
@@ -4500,30 +4384,6 @@ public final class ParsedSql {
     }
 
     /**
-     * Returns {@code true} if {@code word} starts with a PostgreSQL dollar-quote opener: {@code $$} or {@code $tag$},
-     * where the tag is an identifier that does not start with a digit (so a positional {@code $1} does not qualify).
-     */
-    private static boolean startsWithDollarQuoteOpener(final String word) {
-        if (word.length() < 2 || word.charAt(0) != '$') {
-            return false;
-        }
-
-        for (int k = 1, len = word.length(); k < len; k++) {
-            final char ch = word.charAt(k);
-
-            if (ch == '$') {
-                return true;
-            }
-
-            if (!(Character.isLetter(ch) || ch == '_' || (k > 1 && Character.isDigit(ch)))) {
-                return false;
-            }
-        }
-
-        return false;
-    }
-
-    /**
      * Checks whether a token can be the right operand of a JSON question-mark operator.
      *
      * @throws IllegalArgumentException if the colon at the start of {@code word} is immediately followed by
@@ -4568,10 +4428,6 @@ public final class ParsedSql {
         };
     }
 
-    private static boolean isCommentOrSpaceToken(final String word) {
-        return Strings.isEmpty(word) || word.equals(SK.SPACE) || word.startsWith("--") || word.startsWith("/*");
-    }
-
     /**
      * Returns the index of the <code>'}'</code> in {@code token} that closes a MyBatis marker whose content (or, for a
      * token that continues a split marker, whose remaining content) starts at {@code fromIndex}; {@code -1} if the
@@ -4585,17 +4441,25 @@ public final class ParsedSql {
      * @return the closing brace index, {@code -1}, or {@link #MALFORMED_IBATIS_MARKER}
      */
     private static int findIbatisClosingBraceIndex(final String token, final int fromIndex) {
+        SqlParser.QuoteScanMemo quotes = null;
         for (int k = fromIndex, len = token.length(); k < len; k++) {
             final char ch = token.charAt(k);
 
             if (ch == '}') {
                 return k;
+            } else if (ch == '$') {
+                quotes = SqlParser.quoteMemoAt(token, k, quotes);
+                if (SqlParser.parameterDollarQuoteEnd(token, k, quotes) > 0) {
+                    // A brace inside a SQL literal cannot close a MyBatis parameter.
+                    return MALFORMED_IBATIS_MARKER;
+                }
             } else if (ch == '#' && k + 1 < len && token.charAt(k + 1) == '{') {
                 return MALFORMED_IBATIS_MARKER;
             } else if (isQuoteChar(ch)) {
-                final int quoteEnd = skipQuotedRegion(token, k, true);
+                quotes = SqlParser.quoteMemoAt(token, k, quotes);
+                final int quoteEnd = skipQuotedRegion(token, k, true, quotes);
 
-                if (quoteEnd >= len || quoteEnd != skipQuotedRegion(token, k, false)) {
+                if (quoteEnd >= len || quoteEnd != skipQuotedRegion(token, k, false, quotes)) {
                     return MALFORMED_IBATIS_MARKER;
                 }
 
@@ -4625,7 +4489,7 @@ public final class ParsedSql {
             return -1;
         }
 
-        return isQuoteChar(token.charAt(0)) ? MALFORMED_IBATIS_MARKER : findIbatisClosingBraceIndex(token, 0);
+        return isQuoteChar(token.charAt(0)) || SqlParser.startsWithDollarQuoteOpener(token) ? MALFORMED_IBATIS_MARKER : findIbatisClosingBraceIndex(token, 0);
     }
 
     /**
@@ -4669,6 +4533,7 @@ public final class ParsedSql {
      */
     private static boolean isInsideOpenBracketGroup(final String token, final int index) {
         int depth = 0;
+        SqlParser.QuoteScanMemo quotes = null;
 
         for (int k = 0; k < index; k++) {
             final char ch = token.charAt(k);
@@ -4677,8 +4542,15 @@ public final class ParsedSql {
                 depth++;
             } else if (ch == ']') {
                 depth = Math.max(0, depth - 1);
+            } else if (ch == '$') {
+                quotes = SqlParser.quoteMemoAt(token, k, quotes);
+                final int after = SqlParser.parameterDollarQuoteEnd(token, k, quotes);
+                if (after > 0) {
+                    k = after - 1;
+                }
             } else if (isQuoteChar(ch)) {
-                k = skipQuotedRegion(token, k, true);
+                quotes = SqlParser.quoteMemoAt(token, k, quotes);
+                k = skipQuotedRegion(token, k, true, quotes);
             } else if (ch == '/' && k + 1 < index && token.charAt(k + 1) == '*') {
                 final int commentEnd = QueryUtil.nestedBlockCommentEnd(token, k + 2);
                 k = commentEnd < 0 ? index : commentEnd + 1;
@@ -4701,8 +4573,8 @@ public final class ParsedSql {
      *
      * @return the property name, {@code null} for entirely blank content, or an empty String for a nonblank
      *         marker with no name before its comma or colon (which the caller rejects)
-     * @throws IllegalArgumentException if the name holds an invisible identifier-ignorable character (see
-     *         {@link #checkVisibleNameCodePoint})
+     * @throws IllegalArgumentException if the name contains an unpaired UTF-16 surrogate or an invisible
+     *         identifier-ignorable character (see {@link #checkVisibleNameCodePoint})
      */
     private static String extractIbatisNamedParameter(final String token, int start, int end) {
         // Match Strings.stripToEmpty around the complete body, including Unicode whitespace.
@@ -4734,7 +4606,7 @@ public final class ParsedSql {
         }
 
         for (int index = start; index < end;) {
-            final int codePoint = token.codePointAt(index);
+            final int codePoint = namedParameterCodePointAt(token, index);
             checkVisibleNameCodePoint(token, start, index, codePoint);
             index += Character.charCount(codePoint);
         }
@@ -4895,15 +4767,7 @@ public final class ParsedSql {
      */
     @Override
     public boolean equals(final Object obj) {
-        if (this == obj) {
-            return true;
-        }
-
-        if (obj instanceof final ParsedSql other) {
-            return N.equals(sql, other.sql);
-        }
-
-        return false;
+        return obj == this || obj instanceof final ParsedSql other && sql.equals(other.sql);
     }
 
     /**

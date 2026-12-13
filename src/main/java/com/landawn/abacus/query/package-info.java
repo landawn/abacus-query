@@ -13,20 +13,26 @@
  */
 
 /**
- * SQL generation and inspection: fluent query builders, a condition factory, and utilities for
- * parsing, classifying, and externalizing SQL text.
+ * Fluent query builders, condition factories, and utilities for parsing, classifying, and
+ * externalizing SQL text.
  *
  * <h2>Building SQL</h2>
  * <p>{@link com.landawn.abacus.query.Dsl} is the entry point. Every predefined constant on it is a
- * {@code Dsl} bound to one {@link com.landawn.abacus.query.SqlDialect}; calling a statement method
+ * {@code Dsl} bound to one {@link com.landawn.abacus.query.SqlDialect}. Calling a statement method
  * ({@code select}, {@code selectFrom}, {@code insert}, {@code update}, {@code deleteFrom},
  * {@code selectCountFrom}, &hellip;) returns a fresh {@link com.landawn.abacus.query.SqlBuilder} configured for
  * that operation. Finish the builder with {@code build()}, which yields an
  * {@link com.landawn.abacus.query.AbstractQueryBuilder.SP} record pairing the generated
  * {@linkplain com.landawn.abacus.query.AbstractQueryBuilder.SP#query() SQL} with its
  * {@linkplain com.landawn.abacus.query.AbstractQueryBuilder.SP#parameters() parameter values}.
- * {@link com.landawn.abacus.query.AbstractQueryBuilder} holds the shared builder machinery;
+ * {@link com.landawn.abacus.query.AbstractQueryBuilder} holds the shared builder machinery.
  * {@code SqlBuilder} adds condition rendering, operator handling, and NULL semantics.</p>
+ *
+ * <p>{@code SP.parameters()} lists supplied bind values in SQL order. The list is a snapshot
+ * and its elements are retained by reference. Column-only templates such as {@code insert("id")}
+ * and {@code set("firstName")}, and the explicit marker {@link com.landawn.abacus.query.Filters#QME},
+ * can emit placeholders with no supplied value. Such placeholders have no entry in the list.
+ * Supply their values separately when executing the template.</p>
  *
  * <p>A constant's name encodes both the parameter style and the naming policy applied to property
  * names. The leading letter gives the parameter style &mdash; {@code P} for positional {@code ?}
@@ -49,8 +55,8 @@
  * deprecated because of the resulting SQL-injection risk.</p>
  *
  * <h2>Dialects</h2>
- * <p>A {@link com.landawn.abacus.query.SqlDialect} is not a full database grammar &mdash; it is the
- * immutable set of rendering choices a builder needs: the {@link com.landawn.abacus.util.NamingPolicy}
+ * <p>A {@link com.landawn.abacus.query.SqlDialect} captures the builder's immutable rendering choices.
+ * These include the {@link com.landawn.abacus.util.NamingPolicy}
  * translating property names to identifiers, the
  * {@link com.landawn.abacus.query.SqlDialect.SqlPolicy} selecting literal, positional, named, or
  * MyBatis parameter rendering, the {@link com.landawn.abacus.query.SqlDialect.IdentifierQuote} used
@@ -73,9 +79,10 @@
  * <h2>Assembling SQL from text fragments</h2>
  * <p>{@link com.landawn.abacus.query.DynamicQuery} builds SELECT statements out of raw string
  * fragments through typed clause builders, emitting the clauses in grammar order regardless of the
- * order in which they are requested. It performs no identifier quoting, literal escaping, or
- * parameter binding: fragments are appended verbatim, so keep them application-controlled and
- * represent untrusted values as placeholders. The same caution applies to the raw-fragment APIs
+ * order in which they are requested. It rejects unterminated block comments and inserts a newline
+ * after a detected trailing line comment so later clauses remain visible. It leaves identifier
+ * quoting, literal escaping, and parameter binding to the caller. Keep fragments application-controlled
+ * and represent untrusted values as placeholders. The same caution applies to the raw-fragment APIs
  * elsewhere in this package, such as {@link com.landawn.abacus.query.Filters#expr(String)}.</p>
  *
  * <h2>Parsing and inspecting SQL</h2>
@@ -91,7 +98,9 @@
  *   <li>{@link com.landawn.abacus.query.SqlOperation} enumerates statement kinds (DML, DDL, TCL, and
  *       others) and resolves them case-insensitively from a keyword.</li>
  *   <li>{@link com.landawn.abacus.query.SqlMapper} keeps SQL scripts in XML files, keyed by short
- *       identifiers, so statements can be maintained outside application code.</li>
+ *       identifiers, so statements can be maintained outside application code. The caller owns
+ *       streams passed to {@link com.landawn.abacus.query.SqlMapper#loadFrom(java.io.InputStream)}
+ *       and {@link com.landawn.abacus.query.SqlMapper#saveTo(java.io.OutputStream)}.</li>
  * </ul>
  *
  * <h2>Thread-safety</h2>
@@ -109,7 +118,7 @@
  *
  * <h2>Usage example</h2>
  * <pre>{@code
- * SP sp = PSC.select("firstName", "lastName")
+ * var sp = Dsl.PSC.select("firstName", "lastName")
  *         .from("account")
  *         .where(Filters.and(Filters.eq("status", "ACTIVE"), Filters.gt("age", 18)))
  *         .orderBy("lastName")
@@ -120,9 +129,13 @@
  * //   WHERE (status = ?) AND (age > ?) ORDER BY last_name
  * sp.parameters();   // [ACTIVE, 18]
  *
- * // Named parameters instead of positional ones:
- * NSC.update("account").set("firstName").where(Filters.eq("id", 1)).build().query();
+ * var update = Dsl.NSC.update("account").set("firstName", "Ada").where(Filters.eq("id", 1)).build();
+ * update.query();
  * // UPDATE account SET first_name = :firstName WHERE id = :id
+ * update.parameters();   // [Ada, 1]
+ *
+ * var template = Dsl.NSC.update("account").set("firstName").where(Filters.eq("id", 1)).build();
+ * template.parameters(); // [1] because the caller still has to bind :firstName
  * }</pre>
  *
  * @see com.landawn.abacus.query.Dsl

@@ -28,8 +28,8 @@ import com.landawn.abacus.util.N;
 /**
  * Immutable selection specification for SQL queries, particularly useful for complex multi-table selections.
  * This class encapsulates information about which entity fields to select, table aliases, and property filtering.
- * A non-empty explicit inclusion list defines the projection directly; exclusions are consulted when
- * the inclusion list is {@code null} or empty and the projection is derived from the entity class.
+ * A non-empty inclusion list defines the projection directly. Exclusions apply only when the
+ * inclusion list is {@code null} or empty and the projection is derived from the entity class.
  *
  * <p>The {@code Selection} class is designed to work with {@link SqlBuilder} to generate SELECT clauses with support for:</p>
  * <ul>
@@ -118,11 +118,18 @@ public final class Selection {
     }
 
     /**
-     * Returns the table alias.
+     * Returns the table alias declaration as supplied to the builder. For {@code "AS a"},
+     * a generated FROM clause includes {@code AS a} and column references use {@code a.}.
      *
      * <p>When no alias is specified and {@code Dsl.selectFrom(List)} / {@code Dsl.selectFrom(Selection)} list a
      * sub-entity table for this selection, the entity's {@code @Table} alias (if any) is used instead, so the
      * parent columns stay qualified next to the sub-entity columns.</p>
+     *
+     * <p><b>Usage Example</b></p>
+     * <pre>{@code
+     * Selection account = Selection.builder(Account.class).tableAlias("AS a").build();
+     * account.tableAlias();   // "AS a"
+     * }</pre>
      *
      * @return the table alias, or {@code null} if none was specified
      */
@@ -148,6 +155,11 @@ public final class Selection {
      */
     public Collection<String> includedPropNames() {
         return includedPropNames;
+    }
+
+    /** Resolves the same projection for SELECT rendering, INSERT targets and sub-entity table discovery. */
+    Collection<String> selectedPropNames() {
+        return includedPropNames != null ? includedPropNames : QueryUtil.selectPropNames(entityClass, includeSubEntityProperties, excludedPropNames);
     }
 
     /**
@@ -318,9 +330,18 @@ public final class Selection {
         }
 
         /**
-         * Sets the table alias. {@code null} or an empty string means no alias; a non-empty alias is
-         * validated when the selection is rendered and must not be blank, quoted, or contain a line break
-         * or SQL comment tokens (it is prefixed verbatim to every rendered column).
+         * Sets the table alias, optionally starting with the keyword {@code AS}. For example, both
+         * {@code "a"} and {@code "AS a"} qualify a column as {@code a.id}. A {@code null} or empty
+         * string means no alias. A non-empty alias is validated when the selection is rendered and
+         * must name one identifier after a single optional {@code AS}. Additional identifiers, column
+         * lists and table references cannot be used as column qualifiers. Blank aliases, quote characters,
+         * line breaks and SQL comment tokens are rejected.
+         *
+         * <p><b>Usage Example</b></p>
+         * <pre>{@code
+         * Selection account = Selection.builder(Account.class).tableAlias("AS a").includedPropNames(List.of("id")).build();
+         * Dsl.PSC.selectFrom(account).build().query();   // SELECT a.id AS "id" FROM account AS a
+         * }</pre>
          *
          * @param tableAlias the table alias
          * @return this builder
@@ -348,6 +369,22 @@ public final class Selection {
          * projection from the entity class and applies exclusions; a non-empty collection defines the
          * projection directly and takes precedence over exclusions.
          *
+         * <p>When {@link Dsl#selectFrom(Selection)} renders a mapped sub-entity path inside an expression,
+         * it also lists the sub-entity table in {@code FROM}. Supply the relationship predicate explicitly
+         * to avoid a Cartesian product. Quoted text and unmapped qualified names do not select a property.</p>
+         *
+         * <p>For {@code INSERT ... SELECT}, each selection supplies its own column mapping when the
+         * target is a table name. An explicit target class supplies the destination mapping instead.
+         * Select scalar columns for this operation. A sub-entity expansion has no single destination column.</p>
+         *
+         * <p><b>Usage Examples:</b></p>
+         * <pre>{@code
+         * Selection selection = Selection.builder(Account.class).tableAlias("a")
+         *     .includedPropNames(List.of("MAX(a.devices.name) AS latest")).build();   // selects the aggregate as latest
+         * // If Account.devices maps to device, the projection uses MAX(device.name).
+         * String sql = Dsl.PSC.selectFrom(selection).where("device.account_id = a.id").build().query();
+         * }</pre>
+         *
          * @param includedPropNames the included property names
          * @return this builder
          */
@@ -372,8 +409,17 @@ public final class Selection {
          * a {@link SortedSet} keeps its comparator, so, for example, a {@code TreeSet} ordered by
          * {@link String#CASE_INSENSITIVE_ORDER} excludes properties exactly as it does when passed directly to
          * {@code select(Class, Set)}. With {@link #includeSubEntityProperties(boolean) includeSubEntityProperties(true)},
-         * as with {@code select(Class, boolean, Set)}, names are instead matched exactly (case-sensitively), whatever
-         * the set's comparator.
+         * the comparator also applies to each complete ancestor path. For example, excluding {@code "DEVICES"} with a
+         * case-insensitive sorted set suppresses both {@code devices.id} and {@code devices.name}. Ordinary sets
+         * match the exact spelling of each property or ancestor path.
+         *
+         * <p><b>Usage Example</b></p>
+         * <pre>{@code
+         * Set<String> excluded = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+         * excluded.add("FIRSTNAME");   // matches firstName under the set's comparator
+         * Selection fields = Selection.builder(Account.class).excludedPropNames(excluded).build();
+         * fields.excludedPropNames().contains("firstName");   // true
+         * }</pre>
          *
          * @param excludedPropNames the excluded property names
          * @return this builder

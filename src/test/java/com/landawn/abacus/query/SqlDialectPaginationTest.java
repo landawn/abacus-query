@@ -10,7 +10,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -422,6 +421,37 @@ public class SqlDialectPaginationTest extends TestBase {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({ "MySQL, 2147483648", "MySQL, 99999999999", "MariaDB, 2147483648", "MariaDB, 99999999999", "SQLite, 2147483648", "SQLite, 99999999999" })
+    void testLargeFetchLimitOnUpdateAndDelete(final String product, final String count) {
+        final Dsl dsl = dslFor(product);
+        final String first = "FETCH FIRST " + count + " ROWS ONLY";
+        final String next = "FETCH NEXT " + count + " ROWS ONLY";
+
+        assertAll(product + ": " + count,
+                () -> assertSql("UPDATE t SET a = ? LIMIT " + count, List.of(1), dsl.update("t").set("a", 1).append(new Limit(first)).build()),
+                () -> assertSql("DELETE FROM t LIMIT " + count, List.of(), dsl.deleteFrom("t").append(new Limit(next)).build()),
+                () -> assertSql("UPDATE t SET a = ? WHERE b = ? LIMIT " + count, List.of(1, 2),
+                        dsl.update("t").set("a", 1).append(Criteria.builder().where(Filters.eq("b", 2)).limit(next).build()).build()),
+                () -> assertSql("DELETE FROM t WHERE b = ? LIMIT " + count, List.of(2),
+                        dsl.deleteFrom("t").append(Criteria.builder().where(Filters.eq("b", 2)).limit(first).build()).build()));
+    }
+
+    @ParameterizedTest
+    @CsvSource({ "MySQL, 2147483648", "MariaDB, 99999999999", "SQLite, 2147483648" })
+    void testLargeLimitsWithZeroOffsetDoNotClaimAnOffsetOnDml(final String product, final String count) {
+        final Dsl dsl = dslFor(product);
+        for (final String expression : List.of("LIMIT 0, " + count, "LIMIT " + count + " OFFSET 000", "OFFSET 0 ROWS FETCH FIRST " + count + " ROWS ONLY")) {
+            assertSql("DELETE FROM t LIMIT " + count, List.of(), dsl.deleteFrom("t").append(new Limit(expression)).build());
+            assertSql("UPDATE t SET v = ? WHERE id = ? LIMIT " + count, List.of(1, 2),
+                    dsl.update("t").set("v", 1).append(Criteria.builder().where(Filters.eq("id", 2)).limit(expression).build()).build());
+        }
+
+        final SqlBuilder delete = dsl.deleteFrom("t");
+        assertThrows(IllegalStateException.class, () -> delete.append(new Limit("LIMIT 1, " + count)));
+        assertSql("DELETE FROM t LIMIT 1", List.of(), delete.limit(1).build());
+    }
+
     @Test
     void testResolvedFetchAndLargeNativeLimitsOnUpdateAndDelete() {
         for (final String product : List.of("MySQL", "MariaDB", "SQLite")) {
@@ -435,25 +465,6 @@ public class SqlDialectPaginationTest extends TestBase {
             assertSql("UPDATE t SET a = ? LIMIT 99999999999", List.of(1), dsl.update("t").set("a", 1).append(new Limit("LIMIT 99999999999")).build());
             assertSql("DELETE FROM t LIMIT 99999999999", List.of(), dsl.deleteFrom("t").append(new Limit("LIMIT 99999999999")).build());
         }
-    }
-
-    // Intended behavior for KNOWN OPEN ISSUES #14: crossing the int boundary must not change FETCH-to-LIMIT conversion.
-    // Keep the desired SQL here instead of treating the current rejection as the contract.
-    @Disabled("Known open issue #14 in AbstractQueryBuilder: large FETCH limits are rejected before conversion on UPDATE/DELETE")
-    @ParameterizedTest
-    @CsvSource({ "MySQL, 2147483648", "MySQL, 99999999999", "MariaDB, 2147483648", "MariaDB, 99999999999", "SQLite, 2147483648", "SQLite, 99999999999" })
-    void testKnownOpenIssueLargeFetchLimitOnUpdateAndDelete(final String product, final String count) {
-        final Dsl dsl = dslFor(product);
-        final String first = "FETCH FIRST " + count + " ROWS ONLY";
-        final String next = "FETCH NEXT " + count + " ROWS ONLY";
-
-        assertAll(product + ": " + count,
-                () -> assertSql("UPDATE t SET a = ? LIMIT " + count, List.of(1), dsl.update("t").set("a", 1).append(new Limit(first)).build()),
-                () -> assertSql("DELETE FROM t LIMIT " + count, List.of(), dsl.deleteFrom("t").append(new Limit(next)).build()),
-                () -> assertSql("UPDATE t SET a = ? WHERE b = ? LIMIT " + count, List.of(1, 2),
-                        dsl.update("t").set("a", 1).append(Criteria.builder().where(Filters.eq("b", 2)).limit(next).build()).build()),
-                () -> assertSql("DELETE FROM t WHERE b = ? LIMIT " + count, List.of(2),
-                        dsl.deleteFrom("t").append(Criteria.builder().where(Filters.eq("b", 2)).limit(first).build()).build()));
     }
 
     // Regression: an out-of-int-range FETCH-form Limit was emitted verbatim on MySQL and SQLite, which have no FETCH clause

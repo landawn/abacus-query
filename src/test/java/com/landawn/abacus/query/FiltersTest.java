@@ -1,5 +1,6 @@
 package com.landawn.abacus.query;
 
+import static com.landawn.abacus.query.QueryTestSupport.assertSql;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -25,6 +26,8 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import com.landawn.abacus.TestBase;
+import com.landawn.abacus.annotation.Column;
+import com.landawn.abacus.annotation.Table;
 import com.landawn.abacus.query.condition.And;
 import com.landawn.abacus.query.condition.Between;
 import com.landawn.abacus.query.condition.Binary;
@@ -74,6 +77,7 @@ import com.landawn.abacus.query.condition.SubQuery;
 import com.landawn.abacus.query.condition.Using;
 import com.landawn.abacus.query.condition.Where;
 import com.landawn.abacus.query.entity.Account;
+import com.landawn.abacus.query.entity.AccountDevice;
 import com.landawn.abacus.util.EntityId;
 
 public class FiltersTest extends TestBase {
@@ -1608,6 +1612,27 @@ public class FiltersTest extends TestBase {
         }
 
         @Test
+        void testAnyOfAllEqualKeepsFirstEntityColumnsForDifferentBeanClasses() {
+            final List<?> rows = Arrays.asList(null, new MappedOwner(), new AlternateOwner());
+            final String sql = "SELECT o.display_label AS \"firstName\" FROM owners o WHERE (o.display_label = ?) OR (o.display_label = ?)";
+
+            assertSql(sql, List.of("Ada", "Bob"), Dsl.PSC.selectFrom(MappedOwner.class).where(Filters.anyOfAllEqual(rows)).build());
+            assertSql(sql, List.of("Ada", "Bea"), Dsl.PSC.selectFrom(MappedOwner.class).where(Filters.anyOfAllEqual(rows, List.of("display_label"))).build());
+        }
+
+        @Test
+        void testAnyOfAllEqualKeepsFirstEntityPathsForNestedAliases() {
+            final MappedOwner owner = new MappedOwner();
+            owner.setAccount(new Account().setFirstName("Jo"));
+            final Or actual = Filters.anyOfAllEqual(List.of(owner, new AlternateOwner()), List.of("account.first_name", "display_label"));
+
+            assertEquals(Filters.or(Filters.allEqual("account.firstName", "Jo", "firstName", "Ada"),
+                    Filters.allEqual("account.firstName", "Kai", "firstName", "Bea")), actual);
+            assertEquals(List.of("Jo", "Ada", "Kai", "Bea"), actual.parameters());
+            assertEquals(1, owner.reads);
+        }
+
+        @Test
         void testAnyOfAllEqualMapList() {
             Map<String, Object> props1 = new HashMap<>();
             props1.put("status", "active");
@@ -1690,7 +1715,7 @@ public class FiltersTest extends TestBase {
                     () -> Filters.anyOfAllEqual(Arrays.asList(counting, new NoSelectableProperty()), Collections.singletonList("name")));
             assertEquals(0, counting.reads);
 
-            // Nested property path falls back to BeanInfo.getPropValue(entity, propName).
+            // Nested paths use a resolved chain of property readers for each bean class.
             final NestedOwnerBean owner1 = new NestedOwnerBean(new NamedBeanA("nested1"));
             final NestedOwnerBean owner2 = new NestedOwnerBean(new NamedBeanA("nested2"));
             final Or nestedOr = Filters.anyOfAllEqual(Arrays.asList(owner1, owner2), Collections.singletonList("child.name"));
@@ -1718,6 +1743,55 @@ public class FiltersTest extends TestBase {
             assertEquals(3, all.conditions().size());
             assertEquals(Arrays.asList(7L, "Ada", "Lovelace"), any.parameters());
             assertEquals(Arrays.asList(7L, "Ada", "Lovelace"), all.parameters());
+        }
+
+        @Test
+        void testEntityEqualityFactoriesDistinguishMissingParentsFromPrimitiveDefaults() {
+            final MappedOwner missing = new MappedOwner();
+            missing.setAccount(null);
+            final MappedOwner present = new MappedOwner();
+            present.getAccount().setDevices(List.of());
+            final List<String> names = List.of("account.status", "account.devices.status");
+            assertEquals("((account.status IS NULL) AND (account.devices.status IS NULL))", Filters.allEqual(missing, names).toString());
+            assertEquals("((account.status = 0) OR (account.devices.status IS NULL))", Filters.anyEqual(present, names).toString());
+
+            present.getAccount().setDevices(List.of(new AccountDevice().setStatus(7), new AccountDevice().setStatus(9)));
+            assertEquals(List.of(0, 7), Filters.anyOfAllEqual(List.of(missing, present), names).parameters());
+        }
+
+        @Test
+        void testEntityEqualityFactoriesRejectPathsThroughScalarColumnsBeforeReading() {
+            final SerializedOwner owner = new SerializedOwner();
+            final List<String> names = List.of("name", "account.first_name");
+            assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(owner, names));
+            assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual(owner, names));
+            assertThrows(IllegalArgumentException.class, () -> Filters.anyOfAllEqual(List.of(owner), names));
+            assertEquals(0, owner.reads);
+            // A bean explicitly stored in one column is still a valid value as a whole.
+            assertEquals(List.of(owner.account), Filters.allEqual(owner, List.of("account")).parameters());
+        }
+
+        @Test
+        void testEntityEqualityFactoriesRejectSubEntitiesBeforeReadingAnyValues() {
+            final MappedOwner owner = new MappedOwner();
+            final List<String> names = List.of("account.firstName", "account.devices");
+            assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(owner, names));
+            assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual(owner, List.of("account.firstName", "account")));
+            assertThrows(IllegalArgumentException.class, () -> Filters.anyOfAllEqual(List.of(owner), names));
+            assertEquals(0, owner.reads);
+        }
+
+        @Test
+        void testEntityEqualityFactoriesResolveColumnAndNestedAliases() {
+            final MappedOwner owner = new MappedOwner();
+            owner.setAccount(new Account().setFirstName("Jo"));
+            assertSql("SELECT o.display_label AS \"firstName\" FROM owners o WHERE o.display_label = ?", List.of("Ada"),
+                    Dsl.PSC.selectFrom(MappedOwner.class).where(Filters.allEqual(owner, List.of("FIRST_NAME"))).build());
+            assertEquals(Filters.anyEqual("firstName", "Ada", "account.firstName", "Jo"),
+                    Filters.anyEqual(owner, List.of("display_label", "account.first_name")));
+            assertEquals(1, owner.reads);
+            assertEquals(List.of("Jo", "Jo"), Filters.anyOfAllEqual(List.of(owner, owner), List.of("account.FirstName")).parameters());
+            assertEquals("((FIRST_NAME = 'Ada'))", Filters.allEqual(Map.of("FIRST_NAME", "Ada")).toString());
         }
 
         @Test
@@ -1752,6 +1826,26 @@ public class FiltersTest extends TestBase {
 
             assertTrue(anyFailure.getMessage().contains("String"));
             assertTrue(allFailure.getMessage().contains("String"));
+        }
+
+        @Test
+        void testEqualityFactoriesUseTheFirstEntryViewEvenWhenSizeIsInherited() {
+            for (int factory = 0; factory < 3; factory++) {
+                final Map<String, Object> props = new AbstractMap<>() {
+                    private int calls;
+
+                    @Override
+                    public Set<Entry<String, Object>> entrySet() {
+                        return Set.of(Map.entry("id", ++calls));
+                    }
+                };
+                final Condition condition = switch (factory) {
+                    case 0 -> Filters.allEqual(props);
+                    case 1 -> Filters.anyEqual(props);
+                    default -> Filters.anyOfAllEqual(List.of(props));
+                };
+                assertEquals(List.of(1), condition.parameters());
+            }
         }
 
         @Test
@@ -1858,6 +1952,19 @@ public class FiltersTest extends TestBase {
 
             assertEquals(2, condition.conditions().size());
             assertEquals(Arrays.asList(1, 2), condition.parameters());
+        }
+
+        @Test
+        void testIdFactoryValidatesCustomImplementationsLikePropertyMaps() {
+            for (final Set<?> entries : List.of(Collections.singleton(null), Set.of(Map.entry(1, "value")))) {
+                final EntityId id = (EntityId) java.lang.reflect.Proxy.newProxyInstance(EntityId.class.getClassLoader(), new Class<?>[] { EntityId.class },
+                        (proxy, method, args) -> switch (method.getName()) {
+                            case "entrySet" -> entries;
+                            case "size" -> entries.size();
+                            default -> throw new AssertionError(method);
+                        });
+                assertThrows(IllegalArgumentException.class, () -> Filters.idToCond(id));
+            }
         }
 
         @Test
@@ -2629,6 +2736,17 @@ public class FiltersTest extends TestBase {
             com.landawn.abacus.query.condition.In in = Filters.in("level", new short[] { 1, 2, 3 });
             assertNotNull(in);
             assertEquals(3, in.parameters().size());
+        }
+
+        @Test
+        void testInTupleBeanLookupPreservesSqlNames() {
+            final List<MappedOwner> rows = List.of(new MappedOwner());
+            final String select = "SELECT o.display_label AS \"firstName\" FROM owners o WHERE ";
+
+            assertSql(select + "(o.display_label) IN ((?))", List.of("Ada"),
+                    Dsl.PSC.selectFrom(MappedOwner.class).where(Filters.in(List.of("firstName"), rows)).build());
+            assertSql(select + "(first_name) NOT IN ((?))", List.of("Ada"),
+                    Dsl.PSC.selectFrom(MappedOwner.class).where(Filters.notIn(List.of("first_name"), rows)).build());
         }
 
         @Test
@@ -3683,6 +3801,13 @@ public class FiltersTest extends TestBase {
         @Test
         void testInvalidPropertyNamesAreRejectedBeforeReadingBeanValues() {
             final CountingBean bean = new CountingBean();
+            for (final String blank : List.of("\u0001", "\u00a0", "\u2007\u007f")) {
+                final List<String> names = List.of("name", blank);
+                final String message = "Property name must not be null, empty, or blank";
+                assertEquals(message, assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(bean, names)).getMessage());
+                assertEquals(message, assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual(bean, names)).getMessage());
+                assertEquals(message, assertThrows(IllegalArgumentException.class, () -> Filters.anyOfAllEqual(List.of(bean), names)).getMessage());
+            }
             assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(bean, Arrays.asList("name", " ")));
             assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(bean, Arrays.asList("name", "missing")));
             assertThrows(IllegalArgumentException.class,
@@ -3690,6 +3815,16 @@ public class FiltersTest extends TestBase {
             assertEquals(0, bean.reads);
             assertEquals("name = 'Ada'", Filters.allEqual(bean, Collections.singletonList("name")).conditions().get(0).toString());
             assertEquals(1, bean.reads);
+        }
+
+        @Test
+        void testSparseMapRowsAreCompactedWithoutChangingCallerOrderOrContents() {
+            final List<Map<String, Integer>> rows = Arrays.asList(null, Map.of("id", 7), null, null, Map.of("id", 9), null);
+            final Or condition = Filters.anyOfAllEqual(rows);
+
+            assertEquals(List.of(7, 9), condition.parameters());
+            assertEquals(2, condition.conditions().size());
+            assertEquals(Arrays.asList(null, Map.of("id", 7), null, null, Map.of("id", 9), null), rows);
         }
 
         public static class CountingBean {
@@ -3856,6 +3991,60 @@ public class FiltersTest extends TestBase {
                 return false;
             }
         };
+    }
+
+    public static class AlternateAccount {
+        @Column("first_name")
+        public String givenName = "Kai";
+    }
+
+    public static class AlternateOwner {
+        @Column("firstName")
+        public String name = "Bob";
+        @Column("display_label")
+        public String label = "Bea";
+        public AlternateAccount account = new AlternateAccount();
+    }
+
+    @Table(name = "owners", alias = "o")
+    public static class MappedOwner {
+        @Column("display_label")
+        private String firstName = "Ada";
+        private Account accountValue = new Account();
+        private transient int reads;
+
+        public String getFirstName() {
+            return firstName;
+        }
+
+        public void setFirstName(final String name) {
+            firstName = name;
+        }
+
+        public Account getAccount() {
+            reads++;
+            return accountValue;
+        }
+
+        public void setAccount(final Account account) {
+            accountValue = account;
+        }
+    }
+
+    public static class SerializedOwner {
+        @Column("account_json")
+        public Account account = new Account().setFirstName("Jo");
+        private String name = "Ada";
+        private transient int reads;
+
+        public String getName() {
+            reads++;
+            return name;
+        }
+
+        public void setName(final String name) {
+            this.name = name;
+        }
     }
 
     public static class NoSelectableProperty {

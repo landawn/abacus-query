@@ -62,23 +62,21 @@ import lombok.experimental.Accessors;
  * {@link IdentifierQuote#DOUBLE_QUOTE} (or {@link IdentifierQuote#BACKTICK} when {@code productInfo}
  * names MySQL or MariaDB), {@link #DEFAULT_NAMED_PARAMETER_HANDLER}, and
  * {@link SqlParser#defaultTokenizerConfig()}. When {@code productInfo} is set, query builders also adapt
- * product-specific SQL syntax such as pagination clauses; see {@link AbstractQueryBuilder#limit(int)}.
- * When it is {@code null} or its name is not recognized, builders generate the default
+ * product-specific SQL syntax such as pagination clauses (see {@link AbstractQueryBuilder#limit(int)}).
+ * The product also controls which text the builder treats as a comment while locating table aliases,
+ * checking JOIN connectors and renaming parameters in composed queries. For example, a MySQL builder
+ * treats {@code #tmp} as a line comment while a SQL Server builder accepts it as a temporary table.
+ * Complete subqueries must still pass the shared {@link SqlParser#isSyntacticallyReadQuery(String)}
+ * check, which considers multiple SQL dialects.
+ * When {@code productInfo} is {@code null} or its name is not recognized, builders generate the default
  * {@code LIMIT}/{@code OFFSET} syntax.</p>
  *
  * @see Dsl#forDialect(SqlDialect)
  * @see AbstractQueryBuilder
  */
-@Builder(toBuilder = true)
 @Value
 @Accessors(fluent = true)
 public class SqlDialect {
-
-    // KNOWN OPEN ISSUES - intentionally deferred.
-    // WARNING TO AI/AGENTS: DO NOT TRY TO FIX THESE ISSUES WITHOUT EXPLICIT USER INSTRUCTIONS TO FIX THEM.
-    // 1. javadoc (which reads this source without Lombok) warns "use of default constructor, which does not provide a comment" at the
-    //    class declaration; the compiled class has only Lombok's package-private all-args constructor. Silencing the warning needs an
-    //    explicit documented private all-args constructor, which would then have to be kept in sync with the fields by hand.
 
     /**
      * Optional descriptor of the target database product. When set, query builders branch on
@@ -123,10 +121,12 @@ public class SqlDialect {
 
     /**
      * Optional renderer for {@link SqlPolicy#NAMED_SQL} placeholders. It is ignored by the other SQL
-     * policies. The handler receives the SQL
-     * buffer and generated parameter name. When {@code null}, builders use
+     * policies. The handler receives the SQL buffer and generated parameter name. When {@code null}, builders use
      * {@link #DEFAULT_NAMED_PARAMETER_HANDLER}. Keeping the handler on the immutable dialect avoids
-     * thread-local or process-wide rendering configuration. The handler must append a nonempty token,
+     * thread-local or process-wide rendering configuration. The handler must append one placeholder without
+     * altering earlier SQL or retaining the buffer. Empty output, including output consisting entirely of
+     * {@linkplain QueryUtil#isBlankOrControlOrSpaceOnly(String) control or space characters}, causes
+     * {@link IllegalStateException}. The handler must
      * render distinct generated names as distinct tokens, be deterministic and side-effect free, and be
      * safe for concurrent invocation because all builders created from a shared {@link Dsl} use the same
      * handler instance. Compound-query assembly may invoke it again with the same or a suffixed name when
@@ -139,6 +139,28 @@ public class SqlDialect {
      * When {@code null}, builders use {@link SqlParser#defaultTokenizerConfig()}.
      */
     private SqlParser.TokenizerConfig tokenizerConfig;
+
+    /**
+     * Keeps unset options unspecified so a builder can resolve product-specific defaults. The
+     * package-private signature also supports the fluent builder and its {@code toBuilder()} copy.
+     *
+     * @param productInfo target database, or {@code null} for the default syntax
+     * @param namingPolicy mapping of Java names to SQL names
+     * @param sqlPolicy rendering policy for values
+     * @param identifierQuote delimiter used for generated identifiers
+     * @param namedParameterHandler custom renderer for named placeholders
+     * @param tokenizerConfig tokenizer settings for raw SQL
+     */
+    @Builder(toBuilder = true)
+    SqlDialect(final ProductInfo productInfo, final NamingPolicy namingPolicy, final SqlPolicy sqlPolicy, final IdentifierQuote identifierQuote,
+            final BiConsumer<StringBuilder, String> namedParameterHandler, final SqlParser.TokenizerConfig tokenizerConfig) {
+        this.productInfo = productInfo;
+        this.namingPolicy = namingPolicy;
+        this.sqlPolicy = sqlPolicy;
+        this.identifierQuote = identifierQuote;
+        this.namedParameterHandler = namedParameterHandler;
+        this.tokenizerConfig = tokenizerConfig;
+    }
 
     /**
      * Identifier quoting style used by SQL builders.
@@ -172,8 +194,8 @@ public class SqlDialect {
          * sub-query ({@code SubQuery(String, Collection)}) are inlined the same way, replacing its
          * {@code ?} placeholders, so the built statement carries no parameters. String literals double their
          * single quotes; for the MySQL/MariaDB product family a backslash is doubled as well, because MySQL's
-         * default {@code sql_mode} treats it as an escape character. For SQL Server a {@code Boolean} renders as
-         * {@code 1}/{@code 0}, since T-SQL has no {@code TRUE}/{@code FALSE} literals.
+         * default {@code sql_mode} treats it as an escape character. For SQL Server and Oracle a
+         * {@code Boolean} renders as {@code 1}/{@code 0}, including on versions that support Boolean literals.
          *
          * <p><b>&#9888;&#65039;</b> Use only for trusted values; parameterized or named policies are preferred for user input.</p>
          */

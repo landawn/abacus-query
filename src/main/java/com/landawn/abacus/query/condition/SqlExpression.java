@@ -57,10 +57,7 @@ import static com.landawn.abacus.util.SK.UPPER;
 import static com.landawn.abacus.util.SK.VERTICAL_BAR;
 import static com.landawn.abacus.util.SK._SINGLE_QUOTE;
 
-import java.lang.reflect.Field;
-import java.lang.reflect.Modifier;
 import java.util.List;
-import java.util.Locale;
 import java.util.Set;
 import java.util.function.UnaryOperator;
 
@@ -99,6 +96,9 @@ import com.landawn.abacus.util.Strings;
  * When an operand is a compound {@code SqlExpression}, include any parentheses needed to preserve its
  * meaning; for example, {@code multiply(of("(price + tax)"), 2)} produces {@code (price + tax) * 2}.
  * A plain Java string is a quoted value in these helpers, so wrap SQL fragments with {@link #of(String)}.</p>
+ *
+ * <p>When used as a predicate or a value in another condition, an expression must contain a SQL token
+ * and no unterminated block comment. The same rules apply to operands of the static helpers.</p>
  *
  * <p>When a helper appends generated SQL after a raw operand, it terminates any trailing line comment
  * with a newline so the comment cannot consume an operator, separator, or closing parenthesis. The final
@@ -146,93 +146,23 @@ public class SqlExpression extends ComposableCondition {
     private static final Set<String> SQL_KEY_WORDS;
 
     /** Precomputed identifier converters indexed by {@link NamingPolicy#ordinal()}, avoiding per-call lambda allocation in {@link #toSql(NamingPolicy)}. */
-    @SuppressWarnings("unchecked")
     private static final UnaryOperator<String>[] CONVERTERS_BY_POLICY;
 
     static {
-        final Set<String> keywords = N.newHashSet(512);
-        final Field[] fields = SK.class.getDeclaredFields();
-
-        for (final Field field : fields) {
-            final int modifiers = field.getModifiers();
-
-            if (Modifier.isPublic(modifiers) && Modifier.isStatic(modifiers) && Modifier.isFinal(modifiers) && field.getType().equals(String.class)) {
-                try {
-                    final String value = (String) field.get(null);
-
-                    for (final String e : Strings.split(value, ' ', true)) {
-                        registerSqlKeyword(keywords, e);
-                    }
-                } catch (final Exception e) {
-                    // ignore, should never happen.
-                }
+        // The shared registry also contains punctuation and compound tokens such as COUNT(*).
+        // Only identifier tokens reach this converter. Build their lookup once off the hot path.
+        final Set<String> keywords = N.newHashSet(QueryUtil.sqlKeywords().size());
+        for (final String token : QueryUtil.sqlKeywords()) {
+            if (!token.isEmpty() && isIdentifierStart(token.charAt(0)) && isSimpleIdentifier(token)) {
+                keywords.add(token);
             }
         }
-
-        // Niladic (no-parentheses) keyword functions. Those containing an underscore are
-        // indistinguishable from a snake_case column name, so they must be registered explicitly
-        // or a naming policy would rewrite them into an identifier (e.g. CURRENT_ROLE -> currentRole).
-        registerSqlKeyword(keywords, "CURRENT_CATALOG");
-        registerSqlKeyword(keywords, "CURRENT_DATE");
-        registerSqlKeyword(keywords, "CURRENT_PATH");
-        registerSqlKeyword(keywords, "CURRENT_ROLE");
-        registerSqlKeyword(keywords, "CURRENT_SCHEMA");
-        registerSqlKeyword(keywords, "CURRENT_TIME");
-        registerSqlKeyword(keywords, "CURRENT_TIMESTAMP");
-        registerSqlKeyword(keywords, "CURRENT_USER");
-        registerSqlKeyword(keywords, "LOCALTIME");
-        registerSqlKeyword(keywords, "LOCALTIMESTAMP");
-        registerSqlKeyword(keywords, "SESSION_USER");
-        registerSqlKeyword(keywords, "SYSTEM_USER");
-        registerSqlKeyword(keywords, "UTC_DATE");
-        registerSqlKeyword(keywords, "UTC_TIME");
-        registerSqlKeyword(keywords, "UTC_TIMESTAMP");
-
-        // Compound temporal-interval units (MySQL INTERVAL / EXTRACT, e.g. INTERVAL '1-2' YEAR_MONTH, and SQL standard /
-        // Oracle EXTRACT(TIMEZONE_HOUR FROM ts)) and Oracle floating-point type names (CAST(x AS BINARY_DOUBLE)):
-        // underscore keywords, so registered for the same reason.
-        registerSqlKeyword(keywords, "YEAR_MONTH");
-        registerSqlKeyword(keywords, "DAY_HOUR");
-        registerSqlKeyword(keywords, "DAY_MINUTE");
-        registerSqlKeyword(keywords, "DAY_SECOND");
-        registerSqlKeyword(keywords, "DAY_MICROSECOND");
-        registerSqlKeyword(keywords, "HOUR_MINUTE");
-        registerSqlKeyword(keywords, "HOUR_SECOND");
-        registerSqlKeyword(keywords, "HOUR_MICROSECOND");
-        registerSqlKeyword(keywords, "MINUTE_SECOND");
-        registerSqlKeyword(keywords, "MINUTE_MICROSECOND");
-        registerSqlKeyword(keywords, "SECOND_MICROSECOND");
-        registerSqlKeyword(keywords, "TIMEZONE_HOUR");
-        registerSqlKeyword(keywords, "TIMEZONE_MINUTE");
-        registerSqlKeyword(keywords, "TIMEZONE_REGION");
-        registerSqlKeyword(keywords, "TIMEZONE_ABBR");
-        registerSqlKeyword(keywords, "UESCAPE");
-        registerSqlKeyword(keywords, "BINARY_DOUBLE");
-        registerSqlKeyword(keywords, "BINARY_FLOAT");
-
-        // Oracle hierarchical-query operator/pseudocolumns and floating-point constants: underscore keywords that
-        // CAMEL_CASE would otherwise rewrite ("CONNECT_BY_ROOT" -> "connectByRoot", "BINARY_DOUBLE_NAN" -> "binaryDoubleNan").
-        registerSqlKeyword(keywords, "CONNECT_BY_ROOT");
-        registerSqlKeyword(keywords, "CONNECT_BY_ISLEAF");
-        registerSqlKeyword(keywords, "CONNECT_BY_ISCYCLE");
-        registerSqlKeyword(keywords, "BINARY_FLOAT_NAN");
-        registerSqlKeyword(keywords, "BINARY_FLOAT_INFINITY");
-        registerSqlKeyword(keywords, "BINARY_DOUBLE_NAN");
-        registerSqlKeyword(keywords, "BINARY_DOUBLE_INFINITY");
-
-        // Predicate operands used by the Is/IsNot condition family and its documented escape hatch.
-        // Unlike NULL (which SK contributes), these are not in SK, so without registration the
-        // builder path would emit "IS nan" / "IS NOT infinite" / "IS unknown" / "IS true".
-        registerSqlKeyword(keywords, "NAN");
-        registerSqlKeyword(keywords, "INFINITE");
-        registerSqlKeyword(keywords, "UNKNOWN");
-        registerSqlKeyword(keywords, "TRUE");
-        registerSqlKeyword(keywords, "FALSE");
-
+        keywords.add("UESCAPE"); // Retain the expression renderer's spelling for Unicode literal escapes.
         SQL_KEY_WORDS = Set.copyOf(keywords);
 
         final NamingPolicy[] policies = NamingPolicy.values();
-        final UnaryOperator<String>[] converters = new UnaryOperator[policies.length];
+        @SuppressWarnings("unchecked")
+        final UnaryOperator<String>[] converters = (UnaryOperator<String>[]) new UnaryOperator<?>[policies.length];
 
         for (final NamingPolicy policy : policies) {
             converters[policy.ordinal()] = word -> isSqlKeyword(word) ? word : QueryUtil.convertIdentifier(word, policy);
@@ -251,7 +181,7 @@ public class SqlExpression extends ComposableCondition {
     /** The longest {@link #literal} whose tokens are memoized in {@link #cachedParsedLiteral}. */
     private static final int MAX_CACHED_LITERAL_LENGTH = 1024;
 
-    /** Lazily memoized {@link SqlParser#tokenize(String)} result for a short {@link #literal} (performance only). */
+    /** Lazily memoized {@link QueryUtil#tokenizeExpression(String)} result for a short {@link #literal}. */
     private transient volatile List<String> cachedParsedLiteral;
 
     /**
@@ -1255,12 +1185,10 @@ public class SqlExpression extends ComposableCondition {
 
     /**
      * Rejects a {@link NamedProperty} operand, and a blank, comment-only, or unclosed-comment {@link SqlExpression}
-     * operand, of the static helpers. The {@code NamedProperty} and blank/comment-only checks match the condition
-     * constructors (see {@link AbstractCondition#validateValueOperand(Object, String)}): a {@code NamedProperty} would
-     * render as a quoted string literal of its name ({@code a = 'b'}) instead of the column, and a blank operand would
-     * render a truncated expression such as {@code a = }. The unclosed-comment check is specific to these helpers, which
-     * emit the operand's literal verbatim, so an unclosed block comment would swallow subsequent operators or operands; a
-     * condition instead renders the operand through {@link #toSql(NamingPolicy)}, which drops the open comment.
+     * operand of the static helpers. These checks match the condition constructors
+     * (see {@link AbstractCondition#validateValueOperand(Object, String)}). A {@code NamedProperty} would
+     * render as a quoted string literal of its name ({@code a = 'b'}). A missing operand or an open block
+     * comment could truncate the expression or hide subsequent operators.
      *
      * @param operand the operand to validate; any other value (including {@code null}) is accepted
      * @param argumentName the argument name used in the exception message
@@ -2298,36 +2226,16 @@ public class SqlExpression extends ComposableCondition {
     }
 
     /**
-     * Registers a SQL keyword and its upper-case (canonical) form in {@code keywords},
-     * so {@link #toSql(NamingPolicy)} leaves it unconverted. {@code null}, empty, or non-identifier tokens
-     * (such as punctuation constants, or {@code count(*)}, in {@link SK}) are ignored because only identifier tokens
-     * are ever looked up.
-     *
-     * @param keywords the mutable keyword set populated during class initialization
-     * @param keyword the keyword to register
-     */
-    private static void registerSqlKeyword(final Set<String> keywords, final String keyword) {
-        if (Strings.isNotEmpty(keyword) && isIdentifierStart(keyword.charAt(0)) && isSimpleIdentifier(keyword)) {
-            // Register the keyword as-is and its upper-case (canonical) form only. The lower-case form is
-            // intentionally NOT registered: SQL keywords are conventionally upper-case, whereas a lower-case
-            // token is treated as an identifier and converted by the naming policy. Registering lower-case
-            // forms would wrongly suppress conversion of legitimate columns named like keywords
-            // (e.g. "order", "count", "min", "rownum").
-            keywords.add(keyword);
-            keywords.add(keyword.toUpperCase(Locale.ROOT));
-        }
-    }
-
-    /**
      * Returns whether the given word is a registered SQL keyword.
-     * The match is exact (case-sensitive); only the forms registered by {@link #registerSqlKeyword(Set, String)} qualify.
+     * Null and truth-value literals match in any ASCII case. Other keywords match case-sensitively,
+     * so lower-case columns such as {@code order} still follow the naming policy.
      *
      * @param word the token to check; may be {@code null}
      * @return {@code true} if {@code word} is a registered SQL keyword; {@code false} for {@code null}
      */
     static boolean isSqlKeyword(final String word) {
         // Set.copyOf sets throw NullPointerException from contains(null).
-        return word != null && SQL_KEY_WORDS.contains(word);
+        return word != null && (SQL_KEY_WORDS.contains(word) || QueryUtil.isSqlLiteralKeyword(word));
     }
 
     /**
@@ -2388,17 +2296,19 @@ public class SqlExpression extends ComposableCondition {
      * protected when the marker contains whitespace; tokenization can still normalize whitespace
      * runs. A marker without a closing <code>'}'</code> is not a binding and is converted like ordinary SQL. Recognized SQL
      * keyword tokens are also left unchanged when written in their canonical upper-case form
-     * (for example {@code CURRENT_DATE}); a lower-case token is treated as an identifier and
-     * converted. An upper-case keyword outside that registry (such as {@code CASE}, {@code WHEN} or {@code INTERVAL})
+     * (for example {@code CURRENT_DATE}). Null and truth-value literals such as {@code false} stay
+     * unchanged in any case. Other lower-case tokens follow the naming policy as identifiers.
+     * An upper-case keyword outside that registry (such as {@code CASE}, {@code WHEN} or {@code INTERVAL})
      * is converted like an identifier too; for a keyword without an underscore this changes only its letter case,
      * which SQL ignores ({@code CASE WHEN isActive THEN 1 END} renders as {@code case when is_active then 1 end}
      * under {@code SNAKE_CASE}). Leading and trailing underscore runs of an identifier are preserved and only the
      * part between them is converted (see {@link QueryUtil#convertIdentifier(String, NamingPolicy)}),
      * so {@code _firstName} renders as {@code _first_name} and {@code _1} stays {@code _1}.
      * A literal that is not a single simple identifier is tokenized by
-     * {@link SqlParser#tokenize(String)} and reassembled from its tokens, which normalizes the text:
-     * runs of whitespace collapse to a single space and SQL comments are stripped (a line break between two
-     * string literals is kept, because adjacent literals are concatenated only across one). This includes
+     * {@link QueryUtil#tokenizeExpression(String)} and reassembled from its tokens. Runs of whitespace
+     * collapse to a single space. A line break between two string literals is kept, because adjacent
+     * literals are concatenated only across one. Complete nested block comments are preserved as written.
+     * Ordinary SQL comments are stripped. This includes
      * MySQL-style {@code #} line comments: outside a {@code FROM}/{@code JOIN} temp-table position and
      * the {@code #{...}}, {@code #>}, {@code #>>} and {@code #-} forms, a {@code #} and the rest of the
      * line are dropped, so PostgreSQL's {@code #} bitwise-XOR operator cannot be used inside an
@@ -2467,7 +2377,7 @@ public class SqlExpression extends ComposableCondition {
         List<String> words = cachedParsedLiteral;
 
         if (words == null) {
-            words = SqlParser.tokenize(literal);
+            words = QueryUtil.tokenizeExpression(literal);
 
             // Only short literals keep their tokens: the token list costs several times the literal's size (an 80K-char
             // IN list retains ~650 KB per instance), and the builders re-tokenize the literal anyway.
@@ -2492,8 +2402,8 @@ public class SqlExpression extends ComposableCondition {
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
-     * new SqlExpression("price * quantity").hashCode();                               // returns "price * quantity".hashCode()
-     * SqlExpression.of("a + b").hashCode() == SqlExpression.of("a + b").hashCode();   // true (same literal)
+     * int hash = new SqlExpression("price * quantity").hashCode();                  // "price * quantity".hashCode()
+     * boolean sameHash = hash == SqlExpression.of("price * quantity").hashCode();   // true (same literal)
      * }</pre>
      *
      * @return the hash code of the literal, or {@code 0} if the literal is {@code null}

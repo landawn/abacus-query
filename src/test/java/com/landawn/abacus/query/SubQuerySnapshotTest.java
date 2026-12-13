@@ -115,6 +115,27 @@ public class SubQuerySnapshotTest extends TestBase {
     }
 
     @Test
+    void testSnapshotReadsBindingValuesOnlyOnce() {
+        final byte[] mutable = { 1 };
+        final List<Object> changing = new java.util.AbstractList<>() {
+            private int reads;
+
+            @Override
+            public Object get(final int index) {
+                return reads++ == 0 ? "first" : mutable;
+            }
+
+            @Override
+            public int size() {
+                return 1;
+            }
+        };
+
+        // The decision to make defensive copies must describe the actual bindings stored in the snapshot.
+        assertEquals(List.of("first"), snapshot(changing).parameters());
+    }
+
+    @Test
     void testSnapshotRejectsDirectObjectArrayCycle() {
         final Object[] cycle = new Object[1];
         cycle[0] = cycle;

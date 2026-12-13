@@ -15,14 +15,12 @@
  */
 package com.landawn.abacus.query;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 import com.landawn.abacus.query.SqlDialect.SqlPolicy;
 import com.landawn.abacus.query.condition.SubQuery;
-import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.N;
 
 /**
@@ -35,24 +33,16 @@ import com.landawn.abacus.util.N;
  * returned by the source builder. Arrays (including nested arrays), {@code Date}s and {@code Calendar}s
  * are additionally copied at capture and whenever bindings are exposed or composed into a parent;
  * all other values remain shared by reference. The placeholder maps and set are retained by reference rather
- * than copied or wrapped: ownership transfers from the consumed builder to this snapshot, and
- * package code must treat those collections as read-only after construction. Parent composition
- * creates working copies for metadata that may require collision rewriting, allowing the same
+ * than copied or wrapped. The built-in builder transfers ownership when consumed. A subclass
+ * supplies detached copies because it may retain access to the protected collections.
+ * Package code must treat that metadata as read-only after construction. Parent composition
+ * creates working copies for metadata that requires collision rewriting, allowing the same
  * snapshot to be composed more than once without altering it.</p>
  *
  * <p>This package-private type is an implementation detail; public callers receive it as a
  * {@link SubQuery}.</p>
  */
 final class SubQuerySnapshot extends SubQuery {
-
-    /**
-     * Owned bindings; supported mutable values must leave the snapshot only through {@link #parameters()} or
-     * {@link #appendParametersTo(List)}, both of which copy them when {@code copyParametersOnRead} is set.
-     */
-    private final ImmutableList<Object> parameters;
-
-    /** Whether array/date/calendar bindings require fresh defensive copies on each read or composition. */
-    private final boolean copyParametersOnRead;
 
     /** SQL policy used to render the stored query and any generated placeholders. */
     final SqlPolicy sqlPolicy;
@@ -79,8 +69,9 @@ final class SubQuerySnapshot extends SubQuery {
      * The dialect under which the builder read gate last accepted {@link #rawSql()} unchanged, or {@code null}.
      * A parent builder with the identical dialect instance skips re-checking the same text. This is a benign racy
      * memo (a stale read only re-runs the gate) and is not part of {@code equals}/{@code hashCode}.
+     * A parent with a custom parameter handler skips memoization to avoid retaining the callback and its owner.
      */
-    SqlDialect validatedDialect;
+    transient SqlDialect validatedDialect;
 
     /**
      * Creates a builder-backed snapshot. The supplied placeholder metadata collections become owned
@@ -102,22 +93,9 @@ final class SubQuerySnapshot extends SubQuery {
     SubQuerySnapshot(final String sql, final List<Object> parameters, final SqlPolicy sqlPolicy, final boolean hasGeneratedParameterPlaceholder,
             final boolean requiresSetOperationIsolation, final Map<String, Integer> namedParameterNameOccurrences,
             final Set<String> generatedNamedParameterNames, final Map<String, String> renderedNamedParameterTokens) {
-        // Builder snapshots already own a validated SQL/parameter pair; bypass only the public raw-SQL
-        // constructor's "no unbound placeholders" guard while retaining all builder metadata below.
-        super(sql, true);
-
-        boolean mutableParameters = false;
-        if (parameters != null) {
-            for (final Object parameter : parameters) {
-                if (isSnapshotMutableValue(parameter)) {
-                    mutableParameters = true;
-                    break;
-                }
-            }
-        }
-
-        copyParametersOnRead = mutableParameters;
-        this.parameters = parameters == null ? ImmutableList.empty() : mutableParameters ? snapshotParameters(parameters) : ImmutableList.copyOf(parameters);
+        // Capture the binding list once in SubQuery. Scanning a live list for mutable elements before copying
+        // it could miss an array added between the two reads and subsequently expose the owned array.
+        super(sql, true, parameters);
         this.sqlPolicy = sqlPolicy;
         this.hasGeneratedParameterPlaceholder = hasGeneratedParameterPlaceholder;
         this.requiresSetOperationIsolation = requiresSetOperationIsolation;
@@ -126,43 +104,21 @@ final class SubQuerySnapshot extends SubQuery {
         this.renderedNamedParameterTokens = renderedNamedParameterTokens;
     }
 
-    /** {@inheritDoc} */
-    @Override
-    public ImmutableList<Object> parameters() {
-        // An immutable list alone does not protect its array/date/calendar elements, including from parent builders.
-        return copyParametersOnRead ? snapshotParameters(parameters) : parameters;
-    }
-
+    // Keep the protected hook accessible to parent builders in this package.
     @Override
     protected void appendParametersTo(final List<Object> out) {
-        if (copyParametersOnRead) {
-            for (final Object parameter : parameters) {
-                out.add(snapshotMutableValue(parameter));
-            }
-        } else if (!parameters.isEmpty()) {
-            out.addAll(parameters);
-        }
-    }
-
-    /** Copies supported mutable bindings using the same rules as other conditions, including nested arrays. */
-    private static ImmutableList<Object> snapshotParameters(final List<Object> parameters) {
-        final List<Object> copy = new ArrayList<>(parameters.size());
-        for (final Object parameter : parameters) {
-            copy.add(snapshotMutableValue(parameter));
-        }
-        return ImmutableList.wrap(copy);
+        super.appendParametersTo(out);
     }
 
     /**
-     * Returns the hash code of this snapshot, combining the superclass hash code with the
-     * parameters, SQL policy, generated-placeholder and branch-isolation flags, and placeholder metadata.
+     * Combines the SQL and binding hash with the SQL policy, generated-placeholder and branch-isolation flags,
+     * and placeholder metadata.
      *
      * @return a hash code consistent with {@link #equals(Object)}
      */
     @Override
     public int hashCode() {
         int result = super.hashCode();
-        result = 31 * result + deepParametersHashCode(parameters);
         result = 31 * result + sqlPolicy.hashCode();
         result = 31 * result + Boolean.hashCode(hasGeneratedParameterPlaceholder);
         result = 31 * result + Boolean.hashCode(requiresSetOperationIsolation);
@@ -174,7 +130,7 @@ final class SubQuerySnapshot extends SubQuery {
 
     /**
      * Compares this snapshot with another object for equality. Two snapshots are equal when the
-     * superclass state, parameters, SQL policy, generated-placeholder and branch-isolation flags, and all
+     * SQL, bindings, SQL policy, generated-placeholder and branch-isolation flags, and all
      * placeholder metadata collections are equal.
      *
      * @param obj the object to compare with
@@ -193,42 +149,8 @@ final class SubQuerySnapshot extends SubQuery {
         final SubQuerySnapshot other = (SubQuerySnapshot) obj;
         return hasGeneratedParameterPlaceholder == other.hasGeneratedParameterPlaceholder
                 && requiresSetOperationIsolation == other.requiresSetOperationIsolation && sqlPolicy == other.sqlPolicy
-                && deepParametersEquals(parameters, other.parameters) && N.equals(namedParameterNameOccurrences, other.namedParameterNameOccurrences)
+                && N.equals(namedParameterNameOccurrences, other.namedParameterNameOccurrences)
                 && N.equals(generatedNamedParameterNames, other.generatedNamedParameterNames)
                 && N.equals(renderedNamedParameterTokens, other.renderedNamedParameterTokens);
-    }
-
-    /**
-     * Element-wise deep hash of the captured parameters, so that array-valued bindings (for example a
-     * {@code byte[]}) hash by content, matching {@link #deepParametersEquals(ImmutableList, ImmutableList)}
-     * and the raw {@code SubQuery(String, Collection)} path.
-     */
-    private static int deepParametersHashCode(final ImmutableList<Object> parameters) {
-        int h = 1;
-
-        for (final Object parameter : parameters) {
-            h = 31 * h + N.deepHashCode(parameter);
-        }
-
-        return h;
-    }
-
-    /**
-     * Element-wise deep equality of the captured parameters (array-valued bindings compare by content).
-     */
-    private static boolean deepParametersEquals(final ImmutableList<Object> left, final ImmutableList<Object> right) {
-        final int size = left.size();
-
-        if (size != right.size()) {
-            return false;
-        }
-
-        for (int i = 0; i < size; i++) {
-            if (!N.deepEquals(left.get(i), right.get(i))) {
-                return false;
-            }
-        }
-
-        return true;
     }
 }

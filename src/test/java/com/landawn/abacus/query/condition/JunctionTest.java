@@ -114,6 +114,35 @@ public class JunctionTest extends TestBase {
     }
 
     @Test
+    void testCompositionRechecksCustomOperandsBehindStandardWrappers() {
+        final Condition[] child = { Filters.eq("id", 1) };
+        final And custom = new And(child) {
+            @Override
+            public ImmutableList<Condition> conditions() {
+                return ImmutableList.of(child[0]);
+            }
+        };
+        final And and = new And(List.of(custom));
+        final Or or = new Or(new Not(custom));
+        final Not not = new Not(new And(and, or));
+        final Or chained = and.or(not);
+        final And extended = and.and(Filters.eq("active", true));
+        final Or appended = new Or(Filters.eq("active", true)).or(custom);
+        assertDoesNotThrow(() -> new Where(chained));
+
+        // Only the custom accessor has changed. Reusing a parent must enforce the same
+        // predicate contract as inserting the custom operand directly.
+        child[0] = new Where(Filters.eq("id", 2));
+        for (final Condition operand : List.of(custom, and, or, not, chained, extended, appended)) {
+            assertThrows(IllegalArgumentException.class, () -> new Or(operand));
+            assertThrows(IllegalArgumentException.class, () -> new Not(operand));
+            assertThrows(IllegalArgumentException.class, () -> new Where(operand));
+        }
+        assertThrows(IllegalArgumentException.class, () -> and.and(Filters.eq("status", 1)));
+        assertThrows(IllegalArgumentException.class, () -> or.or(Filters.eq("status", 1)));
+    }
+
+    @Test
     void testConditions() {
         Equal cond1 = Filters.eq("name", "John");
         LessThan cond2 = Filters.lt("price", 100);
@@ -271,6 +300,94 @@ public class JunctionTest extends TestBase {
 
         assertEquals(original.conditions(), copy.conditions());
         assertNotEquals(original.conditions(), List.of());
+    }
+
+    @Test
+    void testCyclicCustomOperandsAreRejectedButSharedSiblingsAreAllowed() {
+        final Condition[] child = { Filters.eq("id", 1) };
+        final And custom = new And(child) {
+            private int reads;
+
+            @Override
+            public ImmutableList<Condition> conditions() {
+                // Bound the old looping traversal so a regression fails without hanging the suite.
+                if (++reads > 20) {
+                    throw new AssertionError("Revisited a cyclic junction");
+                }
+                return ImmutableList.of(child[0]);
+            }
+        };
+        final Or shared = new Or(custom, custom);
+        assertDoesNotThrow(() -> new Where(shared));
+        assertFalse(AbstractCondition.containsOnOrUsing(shared));
+
+        child[0] = custom;
+        assertThrows(IllegalArgumentException.class, () -> new Not(custom));
+        assertThrows(IllegalArgumentException.class, () -> AbstractCondition.containsOnOrUsing(custom));
+        // The cycle can also be wholly below the root being checked.
+        assertThrows(IllegalArgumentException.class, () -> new Where(shared));
+        assertThrows(IllegalArgumentException.class, () -> AbstractCondition.containsOnOrUsing(shared));
+        child[0] = shared;
+        assertThrows(IllegalArgumentException.class, () -> new Where(shared));
+        assertThrows(IllegalArgumentException.class, () -> custom.and(Filters.eq("active", true)));
+        child[0] = Filters.eq("id", 1);
+        assertDoesNotThrow(() -> new Where(shared));
+    }
+
+    @Test
+    void testCyclicUnaryWrapperIsRejected() {
+        final Not cyclic = new Not(Filters.eq("id", 1)) {
+            private int reads;
+
+            @Override
+            public Condition condition() {
+                if (++reads > 4) {
+                    throw new AssertionError("Revisited a cyclic negation");
+                }
+                return this;
+            }
+        };
+        assertThrows(IllegalArgumentException.class, () -> new And(cyclic));
+        assertThrows(IllegalArgumentException.class, () -> new On(cyclic));
+    }
+
+    @Test
+    void testDeepJunctionsCanBeConstructedAndRenderedInBothDirections() {
+        final int depth = 10_000;
+        final Equal repeated = Filters.eq("sortKey", 2);
+        Condition left = Filters.eq("firstName", 1);
+        Condition right = left;
+
+        for (int i = 0; i < depth; i++) {
+            left = new And(left, repeated);
+            right = new Or(repeated, right);
+        }
+
+        assertEquals("((".repeat(depth) + "first_name = 1" + ") AND (sort_key = 2))".repeat(depth), left.toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("((sortKey = 2) OR (".repeat(depth) + "firstName = 1" + "))".repeat(depth), right.toSql(null));
+    }
+
+    @Test
+    void testDeepJunctionsKeepValueSemanticsAndListHashOrder() {
+        Condition first = Filters.eq("x", 1);
+        Condition copy = Filters.eq("x", 1);
+        Condition different = Filters.eq("x", 2);
+        final Condition sibling = Filters.eq("y", 3);
+        int expectedHash = first.hashCode();
+        for (int i = 0; i < 10_000; i++) {
+            final boolean left = (i & 1) == 0;
+            first = left ? new And(first, sibling) : new Or(sibling, first);
+            copy = left ? new And(copy, sibling) : new Or(sibling, copy);
+            different = left ? new And(different, sibling) : new Or(sibling, different);
+            final int listHash = left ? 31 * (31 + expectedHash) + sibling.hashCode() : 31 * (31 + sibling.hashCode()) + expectedHash;
+            final int value = 31 * (31 * 17 + first.operator().hashCode()) + listHash;
+            expectedHash = value == 0 ? 1 : value;
+        }
+
+        assertEquals(first, copy);
+        assertNotEquals(first, different);
+        assertEquals(expectedHash, first.hashCode());
+        assertEquals(first.hashCode(), copy.hashCode());
     }
 
     @Test
@@ -484,6 +601,9 @@ public class JunctionTest extends TestBase {
 
         // Same-type equality is unaffected.
         assertEquals(and, new And(Filters.eq("a", 1)));
+        // Descending through NOT must preserve exact class checks for the wrapped junction.
+        assertNotEquals(new Or(new Not(and)), new Or(new Not(rawAnd)));
+        assertNotEquals(new And(and), new And(new Or(Filters.eq("a", 1))));
     }
 
     @Test
@@ -642,8 +762,7 @@ public class JunctionTest extends TestBase {
 
     @Test
     void testParameters() {
-        Junction junction = new Junction(Operator.AND, Filters.eq("status", "active"), Filters.between("age", 18, 65),
-                Filters.in("city", new String[] { "NYC", "LA" }));
+        Junction junction = new Junction(Operator.AND, Filters.eq("status", "active"), Filters.between("age", 18, 65), Filters.in("city", "NYC", "LA"));
 
         List<Object> params = junction.parameters();
 
@@ -738,6 +857,62 @@ public class JunctionTest extends TestBase {
     @SuppressWarnings("deprecation")
     void testRemove() {
         assertFalse(Arrays.stream(Junction.class.getDeclaredMethods()).anyMatch(method -> method.getName().equals("remove")));
+    }
+
+    @Test
+    void testSharedBranchesCompareEachPeerAndReadFreshValuesOnEveryCall() {
+        final List<Integer> values = new ArrayList<>(List.of(1));
+        final And shared = new And(Filters.eq("id", values));
+        final And first = new And(Filters.eq("id", List.of(1)));
+        final And second = new And(Filters.eq("id", List.of(1)));
+        final And different = new And(Filters.eq("id", List.of(2)));
+        final Or left = new Or(shared, new Not(shared), shared);
+        final Or expanded = new Or(first, new Not(second), first);
+        final Or unequal = new Or(first, new Not(second), different);
+        assertEquals(expanded, left);
+        assertEquals(left, expanded);
+        assertEquals(expanded.hashCode(), left.hashCode());
+        assertNotEquals(left, unequal);
+        assertNotEquals(unequal, left);
+
+        // Shared branches are reusable within a single comparison. A retained scalar value can change later.
+        values.set(0, 2);
+        assertNotEquals(left, expanded);
+        assertEquals(new Or(different, new Not(different), different).hashCode(), left.hashCode());
+        assertNotEquals(expanded.hashCode(), left.hashCode());
+    }
+
+    @Test
+    void testSharedXorBranchesBoundEqualityAndHashWork() {
+        // Count calls on a leaf instead of timing the traversal. Each XOR shares the previous
+        // expression twice, so expanding it naively visits this leaf 4096 times after 12 steps.
+        class Value {
+            int comparisons;
+            int hashes;
+
+            @Override
+            public boolean equals(final Object obj) {
+                comparisons++;
+                return obj instanceof Value;
+            }
+
+            @Override
+            public int hashCode() {
+                hashes++;
+                return 7;
+            }
+        }
+        final Value value = new Value();
+        ComposableCondition left = Filters.eq("id", value);
+        ComposableCondition right = Filters.eq("id", new Value());
+        for (int i = 0; i < 12; i++) {
+            left = left.xor(Filters.eq("f", i));
+            right = right.xor(Filters.eq("f", i));
+        }
+        assertEquals(left, right);
+        assertEquals(left.hashCode(), right.hashCode());
+        assertTrue(value.comparisons > 0 && value.comparisons <= 12, "leaf comparisons: " + value.comparisons);
+        assertTrue(value.hashes > 0 && value.hashes <= 12, "leaf hashes: " + value.hashes);
     }
 
     @Test
@@ -969,6 +1144,25 @@ public class JunctionTest extends TestBase {
         }
 
         assertEquals(leftParams, rightDeep.parameters());
+    }
+
+    @Test
+    void testNestedRendererHonorsSubclassesAndEmptyIdentities() {
+        final Or custom = new Or(Filters.eq("ignored", 1)) {
+            @Override
+            public String toSql(final NamingPolicy namingPolicy) {
+                return "custom -- comment";
+            }
+        };
+        assertEquals("((1 = 1) AND (((custom -- comment\n) OR (1 = 0))))", new And(Filters.and(), new Or(custom, Filters.or())).toString());
+
+        final And invalid = new And(Filters.eq("ok", 1)) {
+            @Override
+            public ImmutableList<Condition> conditions() {
+                return ImmutableList.of(Filters.where(Filters.eq("id", 1)));
+            }
+        };
+        assertThrows(IllegalArgumentException.class, () -> new Or(invalid));
     }
 
     /** An {@code And} whose {@code parameters()} override is inherited by {@link TaggingAndChild}. */

@@ -13,6 +13,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -20,6 +21,7 @@ import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -45,6 +47,182 @@ import com.landawn.abacus.query.condition.SubQuery;
 import com.landawn.abacus.util.N;
 
 public class DslTest extends TestBase {
+
+    @Nested
+    class PropertySnapshots {
+        @Test
+        void testAssignmentsAllowScalarSubqueriesAndColumnExpressions() {
+            final SubQuery scalar = Filters.subQuery("src", "id", Filters.eq("flag", 7));
+            assertSql("UPDATE dst SET amount = qty, id = (SELECT id FROM src WHERE flag = ?)", List.of(7),
+                    PSC.update("dst").set("amount", Filters.expr("qty"), "id", scalar).build());
+            assertSql("INSERT INTO dst (id) VALUES ((SELECT id FROM src WHERE flag = ?))", List.of(7), PSC.insert(Map.of("id", scalar)).into("dst").build());
+        }
+
+        @Test
+        void testAssignmentsRejectUnresolvedPropertiesAndKnownMultiColumnSubqueries() {
+            final List<Object> invalid = List.of(Filters.namedProperty("amount"), Filters.subQuery("src", List.of("id", "age"), Filters.eq("flag", 7)),
+                    Filters.subQuery("src", "id, age", Filters.eq("flag", 7)));
+
+            for (final Dsl dsl : List.of(PSC, NSC, Dsl.MSC, Dsl.SCSB)) {
+                for (final Object value : invalid) {
+                    final SqlBuilder single = dsl.insert(Map.of("qty", value));
+                    assertThrows(IllegalArgumentException.class, () -> single.into("dst"));
+                    assertThrows(IllegalStateException.class, single::build);
+
+                    final SqlBuilder batch = dsl.batchInsert(List.of(Map.of("qty", 1), Map.of("qty", value)));
+                    assertThrows(IllegalArgumentException.class, () -> batch.into("dst"));
+                    assertThrows(IllegalStateException.class, batch::build);
+
+                    final SqlBuilder update = dsl.update("dst").set("qty", 1);
+                    assertThrows(IllegalArgumentException.class, () -> update.set("flag", 2, "amount", value));
+                    // The discarded flag assignment must not consume its bind name or leave a stray parameter.
+                    assertEquals(dsl.update("dst").set("qty", 1).set("flag", 3).build(), update.set("flag", 3).build());
+                }
+            }
+        }
+
+        @Test
+        void testAssignmentTargetsCompareCompleteNamesAfterHashCollisions() {
+            // These identifiers have identical String hashes in pairs.
+            final Map<String, Object> values = new LinkedHashMap<>();
+            values.put("Aa", 1);
+            values.put("BB", 2);
+            values.put("AaAa", 3);
+            values.put("AaBB", 4);
+            assertSql("INSERT INTO t (Aa, BB, AaAa, AaBB) VALUES (?, ?, ?, ?)", List.of(1, 2, 3, 4), Dsl.PSB.insert(values).into("t").build());
+            assertSql("UPDATE t SET Aa = ?, BB = ?, AaAa = ?, AaBB = ?", List.of(1, 2, 3, 4), Dsl.PSB.update("t").set(values).build());
+            final SqlBuilder update = Dsl.PSB.update("t");
+            values.put("\u00a0BB\u00a0", 5);
+            assertThrows(IllegalArgumentException.class, () -> update.set(values));
+            assertSql("UPDATE t SET BB = ?", List.of(6), update.set("BB", 6).build());
+        }
+
+        @Test
+        void testDistinctKeysCannotAssignOneMappedColumnInTheSameWrite() {
+            final Map<String, Object> values = new LinkedHashMap<>();
+            values.put("firstName", "a");
+            values.put("first_name", "b");
+
+            for (final SqlBuilder insert : List.of(PSC.insert(values), NSC.batchInsert(List.of(values, values)))) {
+                final IllegalArgumentException failure = assertThrows(IllegalArgumentException.class, () -> insert.into("users"));
+                assertTrue(failure.getMessage().contains("first_name"));
+                assertThrows(IllegalStateException.class, insert::build);
+            }
+
+            final SqlBuilder update = NSC.update("users").set("id", 1);
+            assertThrows(IllegalArgumentException.class, () -> update.set(values));
+            assertThrows(IllegalArgumentException.class, () -> update.set("firstName", "a", "first_name", "b"));
+            assertThrows(IllegalArgumentException.class, () -> update.set("firstName", "a", "age", 35, " first_name ", "b"));
+            assertSql("UPDATE users SET id = :id, first_name = :firstName", List.of(1, "ok"), update.set("firstName", "ok").build());
+
+            // With no conversion the two columns are distinct, unless an explicit @Column maps them together.
+            assertSql("INSERT INTO users (firstName, first_name) VALUES (?, ?)", List.of("a", "b"), Dsl.PSB.insert(values).into("users").build());
+            assertSql("UPDATE users SET firstName = ?, first_name = ?", List.of("a", "b"), Dsl.PSB.update("users").set(values).build());
+            final SqlBuilder mapped = Dsl.PSB.update("users", NSCTest.User.class);
+            assertThrows(IllegalArgumentException.class, () -> mapped.set(values));
+            assertSql("UPDATE users SET first_name = ?", List.of("ok"), mapped.set("firstName", "ok").build());
+        }
+
+        @Test
+        void testDuplicateNamesDoNotSilentlyOverwriteBindingsOrAliases() {
+            final Map<String, Object> row = new IdentityHashMap<>();
+            row.put(new String("firstName"), null);
+            row.put(new String("firstName"), null);
+            assertThrows(IllegalArgumentException.class, () -> PSC.insert(row));
+            assertThrows(IllegalArgumentException.class, () -> PSC.insert((Object) row, Set.of("id")));
+            assertThrows(IllegalArgumentException.class, () -> PSC.batchInsert(List.of(Map.of("firstName", "Alice"), row)));
+
+            final Map<String, String> aliases = new IdentityHashMap<>();
+            aliases.put(new String("id"), "x");
+            aliases.put(new String("id"), "y");
+            assertThrows(IllegalArgumentException.class, () -> PSC.select(aliases));
+
+            final SqlBuilder update = NSC.update("account");
+            assertThrows(IllegalArgumentException.class, () -> update.set(row));
+            assertSql("UPDATE account SET first_name = :firstName", List.of("Bob"), update.set("firstName", "Bob").build());
+        }
+
+        @Test
+        void testInsertBindsTheValueUsedToSelectAComputedId() {
+            final ComputedId row = new ComputedId();
+            assertSql("INSERT INTO account (label, id) VALUES (?, ?)", List.of("Alice", 1L), PSC.insert(row).into("account").build());
+            assertEquals(1, row.reads);
+            assertSql("INSERT INTO account (id) VALUES (?)", List.of(2L), PSC.insert(row, Set.of("label")).into("account").build());
+            assertEquals(2, row.reads);
+        }
+
+        @Test
+        void testMapArgumentsUseOneEntryViewEvenWithAbstractMapSize() {
+            assertSql("INSERT INTO account (age) VALUES (?)", List.of(35), PSC.insert(singleView("age", 35)).into("account").build());
+            assertSql("UPDATE account SET age = ?", List.of(36), PSC.update("account").set(singleView("age", 36)).build());
+            assertSql("SELECT first_name AS \"name\" FROM account", List.of(), PSC.select(singleView("firstName", "name")).from("account").build());
+        }
+
+        @Test
+        void testPackageExamplesDistinguishSuppliedValuesFromTemplates() {
+            assertSql("SELECT first_name AS \"firstName\", last_name AS \"lastName\" FROM account WHERE (status = ?) AND (age > ?) ORDER BY last_name",
+                    List.of("ACTIVE", 18),
+                    PSC.select("firstName", "lastName")
+                            .from("account")
+                            .where(Filters.and(Filters.eq("status", "ACTIVE"), Filters.gt("age", 18)))
+                            .orderBy("lastName")
+                            .build());
+            final String sql = "UPDATE account SET first_name = :firstName WHERE id = :id";
+            assertSql(sql, List.of("Ada", 1), NSC.update("account").set("firstName", "Ada").where(Filters.eq("id", 1)).build());
+            assertSql(sql, List.of(1), NSC.update("account").set("firstName").where(Filters.eq("id", 1)).build());
+            assertSql("INSERT INTO account (id) VALUES (?)", List.of(), PSC.insert("id").into("account").build());
+            assertSql("SELECT id FROM account WHERE age = ?", List.of(), PSC.select("id").from("account").where(Filters.eq("age", Filters.QME)).build());
+        }
+
+        @Test
+        @SuppressWarnings({ "rawtypes", "unchecked" })
+        void testRawMapAliasesAreValidatedBeforeRendering() {
+            final Map aliases = Map.of("age", 123);
+            assertThrows(IllegalArgumentException.class, () -> PSC.select(aliases));
+        }
+
+        @Test
+        void testSetWithExclusionsValidatesRawMapKeysBeforeComparingThem() {
+            final SqlBuilder update = PSC.update("account");
+            final Object invalid = Map.of(42, "value");
+            assertThrows(IllegalArgumentException.class, () -> update.set(invalid, Set.of("id")));
+            assertThrows(IllegalArgumentException.class, () -> update.set(invalid, new java.util.TreeSet<>(Set.of("id"))));
+            assertSql("UPDATE account SET label = ?", List.of("ok"), update.set("label", "ok").build());
+        }
+
+        private static <V> Map<String, V> singleView(final String name, final V value) {
+            return new AbstractMap<>() {
+                private int reads;
+
+                @Override
+                public Set<Entry<String, V>> entrySet() {
+                    assertEquals(1, ++reads);
+                    return Set.of(Map.entry(name, value));
+                }
+            };
+        }
+
+        public static class ComputedId {
+            private long reads;
+            private String label = "Alice";
+
+            public long getId() {
+                return ++reads;
+            }
+
+            public void setId(final long id) {
+                reads = id;
+            }
+
+            public String getLabel() {
+                return label;
+            }
+
+            public void setLabel(final String label) {
+                this.label = label;
+            }
+        }
+    }
 
     @Nested
     class ACSBTest {
@@ -610,6 +788,72 @@ public class DslTest extends TestBase {
 
     @Nested
     class FactoryContracts {
+        @Test
+        void testAliasDeclarationsRequireAnIdentifierAndPreserveBuilderState() {
+            final SqlBuilder from = PSC.select("id");
+            final SqlBuilder join = PSC.select("id").from("t");
+            for (final String alias : List.of("AS", " as\t", "\u00a0As\u2007", "aS\u0001")) {
+                assertThrows(IllegalArgumentException.class, () -> from.from(DeclaredAliasKid.class, alias));
+                assertThrows(IllegalArgumentException.class, () -> join.join(DeclaredAliasKid.class, alias));
+                assertThrows(IllegalArgumentException.class, () -> PSC.selectFrom(DeclaredAliasParent.class, alias, true));
+                final Selection selection = Selection.builder(DeclaredAliasKid.class).tableAlias(alias).build();
+                assertThrows(IllegalArgumentException.class, () -> PSC.selectFrom(selection));
+                assertThrows(IllegalArgumentException.class, () -> PSC.select(selection));
+            }
+
+            assertEquals("SELECT asset.kid_id AS \"id\" FROM kid asset", from.from(DeclaredAliasKid.class, "asset").build().query());
+            assertEquals("SELECT id FROM t JOIN kid AS[AS] ON [AS].kid_id = ?",
+                    join.join(DeclaredAliasKid.class, "AS[AS]").on(Filters.eq("[AS].id", 1)).build().query());
+        }
+
+        @Test
+        void testAliasDeclarationsUseOnlyTheIdentifierAsAQualifier() {
+            assertEquals("parentRow", QueryUtil.tableAlias(DeclaredAliasParent.class));
+            assertEquals("par aS  parentRow", QueryUtil.tableNameAndAlias(DeclaredAliasParent.class));
+            assertEquals("childRow.kid_id", QueryUtil.propToColumnNameMap(DeclaredAliasParent.class, null).get("kid.id"));
+            assertEquals("SELECT childRow.kid_id FROM kid AS childRow", new SubQuery(DeclaredAliasKid.class, "childRow.id", null).toSql(null));
+
+            final String expected = "SELECT parentRow.id AS \"id\", childRow.kid_id AS \"kid.id\" FROM par aS  parentRow, kid AS childRow";
+            assertEquals(expected, PSC.selectFrom(DeclaredAliasParent.class, true).build().query());
+            final Selection fallback = Selection.builder(DeclaredAliasParent.class).includeSubEntityProperties(true).build();
+            assertEquals(expected, PSC.selectFrom(fallback).build().query());
+            assertEquals("SELECT id FROM t JOIN kid AS childRow ON childRow.kid_id = ?",
+                    PSC.select("id").from("t").join(DeclaredAliasKid.class).on(Filters.eq("childRow.id", 1)).build().query());
+
+            final Selection path = Selection.builder(DeclaredAliasParent.class).tableAlias("AS p").includedPropNames(List.of("p.kid.id")).build();
+            assertEquals("SELECT childRow.kid_id AS \"p.kid.id\" FROM par AS p, kid AS childRow", PSC.selectFrom(path).build().query());
+        }
+
+        @Test
+        void testColumnFactoriesKeepPrivateSnapshotsAndIndependentCountBuilders() {
+            final String[] names = { "id", "email" };
+            final SqlBuilder select = PSC.select(names);
+            final SqlBuilder insert = PSC.insert(Arrays.asList(names));
+            final SqlBuilder firstCount = PSC.selectCountFrom("users");
+            final SqlBuilder secondCount = PSC.selectCountFrom("teams");
+
+            names[0] = "changed";
+            assertEquals("SELECT id, email FROM users", select.from("users").build().query());
+            assertEquals("INSERT INTO users (id, email) VALUES (?, ?)", insert.into("users").build().query());
+            assertSql("SELECT count(*) FROM users WHERE id = ?", List.of(9), firstCount.where(Filters.eq("id", 9)).build());
+            assertSql("SELECT count(*) FROM teams", List.of(), secondCount.build());
+        }
+
+        @Test
+        void testPaddedAnnotationAliasesMatchExplicitAliasesInNestedSelections() {
+            assertEquals("p", QueryUtil.tableAlias(PaddedAliasParent.class));
+            assertEquals("par p", QueryUtil.tableNameAndAlias(PaddedAliasParent.class));
+            assertEquals("k.id", QueryUtil.propToColumnNameMap(PaddedAliasParent.class, null).get("kid.id"));
+
+            final String expected = PSC.selectFrom(PaddedAliasParent.class, "p", true).build().query();
+            assertTrue(expected.contains("FROM par p, kid k"), expected);
+            assertTrue(expected.contains("p.id"), expected);
+            assertTrue(expected.contains("k.id"), expected);
+            assertEquals(expected, PSC.selectFrom(PaddedAliasParent.class, true).build().query());
+            final Selection selection = Selection.builder(PaddedAliasParent.class).includeSubEntityProperties(true).build();
+            assertEquals(expected, PSC.selectFrom(selection).build().query());
+        }
+
         // Regression: these factories did not trim, so a name of only control or space characters rendered no table
         // ("UPDATE \u0001 SET a = ?").
         @Test
@@ -656,6 +900,15 @@ public class DslTest extends TestBase {
 
             final String selectSql = Dsl.PSC.selectFrom(com.landawn.abacus.query.entity.Account.class, excluded).build().query();
             assertFalse(selectSql.contains("first_name"), selectSql);
+
+            final Class<?> root = SafeSubParent.class;
+            final Set<String> nested = new java.util.TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+            nested.add("CHILD");
+            final Selection selection = Selection.builder(root).includeSubEntityProperties(true).excludedPropNames(nested).build();
+            final String expected = Dsl.PSC.selectFrom(root, true, Set.of("child")).build().query();
+            assertEquals(expected, Dsl.PSC.selectFrom(root, true, nested).build().query());
+            assertEquals(Dsl.PSC.selectFrom(selection.toBuilder().excludedPropNames(Set.of("child")).build()).build().query(),
+                    Dsl.PSC.selectFrom(selection).build().query());
         }
 
         @ParameterizedTest(name = "{0}")
@@ -817,6 +1070,33 @@ public class DslTest extends TestBase {
     static class BlankAliasParent {
         private long id;
         private CommentAliasKid kid;
+    }
+
+    @lombok.Data
+    @Table(name = "par", alias = "\u0001 p\u00a0")
+    static class PaddedAliasParent {
+        private long id;
+        private PaddedAliasKid kid;
+    }
+
+    @lombok.Data
+    @Table(name = "kid", alias = "\u00a0k\u2007")
+    static class PaddedAliasKid {
+        private long id;
+    }
+
+    @lombok.Data
+    @Table(name = "par", alias = "\u00a0aS  parentRow\t")
+    static class DeclaredAliasParent {
+        private long id;
+        private DeclaredAliasKid kid;
+    }
+
+    @lombok.Data
+    @Table(name = "kid", alias = "AS childRow")
+    static class DeclaredAliasKid {
+        @Column("kid_id")
+        private long id;
     }
 
     @Nested
@@ -9352,6 +9632,30 @@ public class DslTest extends TestBase {
             // WHERE column unqualified), so the select list, the FROM reference and the WHERE qualifier all use "x".
             assertEquals("SELECT x.id AS \"id\", x.label AS \"label\" FROM plain_sub_child x WHERE x.label = ?",
                     PSC.selectFrom(Selection.builder(PlainSubChild.class).tableAlias("x\u00A0").build()).where(Filters.eq("label", 1)).build().query());
+        }
+
+        @Test
+        void testExpressionChecksTheChildQualifierOfItsOwnSelection() {
+            final Selection account = Selection.builder(com.landawn.abacus.query.entity.Account.class).tableAlias("a").includedPropNames(List.of("id")).build();
+            final Selection parent = Selection.builder(QualifiedColParent.class).tableAlias("p").includedPropNames(List.of("MAX(bc.id) AS latest")).build();
+            final String tables = "account a, qualified_col_parent p, y";
+
+            // An expression used to resolve bc.id against the parent's columns but validate b--x against the first bean.
+            for (final List<Selection> selections : List.of(List.of(account, parent), List.of(parent, account))) {
+                final SqlBuilder builder = PSC.select(selections);
+                try {
+                    final IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> builder.from(tables));
+                    assertTrue(error.getMessage().contains("b--x"), error.getMessage());
+                    assertEquals("", builder._sb.toString());
+                } finally {
+                    builder.releaseResources();
+                }
+            }
+
+            // The explicitly qualified column does not use the child's alias. WHERE still uses the first selection.
+            final Selection qualified = parent.toBuilder().includedPropNames(List.of("MAX(bc.q) AS latest")).build();
+            assertEquals("SELECT a.id AS \"id\", MAX(y.q) AS latest FROM " + tables + " WHERE a.first_name = ?",
+                    PSC.select(List.of(account, qualified)).from(tables).where(Filters.eq("firstName", "Joe")).build().query());
         }
 
         @Test

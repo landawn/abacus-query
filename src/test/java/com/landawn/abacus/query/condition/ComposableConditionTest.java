@@ -2,6 +2,7 @@ package com.landawn.abacus.query.condition;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -116,6 +117,36 @@ public class ComposableConditionTest extends TestBase {
         final TestComposableCondition left = new TestComposableCondition("status", "ACTIVE");
 
         assertThrows(IllegalArgumentException.class, () -> left.xor(null));
+    }
+
+    @Test
+    void testXorValidationReusesStableBranchesAndRechecksCustomOnes() {
+        // Each expansion shares the preceding condition twice. Check the validated
+        // state at each step without constructing an exponentially large SQL string.
+        final Equal flag = new Equal("active", true);
+        ComposableCondition previous = new Equal("id", 1);
+        for (int i = 0; i < 64; i++) {
+            final Or expanded = previous.xor(flag);
+            assertFalse(AbstractCondition.containsNonPredicateComponent(expanded));
+            assertTrue(expanded.hasValidatedOperands());
+            assertFalse(expanded.operandsToCheck().hasNext());
+            if (i == 8) {
+                assertFalse(AbstractCondition.containsOnOrUsing(expanded));
+            }
+            previous = expanded;
+        }
+
+        final String[] text = { "enabled = 1" };
+        final Or dynamic = flag.xor(new SqlExpression(text[0]) {
+            @Override
+            public String literal() {
+                return text[0];
+            }
+        });
+        assertFalse(AbstractCondition.containsNonPredicateComponent(dynamic));
+        assertFalse(dynamic.hasValidatedOperands());
+        text[0] = "WHERE enabled = 1";
+        assertThrows(IllegalArgumentException.class, () -> new Where(dynamic));
     }
 
     @Nested

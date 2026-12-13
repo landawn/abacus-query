@@ -108,7 +108,7 @@ public abstract class AbstractBetween extends ComposableCondition {
      * @throws IllegalArgumentException if {@code operator} is {@code null} or is neither {@link Operator#BETWEEN} nor {@link Operator#NOT_BETWEEN},
      *                                  if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
      *                                  if either bound is {@code null}, a {@link NamedProperty}, an ordinary predicate or query clause,
-     *                                  a blank or comment-only {@link SqlExpression}, an {@link All}, {@link Any}, or {@link Some}
+     *                                  a {@link SqlExpression} with no SQL tokens or an unterminated block comment, an {@link All}, {@link Any}, or {@link Some}
      *                                  quantified operand, or a scalar {@link SubQuery} with a known, non-wildcard
      *                                  projection containing multiple columns, or if either bound is a cyclic object array
      */
@@ -371,8 +371,8 @@ public abstract class AbstractBetween extends ComposableCondition {
         int h = 17;
         h = (h * 31) + ((propName == null) ? 0 : propName.hashCode());
         h = (h * 31) + ((op == null) ? 0 : op.hashCode());
-        h = (h * 31) + N.deepHashCode(minValue);
-        h = (h * 31) + N.deepHashCode(maxValue);
+        h = (h * 31) + ConditionValues.hash(minValue, 0);
+        h = (h * 31) + ConditionValues.hash(maxValue, 0);
 
         return h == 0 ? 1 : h;
     }
@@ -380,9 +380,8 @@ public abstract class AbstractBetween extends ComposableCondition {
     /**
      * Checks if this condition is equal to another object.
      * Two conditions are equal if they have the exact same runtime class, property name,
-     * operator, minValue, and maxValue. Array bounds are compared by content via
-     * {@link N#deepEquals(Object, Object)}, pairing with the {@link N#deepHashCode(Object)} used by
-     * {@link #hashCode()}.
+     * operator, minValue, and maxValue. Array bounds are compared and hashed by content,
+     * including nested arrays.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -414,7 +413,7 @@ public abstract class AbstractBetween extends ComposableCondition {
         }
 
         final AbstractBetween other = (AbstractBetween) obj;
-        return N.equals(propName, other.propName) && N.equals(operator(), other.operator()) && N.deepEquals(minValue, other.minValue)
-                && N.deepEquals(maxValue, other.maxValue);
+        return N.equals(propName, other.propName) && N.equals(operator(), other.operator()) && ConditionValues.same(minValue, other.minValue, 0)
+                && ConditionValues.same(maxValue, other.maxValue, 0);
     }
 }

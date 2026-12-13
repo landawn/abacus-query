@@ -1,5 +1,6 @@
 package com.landawn.abacus.query.condition;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -24,6 +25,17 @@ import com.landawn.abacus.query.Filters;
 import com.landawn.abacus.util.NamingPolicy;
 
 public class UsingTest extends TestBase {
+
+    @Test
+    void testCheckBalancedQuotesRecognizesEscapedClosingDelimiters() {
+        assertDoesNotThrow(() -> Using.checkBalancedQuotes("[account]]id], tenant"));
+        assertDoesNotThrow(() -> Using.checkBalancedQuotes("\"a\"\"b\", `c``d`, 'e''f'"));
+
+        for (final String column : List.of("[account", "account]", "[account]]", "\"a\"\"", "`b", "'c")) {
+            assertThrows(IllegalArgumentException.class, () -> Using.checkBalancedQuotes(column), column);
+        }
+        assertThrows(IllegalArgumentException.class, () -> Using.checkBalancedQuotes(null));
+    }
 
     @Test
     void testCompositeKeyJoin() {
@@ -455,6 +467,26 @@ public class UsingTest extends TestBase {
         assertTrue(result.contains("tenant_id"));
         assertTrue(result.contains("workspace_id"));
         assertTrue(result.contains("project_id"));
+    }
+
+    @Test
+    void testQuotesCannotSpanUsingColumns() {
+        for (final String opener : List.of("\"", "`", "'", "[")) {
+            final String closer = "[".equals(opener) ? "]" : opener;
+            final String left = opener + "left";
+            final String right = "right" + closer;
+
+            assertThrows(IllegalArgumentException.class, () -> new Using(left));
+            assertThrows(IllegalArgumentException.class, () -> new Using(left, right));
+            assertThrows(IllegalArgumentException.class, () -> new Using(List.of(left, right)));
+            assertThrows(IllegalArgumentException.class, () -> new Using(left + closer + closer));
+
+            final String escaped = left + closer + closer + right;
+            assertEquals("USING (" + escaped + ", id)", new Using(escaped, "id").toString());
+        }
+
+        assertThrows(IllegalArgumentException.class, () -> new Using("id]"));
+        assertEquals("USING ([it's], \"a[b\")", new Using("[it's]", "\"a[b\"").toString());
     }
 
     @Test
