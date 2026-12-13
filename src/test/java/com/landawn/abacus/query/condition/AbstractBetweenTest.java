@@ -426,10 +426,20 @@ public class AbstractBetweenTest extends TestBase {
         assertEquals(65, range.maxValue());
         assertEquals(Integer.valueOf(18), range.minValueAs(Integer.class));
         assertEquals(Integer.valueOf(65), range.maxValueAs(Integer.class));
-        assertThrows(ClassCastException.class, () -> range.minValueAs(String.class));
-        assertThrows(ClassCastException.class, () -> range.maxValueAs(String.class));
+        assertEquals(18, range.minValueAs(int.class));
+        assertEquals(65, range.maxValueAs(int.class));
+        assertEquals(Long.valueOf(18L), range.minValueAs(Long.class));
+        assertEquals(Long.valueOf(65L), range.maxValueAs(Long.class));
+        assertEquals("18", range.minValueAs(String.class));
+        assertEquals("65", range.maxValueAs(String.class));
+        assertThrows(IllegalArgumentException.class, () -> range.minValueAs(SubQuery.class));
+        assertThrows(IllegalArgumentException.class, () -> range.maxValueAs(SubQuery.class));
         assertThrows(IllegalArgumentException.class, () -> range.minValueAs(null));
         assertThrows(IllegalArgumentException.class, () -> range.maxValueAs(null));
+
+        final TestAbstractBetween textRange = new TestAbstractBetween("code", "abc", "xyz");
+        assertThrows(NumberFormatException.class, () -> textRange.minValueAs(Integer.class));
+        assertThrows(NumberFormatException.class, () -> textRange.maxValueAs(Integer.class));
     }
 
     @Test
@@ -441,6 +451,10 @@ public class AbstractBetweenTest extends TestBase {
         assertNull(emptyBetween.maxValueAs(String.class));
         assertNull(emptyNotBetween.minValueAs(Date.class));
         assertNull(emptyNotBetween.maxValueAs(byte[].class));
+        assertEquals(0, emptyBetween.minValueAs(int.class));
+        assertEquals(0L, emptyBetween.maxValueAs(long.class));
+        assertEquals(false, emptyNotBetween.minValueAs(boolean.class));
+        assertEquals(0.0, emptyNotBetween.maxValueAs(double.class));
 
         assertThrows(IllegalArgumentException.class, () -> emptyBetween.minValueAs(null));
         assertThrows(IllegalArgumentException.class, () -> emptyBetween.maxValueAs(null));

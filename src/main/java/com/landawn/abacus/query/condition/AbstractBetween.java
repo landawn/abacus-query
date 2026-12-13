@@ -191,25 +191,33 @@ public abstract class AbstractBetween extends ComposableCondition {
     }
 
     /**
-     * Returns the lower bound of the range, checked at runtime against {@code valueType}.
+     * Returns the lower bound of the range converted to {@code valueType} via {@link N#convert(Object, Class)}.
+     *
+     * <p>If the stored bound is already an instance of {@code valueType}, it is returned directly (with
+     * known mutable JDK values defensively copied). If the stored bound is {@code null} (an uninitialized
+     * serialization-framework instance), the default value of {@code valueType} is returned ({@code null} for
+     * reference types, or {@code 0}/{@code false}/etc. for primitive types).</p>
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
      * Between between = new Between("age", 18, 65);
      * Integer min = between.minValueAs(Integer.class);   // 18
+     * Long minLong = between.minValueAs(Long.class);     // 18L
+     * String minStr = between.minValueAs(String.class);  // "18"
      * }</pre>
      *
-     * @param <T> the expected type of the minimum value
-     * @param valueType the expected class of the minimum value (must not be {@code null})
-     * @return the minimum value cast to {@code valueType}, or {@code null} for an uninitialized instance;
-     *         known mutable JDK values are returned as defensive copies
-     * @throws IllegalArgumentException if {@code valueType} is {@code null}
-     * @throws ClassCastException if the minimum value is not {@code null} and is not an instance of {@code valueType}
+     * @param <T> the target type of the minimum value
+     * @param valueType the target class to convert the minimum value to (must not be {@code null})
+     * @return the minimum value converted to {@code valueType}, or the default value of {@code valueType}
+     *         for an uninitialized instance; known mutable JDK values are returned as defensive copies
+     * @throws IllegalArgumentException if {@code valueType} is {@code null} or the minimum value cannot be converted to {@code valueType}
+     * @throws NumberFormatException if the minimum value cannot be parsed into a numeric {@code valueType}
      * @see #minValue()
+     * @see N#convert(Object, Class)
      */
     public <T> T minValueAs(final Class<T> valueType) {
         N.checkArgNotNull(valueType, cs.valueType);
-        return valueType.cast(snapshotMutableValue(minValue));
+        return N.convert(snapshotMutableValue(minValue), valueType);
     }
 
     /**
@@ -232,25 +240,33 @@ public abstract class AbstractBetween extends ComposableCondition {
     }
 
     /**
-     * Returns the upper bound of the range, checked at runtime against {@code valueType}.
+     * Returns the upper bound of the range converted to {@code valueType} via {@link N#convert(Object, Class)}.
+     *
+     * <p>If the stored bound is already an instance of {@code valueType}, it is returned directly (with
+     * known mutable JDK values defensively copied). If the stored bound is {@code null} (an uninitialized
+     * serialization-framework instance), the default value of {@code valueType} is returned ({@code null} for
+     * reference types, or {@code 0}/{@code false}/etc. for primitive types).</p>
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
      * Between between = new Between("age", 18, 65);
      * Integer max = between.maxValueAs(Integer.class);   // 65
+     * Long maxLong = between.maxValueAs(Long.class);     // 65L
+     * String maxStr = between.maxValueAs(String.class);  // "65"
      * }</pre>
      *
-     * @param <T> the expected type of the maximum value
-     * @param valueType the expected class of the maximum value (must not be {@code null})
-     * @return the maximum value cast to {@code valueType}, or {@code null} for an uninitialized instance;
-     *         known mutable JDK values are returned as defensive copies
-     * @throws IllegalArgumentException if {@code valueType} is {@code null}
-     * @throws ClassCastException if the maximum value is not {@code null} and is not an instance of {@code valueType}
+     * @param <T> the target type of the maximum value
+     * @param valueType the target class to convert the maximum value to (must not be {@code null})
+     * @return the maximum value converted to {@code valueType}, or the default value of {@code valueType}
+     *         for an uninitialized instance; known mutable JDK values are returned as defensive copies
+     * @throws IllegalArgumentException if {@code valueType} is {@code null} or the maximum value cannot be converted to {@code valueType}
+     * @throws NumberFormatException if the maximum value cannot be parsed into a numeric {@code valueType}
      * @see #maxValue()
+     * @see N#convert(Object, Class)
      */
     public <T> T maxValueAs(final Class<T> valueType) {
         N.checkArgNotNull(valueType, cs.valueType);
-        return valueType.cast(snapshotMutableValue(maxValue));
+        return N.convert(snapshotMutableValue(maxValue), valueType);
     }
 
     /**

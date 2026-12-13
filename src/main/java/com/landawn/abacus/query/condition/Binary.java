@@ -305,32 +305,40 @@ public class Binary extends ComposableCondition {
     }
 
     /**
-     * Returns the property value cast to the supplied runtime type.
-     * This is the type-safe companion to {@link #propValue()} when the expected value type is known,
-     * with the same defensive-copy and membership-list reuse rules.
+     * Returns the property value converted to {@code valueType} via {@link N#convert(Object, Class)}.
+     * This is the typed companion to {@link #propValue()} when a specific target type is desired,
+     * with the same defensive-copy and membership-list reuse rules when the stored value is already
+     * assignable to {@code valueType}.
+     *
+     * <p>If the stored value is {@code null}, the default value of {@code valueType} is returned
+     * ({@code null} for reference types, or {@code 0}/{@code false}/etc. for primitive types).</p>
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
-     * Equal cond = new Equal("status", "active");
-     * String status = cond.propValueAs(String.class);   // "active"
+     * Equal cond = new Equal("age", 30);
+     * Integer age = cond.propValueAs(Integer.class);   // 30
+     * Long ageLong = cond.propValueAs(Long.class);     // 30L
+     * String ageStr = cond.propValueAs(String.class);  // "30"
      * }</pre>
      *
      * <p>A Boolean right-hand value of {@code IS}/{@code IS NOT} is normalized at construction to the
-     * {@link SqlExpression} {@code TRUE}/{@code FALSE}, so {@code propValueAs(Boolean.class)} throws
-     * {@link ClassCastException} for such conditions; use {@code propValueAs(SqlExpression.class)} or
-     * {@link #propValue()} instead.</p>
+     * {@link SqlExpression} {@code TRUE}/{@code FALSE}; {@code propValueAs(SqlExpression.class)} returns
+     * that expression directly, while {@code propValueAs(Boolean.class)} converts it to
+     * {@code Boolean.TRUE}/{@code Boolean.FALSE} via {@link N#convert(Object, Class)}.</p>
      *
-     * @param <T> the requested value type
-     * @param valueType the requested value type; must not be {@code null}
-     * @return the property value cast to {@code valueType}, or {@code null} when the stored value is {@code null};
-     *         known mutable JDK values are returned as defensive copies
-     * @throws IllegalArgumentException if {@code valueType} is {@code null}
-     * @throws ClassCastException if the stored value is not assignable to {@code valueType}
+     * @param <T> the target value type
+     * @param valueType the target class to convert the property value to; must not be {@code null}
+     * @return the property value converted to {@code valueType}, or the default value of {@code valueType}
+     *         when the stored value is {@code null}; known mutable JDK values are returned as defensive copies
+     * @throws IllegalArgumentException if {@code valueType} is {@code null} or the stored value cannot be converted to {@code valueType}
+     * @throws NumberFormatException if the stored value cannot be parsed into a numeric {@code valueType}
+     * @see #propValue()
+     * @see N#convert(Object, Class)
      */
     public <T> T propValueAs(final Class<T> valueType) {
         N.checkArgNotNull(valueType, cs.valueType);
 
-        return valueType.cast(copyPropValueForExposure(propValue));
+        return N.convert(copyPropValueForExposure(propValue), valueType);
     }
 
     /**

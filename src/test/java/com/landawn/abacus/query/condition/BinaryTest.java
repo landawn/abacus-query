@@ -818,15 +818,17 @@ public class BinaryTest extends TestBase {
             assertTrue(isTrue.parameters().isEmpty());
             assertEquals(SqlExpression.of("TRUE"), isTrue.propValue());
 
-            // propValue() exposes the normalized keyword expression, not the original Boolean, so
-            // propValueAs(Boolean.class) throws; propValueAs(SqlExpression.class) / propValue() are the accessors.
+            // propValue() exposes the normalized keyword expression, not the original Boolean;
+            // propValueAs(SqlExpression.class) returns it directly and propValueAs(Boolean.class) converts it via N.convert.
             final Is is = new Is("x", true);
             assertTrue(is.propValue() instanceof SqlExpression);
             assertEquals("TRUE", ((SqlExpression) is.propValue()).literal());
             assertEquals("TRUE", is.propValueAs(SqlExpression.class).literal());
-            assertThrows(ClassCastException.class, () -> is.propValueAs(Boolean.class));
+            assertEquals(Boolean.TRUE, is.propValueAs(Boolean.class));
+            assertEquals(true, is.propValueAs(boolean.class));
             assertEquals("FALSE", ((SqlExpression) new IsNot("x", false).propValue()).literal());
-            assertThrows(ClassCastException.class, () -> new IsNot("x", false).propValueAs(Boolean.class));
+            assertEquals(Boolean.FALSE, new IsNot("x", false).propValueAs(Boolean.class));
+            assertEquals(false, new IsNot("x", false).propValueAs(boolean.class));
 
             final Binary isNotFalse = Filters.binary("active", Operator.IS_NOT, false);
             assertEquals("active IS NOT FALSE", isNotFalse.toSql(NamingPolicy.NO_CHANGE));
@@ -1329,9 +1331,17 @@ public class BinaryTest extends TestBase {
             Binary condition = new Binary("age", Operator.EQUAL, 30);
             assertEquals(30, condition.propValue());
             assertEquals(Integer.valueOf(30), condition.propValueAs(Integer.class));
-            assertThrows(ClassCastException.class, () -> condition.propValueAs(String.class));
+            assertEquals(30, condition.propValueAs(int.class));
+            assertEquals(Long.valueOf(30L), condition.propValueAs(Long.class));
+            assertEquals("30", condition.propValueAs(String.class));
+            assertThrows(IllegalArgumentException.class, () -> condition.propValueAs(SubQuery.class));
             assertThrows(IllegalArgumentException.class, () -> condition.propValueAs(null));
-            assertNull(new Binary("age", Operator.EQUAL, null).propValueAs(Integer.class));
+            assertThrows(NumberFormatException.class, () -> new Binary("code", Operator.EQUAL, "abc").propValueAs(Integer.class));
+
+            Binary nullCondition = new Binary("age", Operator.EQUAL, null);
+            assertNull(nullCondition.propValueAs(Integer.class));
+            assertEquals(0, nullCondition.propValueAs(int.class));
+            assertEquals(false, nullCondition.propValueAs(boolean.class));
         }
 
         @Test
