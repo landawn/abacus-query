@@ -109,4 +109,12 @@ public class Equal extends Binary {
     public Equal(final String propName, final Object propValue) {
         super(propName, Operator.EQUAL, propValue);
     }
+
+    /**
+     * Trusted package-private constructor for already-validated property names and plain scalar or
+     * exact {@link SqlExpression} values (used by {@link On} and {@link NamedProperty#equalsAny}).
+     */
+    Equal(final String validatedPropName, final Object validatedScalarOrExpr, @SuppressWarnings("unused") final boolean trusted) {
+        super(validatedPropName, Operator.EQUAL, validatedScalarOrExpr, false, false, false);
+    }
 }

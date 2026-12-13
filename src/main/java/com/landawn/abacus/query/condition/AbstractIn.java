@@ -18,6 +18,7 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -116,6 +117,23 @@ public abstract class AbstractIn extends ComposableCondition {
     }
 
     /**
+     * Trusted package-private constructor for already-validated single-column plain scalar lists
+     * (such as boxed primitive arrays from {@link com.landawn.abacus.query.Filters}), avoiding
+     * redundant per-element null/condition/mutability checks and anonymous {@code AbstractList} wrappers.
+     */
+    AbstractIn(final String validatedPropName, final Operator validatedOperator, final List<Object> validatedPlainScalars,
+            @SuppressWarnings("unused") final boolean trusted) {
+        super(validatedOperator);
+        this.propNames = ImmutableList.wrap(Collections.singletonList(validatedPropName));
+        this.rowValueConstructor = false;
+        this.copyValuesOnRead = false;
+        this.hasExpression = false;
+        this.rebuildPerCall = false;
+        // Defensively copy into a fresh ArrayList so subsequent mutations to a caller-retained list cannot corrupt this condition.
+        this.values = ImmutableList.wrap(new ArrayList<>(validatedPlainScalars));
+    }
+
+    /**
      * Creates a new single-column IN or NOT IN condition. The given values are copied into an internal
      * {@link ArrayList}, so later mutations to the supplied collection do not affect this
      * condition. Array, {@link java.util.Date} and {@link java.util.Calendar} elements are snapshotted
@@ -138,8 +156,8 @@ public abstract class AbstractIn extends ComposableCondition {
      *                                  or if any element is a {@link Condition} other than a {@link SqlExpression} containing a SQL token and no unterminated block comment
      *                                  or a scalar {@link SubQuery} (predicates, clauses, {@link Criteria}, JOIN/ON/USING
      *                                  connectors and {@link All}/{@link Any}/{@link Some} quantified operands are all rejected),
-     *                                  if a scalar {@link SubQuery} has a known, non-wildcard projection containing
-     *                                  multiple columns, or if an element is a cyclic object array
+     *                                  if a scalar {@link SubQuery} has a known, non-wildcard projection with a column count
+     *                                  other than one, or if an element is a cyclic object array
      */
     protected AbstractIn(final String propName, final Operator operator, final Collection<?> values) {
         super(validateMembershipOperator(operator));
@@ -231,8 +249,8 @@ public abstract class AbstractIn extends ComposableCondition {
      *                                  {@link NamedProperty} or a {@link Condition} other than a {@link SqlExpression} containing a SQL token and no unterminated block comment or a scalar
      *                                  {@link SubQuery} (predicates, clauses, {@link Criteria}, JOIN/ON/USING connectors
      *                                  and {@link All}/{@link Any}/{@link Some} quantified operands are all rejected),
-     *                                  if a scalar {@link SubQuery} has a known, non-wildcard projection containing
-     *                                  multiple columns, or if a tuple element is a cyclic object array
+     *                                  if a scalar {@link SubQuery} has a known, non-wildcard projection with a column count
+     *                                  other than one, or if a tuple element is a cyclic object array
      * @throws RuntimeException if inspecting bean-row metadata or invoking a requested property getter fails
      */
     protected AbstractIn(final Collection<String> propNames, final Operator operator, final Collection<?> valueRows) {
@@ -248,6 +266,7 @@ public abstract class AbstractIn extends ComposableCondition {
         final Object[] rows = valueRows.toArray();
         final List<List<Object>> copy = new ArrayList<>(rows.length);
         BeanRowReader cachedBeanReader = null;
+        Map<Class<?>, BeanRowReader> beanReadersByClass = null;
         boolean hasMutable = false;
         boolean hasDynamicCondition = false;
         boolean hasPlainExpression = false;
@@ -262,12 +281,25 @@ public abstract class AbstractIn extends ComposableCondition {
 
             if (!(row instanceof Map) && !(row instanceof Object[]) && !(row instanceof Iterable) && Beans.isBeanClass(row.getClass())) {
                 final Class<?> rowClass = row.getClass();
+                BeanRowReader reader = cachedBeanReader;
 
-                if (cachedBeanReader == null || cachedBeanReader.beanClass != rowClass) {
-                    cachedBeanReader = BeanRowReader.of(rowClass, validatedPropNames);
+                if (reader == null) {
+                    reader = BeanRowReader.of(rowClass, validatedPropNames);
+                    cachedBeanReader = reader;
+                } else if (reader.beanClass != rowClass) {
+                    if (beanReadersByClass == null) {
+                        beanReadersByClass = HashMap.newHashMap(4);
+                        beanReadersByClass.put(reader.beanClass, reader);
+                    }
+                    reader = beanReadersByClass.get(rowClass);
+                    if (reader == null) {
+                        reader = BeanRowReader.of(rowClass, validatedPropNames);
+                        beanReadersByClass.put(rowClass, reader);
+                    }
+                    cachedBeanReader = reader;
                 }
 
-                tuple = cachedBeanReader.readTuple(row);
+                tuple = reader.readTuple(row);
             } else {
                 tuple = toRowTuple(row, validatedPropNames, arity);
             }
@@ -633,7 +665,7 @@ public abstract class AbstractIn extends ComposableCondition {
     private List<Object> copyValuesForExposure() {
         final List<Object> copy = new ArrayList<>(values.size());
 
-        if (usesRowValueConstructor()) {
+        if (rowValueConstructor) {
             for (final Object tuple : values) {
                 final List<?> row = (List<?>) tuple;
                 List<Object> tupleCopy = null;
@@ -683,7 +715,8 @@ public abstract class AbstractIn extends ComposableCondition {
      *
      * @return {@code true} if this condition renders in row value constructor form, {@code false} for the scalar form
      */
-    public boolean usesRowValueConstructor() {
+    // Final so subclasses cannot desynchronize this flag from the internal scalar vs tuple layout of values.
+    public final boolean usesRowValueConstructor() {
         return rowValueConstructor;
     }
 
@@ -743,7 +776,7 @@ public abstract class AbstractIn extends ComposableCondition {
             return;
         }
 
-        if (!usesRowValueConstructor() && !rebuildPerCall && !hasExpression) {
+        if (!rowValueConstructor && !rebuildPerCall && !hasExpression) {
             out.addAll(values);
             return;
         }
@@ -759,7 +792,7 @@ public abstract class AbstractIn extends ComposableCondition {
             return ImmutableList.empty();
         }
 
-        if (!usesRowValueConstructor() && !rebuildPerCall && !hasExpression) {
+        if (!rowValueConstructor && !rebuildPerCall && !hasExpression) {
             return values;
         }
 
@@ -768,7 +801,7 @@ public abstract class AbstractIn extends ComposableCondition {
         if (hasExpression) {
             // An expression-only IN list, even a large one, needs no backing array for its parameters.
             parameters = new ArrayList<>();
-        } else if (usesRowValueConstructor()) {
+        } else if (rowValueConstructor) {
             final long total = (long) values.size() * propNames.size();
             parameters = new ArrayList<>(total > Integer.MAX_VALUE - 8 ? values.size() : (int) total);
         } else {
@@ -781,7 +814,7 @@ public abstract class AbstractIn extends ComposableCondition {
     }
 
     private void appendValuesParameters(final List<Object> parameters) {
-        if (usesRowValueConstructor()) {
+        if (rowValueConstructor) {
             for (final Object tuple : values) {
                 for (final Object value : (Collection<?>) tuple) {
                     addParameter(parameters, value);
@@ -845,12 +878,12 @@ public abstract class AbstractIn extends ComposableCondition {
         final String opStr = op == null ? Strings.NULL : op.toString();
 
         final int size = values == null ? 0 : values.size();
-        final long elementCount = usesRowValueConstructor() ? (long) size * propNames.size() : size;
+        final long elementCount = rowValueConstructor ? (long) size * propNames.size() : size;
         final long estimatedCapacity = 16L + (elementCount << 3);
         final int initialCapacity = estimatedCapacity > Integer.MAX_VALUE - 8 ? 16 : (int) estimatedCapacity;
         final StringBuilder sb = new StringBuilder(initialCapacity);
 
-        if (usesRowValueConstructor()) {
+        if (rowValueConstructor) {
             sb.append(SK._PARENTHESIS_L);
             int p = 0;
             for (final String propName : propNames) {
@@ -882,7 +915,7 @@ public abstract class AbstractIn extends ComposableCondition {
             return sb.toString();
         }
 
-        sb.append(QueryUtil.terminateLineComment(String.valueOf(QueryUtil.convertPropName(propName(), effectiveNamingPolicy))))
+        sb.append(QueryUtil.terminateLineComment(String.valueOf(QueryUtil.convertPropName(N.firstOrNullIfEmpty(propNames), effectiveNamingPolicy))))
                 .append(SK._SPACE)
                 .append(opStr)
                 .append(SK.SPACE_PARENTHESIS_L);

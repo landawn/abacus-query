@@ -2641,4 +2641,395 @@ public class CriteriaTest extends TestBase {
             throw new RuntimeException(e);
         }
     }
+
+    @Test
+    void testUnsupportedClausesAnonymousClassNamesAndSelectModifierLineCommentTermination() {
+        final Clause forUpdateClause = new Clause(Operator.FOR_UPDATE, Filters.eq("a", 1)) {
+        };
+        final IllegalArgumentException unsupportedClause = assertThrows(IllegalArgumentException.class, () -> Criteria.builder().add(forUpdateClause));
+        assertTrue(unsupportedClause.getMessage().contains("FOR UPDATE"), unsupportedClause.getMessage());
+
+        final Condition anonymousCondition = new AbstractCondition(Operator.HAVING) {
+            @Override
+            public com.landawn.abacus.util.ImmutableList<Object> parameters() {
+                return com.landawn.abacus.util.ImmutableList.empty();
+            }
+
+            @Override
+            public String toSql(final NamingPolicy namingPolicy) {
+                return "1 = 1";
+            }
+
+            @Override
+            public boolean equals(final Object obj) {
+                return this == obj;
+            }
+
+            @Override
+            public int hashCode() {
+                return 0;
+            }
+        };
+        final IllegalArgumentException anonError = assertThrows(IllegalArgumentException.class, () -> Criteria.builder().groupBy(anonymousCondition));
+        assertFalse(anonError.getMessage().contains("  "), anonError.getMessage());
+        assertTrue(anonError.getMessage().contains("CriteriaTest"), anonError.getMessage());
+
+        // SelectModifier-only Criteria preserves its modifier without a trailing newline, while clause-bearing Criteria terminates it.
+        final Criteria modifierOnly = Criteria.builder().selectModifier("DISTINCT -- note").build();
+        assertEquals(" DISTINCT -- note", modifierOnly.toSql(NamingPolicy.NO_CHANGE));
+        final Criteria modifierWithWhere = Criteria.builder().selectModifier("DISTINCT -- note").where(Filters.eq("a", 1)).build();
+        assertEquals(" DISTINCT -- note\n WHERE a = 1", modifierWithWhere.toSql(NamingPolicy.NO_CHANGE));
+    }
+
+    @Test
+    void testValidatedSqlExprFastPathUnterminatedCommentAndNullOperatorSubclass() {
+        // validatedSqlExpr fast path across 1st, 2nd, and 3rd predicates via where() + add() and via add() alone.
+        final SqlExpression e1 = Filters.expr("a = 1");
+        final SqlExpression e2 = Filters.expr("b = 2");
+        final SqlExpression e3 = Filters.expr("c = 3");
+
+        final Criteria one = Criteria.builder().where(e1).build();
+        assertEquals(" WHERE a = 1", one.toSql(NamingPolicy.NO_CHANGE));
+        assertSame(e1, one.where().condition());
+
+        final Criteria two = Criteria.builder().where(e1).add(e2).build();
+        assertEquals(" WHERE ((a = 1) AND (b = 2))", two.toSql(NamingPolicy.NO_CHANGE));
+        assertTrue(((And) two.where().condition()).hasValidatedOperands());
+
+        final Criteria three = Criteria.builder().where(e1).add(e2).add(e3).build();
+        assertEquals(" WHERE ((a = 1) AND (b = 2) AND (c = 3))", three.toSql(NamingPolicy.NO_CHANGE));
+        assertTrue(((And) three.where().condition()).hasValidatedOperands());
+        assertTrue(three.parameters().isEmpty());
+
+        final Criteria threeViaAdd = Criteria.builder().add(e1).add(e2).add(e3).build();
+        assertEquals(" WHERE ((a = 1) AND (b = 2) AND (c = 3))", threeViaAdd.toSql(NamingPolicy.NO_CHANGE));
+        assertTrue(((And) threeViaAdd.where().condition()).hasValidatedOperands());
+
+        final Criteria otherClauses = Criteria.builder()
+                .groupBy(Filters.expr("dept"))
+                .having(Filters.expr("COUNT(*) > 1"))
+                .orderBy(Filters.expr("dept DESC"))
+                .build();
+        assertEquals(" GROUP BY dept HAVING COUNT(*) > 1 ORDER BY dept DESC", otherClauses.toSql(NamingPolicy.NO_CHANGE));
+
+        // Unterminated block comment in SqlExpression is rejected in every position (1st, 2nd, 3rd predicate & other clauses).
+        final SqlExpression unclosed = Filters.expr("a = 1 /* open");
+        final IllegalArgumentException whereUnclosed = assertThrows(IllegalArgumentException.class, () -> Criteria.builder().where(unclosed));
+        assertEquals("Condition SqlExpression \"a = 1 /* open\" cannot be nested inside a clause", whereUnclosed.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> Criteria.builder().where("a = 1 /* open"));
+        assertThrows(IllegalArgumentException.class, () -> Criteria.builder().add(unclosed));
+        assertThrows(IllegalArgumentException.class, () -> Criteria.builder().where(e1).add(unclosed));
+        assertThrows(IllegalArgumentException.class, () -> Criteria.builder().where(e1).add(e2).add(unclosed));
+        assertThrows(IllegalArgumentException.class, () -> Criteria.builder().having(unclosed));
+        assertThrows(IllegalArgumentException.class, () -> Criteria.builder().having("COUNT(*) > 1 /* open"));
+        assertThrows(IllegalArgumentException.class, () -> Criteria.builder().groupBy(unclosed));
+        assertThrows(IllegalArgumentException.class, () -> Criteria.builder().orderBy(unclosed));
+
+        // SqlExpression subclass overriding operator() to null must not take the exact-class fast path and must be rejected.
+        final SqlExpression nullOpExpr = new SqlExpression("a = 1") {
+            @Override
+            public Operator operator() {
+                return null;
+            }
+        };
+        assertThrows(IllegalArgumentException.class, () -> Criteria.builder().where(nullOpExpr));
+        assertThrows(IllegalArgumentException.class, () -> Criteria.builder().groupBy(nullOpExpr));
+        assertThrows(IllegalArgumentException.class, () -> Criteria.builder().having(nullOpExpr));
+        assertThrows(IllegalArgumentException.class, () -> Criteria.builder().orderBy(nullOpExpr));
+        final IllegalArgumentException addNullOp = assertThrows(IllegalArgumentException.class, () -> Criteria.builder().add(nullOpExpr));
+        assertEquals("Invalid condition for Criteria: operator must not be null", addNullOp.getMessage());
+    }
+
+    @Test
+    void testAddAnonymousConditionFormatsTypeNameInRequireConditionType() {
+        final Map<Operator, String> routed = new java.util.LinkedHashMap<>();
+        routed.put(Operator.WHERE, "Where");
+        routed.put(Operator.GROUP_BY, "GroupBy");
+        routed.put(Operator.HAVING, "Having");
+        routed.put(Operator.ORDER_BY, "OrderBy");
+        routed.put(Operator.LIMIT, "Limit");
+        routed.put(Operator.UNION, "Union");
+        routed.put(Operator.JOIN, "Join");
+
+        for (final Map.Entry<Operator, String> entry : routed.entrySet()) {
+            final Operator op = entry.getKey();
+            final Condition anonymousCondition = new AbstractCondition(op) {
+                @Override
+                public ImmutableList<Object> parameters() {
+                    return ImmutableList.empty();
+                }
+
+                @Override
+                public String toSql(final NamingPolicy namingPolicy) {
+                    return "1 = 1";
+                }
+            };
+            assertTrue(anonymousCondition.getClass().getSimpleName().isEmpty());
+
+            final IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> Criteria.builder().add(anonymousCondition));
+            assertEquals("Invalid condition for operator " + op + ": expected " + entry.getValue() + " but was " + anonymousCondition.getClass().getName(),
+                    error.getMessage());
+        }
+    }
+
+    @Test
+    void testBuildAtomicallyRejectsMutatedPendingPredicateChecks() {
+        final String[] text = { "id > 0" };
+        final SqlExpression mutable = new SqlExpression(text[0]) {
+            @Override
+            public String literal() {
+                return text[0];
+            }
+        };
+
+        // Mutable predicate added first via where(), then combined into pendingWherePredicates via add().
+        final Builder firstMutable = Criteria.builder().where(mutable).add(Filters.eq("b", 2));
+        text[0] = "WHERE id > 0";
+        assertThrows(IllegalArgumentException.class, firstMutable::build);
+        // Atomic rollback: pending state is preserved, so a second build() still rejects it.
+        assertThrows(IllegalArgumentException.class, firstMutable::build);
+        text[0] = "id > 0";
+        final Criteria builtFirst = firstMutable.build();
+        assertEquals(" WHERE ((id > 0) AND (b = 2))", builtFirst.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals(List.of(2), builtFirst.parameters());
+        assertFalse(((And) builtFirst.where().condition()).hasValidatedOperands());
+
+        // Mutable predicate added as a later pending predicate.
+        final Builder middleMutable = Criteria.builder().where(Filters.eq("a", 1)).add(mutable).add(Filters.eq("c", 3));
+        text[0] = "   ";
+        assertThrows(IllegalArgumentException.class, middleMutable::build);
+        assertThrows(IllegalArgumentException.class, middleMutable::build);
+        text[0] = "id > 0";
+        final Criteria builtMiddle = middleMutable.build();
+        assertEquals(" WHERE ((a = 1) AND (id > 0) AND (c = 3))", builtMiddle.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals(List.of(1, 3), builtMiddle.parameters());
+
+        // Mutable predicate flattened from an unvalidated And into pendingPredicateChecks.
+        final Builder flattenedMutable = Criteria.builder().where(new And(mutable, Filters.eq("a", 1))).add(Filters.eq("b", 2));
+        text[0] = "id > 0 /* open";
+        assertThrows(IllegalArgumentException.class, flattenedMutable::build);
+        text[0] = "id > 0";
+        assertEquals(" WHERE ((id > 0) AND (a = 1) AND (b = 2))", flattenedMutable.build().toSql(NamingPolicy.NO_CHANGE));
+    }
+
+    @Test
+    void testWhereHavingLimitStringRejectUnicodeSpacesAndAsciiControlsWithExactMessage() {
+        final String expectedMessage = "'expr' cannot be null or empty or blank";
+
+        for (final String blank : List.of("\u00A0", "\u3000", "\u0000", "\u000B", "\u007F", " \u00A0\u3000\u0000\u000B\u007F\t ")) {
+            assertEquals(expectedMessage, assertThrows(IllegalArgumentException.class, () -> Criteria.builder().where(blank)).getMessage(), blank);
+            assertEquals(expectedMessage, assertThrows(IllegalArgumentException.class, () -> Criteria.builder().having(blank)).getMessage(), blank);
+            assertEquals(expectedMessage, assertThrows(IllegalArgumentException.class, () -> Criteria.builder().limit(blank)).getMessage(), blank);
+        }
+    }
+
+    @Test
+    void testJoinEmptyInputsAreNoOpsAndMultiJoinFailureRollsBack() {
+        final Builder emptyBuilder = Criteria.builder();
+        assertSame(emptyBuilder, emptyBuilder.join(new Join[0]));
+        assertSame(emptyBuilder, emptyBuilder.join(Collections.emptyList()));
+        final Criteria emptyCriteria = emptyBuilder.build();
+        assertTrue(emptyCriteria.joins().isEmpty());
+        assertTrue(emptyCriteria.conditions().isEmpty());
+
+        final Join validJoin = new LeftJoin("orders", Filters.on("u.id", "orders.user_id"));
+
+        // Varargs rollback: failure on 2nd element leaves the 1st join out of the builder.
+        final Builder varargsBuilder = Criteria.builder().where(Filters.eq("a", 1));
+        assertThrows(IllegalArgumentException.class, () -> varargsBuilder.join(validJoin, null));
+        assertTrue(varargsBuilder.build().joins().isEmpty());
+        assertThrows(IllegalArgumentException.class, () -> varargsBuilder.join(validJoin, new Join()));
+        assertTrue(varargsBuilder.build().joins().isEmpty());
+        assertEquals(" WHERE a = 1", varargsBuilder.build().toSql(NamingPolicy.NO_CHANGE));
+        assertEquals(1, varargsBuilder.join(validJoin).build().joins().size());
+
+        // Collection rollback: failure on 2nd element (null, uninitialized Join, or non-Join) leaves the 1st join out.
+        final Builder collectionBuilder = Criteria.builder().where(Filters.eq("a", 1));
+        assertThrows(IllegalArgumentException.class, () -> collectionBuilder.join(Arrays.asList(validJoin, null)));
+        assertTrue(collectionBuilder.build().joins().isEmpty());
+        assertThrows(IllegalArgumentException.class, () -> collectionBuilder.join(Arrays.asList(validJoin, new Join())));
+        assertTrue(collectionBuilder.build().joins().isEmpty());
+        @SuppressWarnings({ "unchecked", "rawtypes" })
+        final java.util.Collection<Join> mixed = (java.util.Collection) Arrays.asList(validJoin, new Where(Filters.eq("x", 1)));
+        assertThrows(IllegalArgumentException.class, () -> collectionBuilder.join(mixed));
+        assertTrue(collectionBuilder.build().joins().isEmpty());
+        assertEquals(" WHERE a = 1", collectionBuilder.build().toSql(NamingPolicy.NO_CHANGE));
+    }
+
+    @Test
+    void testFindConditionsForNonCriteriaInterleavedAndSingletonConditions() {
+        final Join left1 = new LeftJoin("t1", Filters.on("a", "b"));
+        final Join inner1 = new InnerJoin("t2", Filters.on("c", "d"));
+        final Join left2 = new LeftJoin("t3", Filters.on("e", "f"));
+        final Union union1 = new Union(Filters.subQuery("SELECT id FROM s1"));
+        final Intersect intersect1 = new Intersect(Filters.subQuery("SELECT id FROM s2"));
+        final Union union2 = new Union(Filters.subQuery("SELECT id FROM s3"));
+
+        final Criteria criteria = Criteria.builder()
+                .join(left1, inner1, left2)
+                .where(Filters.eq("active", true))
+                .groupBy("dept")
+                .having(Filters.gt("COUNT(*)", 1))
+                .add(union1)
+                .add(intersect1)
+                .add(union2)
+                .orderBy("dept")
+                .limit(10)
+                .build();
+
+        // Non-Criteria operators return the shared empty list.
+        for (final Operator nonCriteria : Arrays.asList(null, Operator.EQUAL, Operator.AND, Operator.ON, Operator.USING, Operator.OFFSET,
+                Operator.FOR_UPDATE)) {
+            assertSame(ImmutableList.empty(), criteria.findConditions(nonCriteria), String.valueOf(nonCriteria));
+        }
+
+        // Interleaved joins sharing MASK_JOIN return matches in order without stopping at sibling join types.
+        assertEquals(List.of(left1, left2), criteria.findConditions(Operator.LEFT_JOIN));
+        assertEquals(List.of(inner1), criteria.findConditions(Operator.INNER_JOIN));
+        assertSame(ImmutableList.empty(), criteria.findConditions(Operator.RIGHT_JOIN));
+
+        // Interleaved set operations sharing MASK_SET_OP return matches in order without stopping at sibling set-op types.
+        assertEquals(List.of(union1, union2), criteria.findConditions(Operator.UNION));
+        assertEquals(List.of(intersect1), criteria.findConditions(Operator.INTERSECT));
+        assertSame(ImmutableList.empty(), criteria.findConditions(Operator.EXCEPT));
+
+        // Singleton clauses return a 1-element list holding the exact clause instance.
+        assertEquals(1, criteria.findConditions(Operator.WHERE).size());
+        assertSame(criteria.where(), criteria.findConditions(Operator.WHERE).get(0));
+        assertEquals(1, criteria.findConditions(Operator.GROUP_BY).size());
+        assertSame(criteria.groupBy(), criteria.findConditions(Operator.GROUP_BY).get(0));
+        assertEquals(1, criteria.findConditions(Operator.HAVING).size());
+        assertSame(criteria.having(), criteria.findConditions(Operator.HAVING).get(0));
+        assertEquals(1, criteria.findConditions(Operator.ORDER_BY).size());
+        assertSame(criteria.orderBy(), criteria.findConditions(Operator.ORDER_BY).get(0));
+        assertEquals(1, criteria.findConditions(Operator.LIMIT).size());
+        assertSame(criteria.limit(), criteria.findConditions(Operator.LIMIT).get(0));
+    }
+
+    @Test
+    void testSetOperationsRejectNullOrUninitializedSubQueryOnBuilderAndViaAdd() {
+        final SubQuery uninitialized = new SubQuery();
+        final SubQuery valid = Filters.subQuery("SELECT 1");
+        final Builder builder = Criteria.builder().where(Filters.eq("a", 1));
+
+        // Direct builder set-op methods reject null and uninitialized SubQuery.
+        for (final Runnable call : List.<Runnable> of(() -> builder.union(null), () -> builder.unionAll(null), () -> builder.intersect(null),
+                () -> builder.except(null), () -> builder.minus(null))) {
+            final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, call::run);
+            assertTrue(ex.getMessage().contains("subQuery"), ex.getMessage());
+        }
+        for (final Runnable call : List.<Runnable> of(() -> builder.union(uninitialized), () -> builder.unionAll(uninitialized),
+                () -> builder.intersect(uninitialized), () -> builder.except(uninitialized), () -> builder.minus(uninitialized))) {
+            final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, call::run);
+            assertEquals("subQuery operator must not be null", ex.getMessage());
+        }
+
+        // add(setOp) rejects set-op clauses whose subQuery() returns null or an uninitialized SubQuery.
+        final List<Clause> nullSubQuerySetOps = List.of(new Union(valid) {
+            @Override
+            public SubQuery subQuery() {
+                return null;
+            }
+        }, new UnionAll(valid) {
+            @Override
+            public SubQuery subQuery() {
+                return null;
+            }
+        }, new Intersect(valid) {
+            @Override
+            public SubQuery subQuery() {
+                return null;
+            }
+        }, new Except(valid) {
+            @Override
+            public SubQuery subQuery() {
+                return null;
+            }
+        }, new Minus(valid) {
+            @Override
+            public SubQuery subQuery() {
+                return null;
+            }
+        });
+        for (final Clause setOp : nullSubQuerySetOps) {
+            final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> builder.add(setOp), setOp.operator().toString());
+            assertTrue(ex.getMessage().contains("subQuery"), ex.getMessage());
+        }
+
+        final List<Clause> uninitSubQuerySetOps = List.of(new Union(valid) {
+            @Override
+            public SubQuery subQuery() {
+                return uninitialized;
+            }
+        }, new UnionAll(valid) {
+            @Override
+            public SubQuery subQuery() {
+                return uninitialized;
+            }
+        }, new Intersect(valid) {
+            @Override
+            public SubQuery subQuery() {
+                return uninitialized;
+            }
+        }, new Except(valid) {
+            @Override
+            public SubQuery subQuery() {
+                return uninitialized;
+            }
+        }, new Minus(valid) {
+            @Override
+            public SubQuery subQuery() {
+                return uninitialized;
+            }
+        });
+        for (final Clause setOp : uninitSubQuerySetOps) {
+            final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> builder.add(setOp), setOp.operator().toString());
+            assertEquals("subQuery operator must not be null", ex.getMessage());
+        }
+
+        // Uninitialized set-op clauses (null operator) are also rejected by add().
+        for (final Clause uninitClause : List.of(new Union(), new UnionAll(), new Intersect(), new Except(), new Minus())) {
+            final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> builder.add(uninitClause));
+            assertEquals("Invalid condition for Criteria: operator must not be null", ex.getMessage());
+        }
+
+        // Rejected set operations leave the builder untouched.
+        final Criteria built = builder.build();
+        assertTrue(built.setOperations().isEmpty());
+        assertEquals(" WHERE a = 1", built.toSql(NamingPolicy.NO_CHANGE));
+    }
+
+    @Test
+    void testToSqlTerminatesTrailingLineCommentOnSingleAndLastClauseButNotSelectModifierOnly() {
+        // SelectModifier-only Criteria (size == 0) does NOT append a trailing newline.
+        final Criteria modifierOnly = Criteria.builder().selectModifier("DISTINCT -- mod").build();
+        assertEquals(" DISTINCT -- mod", modifierOnly.toSql(NamingPolicy.NO_CHANGE));
+
+        // Single-clause Criteria (size == 1) terminates a trailing line comment on its clause, with or without selectModifier.
+        final Criteria singleUnion = Criteria.builder().union(new SubQuery("SELECT id FROM t -- single")).build();
+        assertEquals(" UNION SELECT id FROM t -- single\n", singleUnion.toSql(NamingPolicy.NO_CHANGE));
+
+        final Where trailingWhere = new Where(Filters.eq("active", true)) {
+            @Override
+            public String toSql(final NamingPolicy namingPolicy) {
+                return "WHERE active = true -- where comment";
+            }
+        };
+        assertEquals(" WHERE active = true -- where comment\n", Criteria.builder().where(trailingWhere).build().toSql(NamingPolicy.NO_CHANGE));
+
+        final Criteria modifierAndSingle = Criteria.builder().selectModifier("DISTINCT -- mod").union(new SubQuery("SELECT id FROM t -- single")).build();
+        assertEquals(" DISTINCT -- mod\n UNION SELECT id FROM t -- single\n", modifierAndSingle.toSql(NamingPolicy.NO_CHANGE));
+
+        // Multi-clause Criteria terminates a trailing line comment on the last clause (as well as earlier clauses).
+        final Criteria multiLastComment = Criteria.builder().where(Filters.eq("active", true)).union(new SubQuery("SELECT id FROM t -- last")).build();
+        assertEquals(" WHERE active = true UNION SELECT id FROM t -- last\n", multiLastComment.toSql(NamingPolicy.NO_CHANGE));
+
+        final Criteria multiAllComments = Criteria.builder()
+                .selectModifier("DISTINCT -- mod")
+                .where(trailingWhere)
+                .union(new SubQuery("SELECT id FROM t -- last"))
+                .build();
+        assertEquals(" DISTINCT -- mod\n WHERE active = true -- where comment\n UNION SELECT id FROM t -- last\n",
+                multiAllComments.toSql(NamingPolicy.NO_CHANGE));
+    }
 }

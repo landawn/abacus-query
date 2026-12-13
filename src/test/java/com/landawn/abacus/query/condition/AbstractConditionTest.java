@@ -2152,4 +2152,259 @@ public class AbstractConditionTest extends TestBase {
             return Objects.hash(operator, value);
         }
     }
+
+    @Test
+    void testControlWhitespaceDoesNotBypassClauseOrConnectorDetection() {
+        for (final char ctrl : new char[] { '\u000B', '\u001C', '\u001D', '\u001E', '\u001F' }) {
+            assertThrows(IllegalArgumentException.class, () -> new Where(SqlExpression.of(ctrl + "WHERE id = 1")));
+            assertThrows(IllegalArgumentException.class, () -> new Where(SqlExpression.of(ctrl + "ON a.id = b.id")));
+            assertThrows(IllegalArgumentException.class, () -> new Where(SqlExpression.of(ctrl + "USING (id)")));
+            assertThrows(IllegalArgumentException.class, () -> new On(SqlExpression.of(ctrl + "ORDER BY id")));
+        }
+    }
+
+    @Test
+    void testSqlExpressionSubclassOverridingOperatorDoesNotBypassPredicateChecks() {
+        final SqlExpression disguisedWhere = new SqlExpression("id = 1") {
+            @Override
+            public Operator operator() {
+                return Operator.WHERE;
+            }
+        };
+        final SqlExpression disguisedOn = new SqlExpression("a.id = b.id") {
+            @Override
+            public Operator operator() {
+                return Operator.ON;
+            }
+        };
+        assertTrue(AbstractCondition.isClause(disguisedWhere));
+        assertTrue(AbstractCondition.isOnOrUsing(disguisedOn));
+        assertThrows(IllegalArgumentException.class, () -> new Where(disguisedWhere));
+        assertThrows(IllegalArgumentException.class, () -> new On(disguisedOn));
+    }
+
+    @Test
+    void testUnmatchedClosingParenthesisDoesNotUnderflowProjectionDepth() {
+        final SubQuery twoCols = new SubQuery("t", "a), b", null);
+        assertThrows(IllegalArgumentException.class, () -> new Equal("id", twoCols));
+        // An unmatched ')' must not underflow depth below 0 and hide a trailing top-level wildcard '*'.
+        final SubQuery wildcardAfterExtraClose = new SubQuery("t", "a), *", null);
+        assertDoesNotThrow(() -> new Equal("id", wildcardAfterExtraClose));
+    }
+
+    @Test
+    void testConcatPropNamesHandlesLiveCollectionAndNullArgumentNameInOperandValidation() {
+        final java.util.Collection<String> growing = new java.util.AbstractCollection<>() {
+            @Override
+            public java.util.Iterator<String> iterator() {
+                return java.util.List.of("a", "b").iterator();
+            }
+
+            @Override
+            public int size() {
+                return 0;
+            }
+        };
+        assertEquals("(a, b)", AbstractCondition.concatPropNames(growing));
+
+        assertEquals("null", AbstractCondition.concatPropNames(java.util.Collections.singletonList((String) null)));
+
+        final IllegalArgumentException nullArgName = assertThrows(IllegalArgumentException.class,
+                () -> AbstractCondition.validateNonQuantifiedValueOperands(java.util.List.of(NamedProperty.of("x")), null));
+        assertTrue(nullArgName.getMessage().contains("values[0]"), nullArgName.getMessage());
+    }
+
+    @Test
+    void testContainsWildcardTokenAndScanProjectionItemsClampDepthUnderflow() throws Exception {
+        // Single item without commas bypasses projection splitting so containsWildcardToken inspects the unmatched ')'.
+        final SubQuery qualifiedWildcardAfterClose = new SubQuery("t", List.of("a) t.*"), null);
+        assertSame(qualifiedWildcardAfterClose, assertDoesNotThrow(() -> new InSubQuery(List.of("c1", "c2"), qualifiedWildcardAfterClose)).subQuery());
+        assertSame(qualifiedWildcardAfterClose, assertDoesNotThrow(() -> new NotInSubQuery(List.of("c1", "c2"), qualifiedWildcardAfterClose)).subQuery());
+
+        // Two-element projection where the first item contains an unmatched ')' before a qualified wildcard:
+        // if depth underflowed below 0, containsWildcardToken would return false and Equal (arity 1) would reject arity 2.
+        final SubQuery multiItemWildcardAfterClose = new SubQuery("t", List.of("a) t.*", "b"), null);
+        assertSame(multiItemWildcardAfterClose, assertDoesNotThrow(() -> new Equal("id", multiItemWildcardAfterClose)).propValue());
+        assertSame(multiItemWildcardAfterClose, assertDoesNotThrow(() -> new InSubQuery(List.of("c1", "c2", "c3"), multiItemWildcardAfterClose)).subQuery());
+
+        // Bare '*' with no right operand after an unmatched ')' is also recognized as a top-level wildcard.
+        final SubQuery bareWildcardAfterClose = new SubQuery("t", List.of("a) *"), null);
+        assertSame(bareWildcardAfterClose, assertDoesNotThrow(() -> new InSubQuery(List.of("c1", "c2"), bareWildcardAfterClose)).subQuery());
+
+        // Clamping at 0 also prevents a stray ')' from making a subsequent parenthesized '(t.*)' appear at depth 0.
+        final SubQuery parenthesizedWildcardAfterClose = new SubQuery("t", List.of("a) (t.*)"), null);
+        assertDoesNotThrow(() -> new Equal("id", parenthesizedWildcardAfterClose));
+        assertThrows(IllegalArgumentException.class, () -> new InSubQuery(List.of("c1", "c2"), parenthesizedWildcardAfterClose));
+
+        final var containsWildcard = AbstractCondition.class.getDeclaredMethod("containsWildcardToken", String.class);
+        containsWildcard.setAccessible(true);
+        assertEquals(true, containsWildcard.invoke(null, "a) t.*"));
+        assertEquals(true, containsWildcard.invoke(null, "a) *"));
+        assertEquals(false, containsWildcard.invoke(null, "a) (t.*)"));
+        assertEquals(false, containsWildcard.invoke(null, "a) COUNT(*)"));
+
+        // scanProjectionItems clamps depth at 0 both for top-level commas after ')' and parenthesized commas after ')'.
+        final List<String> splitTopLevel = new ArrayList<>();
+        assertEquals(2, AbstractCondition.scanProjectionItems("a), b", splitTopLevel));
+        assertEquals(List.of("a)", "b"), splitTopLevel);
+
+        final List<String> splitParenthesized = new ArrayList<>();
+        assertEquals(1, AbstractCondition.scanProjectionItems("a) (b, c)", splitParenthesized));
+        assertTrue(splitParenthesized.isEmpty());
+
+        final SubQuery singleParenthesizedItem = new SubQuery("t", List.of("a) (b, c)"), null);
+        assertEquals(List.of("a) (b, c)"), singleParenthesizedItem.selectPropNames());
+        assertDoesNotThrow(() -> new Equal("id", singleParenthesizedItem));
+        assertThrows(IllegalArgumentException.class, () -> new InSubQuery(List.of("c1", "c2"), singleParenthesizedItem));
+    }
+
+    @Test
+    void testAsciiControlCharsInIsClauseAndIsOnOrUsing() {
+        for (final char ctrl : new char[] { '\u0000', '\u0001', '\u007F', '\u000B' }) {
+            final String label = String.format("U+%04X", (int) ctrl);
+
+            assertTrue(AbstractCondition.isClause(SqlExpression.of(ctrl + "WHERE 1=1")), label);
+            assertTrue(AbstractCondition.isClause(SqlExpression.of(ctrl + "ORDER" + ctrl + "BY id")), label);
+            assertTrue(AbstractCondition.isClause(SqlExpression.of("ORDER" + ctrl + "BY id")), label);
+            assertFalse(AbstractCondition.isClause(SqlExpression.of("offset" + ctrl + "> 5")), label);
+
+            assertTrue(AbstractCondition.isOnOrUsing(SqlExpression.of(ctrl + "ON 1=1")), label);
+            assertTrue(AbstractCondition.isOnOrUsing(SqlExpression.of(ctrl + "USING (id)")), label);
+            assertTrue(AbstractCondition.isOnOrUsing(SqlExpression.of("ON" + ctrl + "a = b")), label);
+
+            assertTrue(AbstractCondition.containsNonPredicateComponent(SqlExpression.of(ctrl + "WHERE 1=1")), label);
+            assertTrue(AbstractCondition.containsNonPredicateComponent(SqlExpression.of(ctrl + "ON 1=1")), label);
+            assertTrue(AbstractCondition.containsNonPredicateComponent(SqlExpression.of(ctrl + "USING (id)")), label);
+
+            assertThrows(IllegalArgumentException.class, () -> new Where(SqlExpression.of(ctrl + "WHERE 1=1")), label);
+            assertThrows(IllegalArgumentException.class, () -> new Where(SqlExpression.of(ctrl + "ON 1=1")), label);
+            assertThrows(IllegalArgumentException.class, () -> new Where(SqlExpression.of(ctrl + "USING (id)")), label);
+
+            assertFalse(AbstractCondition.isClause(SqlExpression.of(String.valueOf(ctrl))), label);
+            assertFalse(AbstractCondition.isOnOrUsing(SqlExpression.of(String.valueOf(ctrl))), label);
+            assertTrue(AbstractCondition.isEmptyPredicate(SqlExpression.of(String.valueOf(ctrl))), label);
+        }
+    }
+
+    @Test
+    void testCustomSqlExpressionSubclassOverridingOperatorToUsing() {
+        final SqlExpression disguisedUsing = new SqlExpression("id = 1") {
+            @Override
+            public Operator operator() {
+                return Operator.USING;
+            }
+        };
+
+        assertTrue(AbstractCondition.isOnOrUsing(disguisedUsing));
+        assertFalse(AbstractCondition.isClause(disguisedUsing));
+        assertTrue(AbstractCondition.containsOnOrUsing(disguisedUsing));
+        assertEquals(AbstractCondition.SQL_EXPR_ON_OR_USING, AbstractCondition.classifySqlExpression(disguisedUsing));
+
+        final IllegalArgumentException whereEx = assertThrows(IllegalArgumentException.class, () -> Criteria.builder().where(disguisedUsing));
+        assertEquals("Invalid condition for where: ON/USING conditions are not supported", whereEx.getMessage());
+
+        assertThrows(IllegalArgumentException.class, () -> Filters.and(disguisedUsing, Filters.eq("a", 1)));
+        assertThrows(IllegalArgumentException.class, () -> new Not(disguisedUsing));
+        assertThrows(IllegalArgumentException.class, () -> new Where(disguisedUsing));
+    }
+
+    @Test
+    void testValidateNonQuantifiedValueOperandsIndexedOverloadsWithNullArgumentName() {
+        final IllegalArgumentException nullCollection = assertThrows(IllegalArgumentException.class,
+                () -> AbstractCondition.validateNonQuantifiedValueOperands(null, null));
+        assertTrue(nullCollection.getMessage().contains("values"), nullCollection.getMessage());
+
+        final IllegalArgumentException nullRow = assertThrows(IllegalArgumentException.class,
+                () -> AbstractCondition.validateNonQuantifiedValueOperands(null, null, 2));
+        assertTrue(nullRow.getMessage().contains("values[2]"), nullRow.getMessage());
+
+        final IllegalArgumentException firstElementInRow = assertThrows(IllegalArgumentException.class,
+                () -> AbstractCondition.validateNonQuantifiedValueOperands(List.of(NamedProperty.of("x")), null, 2));
+        assertTrue(firstElementInRow.getMessage().contains("values[2][0]"), firstElementInRow.getMessage());
+
+        final IllegalArgumentException secondElementInRow = assertThrows(IllegalArgumentException.class,
+                () -> AbstractCondition.validateNonQuantifiedValueOperands(List.of("ok", new Equal("a", 1)), null, 2));
+        assertTrue(secondElementInRow.getMessage().contains("values[2][1]"), secondElementInRow.getMessage());
+
+        final IllegalArgumentException indexedSingle = assertThrows(IllegalArgumentException.class,
+                () -> AbstractCondition.validateNonQuantifiedValueOperand(NamedProperty.of("x"), null, 2));
+        assertTrue(indexedSingle.getMessage().contains("values[2]"), indexedSingle.getMessage());
+
+        final IllegalArgumentException indexedRowElement = assertThrows(IllegalArgumentException.class,
+                () -> AbstractCondition.validateNonQuantifiedValueOperand(new Any(new SubQuery("SELECT 1")), null, 2, 0));
+        assertTrue(indexedRowElement.getMessage().contains("values[2][0]"), indexedRowElement.getMessage());
+
+        final SqlExpression validExpr = SqlExpression.of("x + 1");
+        assertSame(validExpr, AbstractCondition.validateNonQuantifiedValueOperand(validExpr, null, 2));
+        assertSame(validExpr, AbstractCondition.validateNonQuantifiedValueOperand(validExpr, null, 2, 0));
+        assertEquals("ok", AbstractCondition.validateNonQuantifiedValueOperand("ok", null, 2));
+        assertEquals("ok", AbstractCondition.validateNonQuantifiedValueOperand("ok", null, 2, 0));
+    }
+
+    @Test
+    void testConcatPropNamesEdgeCasesAndCreateSortSpecPairOverloads() {
+        assertEquals("null", AbstractCondition.concatPropNames(new String[] { null }));
+        assertEquals("", AbstractCondition.concatPropNames((String[]) null));
+        assertEquals("", AbstractCondition.concatPropNames((Collection<String>) null));
+
+        final Collection<String> shrinkingToEmpty = new AbstractCollection<>() {
+            @Override
+            public Iterator<String> iterator() {
+                return Collections.emptyIterator();
+            }
+
+            @Override
+            public int size() {
+                return 3;
+            }
+        };
+        assertEquals("", AbstractCondition.concatPropNames(shrinkingToEmpty));
+
+        final Collection<String> shrinkingToOne = new AbstractCollection<>() {
+            @Override
+            public Iterator<String> iterator() {
+                return List.of("only").iterator();
+            }
+
+            @Override
+            public int size() {
+                return 3;
+            }
+        };
+        assertEquals("only", AbstractCondition.concatPropNames(shrinkingToOne));
+
+        final Collection<String> growingFromOne = new AbstractCollection<>() {
+            @Override
+            public Iterator<String> iterator() {
+                return List.of("a", "b", "c").iterator();
+            }
+
+            @Override
+            public int size() {
+                return 1;
+            }
+        };
+        assertEquals("(a, b, c)", AbstractCondition.concatPropNames(growingFromOne));
+
+        // 2-pair createSortSpec: normal, trailing "--" comments, and duplicate p1 == p2.
+        assertEquals("a ASC, b DESC", AbstractCondition.createSortSpec("a", SortDirection.ASC, "b", SortDirection.DESC));
+        assertEquals("a -- c1\n ASC, b -- c2\n DESC", AbstractCondition.createSortSpec("a -- c1", SortDirection.ASC, "b -- c2", SortDirection.DESC));
+        final IllegalArgumentException dup2 = assertThrows(IllegalArgumentException.class,
+                () -> AbstractCondition.createSortSpec("a", SortDirection.ASC, "a", SortDirection.DESC));
+        assertEquals("Duplicate property name: a", dup2.getMessage());
+
+        // 3-pair createSortSpec: normal, trailing "--" comments, and duplicates p1 == p2, p1 == p3, p2 == p3.
+        assertEquals("a ASC, b DESC, c ASC", AbstractCondition.createSortSpec("a", SortDirection.ASC, "b", SortDirection.DESC, "c", SortDirection.ASC));
+        assertEquals("a -- c1\n ASC, b -- c2\n DESC, c -- c3\n ASC",
+                AbstractCondition.createSortSpec("a -- c1", SortDirection.ASC, "b -- c2", SortDirection.DESC, "c -- c3", SortDirection.ASC));
+        final IllegalArgumentException dup3FirstSecond = assertThrows(IllegalArgumentException.class,
+                () -> AbstractCondition.createSortSpec("a", SortDirection.ASC, "a", SortDirection.DESC, "c", SortDirection.ASC));
+        assertEquals("Duplicate property name: a", dup3FirstSecond.getMessage());
+        final IllegalArgumentException dup3FirstThird = assertThrows(IllegalArgumentException.class,
+                () -> AbstractCondition.createSortSpec("a", SortDirection.ASC, "b", SortDirection.DESC, "a", SortDirection.ASC));
+        assertEquals("Duplicate property name: a", dup3FirstThird.getMessage());
+        final IllegalArgumentException dup3SecondThird = assertThrows(IllegalArgumentException.class,
+                () -> AbstractCondition.createSortSpec("a", SortDirection.ASC, "b", SortDirection.DESC, "b", SortDirection.ASC));
+        assertEquals("Duplicate property name: b", dup3SecondThird.getMessage());
+    }
 }

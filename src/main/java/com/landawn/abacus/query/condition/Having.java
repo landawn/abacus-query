@@ -141,4 +141,12 @@ public class Having extends Clause {
     public Having(final Condition condition) {
         super(Operator.HAVING, condition);
     }
+
+    /**
+     * Trusted package-private constructor used by internal callers ({@link Criteria}) after
+     * validating {@code validatedCondition}, avoiding redundant re-validation.
+     */
+    Having(final Condition validatedCondition, final boolean trusted) {
+        super(Operator.HAVING, validatedCondition, trusted);
+    }
 }

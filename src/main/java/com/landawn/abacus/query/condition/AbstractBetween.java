@@ -15,7 +15,6 @@
 package com.landawn.abacus.query.condition;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 
 import com.landawn.abacus.query.QueryUtil;
@@ -110,7 +109,7 @@ public abstract class AbstractBetween extends ComposableCondition {
      *                                  if either bound is {@code null}, a {@link NamedProperty}, an ordinary predicate or query clause,
      *                                  a {@link SqlExpression} with no SQL tokens or an unterminated block comment, an {@link All}, {@link Any}, or {@link Some}
      *                                  quantified operand, or a scalar {@link SubQuery} with a known, non-wildcard
-     *                                  projection containing multiple columns, or if either bound is a cyclic object array
+     *                                  projection with a column count other than one, or if either bound is a cyclic object array
      */
     protected AbstractBetween(final String propName, final Operator operator, final Object minValue, final Object maxValue) {
         super(validateOperator(operator));
@@ -173,45 +172,85 @@ public abstract class AbstractBetween extends ComposableCondition {
     }
 
     /**
-     * Returns the lower bound of the range. For {@link Between} this is the inclusive lower bound;
-     * for {@link NotBetween} this is the lower bound of the excluded range.
+     * Returns the lower bound of the range without an unchecked generic cast. For {@link Between} this is the
+     * inclusive lower bound; for {@link NotBetween} this is the lower bound of the excluded range.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
      * Between between = new Between("age", 18, 65);
-     * Integer min = between.minValue();   // 18
+     * Object min = between.minValue();   // 18
      * }</pre>
      *
-     * @param <T> the expected type of the minimum value (caller-supplied; an unchecked cast is
-     *            performed internally and a {@link ClassCastException} may be thrown at the call site)
      * @return the configured minimum value, which may be a literal, a {@link SqlExpression}, or a
      *         scalar {@link SubQuery}; known mutable JDK values are returned as defensive copies;
      *         {@code null} is returned only for an uninitialized serialization-framework instance
+     * @see #minValueAs(Class)
      */
-    @SuppressWarnings("unchecked")
-    public <T> T minValue() {
-        return (T) snapshotMutableValue(minValue);
+    public Object minValue() {
+        return snapshotMutableValue(minValue);
     }
 
     /**
-     * Returns the upper bound of the range. For {@link Between} this is the inclusive upper bound;
-     * for {@link NotBetween} this is the upper bound of the excluded range.
+     * Returns the lower bound of the range, checked at runtime against {@code valueType}.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
      * Between between = new Between("age", 18, 65);
-     * Integer max = between.maxValue();   // 65
+     * Integer min = between.minValueAs(Integer.class);   // 18
      * }</pre>
      *
-     * @param <T> the expected type of the maximum value (caller-supplied; an unchecked cast is
-     *            performed internally and a {@link ClassCastException} may be thrown at the call site)
+     * @param <T> the expected type of the minimum value
+     * @param valueType the expected class of the minimum value (must not be {@code null})
+     * @return the minimum value cast to {@code valueType}, or {@code null} for an uninitialized instance;
+     *         known mutable JDK values are returned as defensive copies
+     * @throws IllegalArgumentException if {@code valueType} is {@code null}
+     * @throws ClassCastException if the minimum value is not {@code null} and is not an instance of {@code valueType}
+     * @see #minValue()
+     */
+    public <T> T minValueAs(final Class<T> valueType) {
+        N.checkArgNotNull(valueType, cs.valueType);
+        return valueType.cast(snapshotMutableValue(minValue));
+    }
+
+    /**
+     * Returns the upper bound of the range without an unchecked generic cast. For {@link Between} this is the
+     * inclusive upper bound; for {@link NotBetween} this is the upper bound of the excluded range.
+     *
+     * <p><b>Usage Examples:</b></p>
+     * <pre>{@code
+     * Between between = new Between("age", 18, 65);
+     * Object max = between.maxValue();   // 65
+     * }</pre>
+     *
      * @return the configured maximum value, which may be a literal, a {@link SqlExpression}, or a
      *         scalar {@link SubQuery}; known mutable JDK values are returned as defensive copies;
      *         {@code null} is returned only for an uninitialized serialization-framework instance
+     * @see #maxValueAs(Class)
      */
-    @SuppressWarnings("unchecked")
-    public <T> T maxValue() {
-        return (T) snapshotMutableValue(maxValue);
+    public Object maxValue() {
+        return snapshotMutableValue(maxValue);
+    }
+
+    /**
+     * Returns the upper bound of the range, checked at runtime against {@code valueType}.
+     *
+     * <p><b>Usage Examples:</b></p>
+     * <pre>{@code
+     * Between between = new Between("age", 18, 65);
+     * Integer max = between.maxValueAs(Integer.class);   // 65
+     * }</pre>
+     *
+     * @param <T> the expected type of the maximum value
+     * @param valueType the expected class of the maximum value (must not be {@code null})
+     * @return the maximum value cast to {@code valueType}, or {@code null} for an uninitialized instance;
+     *         known mutable JDK values are returned as defensive copies
+     * @throws IllegalArgumentException if {@code valueType} is {@code null}
+     * @throws ClassCastException if the maximum value is not {@code null} and is not an instance of {@code valueType}
+     * @see #maxValue()
+     */
+    public <T> T maxValueAs(final Class<T> valueType) {
+        N.checkArgNotNull(valueType, cs.valueType);
+        return valueType.cast(snapshotMutableValue(maxValue));
     }
 
     /**
@@ -240,8 +279,8 @@ public abstract class AbstractBetween extends ComposableCondition {
      * this condition or a later call; other application-defined mutable values remain shared by reference.</p>
      *
      * @return an immutable list containing {@code [minValue, maxValue]}, or their respective
-     *         parameters spliced in where a bound is itself a {@link Condition}; known mutable JDK
-     *         bounds are returned as defensive copies
+     *         parameters spliced in where a bound is itself a {@link Condition}, or an empty immutable
+     *         list for an uninitialized instance; known mutable JDK bounds are returned as defensive copies
      */
     @Override
     public ImmutableList<Object> parameters() {
@@ -262,11 +301,17 @@ public abstract class AbstractBetween extends ComposableCondition {
     /**
      * Appends this range condition's bound parameters ({@code minValue}, then {@code maxValue}) to
      * {@code out}, recursing into nested condition bounds via {@link #appendParametersOf(Condition, List)}.
+     * Uninitialized deserialization instances (missing operator or bounds) append nothing.
      *
      * @param out the list to append to (must not be {@code null})
      */
     @Override
     protected void appendParametersTo(final List<Object> out) {
+        // Uninitialized deserialization instances (or subclasses overriding operator() on one) have no valid bounds.
+        if (operator() == null || minValue == null || maxValue == null) {
+            return;
+        }
+
         if (!rebuildParametersPerCall && !(minValue instanceof Condition) && !(maxValue instanceof Condition)) {
             out.add(minValue);
             out.add(maxValue);
@@ -277,9 +322,13 @@ public abstract class AbstractBetween extends ComposableCondition {
     }
 
     private ImmutableList<Object> computeParameters() {
+        // Guard bounds alongside operator() so List.of(minValue, maxValue) cannot throw NPE on uninitialized instances.
+        if (operator() == null || minValue == null || maxValue == null) {
+            return ImmutableList.empty();
+        }
+
         if (!rebuildParametersPerCall && !(minValue instanceof Condition) && !(maxValue instanceof Condition)) {
-            return minValue != null && maxValue != null ? ImmutableList.wrap(List.of(minValue, maxValue))
-                    : ImmutableList.wrap(Arrays.asList(minValue, maxValue));
+            return ImmutableList.wrap(List.of(minValue, maxValue));
         }
 
         final List<Object> parameters = new ArrayList<>(2);

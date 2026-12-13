@@ -116,7 +116,9 @@ public abstract class ComposableCondition extends AbstractCondition {
         validateComposableOperand(this, "and");
         validateComposableOperand(condition, "and");
 
-        return new And(List.of(this, condition), true);
+        final And result = new And(List.of(this, condition), true);
+        result.markOperandsValidated();
+        return result;
     }
 
     /**
@@ -145,7 +147,9 @@ public abstract class ComposableCondition extends AbstractCondition {
         validateComposableOperand(this, "or");
         validateComposableOperand(condition, "or");
 
-        return new Or(List.of(this, condition), true);
+        final Or result = new Or(List.of(this, condition), true);
+        result.markOperandsValidated();
+        return result;
     }
 
     /**
@@ -185,10 +189,19 @@ public abstract class ComposableCondition extends AbstractCondition {
         validateComposableOperand(condition, "xor");
 
         // Both operands are already validated above; construct the (A AND NOT B) OR (NOT A AND B)
-        // expansion via trusted package-private constructors to avoid re-walking both subtrees.
-        final And leftBranch = new And(List.of(this, new Not(condition, true)), true);
-        final And rightBranch = new And(List.of(new Not(this, true), condition), true);
+        // expansion via trusted package-private constructors to avoid re-walking both subtrees,
+        // and mark each stable node validated so subsequent compositions skip redundant re-walks.
+        final Not notCondition = new Not(condition, true);
+        notCondition.markOperandValidated();
+        final Not notThis = new Not(this, true);
+        notThis.markOperandValidated();
+        final And leftBranch = new And(List.of(this, notCondition), true);
+        leftBranch.markOperandsValidated();
+        final And rightBranch = new And(List.of(notThis, condition), true);
+        rightBranch.markOperandsValidated();
 
-        return new Or(List.of(leftBranch, rightBranch), true);
+        final Or result = new Or(List.of(leftBranch, rightBranch), true);
+        result.markOperandsValidated();
+        return result;
     }
 }

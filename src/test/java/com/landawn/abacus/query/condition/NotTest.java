@@ -362,4 +362,96 @@ public class NotTest extends TestBase {
         String result = condition.toSql(NamingPolicy.SNAKE_CASE);
         assertTrue(result.contains("first_name"));
     }
+
+    @Test
+    void testEqualsShortCircuitsOnOperatorTypeDepthAndSharedTailBeforeComparingInnerConditions() {
+        final class CountingCondition extends ComposableCondition {
+            int equalsCalls;
+            private final String label;
+
+            CountingCondition(final String label) {
+                super(Operator.EQUAL);
+                this.label = label;
+            }
+
+            @Override
+            public ImmutableList<Object> parameters() {
+                return ImmutableList.empty();
+            }
+
+            @Override
+            public String toSql(final NamingPolicy namingPolicy) {
+                return label + " = 1";
+            }
+
+            @Override
+            public boolean equals(final Object obj) {
+                equalsCalls++;
+                return obj instanceof final CountingCondition other && label.equals(other.label);
+            }
+
+            @Override
+            public int hashCode() {
+                return label.hashCode();
+            }
+        }
+
+        final class CustomOpNot extends Not {
+            private final Operator customOp;
+
+            CustomOpNot(final Condition cond, final Operator customOp) {
+                super(cond);
+                this.customOp = customOp;
+            }
+
+            @Override
+            public Operator operator() {
+                return customOp;
+            }
+        }
+
+        final CountingCondition left = new CountingCondition("x");
+        final CountingCondition rightSame = new CountingCondition("x");
+        final CountingCondition rightDiff = new CountingCondition("y");
+
+        // Different types (non-Not, Not subclass, or mismatched nesting depth) short-circuit without comparing inner conditions.
+        assertFalse(new Not(left).equals(new Equal("x", 1)));
+        assertFalse(new Not(new Not(left)).equals(new Equal("x", 1)));
+        final Not customSubclass = new Not(rightSame) {
+        };
+        assertFalse(new Not(left).equals(customSubclass));
+        assertFalse(new Not(new Not(left)).equals(new Not(customSubclass)));
+        assertFalse(new Not(new Not(left)).equals(new Not(rightSame)));
+        assertEquals(0, left.equalsCalls);
+        assertEquals(0, rightSame.equalsCalls);
+
+        // Different operators short-circuit without comparing inner conditions (both for custom operator override and uninitialized Not).
+        assertFalse(new CustomOpNot(left, Operator.NOT).equals(new CustomOpNot(rightSame, Operator.NOT_EXISTS)));
+        assertFalse(new Not(left).equals(new Not()));
+        assertFalse(new Not(new Not(left)).equals(new Not()));
+        assertEquals(0, left.equalsCalls);
+        assertEquals(0, rightSame.equalsCalls);
+
+        // Shared inner condition instance short-circuits by reference identity without invoking inner equals().
+        final Not sharedTail = new Not(left);
+        assertTrue(new Not(left).equals(new Not(left)));
+        assertTrue(new Not(sharedTail).equals(new Not(sharedTail)));
+        assertEquals(0, left.equalsCalls);
+
+        // Matching types and operators with distinct inner instances compare inner conditions.
+        assertTrue(new CustomOpNot(left, Operator.NOT).equals(new CustomOpNot(rightSame, Operator.NOT)));
+        assertEquals(1, left.equalsCalls);
+
+        assertFalse(new CustomOpNot(left, Operator.NOT).equals(new CustomOpNot(rightDiff, Operator.NOT)));
+        assertEquals(2, left.equalsCalls);
+
+        assertTrue(new Not(left).equals(new Not(rightSame)));
+        assertEquals(3, left.equalsCalls);
+
+        assertTrue(new Not(new Not(left)).equals(new Not(new Not(rightSame))));
+        assertEquals(4, left.equalsCalls);
+
+        assertFalse(new Not(new Not(left)).equals(new Not(new Not(rightDiff))));
+        assertEquals(5, left.equalsCalls);
+    }
 }

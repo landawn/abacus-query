@@ -172,17 +172,12 @@ public final class Dsl {
      * predefined dialect combinations.
      *
      * @param sqlDialect the rendering and tokenizer configuration to bind to (must not be {@code null})
-     * @throws IllegalArgumentException if {@code sqlDialect} is {@code null}, or its naming policy is {@link NamingPolicy#KEBAB_CASE}
+     * @throws IllegalArgumentException if {@code sqlDialect} is {@code null}
      */
     Dsl(final SqlDialect sqlDialect) {
         N.checkArgNotNull(sqlDialect, cs.sqlDialect);
         this.sqlDialect = sqlDialect;
         namingPolicy = sqlDialect.namingPolicy() == null ? NamingPolicy.SNAKE_CASE : sqlDialect.namingPolicy();
-
-        // KEBAB_CASE renders firstName as the unquoted identifier first-name, which SQL parses as "first - name": every
-        // statement such a DSL produced would be broken, so it is rejected up front.
-        N.checkArgument(namingPolicy != NamingPolicy.KEBAB_CASE,
-                "NamingPolicy.KEBAB_CASE is not supported for SQL rendering: hyphenated names such as 'first-name' are not valid unquoted SQL identifiers");
     }
 
     /**
@@ -209,7 +204,7 @@ public final class Dsl {
      * @param sqlDialect the complete immutable rendering and tokenizer configuration the DSL is bound to
      * @return a {@code Dsl} that produces {@link SqlBuilder} instances using the given dialect; a shared
      *         cached instance is returned for the predefined dialect combinations, otherwise a new instance
-     * @throws IllegalArgumentException if {@code sqlDialect} is {@code null}, or its naming policy is {@link NamingPolicy#KEBAB_CASE}
+     * @throws IllegalArgumentException if {@code sqlDialect} is {@code null}
      */
     public static Dsl forDialect(final SqlDialect sqlDialect) {
         N.checkArgNotNull(sqlDialect, cs.sqlDialect);
@@ -340,6 +335,9 @@ public final class Dsl {
             final Selection resolved = listedSubEntities.withTableAliasFallback(i);
             if (resolved != selectionSnapshots.get(i)) { // NOSONAR - only a substituted alias needs validation
                 validateAlias("Table alias", resolved.entityClass().getSimpleName(), resolved.tableAlias());
+                // Fallback @Table aliases bypass checkMultiSelects, so enforce the same single-identifier shape check here
+                // before borrowing a pooled SqlBuilder.
+                SqlBuilder.checkEntityTableQualifierShape(resolved.entityClass(), resolved.tableAlias());
                 selectionSnapshots.set(i, resolved);
             }
         }
@@ -388,7 +386,7 @@ public final class Dsl {
      * @throws IllegalArgumentException if propOrColumnName is null, empty, or blank
      */
     public SqlBuilder insert(final String propOrColumnName) {
-        AbstractQueryBuilder.checkSqlFragmentNotBlank(propOrColumnName, "propOrColumnName");
+        AbstractQueryBuilder.checkSqlFragmentNotBlank(propOrColumnName, cs.propOrColumnName);
 
         return createColumnBuilder(OperationType.ADD, Collections.singletonList(propOrColumnName));
     }
@@ -584,11 +582,14 @@ public final class Dsl {
 
         try {
             instance._op = OperationType.ADD;
-            instance.setEntityClass(entity.getClass());
 
             if (props == null) {
                 instance._propOrColumnNames = Collections.singletonList((String) entity);
             } else {
+                // Only bean entities carry table/column metadata; avoid installing String.class or a Map implementation as _entityClass.
+                if (!(entity instanceof Map<?, ?>)) {
+                    instance.setEntityClass(entity.getClass());
+                }
                 instance._props = props;
             }
 
@@ -721,13 +722,13 @@ public final class Dsl {
         final Collection<String> propOrColumnNames = QueryUtil.insertPropNames(entityClass, excludedPropNames);
         N.checkArgNotEmpty(propOrColumnNames, "No insertable properties remain after exclusions are applied");
         final String tableName = SqlBuilder.getTableName(entityClass, namingPolicy);
-        AbstractQueryBuilder.checkTableNameNotBlank(tableName, "tableName");
+        AbstractQueryBuilder.checkTableNameNotBlank(tableName, cs.tableName);
         checkNoUnterminatedBlockComment(tableName);
+        checkTableReference(tableName);
 
         final SqlBuilder builder = createSqlBuilderInstance();
 
         try {
-            builder.checkEntityTableNameDoesNotEndInLineComment(tableName);
             builder._op = OperationType.ADD;
             builder._propOrColumnNames = propOrColumnNames;
 
@@ -794,7 +795,7 @@ public final class Dsl {
         try {
             instance._op = OperationType.ADD;
 
-            if (first.isPresent() && Beans.isBeanClass(first.get().getClass())) {
+            if (!(first.get() instanceof Map<?, ?>)) {
                 instance.setEntityClass(first.get().getClass());
             }
 
@@ -949,18 +950,15 @@ public final class Dsl {
         N.checkArgNotNull(entityClass, SqlBuilder.UPDATE_PART_MSG);
         final Collection<String> propOrColumnNames = QueryUtil.updatePropNames(entityClass, excludedPropNames);
         N.checkArgNotEmpty(propOrColumnNames, "No updatable properties remain after exclusions are applied");
-        final String tableName = SqlBuilder.getTableName(entityClass, namingPolicy);
-        AbstractQueryBuilder.checkTableNameNotBlank(tableName, "tableName");
-        checkNoUnterminatedBlockComment(tableName);
+        final String target = checkedDmlTarget(SqlBuilder.getTableName(entityClass, namingPolicy));
 
         final SqlBuilder instance = createSqlBuilderInstance();
 
         try {
-            instance.checkEntityTableNameDoesNotEndInLineComment(tableName);
-            checkTableReference(tableName);
+            instance.checkEntityTableNameDoesNotEndInLineComment(target);
             instance._op = OperationType.UPDATE;
             instance.setEntityClass(entityClass);
-            instance._tableName = tableName;
+            instance._tableName = target;
             instance._propOrColumnNames = propOrColumnNames;
 
             return instance;
@@ -1071,18 +1069,15 @@ public final class Dsl {
     public SqlBuilder deleteFrom(final Class<?> entityClass) {
         N.checkArgNotNull(entityClass, SqlBuilder.DELETION_PART_MSG);
         // Resolve and check the table name before allocating the pooled builder, as update(Class) does.
-        final String tableName = SqlBuilder.getTableName(entityClass, namingPolicy);
-        AbstractQueryBuilder.checkTableNameNotBlank(tableName, "tableName");
-        checkNoUnterminatedBlockComment(tableName);
+        final String target = checkedDmlTarget(SqlBuilder.getTableName(entityClass, namingPolicy));
 
         final SqlBuilder instance = createSqlBuilderInstance();
 
         try {
-            instance.checkEntityTableNameDoesNotEndInLineComment(tableName);
-            checkTableReference(tableName);
+            instance.checkEntityTableNameDoesNotEndInLineComment(target);
             instance._op = OperationType.DELETE;
             instance.setEntityClass(entityClass);
-            instance._tableName = tableName;
+            instance._tableName = target;
 
             return instance;
         } catch (final Throwable e) { // NOSONAR - a sneakily thrown checked exception must release the builder too
@@ -1498,7 +1493,7 @@ public final class Dsl {
      *        property, a {@code null}, empty, or blank alias falls back to the entity's
      *        {@code @Table} alias, keeping the parent columns qualified next to the sub-entity tables; if the entity declares no
      *        {@code @Table} alias either, the parent columns and the property references of later WHERE, ORDER BY and ON clauses
-     *        are qualified with the bare mapped table name, as in {@code FROM bfx_user, bfx_address WHERE bfx_user.id = ?})
+     *        are qualified with the bare mapped table name, as in {@code FROM users, addresses WHERE users.id = ?})
      * @param includeSubEntityProperties whether to include properties of nested entity objects
      * @return a new SqlBuilder instance configured for SELECT operation
      * @throws IllegalArgumentException if {@code entityClass} is {@code null}, is not a valid entity bean class, declares no selectable property,
@@ -1653,7 +1648,7 @@ public final class Dsl {
      *        property, a {@code null}, empty, or blank alias falls back to the entity's
      *        {@code @Table} alias, keeping the parent columns qualified next to the sub-entity tables; if the entity declares no
      *        {@code @Table} alias either, the parent columns and the property references of later WHERE, ORDER BY and ON clauses
-     *        are qualified with the bare mapped table name, as in {@code FROM bfx_user, bfx_address WHERE bfx_user.id = ?})
+     *        are qualified with the bare mapped table name, as in {@code FROM users, addresses WHERE users.id = ?})
      * @param includeSubEntityProperties whether to include properties of nested entity objects
      * @param excludedPropNames set of property names to exclude from selection
      * @return a new SqlBuilder instance configured for SELECT operation
@@ -2057,7 +2052,7 @@ public final class Dsl {
      * sub-entity tables, so a column name shared by parent and sub-entity (e.g. {@code id}) is not ambiguous. If the
      * entity declares no {@code @Table} alias either, its parent columns and the property references of later WHERE,
      * ORDER BY and ON clauses are qualified with the bare mapped table name instead
-     * ({@code SELECT bfx_user.id AS "id", ... FROM bfx_user, bfx_address WHERE bfx_user.id = ?}).
+     * ({@code SELECT users.id AS "id", ... FROM users, addresses WHERE users.id = ?}).
      * A table alias such as {@code "AS a"} qualifies columns with {@code a.}. The generated FROM
      * clause keeps the first declaration when both {@code account AS a} and {@code account a} occur.
      * Different tables must have distinct qualifiers. The optional {@code AS} may appear once
@@ -2150,7 +2145,7 @@ public final class Dsl {
         // Validate before createColumnBuilder(...) allocates a builder backed by a pooled StringBuilder. If from(...)
         // were left to reject a blank name, that newly allocated builder would never be returned to the
         // caller and could therefore never be released through build().
-        AbstractQueryBuilder.checkTableNameNotBlank(tableName, "tableName");
+        AbstractQueryBuilder.checkTableNameNotBlank(tableName, cs.tableName);
         checkNoUnterminatedBlockComment(tableName);
         checkTableReference(tableName);
 
@@ -2360,7 +2355,7 @@ public final class Dsl {
      * @throws IllegalArgumentException if {@code tableName} contains an unterminated block comment
      */
     private static void checkNoUnterminatedBlockComment(final String tableName) {
-        final String rejection = AbstractQueryBuilder.unterminatedBlockCommentRejection("tableName", tableName);
+        final String rejection = AbstractQueryBuilder.unterminatedBlockCommentRejection(cs.tableName, tableName);
 
         if (rejection != null) {
             throw new IllegalArgumentException(rejection);

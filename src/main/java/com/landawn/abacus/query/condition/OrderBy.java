@@ -17,6 +17,7 @@ package com.landawn.abacus.query.condition;
 import java.util.Collection;
 import java.util.Map;
 
+import com.landawn.abacus.annotation.Internal;
 import com.landawn.abacus.query.Filters;
 import com.landawn.abacus.query.SortDirection;
 
@@ -162,7 +163,7 @@ public class OrderBy extends Clause {
      *
      * @param propNames the collection of property names to sort by, in iteration order. Must not be {@code null} or empty and must not contain {@code null},
      *                  empty, or blank elements.
-     * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements or an element that ends inside an
+     * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, yields no elements when iterated, or contains {@code null}, empty, blank, or comment-only elements or an element that ends inside an
      *                                  unterminated block comment
      */
     public OrderBy(final Collection<String> propNames) {
@@ -252,5 +253,48 @@ public class OrderBy extends Clause {
      */
     public OrderBy(final Map<String, SortDirection> orders) {
         super(Operator.ORDER_BY, SqlExpression.of(AbstractCondition.createSortSpec(orders)), true);
+    }
+
+    /**
+     * Trusted package-private constructor used by internal callers ({@link Criteria}, {@code of(...)})
+     * after validating {@code validatedCondition}, avoiding redundant re-validation.
+     */
+    OrderBy(final Condition validatedCondition, final boolean trusted) {
+        super(Operator.ORDER_BY, validatedCondition, trusted);
+    }
+
+    /**
+     * Internal factory used by {@link Filters} and {@link Criteria} to construct a 2-column {@code ORDER BY}
+     * clause without allocating an intermediate {@link Map} or re-validating formatted sort pairs.
+     *
+     * @param propName1 the first property name
+     * @param direction1 the first sort direction
+     * @param propName2 the second property name
+     * @param direction2 the second sort direction
+     * @return a new {@link OrderBy} for the two distinct property/direction pairs
+     * @throws IllegalArgumentException if either property name is invalid, either direction is {@code null}, or both property names are equal
+     */
+    @Internal
+    public static OrderBy of(final String propName1, final SortDirection direction1, final String propName2, final SortDirection direction2) {
+        return new OrderBy(SqlExpression.of(AbstractCondition.createSortSpec(propName1, direction1, propName2, direction2)), true);
+    }
+
+    /**
+     * Internal factory used by {@link Filters} and {@link Criteria} to construct a 3-column {@code ORDER BY}
+     * clause without allocating an intermediate {@link Map} or re-validating formatted sort pairs.
+     *
+     * @param propName1 the first property name
+     * @param direction1 the first sort direction
+     * @param propName2 the second property name
+     * @param direction2 the second sort direction
+     * @param propName3 the third property name
+     * @param direction3 the third sort direction
+     * @return a new {@link OrderBy} for the three distinct property/direction pairs
+     * @throws IllegalArgumentException if any property name is invalid, any direction is {@code null}, or any two property names are equal
+     */
+    @Internal
+    public static OrderBy of(final String propName1, final SortDirection direction1, final String propName2, final SortDirection direction2,
+            final String propName3, final SortDirection direction3) {
+        return new OrderBy(SqlExpression.of(AbstractCondition.createSortSpec(propName1, direction1, propName2, direction2, propName3, direction3)), true);
     }
 }

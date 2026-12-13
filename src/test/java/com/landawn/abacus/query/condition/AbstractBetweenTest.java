@@ -1,5 +1,6 @@
 package com.landawn.abacus.query.condition;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -9,7 +10,9 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Date;
 import java.util.List;
 
 import org.junit.jupiter.api.Nested;
@@ -17,6 +20,7 @@ import org.junit.jupiter.api.Test;
 
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.query.Filters;
+import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.NamingPolicy;
 
 public class AbstractBetweenTest extends TestBase {
@@ -47,7 +51,7 @@ public class AbstractBetweenTest extends TestBase {
         assertNull(left.propName());
         assertNull(left.minValue());
         assertNull(left.maxValue());
-        assertEquals(Arrays.asList(null, null), left.parameters());
+        assertTrue(left.parameters().isEmpty());
         assertEquals(left, right);
         assertEquals(left.hashCode(), right.hashCode());
     }
@@ -386,10 +390,10 @@ public class AbstractBetweenTest extends TestBase {
             assertEquals(List.of("min", "max"), subOut);
             assertEquals(List.of(0, "min", "max", 1), Filters.and(Filters.eq("a", 0), subBounds, Filters.eq("b", 1)).parameters());
 
-            // Uninitialized default-constructed instance appends [null, null], matching parameters().
+            // Uninitialized default-constructed instance appends no parameters, matching parameters().
             final List<Object> emptyOut = new java.util.ArrayList<>();
             new EmptyAbstractBetween().appendParametersTo(emptyOut);
-            assertEquals(Arrays.asList(null, null), emptyOut);
+            assertTrue(emptyOut.isEmpty());
         }
     }
 
@@ -407,5 +411,164 @@ public class AbstractBetweenTest extends TestBase {
         EmptyAbstractBetween() {
             super();
         }
+    }
+
+    @Test
+    void testUninitializedParametersAreEmptyAndTypedAccessorsValidateType() {
+        final EmptyAbstractBetween empty = new EmptyAbstractBetween();
+        assertTrue(empty.parameters().isEmpty());
+        final java.util.List<Object> out = new java.util.ArrayList<>();
+        empty.appendParametersTo(out);
+        assertTrue(out.isEmpty());
+
+        final TestAbstractBetween range = new TestAbstractBetween("age", 18, 65);
+        assertEquals(18, range.minValue());
+        assertEquals(65, range.maxValue());
+        assertEquals(Integer.valueOf(18), range.minValueAs(Integer.class));
+        assertEquals(Integer.valueOf(65), range.maxValueAs(Integer.class));
+        assertThrows(ClassCastException.class, () -> range.minValueAs(String.class));
+        assertThrows(ClassCastException.class, () -> range.maxValueAs(String.class));
+        assertThrows(IllegalArgumentException.class, () -> range.minValueAs(null));
+        assertThrows(IllegalArgumentException.class, () -> range.maxValueAs(null));
+    }
+
+    @Test
+    void testMinMaxValueAsOnUninitializedBetweenAndNotBetweenReturnNull() {
+        final Between emptyBetween = new Between();
+        final NotBetween emptyNotBetween = new NotBetween();
+
+        assertNull(emptyBetween.minValueAs(Integer.class));
+        assertNull(emptyBetween.maxValueAs(String.class));
+        assertNull(emptyNotBetween.minValueAs(Date.class));
+        assertNull(emptyNotBetween.maxValueAs(byte[].class));
+
+        assertThrows(IllegalArgumentException.class, () -> emptyBetween.minValueAs(null));
+        assertThrows(IllegalArgumentException.class, () -> emptyBetween.maxValueAs(null));
+        assertThrows(IllegalArgumentException.class, () -> emptyNotBetween.minValueAs(null));
+        assertThrows(IllegalArgumentException.class, () -> emptyNotBetween.maxValueAs(null));
+    }
+
+    @Test
+    void testDefensiveCopyOnByteArrayAndDateValuesAcrossBetweenAndNotBetween() {
+        // byte[] defensive copies on input and on every read/parameter path
+        final byte[] callerMinBytes = { 1, 2, 3 };
+        final byte[] callerMaxBytes = { 4, 5, 6 };
+        final Between bytesBetween = new Between("payload", callerMinBytes, callerMaxBytes);
+        final NotBetween bytesNotBetween = new NotBetween("payload", callerMinBytes, callerMaxBytes);
+
+        // Mutating caller arrays after construction must not affect stored values or parameters.
+        callerMinBytes[0] = 99;
+        callerMaxBytes[0] = 88;
+
+        for (final AbstractBetween cond : List.of(bytesBetween, bytesNotBetween)) {
+            final int originalHash = cond.hashCode();
+
+            final byte[] minDirect = (byte[]) cond.minValue();
+            final byte[] maxDirect = (byte[]) cond.maxValue();
+            assertArrayEquals(new byte[] { 1, 2, 3 }, minDirect);
+            assertArrayEquals(new byte[] { 4, 5, 6 }, maxDirect);
+            minDirect[0] = 77;
+            maxDirect[0] = 66;
+
+            final byte[] minTyped = cond.minValueAs(byte[].class);
+            final byte[] maxTyped = cond.maxValueAs(byte[].class);
+            assertArrayEquals(new byte[] { 1, 2, 3 }, minTyped);
+            assertArrayEquals(new byte[] { 4, 5, 6 }, maxTyped);
+            minTyped[1] = 55;
+            maxTyped[1] = 44;
+
+            final ImmutableList<Object> params = cond.parameters();
+            assertArrayEquals(new byte[] { 1, 2, 3 }, (byte[]) params.get(0));
+            assertArrayEquals(new byte[] { 4, 5, 6 }, (byte[]) params.get(1));
+            ((byte[]) params.get(0))[2] = 33;
+            ((byte[]) params.get(1))[2] = 22;
+
+            final List<Object> appended = new ArrayList<>();
+            cond.appendParametersTo(appended);
+            assertArrayEquals(new byte[] { 1, 2, 3 }, (byte[]) appended.get(0));
+            assertArrayEquals(new byte[] { 4, 5, 6 }, (byte[]) appended.get(1));
+            ((byte[]) appended.get(0))[0] = 11;
+            ((byte[]) appended.get(1))[0] = 12;
+
+            assertArrayEquals(new byte[] { 1, 2, 3 }, cond.minValueAs(byte[].class));
+            assertArrayEquals(new byte[] { 4, 5, 6 }, cond.maxValueAs(byte[].class));
+            assertEquals(originalHash, cond.hashCode());
+        }
+
+        // java.util.Date defensive copies on input and on every read/parameter path
+        final Date callerMinDate = new Date(1_700_000_000_000L);
+        final Date callerMaxDate = new Date(1_800_000_000_000L);
+        final Between dateBetween = new Between("createdAt", callerMinDate, callerMaxDate);
+        final NotBetween dateNotBetween = new NotBetween("createdAt", callerMinDate, callerMaxDate);
+
+        callerMinDate.setTime(0L);
+        callerMaxDate.setTime(1L);
+
+        for (final AbstractBetween cond : List.of(dateBetween, dateNotBetween)) {
+            final int originalHash = cond.hashCode();
+
+            final Date minDirect = (Date) cond.minValue();
+            final Date maxDirect = (Date) cond.maxValue();
+            assertEquals(1_700_000_000_000L, minDirect.getTime());
+            assertEquals(1_800_000_000_000L, maxDirect.getTime());
+            assertNotSame(callerMinDate, minDirect);
+            assertNotSame(callerMaxDate, maxDirect);
+            minDirect.setTime(100L);
+            maxDirect.setTime(200L);
+
+            final Date minTyped = cond.minValueAs(Date.class);
+            final Date maxTyped = cond.maxValueAs(Date.class);
+            assertEquals(1_700_000_000_000L, minTyped.getTime());
+            assertEquals(1_800_000_000_000L, maxTyped.getTime());
+            minTyped.setTime(300L);
+            maxTyped.setTime(400L);
+
+            final ImmutableList<Object> params = cond.parameters();
+            assertEquals(1_700_000_000_000L, ((Date) params.get(0)).getTime());
+            assertEquals(1_800_000_000_000L, ((Date) params.get(1)).getTime());
+            ((Date) params.get(0)).setTime(500L);
+            ((Date) params.get(1)).setTime(600L);
+
+            final List<Object> appended = new ArrayList<>();
+            cond.appendParametersTo(appended);
+            assertEquals(1_700_000_000_000L, ((Date) appended.get(0)).getTime());
+            assertEquals(1_800_000_000_000L, ((Date) appended.get(1)).getTime());
+            ((Date) appended.get(0)).setTime(700L);
+            ((Date) appended.get(1)).setTime(800L);
+
+            assertEquals(1_700_000_000_000L, cond.minValueAs(Date.class).getTime());
+            assertEquals(1_800_000_000_000L, cond.maxValueAs(Date.class).getTime());
+            assertEquals(originalHash, cond.hashCode());
+        }
+    }
+
+    @Test
+    void testUninitializedSubclassOverridingOperatorReturnsEmptyParametersWithoutNpe() {
+        final AbstractBetween reportingBetween = new AbstractBetween() {
+            @Override
+            public Operator operator() {
+                return Operator.BETWEEN;
+            }
+        };
+        final NotBetween reportingNotBetween = new NotBetween() {
+            @Override
+            public Operator operator() {
+                return Operator.NOT_BETWEEN;
+            }
+        };
+
+        for (final AbstractBetween cond : List.of(reportingBetween, reportingNotBetween)) {
+            assertSame(ImmutableList.empty(), cond.parameters());
+
+            final List<Object> out = new ArrayList<>();
+            cond.appendParametersTo(out);
+            assertTrue(out.isEmpty());
+
+            // Enclosing composite calls appendParametersTo and must also skip null bounds cleanly.
+            assertEquals(List.of(42), Filters.and(cond, Filters.eq("id", 42)).parameters());
+        }
+
+        assertEquals("null BETWEEN null AND null", reportingBetween.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("null NOT BETWEEN null AND null", reportingNotBetween.toSql(NamingPolicy.NO_CHANGE));
     }
 }

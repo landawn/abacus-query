@@ -548,6 +548,35 @@ public class OnTest extends TestBase {
         assertEquals(new On(new And(Filters.eq("o.customer_id", Filters.expr("c.id")), Filters.eq("o.tenant_id", Filters.expr("c.tenant_id")))), fromMap);
     }
 
+    @Test
+    void testMultiEntryMapCreatesAndConditionWithValidatedOperandsFlag() {
+        final Map<String, String> propNamePairs = new LinkedHashMap<>();
+        propNamePairs.put("a.userId", "b.userId");
+        propNamePairs.put("a.tenantId", "b.tenantId");
+
+        final On on = new On(propNamePairs);
+        assertTrue(on.condition() instanceof And);
+        final And andCondition = (And) on.condition();
+        assertTrue(andCondition.hasValidatedOperands());
+        assertEquals(2, andCondition.conditions().size());
+        assertEquals("ON ((a.user_id = b.user_id) AND (a.tenant_id = b.tenant_id))", on.toSql(NamingPolicy.SNAKE_CASE));
+
+        // Filters.on(Map) and package-private On.createOnCondition(Map) share the same validated And path.
+        final On fromFilters = Filters.on(propNamePairs);
+        assertTrue(fromFilters.condition() instanceof And);
+        assertTrue(((And) fromFilters.condition()).hasValidatedOperands());
+
+        final Condition created = On.createOnCondition(propNamePairs);
+        assertTrue(created instanceof And);
+        assertTrue(((And) created).hasValidatedOperands());
+
+        // Single-entry map yields an Equal directly rather than wrapping in an And.
+        final Map<String, String> singleEntry = Map.of("a.id", "b.id");
+        final On singleOn = new On(singleEntry);
+        assertTrue(singleOn.condition() instanceof Equal);
+        assertEquals("ON a.id = b.id", singleOn.toSql(NamingPolicy.NO_CHANGE));
+    }
+
     private static final class TestComposableWrapper extends ComposableCell {
         TestComposableWrapper(final Condition condition) {
             super(Operator.NOT, condition);

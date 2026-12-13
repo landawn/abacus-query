@@ -1208,4 +1208,172 @@ public class JunctionTest extends TestBase {
             super(Operator.NOT, condition);
         }
     }
+
+    @Test
+    void testSubclassOverridingConditionsIsHonoredByParametersSqlEqualsAndHashCode() {
+        final com.landawn.abacus.util.ImmutableList<Condition> overrideA = com.landawn.abacus.util.ImmutableList.of(new Equal("a", 1), new Equal("b", 2));
+        final com.landawn.abacus.util.ImmutableList<Condition> overrideB = com.landawn.abacus.util.ImmutableList.of(new Equal("a", 1), new Equal("b", 2));
+        final com.landawn.abacus.util.ImmutableList<Condition> overrideC = com.landawn.abacus.util.ImmutableList.of(new Equal("a", 1), new Equal("b", 3));
+
+        final class CustomAnd extends And {
+            private final com.landawn.abacus.util.ImmutableList<Condition> overridden;
+
+            CustomAnd(final Condition ignored, final com.landawn.abacus.util.ImmutableList<Condition> overridden) {
+                super(ignored);
+                this.overridden = overridden;
+            }
+
+            @Override
+            public com.landawn.abacus.util.ImmutableList<Condition> conditions() {
+                return overridden;
+            }
+        }
+
+        final Junction subA = new CustomAnd(new Equal("ignored", 99), overrideA);
+        final Junction subB = new CustomAnd(new Equal("ignored", 42), overrideB);
+        final Junction subC = new CustomAnd(new Equal("ignored", 99), overrideC);
+
+        assertEquals(java.util.List.of(1, 2), subA.parameters());
+        final java.util.List<Object> appended = new java.util.ArrayList<>();
+        subA.appendParametersTo(appended);
+        assertEquals(java.util.List.of(1, 2), appended);
+        assertEquals("((a = 1) AND (b = 2))", subA.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals(subA, subB);
+        assertEquals(subA.hashCode(), subB.hashCode());
+        assertNotEquals(subA, subC);
+    }
+
+    @Test
+    void testNotEqualsShortCircuitsOnSharedTail() {
+        Condition shared = new Equal("x", 1);
+        for (int i = 0; i < 100; i++) {
+            shared = new Not(shared);
+        }
+        assertEquals(new Not(shared), new Not(shared));
+        assertNotEquals(new Not(shared), new Not(new Not(shared)));
+    }
+
+    @Test
+    void testCustomJunctionOverridingConditionsWithNestedStandardJunctionNullAndEmpty() {
+        final class CustomJunction extends Junction {
+            private final ImmutableList<Condition> overridden;
+
+            CustomJunction(final Operator operator, final Condition ignored, final ImmutableList<Condition> overridden) {
+                super(operator, ignored);
+                this.overridden = overridden;
+            }
+
+            @Override
+            public ImmutableList<Condition> conditions() {
+                return overridden;
+            }
+        }
+
+        final Or nestedStandard = new Or(Filters.eq("a", 1), Filters.eq("b", 2));
+        final Equal sibling = Filters.eq("c", 3);
+        final CustomJunction withNested1 = new CustomJunction(Operator.AND, Filters.eq("ignored", 99), ImmutableList.of(nestedStandard, sibling));
+        final CustomJunction withNested2 = new CustomJunction(Operator.AND, Filters.eq("ignored", 42),
+                ImmutableList.of(new Or(Filters.eq("a", 1), Filters.eq("b", 2)), Filters.eq("c", 3)));
+        final CustomJunction withNestedDiff = new CustomJunction(Operator.AND, Filters.eq("ignored", 99),
+                ImmutableList.of(new Or(Filters.eq("a", 1), Filters.eq("b", 9)), Filters.eq("c", 3)));
+
+        assertFalse(withNested1.hasValidatedOperands());
+        final Iterator<Condition> operands = withNested1.operandsToCheck();
+        assertTrue(operands.hasNext());
+        assertSame(nestedStandard, operands.next());
+        assertSame(sibling, operands.next());
+        assertFalse(operands.hasNext());
+
+        assertEquals(List.of(1, 2, 3), withNested1.parameters());
+        final List<Object> appended = new ArrayList<>();
+        withNested1.appendParametersTo(appended);
+        assertEquals(List.of(1, 2, 3), appended);
+        assertEquals("((((a = 1) OR (b = 2))) AND (c = 3))", withNested1.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals(withNested1, withNested2);
+        assertEquals(withNested1.hashCode(), withNested2.hashCode());
+        assertNotEquals(withNested1, withNestedDiff);
+
+        // Overriding conditions() to return null must be null-safe across operandsToCheck, validation, parameters, toSql, equals, and hashCode.
+        final CustomJunction nullAnd1 = new CustomJunction(Operator.AND, Filters.eq("ignored", 99), null);
+        final CustomJunction nullAnd2 = new CustomJunction(Operator.AND, Filters.eq("ignored", 42), null);
+        final CustomJunction nullOr = new CustomJunction(Operator.OR, Filters.eq("ignored", 99), null);
+
+        assertFalse(nullAnd1.hasValidatedOperands());
+        assertFalse(nullAnd1.operandsToCheck().hasNext());
+        assertFalse(AbstractCondition.containsNonPredicateComponent(nullAnd1));
+        assertFalse(AbstractCondition.containsOnOrUsing(nullAnd1));
+        assertSame(ImmutableList.empty(), nullAnd1.parameters());
+        final List<Object> nullAppended = new ArrayList<>();
+        nullAnd1.appendParametersTo(nullAppended);
+        assertTrue(nullAppended.isEmpty());
+        assertEquals("1 = 1", nullAnd1.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("1 = 0", nullOr.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals(nullAnd1, nullAnd2);
+        assertEquals(nullAnd1.hashCode(), nullAnd2.hashCode());
+        assertNotEquals(nullAnd1, nullOr);
+        assertNotEquals(nullAnd1, withNested1);
+
+        // Overriding conditions() to return an empty list behaves identically to an empty junction for its operator.
+        final CustomJunction emptyAnd = new CustomJunction(Operator.AND, Filters.eq("ignored", 99), ImmutableList.empty());
+        final CustomJunction emptyOr = new CustomJunction(Operator.OR, Filters.eq("ignored", 99), ImmutableList.empty());
+
+        assertFalse(emptyAnd.hasValidatedOperands());
+        assertFalse(emptyAnd.operandsToCheck().hasNext());
+        assertSame(ImmutableList.empty(), emptyAnd.parameters());
+        final List<Object> emptyAppended = new ArrayList<>();
+        emptyAnd.appendParametersTo(emptyAppended);
+        assertTrue(emptyAppended.isEmpty());
+        assertEquals("1 = 1", emptyAnd.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("1 = 0", emptyOr.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals(nullAnd1, emptyAnd);
+        assertEquals(nullAnd1.hashCode(), emptyAnd.hashCode());
+    }
+
+    @Test
+    void testCustomJunctionNestedInsideStandardAndAndOr() {
+        final class CustomJunction extends Junction {
+            private final ImmutableList<Condition> overridden;
+
+            CustomJunction(final Operator operator, final Condition ignored, final ImmutableList<Condition> overridden) {
+                super(operator, ignored);
+                this.overridden = overridden;
+            }
+
+            @Override
+            public ImmutableList<Condition> conditions() {
+                return overridden;
+            }
+        }
+
+        final CustomJunction customA = new CustomJunction(Operator.AND, Filters.eq("ignored", 99), ImmutableList.of(Filters.eq("a", 1), Filters.eq("b", 2)));
+        final CustomJunction customB = new CustomJunction(Operator.AND, Filters.eq("ignored", 42), ImmutableList.of(Filters.eq("a", 1), Filters.eq("b", 2)));
+        final CustomJunction customDiff = new CustomJunction(Operator.AND, Filters.eq("ignored", 99), ImmutableList.of(Filters.eq("a", 1), Filters.eq("b", 3)));
+        final CustomJunction customNullOr = new CustomJunction(Operator.OR, Filters.eq("ignored", 99), null);
+
+        final And outerAnd1 = new And(customA, Filters.eq("c", 3));
+        final And outerAnd2 = new And(customB, Filters.eq("c", 3));
+        final And outerAndDiff = new And(customDiff, Filters.eq("c", 3));
+
+        assertFalse(outerAnd1.hasValidatedOperands());
+        assertEquals(List.of(1, 2, 3), outerAnd1.parameters());
+        final List<Object> andAppended = new ArrayList<>();
+        outerAnd1.appendParametersTo(andAppended);
+        assertEquals(List.of(1, 2, 3), andAppended);
+        assertEquals("((((a = 1) AND (b = 2))) AND (c = 3))", outerAnd1.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals(outerAnd1, outerAnd2);
+        assertEquals(outerAnd1.hashCode(), outerAnd2.hashCode());
+        assertNotEquals(outerAnd1, outerAndDiff);
+
+        final Or outerOr1 = new Or(Filters.eq("x", 0), customA);
+        final Or outerOr2 = new Or(Filters.eq("x", 0), customB);
+        final Or outerOrWithNull = new Or(customNullOr, Filters.eq("c", 3));
+
+        assertFalse(outerOr1.hasValidatedOperands());
+        assertEquals(List.of(0, 1, 2), outerOr1.parameters());
+        assertEquals("((x = 0) OR (((a = 1) AND (b = 2))))", outerOr1.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals(outerOr1, outerOr2);
+        assertEquals(outerOr1.hashCode(), outerOr2.hashCode());
+        assertEquals(List.of(3), outerOrWithNull.parameters());
+        assertEquals("((1 = 0) OR (c = 3))", outerOrWithNull.toSql(NamingPolicy.NO_CHANGE));
+    }
 }

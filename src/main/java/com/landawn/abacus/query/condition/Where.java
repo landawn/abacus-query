@@ -103,4 +103,12 @@ public class Where extends Clause {
     public Where(final Condition condition) {
         super(Operator.WHERE, condition);
     }
+
+    /**
+     * Trusted package-private constructor used by internal callers ({@link Criteria}, {@link SubQuery})
+     * after validating {@code condition}, avoiding a second recursive predicate-tree traversal.
+     */
+    Where(final Condition validatedCondition, final boolean trusted) {
+        super(Operator.WHERE, validatedCondition, trusted);
+    }
 }

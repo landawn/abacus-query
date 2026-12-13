@@ -15,7 +15,12 @@
 package com.landawn.abacus.query.condition;
 
 import java.util.Collection;
+import java.util.List;
 import java.util.Map;
+
+import com.landawn.abacus.annotation.Internal;
+import com.landawn.abacus.util.N;
+import com.landawn.abacus.util.cs;
 
 /**
  * Represents a NOT IN condition in SQL queries.
@@ -99,11 +104,32 @@ public class NotIn extends AbstractIn {
      *                                  {@link Condition} other than a {@link SqlExpression} containing a SQL token and no unterminated block comment or a scalar
      *                                  {@link SubQuery} (predicates, clauses, {@link Criteria}, JOIN/ON/USING connectors
      *                                  and {@link All}/{@link Any}/{@link Some} quantified operands are all rejected),
-     *                                  or if a scalar {@link SubQuery} has a known, non-wildcard projection containing multiple columns,
+     *                                  or if a scalar {@link SubQuery} has a known, non-wildcard projection with a column count other than one,
      *                                  or if an element is a cyclic object array
      */
     public NotIn(final String propName, final Collection<?> values) {
         super(propName, Operator.NOT_IN, values);
+    }
+
+    private NotIn(final String validatedPropName, final List<Object> validatedPlainScalars) {
+        super(validatedPropName, Operator.NOT_IN, validatedPlainScalars, true);
+    }
+
+    /**
+     * Internal factory for pre-validated single-column plain scalar lists (such as boxed primitive arrays from
+     * {@link com.landawn.abacus.query.Filters}), avoiding anonymous list wrappers and per-element re-validation.
+     *
+     * @param propName the property/column name to validate
+     * @param validatedPlainScalars a non-empty list of non-null plain scalar values (no arrays, dates, calendars, or conditions);
+     *                              defensively copied so later caller mutations do not affect the returned condition
+     * @return a new {@link NotIn} condition
+     * @throws IllegalArgumentException if {@code propName} is invalid or {@code validatedPlainScalars} is {@code null} or empty
+     */
+    @Internal
+    public static NotIn ofPlainScalars(final String propName, final List<Object> validatedPlainScalars) {
+        checkPropName(propName);
+        N.checkArgNotEmpty(validatedPlainScalars, cs.values);
+        return new NotIn(propName, validatedPlainScalars);
     }
 
     /**
@@ -143,7 +169,7 @@ public class NotIn extends AbstractIn {
      *                                  {@link Condition} other than a {@link SqlExpression} containing a SQL token and no unterminated block comment or a scalar
      *                                  {@link SubQuery} (predicates, clauses, {@link Criteria}, JOIN/ON/USING connectors
      *                                  and {@link All}/{@link Any}/{@link Some} quantified operands are all rejected),
-     *                                  or if a scalar {@link SubQuery} has a known, non-wildcard projection containing multiple columns,
+     *                                  or if a scalar {@link SubQuery} has a known, non-wildcard projection with a column count other than one,
      *                                  or if a row element is a cyclic object array
      * @throws RuntimeException if inspecting bean-row metadata or invoking a requested property getter fails
      */

@@ -756,7 +756,7 @@ public class SqlParserTest extends TestBase {
         }
 
         // Regression: "([Delete Flag]" after a block comment, and a PostgreSQL column named like a verb followed by a JSON operator,
-        // read as a nested statement. A line comment between '(' and the bracket name is still read that way (pinned trade-off).
+        // read as a nested statement.
         @Test
         void testBracketNameAfterCommentAndVerbColumnBeforeJsonOperatorAreAccepted() {
             for (final String sql : new String[] { "SELECT ISNULL(/*x*/[Delete Flag], 0) FROM #t", "SELECT ISNULL( /* a */ /* b */ [Delete Flag], 0) FROM #t",
@@ -765,7 +765,10 @@ public class SqlParserTest extends TestBase {
                 assertTrue(SqlParser.isReadOrInsertQuery(sql), sql);
             }
 
-            assertReadGatesReject("SELECT ISNULL( -- c\n[Delete Flag], 0) FROM #t");
+            // Plain T-SQL bracket identifiers after a line comment in a function call are also accepted now that
+            // bracket-as-punctuation mode runs only when brackets are actually ambiguous.
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT ISNULL( -- c\n[Delete Flag], 0) FROM #t"));
+            assertTrue(SqlParser.isReadOrInsertQuery("SELECT ISNULL( -- c\n[Delete Flag], 0) FROM #t"));
             // MySQL reads "#>" as a comment that leaves "(delete" open, so this stays rejected.
             assertReadGatesReject("SELECT (delete #> '{a}') FROM t");
 
@@ -7700,7 +7703,32 @@ public class SqlParserTest extends TestBase {
                 assertFalse(SqlParser.isReadOrInsertQuery(sql), sql);
             }
 
-            assertTrue(SqlParser.isSyntacticallyReadQuery("ſELECT 1"));
+            // Accepted leading SQL verbs must be genuine ASCII keywords: Unicode case-folding lookalikes
+            // (U+017F long s, U+0130 dotted I, U+0131 dotless i) are distinct identifiers in SQL engines.
+            for (final String nonAsciiVerbSql : List.of("ſELECT 1", "\u017Felect 1", "/* c */ \u017Felect 1", "(\u017Felect 1)",
+                    "WITH cte AS (SELECT 1) \u017Felect * FROM cte", "W\u0130TH cte AS (SELECT 1) SELECT * FROM cte",
+                    "W\u0131TH cte AS (SELECT 1) SELECT * FROM cte")) {
+                assertFalse(SqlParser.isSyntacticallyReadQuery(nonAsciiVerbSql), nonAsciiVerbSql);
+                assertFalse(SqlParser.isReadOnlyQuery(nonAsciiVerbSql), nonAsciiVerbSql);
+                assertFalse(SqlParser.isReadOrInsertQuery(nonAsciiVerbSql), nonAsciiVerbSql);
+                assertFalse(SqlParser.isSelectQuery(nonAsciiVerbSql), nonAsciiVerbSql);
+            }
+            assertFalse(SqlParser.isSyntacticallyReadQuery("SELECT 1; \u017Felect 2"));
+            assertFalse(SqlParser.isReadOnlyQuery("SELECT 1; \u017Felect 2"));
+            assertFalse(SqlParser.isReadOrInsertQuery("SELECT 1; \u017Felect 2"));
+            for (final String nonAsciiInsertSql : List.of("\u0130nsert 1", "\u0130NSERT INTO t VALUES (1)", "\u0131NSERT INTO t VALUES (1)",
+                    "in\u017Fert INTO t VALUES (1)", "/* c */ \u0130nsert INTO t VALUES (1)", "WITH cte AS (SELECT 1) \u0130nsert INTO t VALUES (1)",
+                    "SELECT 1; \u0130nsert INTO t VALUES (1)")) {
+                assertFalse(SqlParser.isSyntacticallyReadQuery(nonAsciiInsertSql), nonAsciiInsertSql);
+                assertFalse(SqlParser.isReadOrInsertQuery(nonAsciiInsertSql), nonAsciiInsertSql);
+                assertFalse(SqlParser.isInsertQuery(nonAsciiInsertSql), nonAsciiInsertSql);
+            }
+            assertFalse(SqlParser.isUpdateQuery("W\u0130TH cte AS (SELECT 1) UPDATE t SET a = 1"));
+            assertFalse(SqlParser.isDeleteQuery("W\u0131TH cte AS (SELECT 1) DELETE FROM t"));
+
+            // Genuine ASCII leading verbs remain accepted even when a CTE name uses non-ASCII letters.
+            assertTrue(SqlParser.isSyntacticallyReadQuery("WITH \u017Felect AS (SELECT 1) SELECT * FROM \u017Felect"));
+            assertTrue(SqlParser.isSelectQuery("WITH \u017Felect AS (SELECT 1) SELECT * FROM \u017Felect"));
             assertTrue(SqlParser.isReadOnlyQuery("SELECT 1 FROM t WHERE a = 'exec'"));
         }
 
@@ -7714,7 +7742,10 @@ public class SqlParserTest extends TestBase {
             assertTrue(SqlParser.isInsertOrReplaceQuery("INSERT OR\tREPLACE INTO t VALUES (1)"));
             assertTrue(SqlParser.isInsertOrReplaceQuery("INSERT\nOR REPLACE INTO t VALUES (1)"));
             assertTrue(SqlParser.isInsertOrReplaceQuery("INSERT /*c*/ OR REPLACE INTO t VALUES (1)"));
-            assertTrue(SqlParser.isInsertOrReplaceQuery("ıNSERT OR REPLACE INTO t VALUES (1)"));
+            assertFalse(SqlParser.isInsertOrReplaceQuery("ıNSERT OR REPLACE INTO t VALUES (1)"));
+            assertFalse(SqlParser.isInsertOrReplaceQuery("\u0130NSERT OR REPLACE INTO t VALUES (1)"));
+            assertFalse(SqlParser.isInsertOrReplaceQuery("/* c */ \u0131NSERT OR REPLACE INTO t VALUES (1)"));
+            assertFalse(SqlParser.isInsertOrReplaceQuery("WITH c AS (SELECT 1) \u0131NSERT OR REPLACE INTO t VALUES (1)"));
         }
 
         @Test
@@ -8716,5 +8747,272 @@ public class SqlParserTest extends TestBase {
         memo.setAccessible(true);
 
         return (Boolean) scan.invoke(null, sql, SqlParser.defaultTokenizerConfig(), memo.invoke(null, sql));
+    }
+
+    @Test
+    void testReviewFixesForSubscriptsOverlappingCommentsBoundariesAndDialectGates() {
+        // Overlapping "/*/" closers in earliestCoveringBlockCommentOpenerEnd must not misclassify subsequent #temp or #comment.
+        final String tempAfterOverlap = "SELECT /*/*/ FROM /* c */ #t";
+        assertEquals(tempAfterOverlap.indexOf("#t"), SqlParser.indexOfToken(tempAfterOverlap, "#t"));
+        assertEquals(-1, SqlParser.indexOfToken("FROM /*/*/ SELECT /* c */ #comment", "#comment"));
+
+        // Subscripts containing '#' operators must not corrupt subsequent #temp tokenization in HashScanMemo.
+        final String subscriptHash = "SELECT arr[a # b] FROM #temp";
+        assertEquals(subscriptHash.indexOf("#temp"), SqlParser.indexOfToken(subscriptHash, "#temp"));
+
+        // Leading verb boundary rejects non-ASCII/combining/format/control characters glued to SELECT.
+        for (final String badVerb : java.util.List.of("SELECT\u20AC 1", "SELECT\u0301 1", "SELECT\u200B 1", "SELECT\u0001 1")) {
+            assertFalse(SqlParser.isSyntacticallyReadQuery(badVerb), badVerb);
+        }
+
+        // Dot-qualified columns and colon-prefixed parameters/casts do not promote trailing '#comment' to an identifier.
+        assertEquals(-1, SqlParser.indexOfToken("SELECT t.from #note\nFROM t", "#note"));
+        assertEquals(-1, SqlParser.indexOfToken("SELECT :update #filter\nFROM t", "#filter"));
+        assertEquals(-1, SqlParser.indexOfToken("SELECT x::table #note\nFROM t", "#note"));
+
+        // Whitespace-prefixed/suffixed separators and non-case-variant multi-word separators work in indexOfToken.
+        final SqlParser.Tokenizer customTok = SqlParser.tokenizer(SqlParser.TokenizerConfig.builder().withSeparator(" ->").withSeparator("- >").build());
+        assertTrue(customTok.indexOfToken("SELECT a -> b FROM t", " ->", 0, true) >= 0);
+        assertTrue(customTok.indexOfToken("SELECT a - > b FROM t", "- >", 0, false) >= 0);
+        assertEquals(-1, SqlParser.indexOfToken("SELECT 1", ""));
+
+        // Named-parameter masking stops at identifier-ignorable control/format chars, catching SELECT :a\u0001INTO.
+        assertReadGatesReject("SELECT :a\u0001INTO new_table FROM t");
+        assertReadGatesReject("SELECT :a\u200BINTO new_table FROM t");
+
+        // Oracle alt-quote preceded by BOM/format char U+FEFF does not hide "; DELETE FROM t".
+        assertReadGatesReject("SELECT \uFEFFq'[']' ; DELETE FROM t ; -- '");
+
+        // Unambiguous T-SQL bracket identifiers stay accepted alongside #temp, CRLF comments, and dollar quotes.
+        assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT [into] FROM #temp"));
+        assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT [into]\r\n-- note\r\nFROM users"));
+        assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT [into], $$x$$ FROM users"));
+
+        // DB2 delta-table UPDATE on a table named "value" is rejected, while JSON_OBJECT(update VALUE 1) remains accepted.
+        assertReadGatesReject("SELECT * FROM FINAL TABLE (UPDATE value v SET a = 1)");
+        assertReadGatesReject("SELECT * FROM NEW TABLE (UPDATE value AS v SET a = 1)");
+        assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT JSON_OBJECT(update VALUE 1) FROM t"));
+
+        // READING_TSQL_HASH preserves "$digit" boundaries so PostgreSQL "SELECT a#$1INTO t FROM s" is rejected.
+        assertReadGatesReject("SELECT a#$1INTO t FROM s");
+
+        // Double RECURSIVE consumption fix: CTE literally named "recursive" stays accepted.
+        assertTrue(SqlParser.isSyntacticallyReadQuery("WITH RECURSIVE recursive(x) AS (SELECT 1) SELECT * FROM recursive"));
+
+        // Identifiers starting with '_' or '@' are consumed whole by clause scanners (no false positives).
+        assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT _into outfile FROM t"));
+        assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT @into outfile FROM t"));
+        assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t (a) VALUES (1)"));
+
+        // Spaced T-SQL label before RECEIVE in semicolonless-batch mode is rejected.
+        final SqlParser.Tokenizer batchTok = SqlParser.tokenizer(SqlParser.TokenizerConfig.builder().withSemicolonlessBatches(true).build());
+        assertFalse(batchTok.isSyntacticallyReadQuery("SELECT 1 lbl : RECEIVE * FROM q"));
+    }
+
+    @Test
+    void testUnclosedBracketsNestedArraysAndHashBracketInto() {
+        assertFalse(SqlParser.isSyntacticallyReadQuery("SELECT [unfinished"));
+        assertFalse(SqlParser.isReadOrInsertQuery("SELECT [unfinished"));
+        assertFalse(SqlParser.isSyntacticallyReadQuery("INSERT INTO [unfinished"));
+        assertFalse(SqlParser.isReadOrInsertQuery("INSERT INTO [unfinished"));
+
+        assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT ARRAY[[1, 2], [3, 4]] FROM t"));
+        assertTrue(SqlParser.isReadOrInsertQuery("SELECT ARRAY[[1, 2], [3, 4]] FROM t"));
+        assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT [a]] FROM t"));
+        assertTrue(SqlParser.isReadOrInsertQuery("SELECT [a]] FROM t"));
+
+        assertFalse(SqlParser.isSyntacticallyReadQuery("SELECT 1 # [ INTO new_table FROM t"));
+        assertFalse(SqlParser.isReadOrInsertQuery("SELECT 1 # [ INTO new_table FROM t"));
+    }
+
+    @Test
+    void testHashContextAnchorBoundaryAfterHashTempTableAndUnicodeSpaceBeforeBracket() {
+        final String tempNamedFrom = "FROM #from #note\nWHERE 1=1";
+        assertEquals(tempNamedFrom.indexOf("#from"), SqlParser.indexOfToken(tempNamedFrom, "#from"));
+        assertEquals(-1, SqlParser.indexOfToken(tempNamedFrom, "#note"));
+        assertEquals(tempNamedFrom.indexOf("WHERE"), SqlParser.indexOfToken(tempNamedFrom, "WHERE"));
+
+        final String selectFromTemp = "SELECT * FROM #from #note\nWHERE 1=1";
+        assertEquals(selectFromTemp.indexOf("#from"), SqlParser.indexOfToken(selectFromTemp, "#from"));
+        assertEquals(-1, SqlParser.indexOfToken(selectFromTemp, "#note"));
+
+        // previousNonWhitespaceIndex skips U+3000 so the preceding comment/dot keeps [:a/*] a bracket-quoted identifier.
+        final String unicodeSpaceBracket = "SELECT t. /* c */\u3000[:a/*] FROM t";
+        assertEquals(unicodeSpaceBracket.indexOf("FROM"), SqlParser.indexOfToken(unicodeSpaceBracket, "FROM"));
+        assertTrue(SqlParser.tokenize(unicodeSpaceBracket).contains("FROM"));
+        final String unicodeSpaceNoComment = "SELECT t.\u3000[:a/*] FROM t";
+        assertEquals(unicodeSpaceNoComment.indexOf("FROM"), SqlParser.indexOfToken(unicodeSpaceNoComment, "FROM"));
+    }
+
+    @Test
+    void testLeadingVerbBoundaryRejectsNonAsciiGlueAcrossLeadingPositions() {
+        assertFalse(SqlParser.isSelectQuery("SELECT\u20AC 1"));
+        assertFalse(SqlParser.isInsertOrReplaceQuery("INSERT OR REPLACE\u20AC INTO t VALUES (1)"));
+
+        // Leading verb boundary after comments, parentheses, CTE WITH, and semicolons.
+        assertFalse(SqlParser.isSelectQuery("/* c */ SELECT\u20AC 1"));
+        assertFalse(SqlParser.isSelectQuery("(SELECT\u20AC 1)"));
+        assertFalse(SqlParser.isSelectQuery("WITH\u20AC c AS (SELECT 1) SELECT 1"));
+        assertFalse(SqlParser.isSelectQuery("/* c */ WITH\u20AC c AS (SELECT 1) SELECT 1"));
+        assertFalse(SqlParser.isInsertOrReplaceQuery("/* c */ INSERT OR REPLACE\u20AC INTO t VALUES (1)"));
+        assertFalse(SqlParser.isSyntacticallyReadQuery("SELECT 1; SELECT\u20AC 2"));
+        assertFalse(SqlParser.isReadOrInsertQuery("SELECT 1; INSERT\u20AC INTO t VALUES (1)"));
+
+        assertTrue(SqlParser.isSelectQuery("/* c */ SELECT@x"));
+        assertTrue(SqlParser.isSelectQuery("SELECT#{x}"));
+        assertTrue(SqlParser.isSelectQuery("(SELECT 1)"));
+    }
+
+    @Test
+    void testCteSearchCycleInBatchModeOutputSelectUnmatchedParenAndUpdateIlikeTrue() {
+        // CTE SEARCH / CYCLE suffixes in semicolonless batch mode before parenthesized main query.
+        assertFalse(BATCHES.isSyntacticallyReadQuery(RECURSIVE_CTE + "SEARCH DEPTH FIRST BY id SET ord (SELECT * FROM c) DELETE FROM t"));
+        assertFalse(BATCHES.isSyntacticallyReadQuery(RECURSIVE_CTE + "CYCLE id SET is_cycle USING path (SELECT * FROM c) DELETE FROM t"));
+        assertFalse(BATCHES.isReadOrInsertQuery(RECURSIVE_CTE + "SEARCH BREADTH FIRST BY id SET ord (SELECT * FROM c) UPDATE t SET a = 1"));
+        assertFalse(BATCHES.isReadOrInsertQuery(RECURSIVE_CTE + "CYCLE id SET is_cycle TO 'Y' DEFAULT 'N' (SELECT * FROM c) DELETE FROM t"));
+        assertFalse(BATCHES
+                .isSyntacticallyReadQuery(RECURSIVE_CTE + "SEARCH DEPTH FIRST BY id SET ord CYCLE id SET is_cycle USING path (SELECT * FROM c) DELETE FROM t"));
+
+        assertTrue(BATCHES.isSyntacticallyReadQuery(RECURSIVE_CTE + "SEARCH DEPTH FIRST BY id SET ord (SELECT * FROM c)"));
+        assertTrue(BATCHES.isSyntacticallyReadQuery(RECURSIVE_CTE + "CYCLE id SET is_cycle USING path (SELECT * FROM c)"));
+
+        // Unparenthesized OUTPUT list followed by SELECT settles the INSERT source, so column "execute" is not EXEC.
+        assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t (a) OUTPUT INSERTED.a SELECT execute FROM s"));
+        assertFalse(SqlParser.isReadOrInsertQuery("INSERT INTO t (a) OUTPUT INSERTED.a EXEC mutate"));
+
+        // Unmatched ')' at depth 0 must not clear SELECT-before-FROM state and hide SELECT ... INTO.
+        assertFalse(SqlParser.isSyntacticallyReadQuery("SELECT 1 ) INTO new_table FROM t"));
+        assertFalse(SqlParser.isReadOrInsertQuery("SELECT 1 ) INTO new_table FROM t"));
+
+        // Nested UPDATE/MERGE on table named "ilike" aliased as "true"/"false" stays rejected, while (delete ILIKE true) is an expression.
+        assertFalse(SqlParser.isSyntacticallyReadQuery("SELECT * FROM FINAL TABLE (UPDATE ilike true SET a = 1)"));
+        assertFalse(SqlParser.isReadOrInsertQuery("SELECT * FROM FINAL TABLE (UPDATE ilike true SET a = 1)"));
+        assertFalse(SqlParser.isSyntacticallyReadQuery("SELECT * FROM NEW TABLE (UPDATE ilike false SET a = 1)"));
+        assertFalse(SqlParser.isSyntacticallyReadQuery("SELECT * FROM FINAL TABLE (MERGE ilike true USING s ON 1 = 1 WHEN MATCHED THEN UPDATE SET a = 1)"));
+        assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT (delete ILIKE true) FROM t"));
+    }
+
+    @Test
+    void testUnderscoreAndAtBoundariesInInsertUpsertClauseScanners() {
+        // containsInsertReplaceClause
+        assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t SELECT _replace WHERE id = 1"));
+        assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t SELECT @replace WHERE id = 1"));
+        assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t SELECT @@replace USING s"));
+        assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t SELECT a replace _where FROM s"));
+        assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t SELECT a replace @where FROM s"));
+        assertFalse(SqlParser.isReadOrInsertQuery("INSERT INTO t REPLACE WHERE id = 1 VALUES (1)"));
+
+        // containsOnConflictDoUpdateClause
+        assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t SELECT _on conflict, do update FROM s"));
+        assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t SELECT @on conflict, do update FROM s"));
+        assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t SELECT on _conflict, do update FROM s"));
+        assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t SELECT on @conflict, do update FROM s"));
+        assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t (a) VALUES (1) ON CONFLICT (a) DO _update"));
+        assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t (a) VALUES (1) ON CONFLICT (a) DO @update"));
+        assertFalse(SqlParser.isReadOrInsertQuery("INSERT INTO t (a) VALUES (@1ON CONFLICT (a) DO UPDATE SET a = 2)"));
+
+        // containsTokenSequence (ON DUPLICATE KEY UPDATE / INSERT OR REPLACE)
+        assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t SELECT _on duplicate key update FROM s"));
+        assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t SELECT @on duplicate key update FROM s"));
+        assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t SELECT on _duplicate key update FROM s"));
+        assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t SELECT on duplicate key @update FROM s"));
+        assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t SELECT _insert or replace FROM s"));
+        assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t SELECT @insert or replace FROM s"));
+        assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t SELECT insert or _replace FROM s"));
+        assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t SELECT insert or @replace FROM s"));
+        assertFalse(SqlParser.isReadOrInsertQuery("INSERT INTO t (a) VALUES (1) ON DUPLICATE KEY UPDATE a = 2"));
+        assertFalse(SqlParser.isReadOrInsertQuery("INSERT OR REPLACE INTO t (a) VALUES (1)"));
+    }
+
+    @Test
+    void testIndexOfTokenWithWhitespaceBearingSeparatorsAndCompositeFallback() {
+        final SqlParser.Tokenizer byTok = SqlParser.tokenizer(SqlParser.TokenizerConfig.builder().withSeparator(" BY").build());
+        final String upperSql = "SELECT * FROM t ORDER BY id";
+        assertEquals(upperSql.indexOf("ORDER BY"), byTok.indexOfToken(upperSql, "ORDER BY"));
+        assertEquals(upperSql.indexOf("ORDER BY"), byTok.indexOfToken(upperSql, "order by"));
+
+        final String lowerSql = "SELECT * FROM t order by id";
+        assertEquals(lowerSql.indexOf("order by"), byTok.indexOfToken(lowerSql, "ORDER BY"));
+        assertEquals(lowerSql.indexOf("order by"), byTok.indexOfToken(lowerSql, "order by"));
+
+        final String wideSql = "SELECT * FROM t ORDER  BY id";
+        assertEquals(wideSql.indexOf("ORDER  BY"), byTok.indexOfToken(wideSql, "order by"));
+
+        // Multiple whitespace-bearing separators match independently in any mix of separator/split forms.
+        final SqlParser.Tokenizer byNullsTok = SqlParser.tokenizer(SqlParser.TokenizerConfig.builder().withSeparator(" BY").withSeparator(" NULLS").build());
+        for (final String sql : List.of("ORDER BY red nulls last", "order by red NULLS last", "ORDER BY red NULLS last", "order by red nulls last")) {
+            assertEquals(0, byNullsTok.indexOfToken(sql, "order by red nulls last", 0, false), sql);
+            assertEquals(0, byNullsTok.indexOfToken(sql, "ORDER BY red NULLS last", 0, false), sql);
+            assertEquals(0, byNullsTok.indexOfToken(sql, "ORDER BY red nulls last", 0, false), sql);
+        }
+        assertEquals(0, byNullsTok.indexOfToken("ORDER\tBY red NULLS last", "ORDER BY red NULLS last", 0, true));
+        assertEquals(-1, byNullsTok.indexOfToken("ORDER BY red nulls last", "ORDER BY red NULLS last", 0, true));
+        final SqlParser.Tokenizer threeMixed = SqlParser
+                .tokenizer(SqlParser.TokenizerConfig.builder().withSeparator(" BY").withSeparator(" NULLS").withSeparator(" ->").build());
+        assertEquals(7, threeMixed.indexOfToken("SELECT ORDER BY a -> b nulls last", "order by a -> b nulls last", 0, false));
+        assertEquals(7, threeMixed.indexOfToken("SELECT order by a->b NULLS last", "ORDER BY a -> b NULLS last", 0, false));
+
+        // "- >" triggers compositeFallback in case-insensitive mode (including finding an earlier spaced match).
+        final SqlParser.Tokenizer dashGtTok = SqlParser.tokenizer(SqlParser.TokenizerConfig.builder().withSeparator("- >").build());
+        final String singleSpaced = "SELECT a - > b FROM t";
+        assertEquals(singleSpaced.indexOf("- >"), dashGtTok.indexOfToken(singleSpaced, "- >", 0, false));
+        final String doubleSpaced = "SELECT a -  > b FROM t";
+        assertEquals(doubleSpaced.indexOf("-  >"), dashGtTok.indexOfToken(doubleSpaced, "- >", 0, false));
+        assertEquals(-1, dashGtTok.indexOfToken(doubleSpaced, "- >", 0, true));
+        final String earlierComposite = "SELECT a -  > b, c - > d FROM t";
+        assertEquals(earlierComposite.indexOf("-  >"), dashGtTok.indexOfToken(earlierComposite, "- >", 0, false));
+
+        // Leading/trailing whitespace separators (" ->", "-> ", "\u3000->") require their exact separator form.
+        final SqlParser.Tokenizer leadingSpaceArrow = SqlParser.tokenizer(SqlParser.TokenizerConfig.builder().withSeparator(" ->").build());
+        final String arrowSql = "SELECT a -> b FROM t";
+        assertEquals(arrowSql.indexOf(" ->"), leadingSpaceArrow.indexOfToken(arrowSql, " ->", 0, false));
+        assertEquals(arrowSql.indexOf(" ->"), leadingSpaceArrow.indexOfToken(arrowSql, " ->", 0, true));
+        assertEquals(-1, leadingSpaceArrow.indexOfToken("SELECT a-> b FROM t", " ->", 0, false));
+
+        final SqlParser.Tokenizer trailingSpaceArrow = SqlParser.tokenizer(SqlParser.TokenizerConfig.builder().withSeparator("-> ").build());
+        final String trailingArrowSql = "SELECT a-> b FROM t";
+        assertEquals(trailingArrowSql.indexOf("-> "), trailingSpaceArrow.indexOfToken(trailingArrowSql, "-> ", 0, false));
+        assertEquals(trailingArrowSql.indexOf("-> "), trailingSpaceArrow.indexOfToken(trailingArrowSql, "-> ", 0, true));
+        assertEquals(-1, trailingSpaceArrow.indexOfToken("SELECT a->b FROM t", "-> ", 0, false));
+
+        final SqlParser.Tokenizer ideographicArrow = SqlParser.tokenizer(SqlParser.TokenizerConfig.builder().withSeparator("\u3000->").build());
+        final String ideographicArrowSql = "SELECT a\u3000-> b FROM t";
+        assertEquals(ideographicArrowSql.indexOf("\u3000->"), ideographicArrow.indexOfToken(ideographicArrowSql, "\u3000->", 0, false));
+        assertEquals(ideographicArrowSql.indexOf("\u3000->"), ideographicArrow.indexOfToken(ideographicArrowSql, "\u3000->", 0, true));
+        assertEquals(-1, ideographicArrow.indexOfToken("SELECT a -> b FROM t", "\u3000->", 0, false));
+    }
+
+    @Test
+    void testExtendGroupPassSubscriptUnbalancedParensStandaloneSlashStarSlashAndSpacedServiceBrokerLabels() {
+        // Unbalanced '(' or ')' inside a subscript must not corrupt outer parenthesis matching in HashScanMemo.extendGroupPass.
+        final String unbalancedClose = "SELECT * FROM (SELECT arr[a ) b] FROM t) AS sub, #temp";
+        assertEquals(unbalancedClose.indexOf("#temp"), SqlParser.indexOfToken(unbalancedClose, "#temp"));
+        final String unbalancedOpen = "SELECT * FROM (SELECT arr[a ( b] FROM t) AS sub, #temp";
+        assertEquals(unbalancedOpen.indexOf("#temp"), SqlParser.indexOfToken(unbalancedOpen, "#temp"));
+        final String unbalancedNoAlias = "SELECT * FROM (SELECT arr[a ) b] FROM t), #temp";
+        assertEquals(unbalancedNoAlias.indexOf("#temp"), SqlParser.indexOfToken(unbalancedNoAlias, "#temp"));
+
+        // Standalone "/*/" is an unterminated block comment (the second '/' does not close the opener).
+        assertTrue(SqlParser.tokenize("/*/").isEmpty());
+        assertEquals(List.of("SELECT"), SqlParser.tokenize("SELECT/*/1"));
+        assertEquals(List.of("/*/"), SqlParser.tokenize("-- Keep comments\n/*/"));
+        assertEquals(-1, SqlParser.indexOfToken("/*/ SELECT 1", "SELECT"));
+        assertFalse(SqlParser.isSelectQuery("/*/"));
+        assertFalse(SqlParser.isSelectQuery("/*/ SELECT 1"));
+        assertFalse(SqlParser.isSyntacticallyReadQuery("SELECT /*/ 1"));
+
+        // Spaced and comment-separated T-SQL labels before SEND, MOVE, and RECEIVE in semicolonless-batch mode.
+        assertFalse(BATCHES.isSyntacticallyReadQuery("SELECT 1 lbl : SEND ON CONVERSATION @h ('msg')"));
+        assertFalse(BATCHES.isReadOrInsertQuery("SELECT 1 lbl : SEND ON CONVERSATION @h ('msg')"));
+        assertFalse(BATCHES.isSyntacticallyReadQuery("SELECT 1 lbl : MOVE CONVERSATION @h TO @g"));
+        assertFalse(BATCHES.isReadOrInsertQuery("SELECT 1 lbl : MOVE CONVERSATION @h TO @g"));
+        assertFalse(BATCHES.isSyntacticallyReadQuery("SELECT 1 lbl /* c */ : RECEIVE * FROM q"));
+        assertFalse(BATCHES.isReadOrInsertQuery("SELECT 1 lbl /* c */ : RECEIVE * FROM q"));
+        assertFalse(BATCHES.isSyntacticallyReadQuery("SELECT 1 lbl /* c */ : /* c2 */ SEND ON CONVERSATION @h ('msg')"));
+        assertFalse(BATCHES.isSyntacticallyReadQuery("SELECT 1 lbl /* c */ : /* c2 */ MOVE CONVERSATION @h TO @g"));
+
+        // Glued named parameters ":receive", ":send", ":move" are not T-SQL labels.
+        assertTrue(BATCHES.isSyntacticallyReadQuery("SELECT * FROM t WHERE a = :receive AND b = :send AND c = :move"));
+        assertTrue(BATCHES.isSyntacticallyReadQuery("SELECT :receive, :send, :move FROM t"));
     }
 }

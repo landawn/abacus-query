@@ -1460,8 +1460,7 @@ public class ParsedSqlTest extends TestBase {
 
         @Test
         void testParse_IbatisMetadataRangesPreserveWhitespaceAndBlankBodyRules() {
-            final String[][] bindings = { { "#{\u2003id\u2003}", "id" }, { "#{\u2003id\u2003,jdbcType=VARCHAR}", "id\u2003" },
-                    { "#{\u0000id\u0000,jdbcType=VARCHAR}", "id" } };
+            final String[][] bindings = { { "#{\u2003id\u2003}", "id" }, { "#{\u2003id\u2003,jdbcType=VARCHAR}", "id" } };
             for (final String[] binding : bindings) {
                 final ParsedSql whole = ParsedSql.parse("SELECT " + binding[0], null);
                 assertEquals("SELECT ?", whole.parameterizedSql());
@@ -1477,8 +1476,9 @@ public class ParsedSqlTest extends TestBase {
                 assertEquals("SELECT " + blank + "?", parsed.parameterizedSql());
                 assertEquals(List.of("id"), parsed.namedParameters());
             }
-            // R09-3: a NUL left in an undelimited name (only a delimited name is trimmed of it) is an invisible character: rejected.
-            for (final String malformed : List.of("#{\u2003:VARCHAR}", "#{\u0000,jdbcType=VARCHAR}", "#{\u0000id\u0000}")) {
+            // A NUL in either an undelimited or delimited MyBatis parameter name is rejected consistently.
+            for (final String malformed : List.of("#{\u2003:VARCHAR}", "#{\u0000,jdbcType=VARCHAR}", "#{\u0000id\u0000}",
+                    "#{\u0000id\u0000,jdbcType=VARCHAR}")) {
                 assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("SELECT " + malformed, null));
             }
         }
@@ -4041,8 +4041,8 @@ public class ParsedSqlTest extends TestBase {
             assertEquals("SELECT 'a'\n'b' FROM t WHERE id = ?", ParsedSql.parse("SELECT 'a' # c\n'b' FROM t WHERE id = ?").parameterizedSql());
             assertEquals("SELECT 'a' 'b' FROM t WHERE id = ?", ParsedSql.parse("SELECT 'a'/*c*/'b' FROM t WHERE id = ?").parameterizedSql());
 
-            // A kept comment is a token of its own, so the literals are not adjacent.
-            assertEquals("SELECT 'a' /* c */ 'b' FROM t WHERE id = ?",
+            // A kept block comment between continued string literals must preserve the line break (SQL:2003).
+            assertEquals("SELECT 'a' /* c */\n'b' FROM t WHERE id = ?",
                     ParsedSql.parse("-- Keep comments\nSELECT 'a' /* c */\n'b' FROM t WHERE id = ?").parameterizedSql());
 
             // Alignment across a split MyBatis binding and the "??#{" repair.
@@ -6076,5 +6076,184 @@ public class ParsedSqlTest extends TestBase {
         assertTrue(parsed.isDataOperation(), sql);
         assertEquals(offsets.length, parsed.parameterCount(), sql);
         assertArrayEquals(offsets, parsed.positionalParameterOffsets(), sql);
+    }
+
+    @Test
+    void testReviewFixesForMyBatisSubscriptsBracketIdentifiersJsonOperatorsAndComments() {
+        // Split/closed MyBatis markers with trailing glued positional subscript reject mixed parameter styles (not silently dropped).
+        assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("SELECT #{ a }[?] FROM t"));
+        assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("SELECT #{a:VARCHAR[1]}[?] FROM t"));
+        // Blank MyBatis marker "#{ }" is literal text, so trailing glued "[?]" is a real positional placeholder.
+        final ParsedSql blankMarkerSubscript = ParsedSql.parse("SELECT #{ }[?] FROM t");
+        assertEquals(1, blankMarkerSubscript.parameterCount());
+
+        // Brackets inside MyBatis markers ("#{map[?]}", "#{a:t[?], mode=IN}") are not scanned as SQL positional subscripts.
+        final ParsedSql ibatisMapKey = ParsedSql.parse("SELECT #{map[?]} FROM t");
+        assertEquals("SELECT ? FROM t", ibatisMapKey.parameterizedSql());
+        assertEquals(List.of("map[?]"), ibatisMapKey.namedParameters());
+
+        final ParsedSql ibatisTypeBracket = ParsedSql.parse("SELECT #{a:t[?], mode=IN} FROM t");
+        assertEquals("SELECT ? FROM t", ibatisTypeBracket.parameterizedSql());
+        assertEquals(List.of("a"), ibatisTypeBracket.namedParameters());
+
+        // Qualified/cast bracket-quoted identifiers glued after MyBatis markers remain opaque literals.
+        final ParsedSql qualifiedBracket = ParsedSql.parse("SELECT #{key}.[a #{b}] FROM t");
+        assertEquals("SELECT ?.[a #{b}] FROM t", qualifiedBracket.parameterizedSql());
+        assertEquals(List.of("key"), qualifiedBracket.namedParameters());
+
+        final ParsedSql castBracket = ParsedSql.parse("SELECT #{key}::[a #{b}] FROM t");
+        assertEquals("SELECT ?::[a #{b}] FROM t", castBracket.parameterizedSql());
+        assertEquals(List.of("key"), castBracket.namedParameters());
+
+        final ParsedSql splitQualifiedBracket = ParsedSql.parse("SELECT #{ key }.[a :b] FROM t");
+        assertEquals("SELECT ?.[a :b] FROM t", splitQualifiedBracket.parameterizedSql());
+        assertEquals(List.of("key"), splitQualifiedBracket.namedParameters());
+
+        // Split MyBatis closing token before JSON entry colon recognizes '?-1' as a positional '?' parameter (not PostgreSQL '?-').
+        assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("SELECT JSON_OBJECT(#{ key }:?-1) FROM t"));
+        final ParsedSql jsonObjSplit = ParsedSql.parse("SELECT JSON_OBJECT(${ key }:?-1) FROM t");
+        assertEquals(1, jsonObjSplit.parameterCount());
+        final ParsedSql jsonEntryAfterMyBatis = ParsedSql.parse("SELECT JSON_OBJECT(KEY value ? #{k}:1) FROM t");
+        assertEquals(1, jsonEntryAfterMyBatis.parameterCount());
+        assertEquals(List.of("k"), jsonEntryAfterMyBatis.namedParameters());
+
+        // Unpaired high surrogate after ':' is rejected as a malformed parameter marker instead of silently swallowing following SQL.
+        assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("SELECT :\uD800'a[b]' FROM t"));
+
+        // Qualified 'xor' column with spaces around dot keeps PostgreSQL JSON '?' as operator, while '1. XOR ?' stays placeholder.
+        assertEquals(0, ParsedSql.parse("SELECT t . xor ? 'k' FROM t").parameterCount());
+        assertEquals(0, ParsedSql.parse("SELECT t. xor ? 'k' FROM t").parameterCount());
+        assertEquals(1, ParsedSql.parse("SELECT 1. XOR ? FROM t").parameterCount());
+
+        // PostgreSQL JSONB '?|' and '?&' after 'skip' are operators, not Firebird SKIP placeholders.
+        assertEquals(0, ParsedSql.parse("SELECT skip ?| ARRAY['a'] FROM t").parameterCount());
+        assertEquals(0, ParsedSql.parse("SELECT skip ?& ARRAY['a'] FROM t").parameterCount());
+
+        // Oracle alt-quoted literal with '//' preserves the line break so H2's '//' reading cannot swallow following SQL.
+        final String oracleAltQ = "SELECT q'[a' // b]'\nFROM t WHERE id = ?";
+        final ParsedSql oracleAltSlash = ParsedSql.parse(oracleAltQ);
+        assertEquals(oracleAltQ, oracleAltSlash.parameterizedSql());
+        assertEquals(1, oracleAltSlash.parameterCount());
+        assertArrayEquals(new int[] { oracleAltQ.indexOf('?') }, oracleAltSlash.positionalParameterOffsets());
+
+        final String oracleAltNq = "SELECT nq'[a' // b]'\nFROM t WHERE id = :id";
+        final ParsedSql oracleAltNqParsed = ParsedSql.parse(oracleAltNq);
+        assertEquals("SELECT nq'[a' // b]'\nFROM t WHERE id = ?", oracleAltNqParsed.parameterizedSql());
+        assertEquals(1, oracleAltNqParsed.parameterCount());
+        assertEquals(List.of("id"), oracleAltNqParsed.namedParameters());
+
+        assertEquals("SELECT 'a // b' FROM t WHERE id = ?", ParsedSql.parse("SELECT 'a // b'\nFROM t WHERE id = ?").parameterizedSql());
+
+        // JDBC call return slot skips standalone dollar-quoted and nested '#{' continuation tokens so malformed
+        // return-slot bindings still reach the constructor's validation instead of passing through unparsed.
+        assertEquals(0, ParsedSql.parse("{call p($$}$$)} ").parameterCount());
+        for (final String malformedCall : List.of("{#{r, x = $$}$$} = call p()", "{#{r, x = $$}$$} = call p()}", "{#{r, x = #{y}} = call p()}")) {
+            final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse(malformedCall), malformedCall);
+            assertTrue(ex.getMessage().contains("Malformed iBatis/MyBatis parameter: missing closing '}'"), ex.getMessage());
+        }
+
+        // Retained nested block comment between continued string literals preserves the line break.
+        assertEquals("SELECT 'a' /* /* nested */ */\n'b' FROM t WHERE id = ?",
+                ParsedSql.parse("-- Keep comments\nSELECT 'a' /* /* nested */ */\n'b' FROM t WHERE id = ?").parameterizedSql());
+    }
+
+    @Test
+    void testAfterStringLiteralClearedOnDoubleSlashBlockCommentOpener() {
+        final ParsedSql plain = ParsedSql.parse("SELECT 'a'//* c */\n /* /* nested */ */\n'b'");
+        assertEquals("SELECT 'a'//* c */\n /* /* nested */ */ 'b'", plain.parameterizedSql());
+        assertEquals(0, plain.parameterCount());
+
+        final String positionalSql = "SELECT 'a'//* c */\n /* /* nested */ */\n'b' WHERE id = ?";
+        final ParsedSql positional = ParsedSql.parse(positionalSql);
+        assertEquals("SELECT 'a'//* c */\n /* /* nested */ */ 'b' WHERE id = ?", positional.parameterizedSql());
+        assertEquals(1, positional.parameterCount());
+        assertArrayEquals(new int[] { positionalSql.lastIndexOf('?') }, positional.positionalParameterOffsets());
+
+        final ParsedSql named = ParsedSql.parse("SELECT 'a'//* c */\n /* /* nested */ */\n'b' WHERE id = :id");
+        assertEquals("SELECT 'a'//* c */\n /* /* nested */ */ 'b' WHERE id = ?", named.parameterizedSql());
+        assertEquals(1, named.parameterCount());
+        assertEquals(List.of("id"), named.namedParameters());
+
+        // Without '//*', adjacent single-quoted literals across a retained nested block comment preserve the line break.
+        assertEquals("SELECT 'a' /* /* nested */ */\n'b'", ParsedSql.parse("SELECT 'a' /* /* nested */ */\n'b'").parameterizedSql());
+    }
+
+    @Test
+    void testGluedPrefixSplitMyBatisInJsonObjectEntrySeparator() {
+        final ParsedSql trailingColon = ParsedSql.parse("SELECT JSON_OBJECT(KEY value ? x#{ k, jdbcType=VARCHAR }:1) FROM t");
+        assertEquals("SELECT JSON_OBJECT(KEY value ? x?:1) FROM t", trailingColon.parameterizedSql());
+        assertEquals(1, trailingColon.parameterCount());
+        assertEquals(List.of("k"), trailingColon.namedParameters());
+
+        final ParsedSql leadingColon = ParsedSql.parse("SELECT JSON_OBJECT(KEY value ? k:#{ v }) FROM t");
+        assertEquals("SELECT JSON_OBJECT(KEY value ? k:?) FROM t", leadingColon.parameterizedSql());
+        assertEquals(1, leadingColon.parameterCount());
+        assertEquals(List.of("v"), leadingColon.namedParameters());
+
+        // The ':VARCHAR' shorthand inside a glued-prefix split MyBatis marker is not a JSON entry separator,
+        // so '?' stays a positional placeholder and mixing it with the MyBatis marker is rejected.
+        final IllegalArgumentException mixed = assertThrows(IllegalArgumentException.class,
+                () -> ParsedSql.parse("SELECT JSON_OBJECT(KEY value ? x#{ k:VARCHAR }) FROM t"));
+        assertTrue(mixed.getMessage().contains("Cannot mix parameter styles"), mixed.getMessage());
+
+        // A real VALUE separator after the glued-prefix split MyBatis marker still disambiguates '?' as a JSON operator.
+        final ParsedSql withLaterValue = ParsedSql.parse("SELECT JSON_OBJECT(KEY value ? x#{ k:VARCHAR } VALUE 1) FROM t");
+        assertEquals("SELECT JSON_OBJECT(KEY value ? x? VALUE 1) FROM t", withLaterValue.parameterizedSql());
+        assertEquals(1, withLaterValue.parameterCount());
+        assertEquals(List.of("k"), withLaterValue.namedParameters());
+    }
+
+    @Test
+    void testQuestionMarkClassifierTrailingDecimalVsQualificationDotInJsonObject() {
+        final String decimalValuePlaceholder = "SELECT JSON_OBJECT(1. VALUE ?-1)";
+        assertOffsets(decimalValuePlaceholder, decimalValuePlaceholder.indexOf('?'));
+
+        assertOffsets("SELECT JSON_OBJECT(1. VALUE value ? 'k')");
+        final ParsedSql decimalValueColumnNamed = ParsedSql.parse("SELECT JSON_OBJECT(1. VALUE value ? 'k') FROM t WHERE id = :id");
+        assertEquals(1, decimalValueColumnNamed.parameterCount());
+        assertEquals(List.of("id"), decimalValueColumnNamed.namedParameters());
+
+        assertOffsets("SELECT JSON_OBJECT(KEY value ? 1. VALUE 2)");
+        final ParsedSql keyValueDecimalNamed = ParsedSql.parse("SELECT JSON_OBJECT(KEY value ? 1. VALUE :v)");
+        assertEquals(1, keyValueDecimalNamed.parameterCount());
+        assertEquals(List.of("v"), keyValueDecimalNamed.namedParameters());
+
+        // Contrast with a real qualification dot ("t."), which introduces a column operand rather than a numeric literal.
+        assertOffsets("SELECT JSON_OBJECT(t. value ? 'k')");
+        final String qualifiedKeyValue = "SELECT JSON_OBJECT(t. value VALUE ?-1)";
+        assertOffsets(qualifiedKeyValue, qualifiedKeyValue.indexOf('?'));
+        final String qualifiedNoLaterSeparator = "SELECT JSON_OBJECT(KEY value ? t. value)";
+        assertOffsets(qualifiedNoLaterSeparator, qualifiedNoLaterSeparator.indexOf('?'));
+    }
+
+    @Test
+    void testSubscriptOpeningOffsetsLowSurrogateAndFirebirdSkipOperators() {
+        assertArrayEquals(new int[0], ParsedSql.subscriptOpeningOffsets("SELECT #{map[?]} FROM t"));
+        final String gluedAfterTypedIbatis = "SELECT #{a:VARCHAR[1]}[?] FROM t";
+        assertArrayEquals(new int[] { gluedAfterTypedIbatis.lastIndexOf('[') }, ParsedSql.subscriptOpeningOffsets(gluedAfterTypedIbatis));
+        final String gluedAfterSplitIbatis = "SELECT #{ a }[?] FROM t";
+        assertArrayEquals(new int[] { gluedAfterSplitIbatis.indexOf('[') }, ParsedSql.subscriptOpeningOffsets(gluedAfterSplitIbatis));
+        assertArrayEquals(new int[0], ParsedSql.subscriptOpeningOffsets("SELECT #{key}.[a #{b}] FROM t"));
+        assertArrayEquals(new int[0], ParsedSql.subscriptOpeningOffsets("SELECT #{key}::[a #{b}] FROM t"));
+        final String subscriptThenQualified = "SELECT #{a}[1].[col] FROM t";
+        assertArrayEquals(new int[] { subscriptThenQualified.indexOf("[1]") }, ParsedSql.subscriptOpeningOffsets(subscriptThenQualified));
+
+        // Unpaired low surrogate after ':' before opaque quote or bracket segments is also rejected.
+        assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("SELECT :\uDC00'a[b]' FROM t"));
+        assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("SELECT :\uDC00[b] FROM t"));
+        assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("SELECT :\uDC00\"a[b]\" FROM t"));
+
+        // Firebird SKIP with PostgreSQL geometric operators ('?#', '?-|') vs compact arithmetic ('?-1').
+        assertEquals(0, ParsedSql.parse("SELECT skip ?# box '((0,0),(1,1))' FROM t").parameterCount());
+        assertEquals(0, ParsedSql.parse("SELECT skip ?# b FROM t").parameterCount());
+        assertEquals(0, ParsedSql.parse("SELECT FIRST 10 SKIP ?# b FROM t").parameterCount());
+        assertEquals(0, ParsedSql.parse("SELECT skip ?-| line '((0,0),(1,1))' FROM t").parameterCount());
+        assertEquals(0, ParsedSql.parse("SELECT skip ?-| b FROM t").parameterCount());
+        assertEquals(0, ParsedSql.parse("SELECT FIRST 10 SKIP ?-| b FROM t").parameterCount());
+
+        final String skipMinusOne = "SELECT SKIP ?-1 id FROM t";
+        assertOffsets(skipMinusOne, skipMinusOne.indexOf('?'));
+        final String firstSkipMinusOne = "SELECT FIRST 10 SKIP ?-1 id FROM t";
+        assertOffsets(firstSkipMinusOne, firstSkipMinusOne.indexOf('?'));
     }
 }

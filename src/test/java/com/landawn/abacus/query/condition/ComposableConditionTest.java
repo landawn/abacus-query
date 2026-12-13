@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.List;
+
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
@@ -127,6 +129,8 @@ public class ComposableConditionTest extends TestBase {
         ComposableCondition previous = new Equal("id", 1);
         for (int i = 0; i < 64; i++) {
             final Or expanded = previous.xor(flag);
+            assertTrue(expanded.hasValidatedOperands());
+            assertFalse(expanded.operandsToCheck().hasNext());
             assertFalse(AbstractCondition.containsNonPredicateComponent(expanded));
             assertTrue(expanded.hasValidatedOperands());
             assertFalse(expanded.operandsToCheck().hasNext());
@@ -143,10 +147,81 @@ public class ComposableConditionTest extends TestBase {
                 return text[0];
             }
         });
+        assertFalse(dynamic.hasValidatedOperands());
+        assertTrue(dynamic.operandsToCheck().hasNext());
         assertFalse(AbstractCondition.containsNonPredicateComponent(dynamic));
         assertFalse(dynamic.hasValidatedOperands());
         text[0] = "WHERE enabled = 1";
         assertThrows(IllegalArgumentException.class, () -> new Where(dynamic));
+    }
+
+    @Test
+    void testFastPathVsSlowPathValidatedStateBeforeContainsNonPredicateComponent() {
+        final Equal stableA = new Equal("a", 1);
+        final Equal stableB = new Equal("b", 2);
+        final TestComposableCondition unstable = new TestComposableCondition("c", 3);
+
+        // Fast path: composition of stable built-ins is already validated BEFORE containsNonPredicateComponent is called.
+        final And stableAnd = stableA.and(stableB);
+        assertTrue(stableAnd.hasValidatedOperands());
+        assertFalse(stableAnd.operandsToCheck().hasNext());
+        assertFalse(AbstractCondition.containsNonPredicateComponent(stableAnd));
+
+        final Or stableOr = stableA.or(stableB);
+        assertTrue(stableOr.hasValidatedOperands());
+        assertFalse(stableOr.operandsToCheck().hasNext());
+        assertFalse(AbstractCondition.containsNonPredicateComponent(stableOr));
+
+        final And chainedAnd = new And(stableA).and(stableB);
+        assertTrue(chainedAnd.hasValidatedOperands());
+        assertFalse(chainedAnd.operandsToCheck().hasNext());
+        assertFalse(AbstractCondition.containsNonPredicateComponent(chainedAnd));
+
+        final Or chainedOr = new Or(stableA).or(stableB);
+        assertTrue(chainedOr.hasValidatedOperands());
+        assertFalse(chainedOr.operandsToCheck().hasNext());
+        assertFalse(AbstractCondition.containsNonPredicateComponent(chainedOr));
+
+        final Or stableXor = stableA.xor(stableB);
+        assertTrue(stableXor.hasValidatedOperands());
+        assertFalse(stableXor.operandsToCheck().hasNext());
+        assertTrue(((And) stableXor.conditions().get(0)).hasValidatedOperands());
+        assertTrue(((And) stableXor.conditions().get(1)).hasValidatedOperands());
+        assertTrue(((Not) ((And) stableXor.conditions().get(0)).conditions().get(1)).hasValidatedOperand());
+        assertTrue(((Not) ((And) stableXor.conditions().get(1)).conditions().get(0)).hasValidatedOperand());
+        assertFalse(AbstractCondition.containsNonPredicateComponent(stableXor));
+
+        // Slow path: composition involving a custom/unstable condition starts unvalidated BEFORE containsNonPredicateComponent
+        // and remains unvalidated afterward so future compositions keep re-checking it.
+        final And unstableAnd = stableA.and(unstable);
+        assertFalse(unstableAnd.hasValidatedOperands());
+        assertTrue(unstableAnd.operandsToCheck().hasNext());
+        assertFalse(AbstractCondition.containsNonPredicateComponent(unstableAnd));
+        assertFalse(unstableAnd.hasValidatedOperands());
+
+        final Or unstableOr = unstable.or(stableB);
+        assertFalse(unstableOr.hasValidatedOperands());
+        assertTrue(unstableOr.operandsToCheck().hasNext());
+        assertFalse(AbstractCondition.containsNonPredicateComponent(unstableOr));
+        assertFalse(unstableOr.hasValidatedOperands());
+
+        final Or unstableXor = stableA.xor(unstable);
+        assertFalse(unstableXor.hasValidatedOperands());
+        assertTrue(unstableXor.operandsToCheck().hasNext());
+        assertFalse(((And) unstableXor.conditions().get(0)).hasValidatedOperands());
+        assertFalse(((And) unstableXor.conditions().get(1)).hasValidatedOperands());
+        assertFalse(((Not) ((And) unstableXor.conditions().get(0)).conditions().get(1)).hasValidatedOperand());
+        assertTrue(((Not) ((And) unstableXor.conditions().get(1)).conditions().get(0)).hasValidatedOperand());
+        assertFalse(AbstractCondition.containsNonPredicateComponent(unstableXor));
+        assertFalse(unstableXor.hasValidatedOperands());
+
+        // Unmarked trusted Junction with stable children takes the slow path on first check, then promotes to fast path.
+        final And unmarked = new And(List.of(stableA, stableB), true);
+        assertFalse(unmarked.hasValidatedOperands());
+        assertTrue(unmarked.operandsToCheck().hasNext());
+        assertFalse(AbstractCondition.containsNonPredicateComponent(unmarked));
+        assertTrue(unmarked.hasValidatedOperands());
+        assertFalse(unmarked.operandsToCheck().hasNext());
     }
 
     @Nested

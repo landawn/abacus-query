@@ -2088,5 +2088,77 @@ public class SqlMapperTest extends TestBase {
             mapper.add("q", "SELECT 1");
             assertThrows(IllegalArgumentException.class, () -> mapper.saveTo("   "));
         }
+
+        @Test
+        void testForeignXmlNamespaceEmptyIdAndUnicodeBlankPathSegmentAreRejected() throws IOException {
+            final String namespacedRoot = "<sqlMapper xmlns=\"urn:other\"><sql id=\"q\">SELECT 1</sql></sqlMapper>";
+            final com.landawn.abacus.exception.ParsingException rootNsErr = assertThrows(com.landawn.abacus.exception.ParsingException.class,
+                    () -> SqlMapper.loadFrom(new ByteArrayInputStream(namespacedRoot.getBytes(StandardCharsets.UTF_8))));
+            assertEquals("Root element '<sqlMapper>' must not declare an XML namespace in: input stream", rootNsErr.getMessage());
+
+            final String namespacedSql = "<sqlMapper><sql xmlns=\"urn:other\" id=\"q\">SELECT 1</sql></sqlMapper>";
+            final com.landawn.abacus.exception.ParsingException childNsErr = assertThrows(com.landawn.abacus.exception.ParsingException.class,
+                    () -> SqlMapper.loadFrom(new ByteArrayInputStream(namespacedSql.getBytes(StandardCharsets.UTF_8))));
+            assertEquals("Child element '<sql>' must not declare an XML namespace in: input stream", childNsErr.getMessage());
+
+            final String prefixedRoot = "<x:sqlMapper xmlns:x=\"urn:other\"><sql id=\"q\">SELECT 1</sql></x:sqlMapper>";
+            final com.landawn.abacus.exception.ParsingException prefixedRootErr = assertThrows(com.landawn.abacus.exception.ParsingException.class,
+                    () -> SqlMapper.loadFrom(new ByteArrayInputStream(prefixedRoot.getBytes(StandardCharsets.UTF_8))));
+            assertEquals("Root element must be 'sqlMapper' in: input stream", prefixedRootErr.getMessage());
+
+            final String prefixedChild = "<sqlMapper xmlns:x=\"urn:other\"><x:sql id=\"q\">SELECT 1</x:sql></sqlMapper>";
+            final com.landawn.abacus.exception.ParsingException prefixedChildErr = assertThrows(com.landawn.abacus.exception.ParsingException.class,
+                    () -> SqlMapper.loadFrom(new ByteArrayInputStream(prefixedChild.getBytes(StandardCharsets.UTF_8))));
+            assertEquals("Unexpected child element '<x:sql>' under '<sqlMapper>' in: input stream", prefixedChildErr.getMessage());
+
+            final String localPrefixedChild = "<sqlMapper><x:sql xmlns:x=\"urn:other\" id=\"q\">SELECT 1</x:sql></sqlMapper>";
+            final com.landawn.abacus.exception.ParsingException localPrefixedChildErr = assertThrows(com.landawn.abacus.exception.ParsingException.class,
+                    () -> SqlMapper.loadFrom(new ByteArrayInputStream(localPrefixedChild.getBytes(StandardCharsets.UTF_8))));
+            assertEquals("Unexpected child element '<x:sql>' under '<sqlMapper>' in: input stream", localPrefixedChildErr.getMessage());
+
+            // In XML 1.1 with a control character body (&#1;), empty or missing id must report the id error
+            // BEFORE XML 1.0 character validation runs (cause must NOT be an XML 1.0 error).
+            final String xml11EmptyId = "<?xml version=\"1.1\"?><sqlMapper><sql id=\"\">SELECT '&#1;'</sql></sqlMapper>";
+            final IllegalArgumentException idErr = assertThrows(IllegalArgumentException.class,
+                    () -> SqlMapper.loadFrom(new ByteArrayInputStream(xml11EmptyId.getBytes(StandardCharsets.UTF_8))));
+            assertEquals("Invalid <sql> definition #1 in input stream: 'id' cannot be null or empty", idErr.getMessage());
+            assertNotNull(idErr.getCause());
+            assertEquals("'id' cannot be null or empty", idErr.getCause().getMessage());
+            assertFalse(idErr.getMessage().contains("XML 1.0"), idErr.getMessage());
+            assertFalse(idErr.getCause().getMessage().contains("XML 1.0"), idErr.getCause().getMessage());
+
+            final String xml11MissingId = "<?xml version=\"1.1\"?><sqlMapper><sql>SELECT '&#1;'</sql></sqlMapper>";
+            final IllegalArgumentException missingIdErr = assertThrows(IllegalArgumentException.class,
+                    () -> SqlMapper.loadFrom(new ByteArrayInputStream(xml11MissingId.getBytes(StandardCharsets.UTF_8))));
+            assertEquals("Invalid <sql> definition #1 in input stream: 'id' cannot be null or empty", missingIdErr.getMessage());
+            assertNotNull(missingIdErr.getCause());
+            assertEquals("'id' cannot be null or empty", missingIdErr.getCause().getMessage());
+            assertFalse(missingIdErr.getCause().getMessage().contains("XML 1.0"), missingIdErr.getCause().getMessage());
+
+            // Control check: with a valid id, the same XML 1.1 &#1; body DOES trigger XML 1.0 character validation.
+            final String xml11ValidId = "<?xml version=\"1.1\"?><sqlMapper><sql id=\"q\">SELECT '&#1;'</sql></sqlMapper>";
+            final IllegalArgumentException xml10Err = assertThrows(IllegalArgumentException.class,
+                    () -> SqlMapper.loadFrom(new ByteArrayInputStream(xml11ValidId.getBytes(StandardCharsets.UTF_8))));
+            assertNotNull(xml10Err.getCause());
+            assertTrue(xml10Err.getCause().getMessage().contains("XML 1.0"), xml10Err.getCause().getMessage());
+
+            // Unicode whitespace-only path is rejected with the exact empty-after-splitting message.
+            final IllegalArgumentException blankPathErr = assertThrows(IllegalArgumentException.class, () -> SqlMapper.loadFrom("\u00A0\u3000"));
+            assertEquals("File path is empty after splitting: \u00A0\u3000", blankPathErr.getMessage());
+
+            // Valid path accompanied by Unicode blank segments succeeds without touching working dir or NBSP file.
+            final SqlMapper source = new SqlMapper();
+            source.add("q1", "SELECT 1");
+            final File validFile = new File(tempDir, "unicode-blank-segments.xml");
+            source.saveTo(validFile.getAbsolutePath());
+
+            final SqlMapper loadedComma = SqlMapper.loadFrom(validFile.getAbsolutePath() + ",\u00A0,\u2007,\u3000");
+            assertEquals(1, loadedComma.size());
+            assertEquals("SELECT 1", loadedComma.get("q1").originalSql());
+
+            final SqlMapper loadedSemicolon = SqlMapper.loadFrom("\u00A0;" + validFile.getAbsolutePath() + ";\u2007;\u3000");
+            assertEquals(1, loadedSemicolon.size());
+            assertEquals("SELECT 1", loadedSemicolon.get("q1").originalSql());
+        }
     }
 }

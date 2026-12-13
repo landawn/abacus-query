@@ -16,6 +16,8 @@
 
 package com.landawn.abacus.query;
 
+import com.landawn.abacus.annotation.Internal;
+
 /**
  * Internal constants container providing the standardized parameter-name string literals
  * used by argument-validation calls (e.g., {@code N.checkArgNotNull(condition, cs.condition)})
@@ -46,6 +48,7 @@ package com.landawn.abacus.query;
  * }
  * }</pre>
  */
+@Internal
 public final class cs { // NOSONAR
     /**
      * Private constructor to prevent instantiation of this utility class.
@@ -63,6 +66,11 @@ public final class cs { // NOSONAR
      * Parameter name for the callback that appends the column list of a {@code USING} clause.
      */
     public static final String appendColumns = "appendColumns";
+
+    /**
+     * Parameter name for the map of XML attributes attached to a SQL mapper definition.
+     */
+    public static final String attributes = "attributes";
 
     /**
      * Parameter name for a child (sub-query) builder whose named parameters are merged into its parent.
@@ -143,6 +151,11 @@ public final class cs { // NOSONAR
      * Parameter name for a raw SQL expression fragment.
      */
     public static final String expr = "expr";
+
+    /**
+     * Parameter name for an array or collection of raw SQL expression fragments.
+     */
+    public static final String exprs = "exprs";
 
     /**
      * Parameter name for a file to read from or write to.
@@ -300,9 +313,9 @@ public final class cs { // NOSONAR
     public static final String propNames = "propNames";
 
     /**
-     * Parameter name for the value compared against a property.
+     * Parameter name for a single property or column name.
      */
-    public static final String propValue = "propValue";
+    public static final String propOrColumnName = "propOrColumnName";
 
     /**
      * Parameter name for the map of property or column names to aliases.
@@ -323,6 +336,11 @@ public final class cs { // NOSONAR
      * Parameter name for the list of entities or property maps to insert.
      */
     public static final String propsList = "propsList";
+
+    /**
+     * Parameter name for the value compared against a property.
+     */
+    public static final String propValue = "propValue";
 
     /**
      * Parameter name for the converter applied to a name that follows a delimited qualifier in a raw SQL expression.

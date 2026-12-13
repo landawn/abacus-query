@@ -467,7 +467,7 @@ public class Limit extends Clause {
     /**
      * Matches the {@code LIMIT}-family forms: {@code LIMIT count}, {@code LIMIT count OFFSET offset}, and
      * MySQL's {@code LIMIT offset, count}. Group 1 is the leading slot, group 2 the MySQL trailing count
-     * slot, group 3 the {@code OFFSET} slot; each slot is an integer literal (see {@link #SLOT}).
+     * slot, group 3 the {@code OFFSET} slot; each slot is an ASCII integer literal ({@code \d+}).
      * Keywords are already normalized to uppercase by {@link #normalizeAndFormat(String)}.
      */
     private static final Pattern LIMIT_FAMILY_PATTERN = Pattern.compile("LIMIT (\\d+)(?: ?, ?(\\d+)| OFFSET (\\d+))?");
@@ -475,7 +475,7 @@ public class Limit extends Clause {
     /**
      * Matches the SQL:2008 {@code FETCH}-family forms: {@code FETCH FIRST|NEXT count ROW[S] ONLY} optionally
      * preceded by {@code OFFSET offset ROW[S]}. Group 1 is the optional {@code OFFSET} slot, group 2 the
-     * {@code FETCH} count slot; each slot is an integer literal (see {@link #SLOT}).
+     * {@code FETCH} count slot; each slot is an ASCII integer literal ({@code \d+}).
      */
     private static final Pattern FETCH_FAMILY_PATTERN = Pattern.compile("(?:OFFSET (\\d+) ROWS? )?FETCH (?:FIRST|NEXT) (\\d+) ROWS? ONLY");
 
@@ -548,12 +548,24 @@ public class Limit extends Clause {
             throw new IllegalArgumentException("Limit expression must not be null, empty, or blank");
         }
 
-        final String trimmed = expr.trim();
+        // Trim only ASCII whitespace (\s), NOT String.trim() which silently strips non-whitespace
+        // control characters such as NUL (\u0000), BEL (\u0007), or ESC (\u001B) that are rejected internally.
+        int start = 0;
+        int end = expr.length();
 
-        if (Strings.isEmpty(trimmed)) {
+        while (start < end && isAsciiWhitespace(expr.charAt(start))) {
+            start++;
+        }
+
+        while (end > start && isAsciiWhitespace(expr.charAt(end - 1))) {
+            end--;
+        }
+
+        if (start == end) {
             throw new IllegalArgumentException("Limit expression must not be null, empty, or blank");
         }
 
+        final String trimmed = (start == 0 && end == expr.length()) ? expr : expr.substring(start, end);
         final String formatted = collapseAndUpperCaseKeywords(trimmed);
 
         return shouldPrefixLimit(formatted) ? SK.LIMIT + _SPACE + formatted : formatted;
@@ -633,6 +645,6 @@ public class Limit extends Clause {
     private static boolean shouldPrefixLimit(final String expr) {
         final char firstChar = expr.charAt(0);
 
-        return Character.isDigit(firstChar);
+        return firstChar >= '0' && firstChar <= '9';
     }
 }

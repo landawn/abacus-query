@@ -233,13 +233,13 @@ public class Not extends ComposableCell {
 
         Condition a = this;
         Condition b = obj instanceof final Not other ? other : null;
-        while (isStandard(a)) {
+        while (a != b && isStandard(a)) {
             if (!isStandard(b)) {
                 return false;
             }
             a = ((Not) a).condition();
             b = ((Not) b).condition();
         }
-        return Objects.equals(a, b);
+        return a == b || Objects.equals(a, b);
     }
 }

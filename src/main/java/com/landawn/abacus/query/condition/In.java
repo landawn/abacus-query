@@ -15,7 +15,12 @@
 package com.landawn.abacus.query.condition;
 
 import java.util.Collection;
+import java.util.List;
 import java.util.Map;
+
+import com.landawn.abacus.annotation.Internal;
+import com.landawn.abacus.util.N;
+import com.landawn.abacus.util.cs;
 
 /**
  * Represents an IN condition in SQL queries.
@@ -106,11 +111,32 @@ public class In extends AbstractIn {
      *                                  {@link Condition} other than a {@link SqlExpression} containing a SQL token and no unterminated block comment or a scalar
      *                                  {@link SubQuery} (predicates, clauses, {@link Criteria}, JOIN/ON/USING connectors
      *                                  and {@link All}/{@link Any}/{@link Some} quantified operands are all rejected),
-     *                                  or if a scalar {@link SubQuery} has a known, non-wildcard projection containing multiple columns,
+     *                                  or if a scalar {@link SubQuery} has a known, non-wildcard projection with a column count other than one,
      *                                  or if an element is a cyclic object array
      */
     public In(final String propName, final Collection<?> values) {
         super(propName, Operator.IN, values);
+    }
+
+    private In(final String validatedPropName, final List<Object> validatedPlainScalars) {
+        super(validatedPropName, Operator.IN, validatedPlainScalars, true);
+    }
+
+    /**
+     * Internal factory for pre-validated single-column plain scalar lists (such as boxed primitive arrays from
+     * {@link com.landawn.abacus.query.Filters}), avoiding anonymous list wrappers and per-element re-validation.
+     *
+     * @param propName the property/column name to validate
+     * @param validatedPlainScalars a non-empty list of non-null plain scalar values (no arrays, dates, calendars, or conditions);
+     *                              defensively copied so later caller mutations do not affect the returned condition
+     * @return a new {@link In} condition
+     * @throws IllegalArgumentException if {@code propName} is invalid or {@code validatedPlainScalars} is {@code null} or empty
+     */
+    @Internal
+    public static In ofPlainScalars(final String propName, final List<Object> validatedPlainScalars) {
+        checkPropName(propName);
+        N.checkArgNotEmpty(validatedPlainScalars, cs.values);
+        return new In(propName, validatedPlainScalars);
     }
 
     /**
@@ -155,7 +181,7 @@ public class In extends AbstractIn {
      *                                  {@link Condition} other than a {@link SqlExpression} containing a SQL token and no unterminated block comment or a scalar
      *                                  {@link SubQuery} (predicates, clauses, {@link Criteria}, JOIN/ON/USING connectors
      *                                  and {@link All}/{@link Any}/{@link Some} quantified operands are all rejected),
-     *                                  or if a scalar {@link SubQuery} has a known, non-wildcard projection containing multiple columns,
+     *                                  or if a scalar {@link SubQuery} has a known, non-wildcard projection with a column count other than one,
      *                                  or if a row element is a cyclic object array
      * @throws RuntimeException if inspecting bean-row metadata or invoking a requested property getter fails
      */

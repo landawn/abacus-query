@@ -1315,9 +1315,17 @@ public class FiltersTest extends TestBase {
 
         @Test
         void testAllEqualEntity() {
-            Account account = new Account();
+            Account account = new Account().setId(1L).setFirstName("John").setStatus(2);
             And and = Filters.allEqual(account);
             assertNotNull(and);
+            assertEquals(11, and.conditions().size());
+            assertEquals(
+                    "((id = 1) AND (gui IS NULL) AND (emailAddress IS NULL) AND (firstName = 'John') AND (middleName IS NULL) AND (lastName IS NULL) AND (birthDate IS NULL) AND (status = 2) AND (lastUpdateTime IS NULL) AND (createTime IS NULL) AND (contact IS NULL))",
+                    and.toString());
+            assertEquals(List.of(1L, "John", 2), and.parameters());
+            assertSql(
+                    "SELECT * FROM account WHERE (id = ?) AND (gui IS NULL) AND (email_address IS NULL) AND (first_name = ?) AND (middle_name IS NULL) AND (last_name IS NULL) AND (birth_date IS NULL) AND (status = ?) AND (last_update_time IS NULL) AND (create_time IS NULL) AND (contact IS NULL)",
+                    List.of(1L, "John", 2), Dsl.PSC.select("*").from("account").where(and).build());
         }
 
         // Verify entity overloads honor the explicitly selected property subset.
@@ -1434,9 +1442,17 @@ public class FiltersTest extends TestBase {
 
         @Test
         void testAnyEqualEntity() {
-            Account account = new Account();
+            Account account = new Account().setId(1L).setFirstName("John").setStatus(2);
             Or or = Filters.anyEqual(account);
             assertNotNull(or);
+            assertEquals(11, or.conditions().size());
+            assertEquals(
+                    "((id = 1) OR (gui IS NULL) OR (emailAddress IS NULL) OR (firstName = 'John') OR (middleName IS NULL) OR (lastName IS NULL) OR (birthDate IS NULL) OR (status = 2) OR (lastUpdateTime IS NULL) OR (createTime IS NULL) OR (contact IS NULL))",
+                    or.toString());
+            assertEquals(List.of(1L, "John", 2), or.parameters());
+            assertSql(
+                    "SELECT * FROM account WHERE (id = ?) OR (gui IS NULL) OR (email_address IS NULL) OR (first_name = ?) OR (middle_name IS NULL) OR (last_name IS NULL) OR (birth_date IS NULL) OR (status = ?) OR (last_update_time IS NULL) OR (create_time IS NULL) OR (contact IS NULL)",
+                    List.of(1L, "John", 2), Dsl.PSC.select("*").from("account").where(or).build());
         }
 
         // Verify entity overloads honor the explicitly selected property subset.
@@ -1577,11 +1593,30 @@ public class FiltersTest extends TestBase {
 
         @Test
         void testAnyOfAllEqualEntities() {
-            Account account1 = new Account();
-            Account account2 = new Account();
+            Account account1 = new Account().setId(1L).setFirstName("Alice").setStatus(1);
+            Account account2 = new Account().setId(2L).setFirstName("Bob").setStatus(0);
 
             Or or = Filters.anyOfAllEqual(Arrays.asList(account1, account2));
             assertNotNull(or);
+            assertEquals(2, or.conditions().size());
+            assertEquals(
+                    "((((id = 1) AND (gui IS NULL) AND (emailAddress IS NULL) AND (firstName = 'Alice') AND (middleName IS NULL) AND (lastName IS NULL) AND (birthDate IS NULL) AND (status = 1) AND (lastUpdateTime IS NULL) AND (createTime IS NULL) AND (contact IS NULL))) OR (((id = 2) AND (gui IS NULL) AND (emailAddress IS NULL) AND (firstName = 'Bob') AND (middleName IS NULL) AND (lastName IS NULL) AND (birthDate IS NULL) AND (status = 0) AND (lastUpdateTime IS NULL) AND (createTime IS NULL) AND (contact IS NULL))))",
+                    or.toString());
+            assertEquals(List.of(1L, "Alice", 1, 2L, "Bob", 0), or.parameters());
+
+            // Homogeneous 1-arg anyOfAllEqual on concise single-field and two-field entities (exercises cached PropInfo fast path).
+            final Or singleFieldOr = Filters.anyOfAllEqual(List.of(new NamedBeanA("Alice"), new NamedBeanA("Bob")));
+            assertEquals(2, singleFieldOr.conditions().size());
+            assertEquals("((((name = 'Alice'))) OR (((name = 'Bob'))))", singleFieldOr.toString());
+            assertEquals(List.of("Alice", "Bob"), singleFieldOr.parameters());
+            assertSql("SELECT * FROM t WHERE (name = ?) OR (name = ?)", List.of("Alice", "Bob"), Dsl.PSC.select("*").from("t").where(singleFieldOr).build());
+
+            final Or pairOr = Filters.anyOfAllEqual(List.of(new PairEntityBean(1L, "Alice"), new PairEntityBean(2L, null)));
+            assertEquals(2, pairOr.conditions().size());
+            assertEquals("((((id = 1) AND (name = 'Alice'))) OR (((id = 2) AND (name IS NULL))))", pairOr.toString());
+            assertEquals(List.of(1L, "Alice", 2L), pairOr.parameters());
+            assertSql("SELECT * FROM t WHERE ((id = ?) AND (name = ?)) OR ((id = ?) AND (name IS NULL))", List.of(1L, "Alice", 2L),
+                    Dsl.PSC.select("*").from("t").where(pairOr).build());
         }
 
         @Test
@@ -2981,11 +3016,53 @@ public class FiltersTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> Filters.notIn("f", (float[]) null));
             assertThrows(IllegalArgumentException.class, () -> Filters.notIn("d", (double[]) null));
 
-            // Blank property name is checked before values.
-            assertThrows(IllegalArgumentException.class, () -> Filters.in(" ", new int[] { 1 }));
-            assertThrows(IllegalArgumentException.class, () -> Filters.in(" ", (int[]) null));
-            assertThrows(IllegalArgumentException.class, () -> Filters.notIn(" ", new long[] { 1L }));
-            assertThrows(IllegalArgumentException.class, () -> Filters.notIn(" ", new long[0]));
+            // Blank property name is checked before values across all 8 primitive-array in/notIn overloads.
+            final String blankPropMsg = "Property name must not be null, empty, or blank";
+            final String commentPropMsg = "Property name must not consist only of SQL comments: \"/* c */\"";
+            final String unclosedPropMsg = "Property name must not contain an unterminated block comment: \"col /*\"";
+
+            for (final String blank : Arrays.asList((String) null, "", " ", "\u00A0")) {
+                assertEquals(blankPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.in(blank, (boolean[]) null)).getMessage());
+                assertEquals(blankPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.in(blank, new boolean[0])).getMessage());
+                assertEquals(blankPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.in(blank, (char[]) null)).getMessage());
+                assertEquals(blankPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.in(blank, new char[0])).getMessage());
+                assertEquals(blankPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.in(blank, (byte[]) null)).getMessage());
+                assertEquals(blankPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.in(blank, new byte[0])).getMessage());
+                assertEquals(blankPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.in(blank, (short[]) null)).getMessage());
+                assertEquals(blankPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.in(blank, new short[0])).getMessage());
+                assertEquals(blankPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.in(blank, (int[]) null)).getMessage());
+                assertEquals(blankPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.in(blank, new int[0])).getMessage());
+                assertEquals(blankPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.in(blank, (long[]) null)).getMessage());
+                assertEquals(blankPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.in(blank, new long[0])).getMessage());
+                assertEquals(blankPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.in(blank, (float[]) null)).getMessage());
+                assertEquals(blankPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.in(blank, new float[0])).getMessage());
+                assertEquals(blankPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.in(blank, (double[]) null)).getMessage());
+                assertEquals(blankPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.in(blank, new double[0])).getMessage());
+
+                assertEquals(blankPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.notIn(blank, (boolean[]) null)).getMessage());
+                assertEquals(blankPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.notIn(blank, new boolean[0])).getMessage());
+                assertEquals(blankPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.notIn(blank, (char[]) null)).getMessage());
+                assertEquals(blankPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.notIn(blank, new char[0])).getMessage());
+                assertEquals(blankPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.notIn(blank, (byte[]) null)).getMessage());
+                assertEquals(blankPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.notIn(blank, new byte[0])).getMessage());
+                assertEquals(blankPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.notIn(blank, (short[]) null)).getMessage());
+                assertEquals(blankPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.notIn(blank, new short[0])).getMessage());
+                assertEquals(blankPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.notIn(blank, (int[]) null)).getMessage());
+                assertEquals(blankPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.notIn(blank, new int[0])).getMessage());
+                assertEquals(blankPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.notIn(blank, (long[]) null)).getMessage());
+                assertEquals(blankPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.notIn(blank, new long[0])).getMessage());
+                assertEquals(blankPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.notIn(blank, (float[]) null)).getMessage());
+                assertEquals(blankPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.notIn(blank, new float[0])).getMessage());
+                assertEquals(blankPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.notIn(blank, (double[]) null)).getMessage());
+                assertEquals(blankPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.notIn(blank, new double[0])).getMessage());
+            }
+
+            assertEquals(blankPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.in(" ", new int[] { 1 })).getMessage());
+            assertEquals(blankPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.notIn(" ", new long[] { 1L })).getMessage());
+            assertEquals(commentPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.in("/* c */", new int[0])).getMessage());
+            assertEquals(commentPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.notIn("/* c */", (double[]) null)).getMessage());
+            assertEquals(unclosedPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.in("col /*", (boolean[]) null)).getMessage());
+            assertEquals(unclosedPropMsg, assertThrows(IllegalArgumentException.class, () -> Filters.notIn("col /*", new char[0])).getMessage());
         }
 
         @Test
@@ -4113,6 +4190,135 @@ public class FiltersTest extends TestBase {
 
         public void setChild(final NamedBeanA child) {
             this.child = child;
+        }
+    }
+
+    public static class PairEntityBean {
+        private long id;
+        private String name;
+
+        public PairEntityBean() {
+        }
+
+        public PairEntityBean(final long id, final String name) {
+            this.id = id;
+            this.name = name;
+        }
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public String getName() {
+            return name;
+        }
+
+        public void setName(final String name) {
+            this.name = name;
+        }
+    }
+
+    @Test
+    @SuppressWarnings({ "rawtypes", "unchecked" })
+    void testAnyEqualAndAllEqualMapInvalidInputErrorMessages() {
+        assertEquals("'props' cannot be null or empty",
+                assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual((Map<String, ?>) null)).getMessage());
+        assertEquals("'props' cannot be null or empty",
+                assertThrows(IllegalArgumentException.class, () -> Filters.allEqual((Map<String, ?>) null)).getMessage());
+
+        assertEquals("'props' cannot be null or empty", assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual(Map.of())).getMessage());
+        assertEquals("'props' cannot be null or empty", assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(Map.of())).getMessage());
+
+        final Map<String, Object> disappearingMap = new AbstractMap<>() {
+            @Override
+            public Set<Entry<String, Object>> entrySet() {
+                return new java.util.AbstractSet<>() {
+                    @Override
+                    public Iterator<Entry<String, Object>> iterator() {
+                        return Collections.emptyIterator();
+                    }
+
+                    @Override
+                    public int size() {
+                        return 1;
+                    }
+                };
+            }
+        };
+        assertEquals("'props' cannot be null or empty", assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual(disappearingMap)).getMessage());
+        assertEquals("'props' cannot be null or empty", assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(disappearingMap)).getMessage());
+
+        final Map<String, Object> nullEntryMap = new AbstractMap<>() {
+            @Override
+            public Set<Entry<String, Object>> entrySet() {
+                return Collections.singleton(null);
+            }
+        };
+        assertEquals("Map entries must not be null", assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual(nullEntryMap)).getMessage());
+        assertEquals("Map entries must not be null", assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(nullEntryMap)).getMessage());
+
+        final Map<String, Object> nullKeyMap = new HashMap<>();
+        nullKeyMap.put(null, 1);
+        assertEquals("Map keys must be non-null String values: null",
+                assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual(nullKeyMap)).getMessage());
+        assertEquals("Map keys must be non-null String values: null",
+                assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(nullKeyMap)).getMessage());
+
+        final Map rawNonStringKey = Map.of(123, "v");
+        assertEquals("Map keys must be non-null String values: 123",
+                assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual(rawNonStringKey)).getMessage());
+        assertEquals("Map keys must be non-null String values: 123",
+                assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(rawNonStringKey)).getMessage());
+
+        assertEquals("Property name must not be null, empty, or blank",
+                assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual(Map.of(" ", 1))).getMessage());
+        assertEquals("Property name must not be null, empty, or blank",
+                assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(Map.of(" ", 1))).getMessage());
+
+        assertEquals("Property name must not consist only of SQL comments: \"/* c */\"",
+                assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual(Map.of("/* c */", 1))).getMessage());
+        assertEquals("Property name must not consist only of SQL comments: \"/* c */\"",
+                assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(Map.of("/* c */", 1))).getMessage());
+    }
+
+    @Test
+    void testIsTrueFalseShareBooleanFastPathAndClauseFactoriesRejectUnicodeSpaceOnly() {
+        final Is isTrue = Filters.isTrue("active");
+        final Is isBoolTrue = Filters.is("enabled", Boolean.TRUE);
+        final IsNot isNotTrue = Filters.isNot("archived", Boolean.TRUE);
+        assertSame(isTrue.propValue(), isBoolTrue.propValue());
+        assertSame(isTrue.propValue(), isNotTrue.propValue());
+        assertEquals(SqlExpression.of("TRUE"), isTrue.propValue());
+        assertSame(com.landawn.abacus.util.ImmutableList.empty(), isTrue.parameters());
+        assertSame(com.landawn.abacus.util.ImmutableList.empty(), isBoolTrue.parameters());
+        assertSame(com.landawn.abacus.util.ImmutableList.empty(), isNotTrue.parameters());
+
+        final Is isFalse = Filters.isFalse("deleted");
+        final Is isBoolFalse = Filters.is("disabled", Boolean.FALSE);
+        final IsNot isNotFalse = Filters.isNot("locked", Boolean.FALSE);
+        assertSame(isFalse.propValue(), isBoolFalse.propValue());
+        assertSame(isFalse.propValue(), isNotFalse.propValue());
+        assertEquals(SqlExpression.of("FALSE"), isFalse.propValue());
+        assertSame(com.landawn.abacus.util.ImmutableList.empty(), isFalse.parameters());
+        assertSame(com.landawn.abacus.util.ImmutableList.empty(), isBoolFalse.parameters());
+        assertSame(com.landawn.abacus.util.ImmutableList.empty(), isNotFalse.parameters());
+
+        assertEquals("active IS TRUE", isTrue.toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
+        assertEquals("deleted IS FALSE", isFalse.toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
+        assertSql("SELECT * FROM users WHERE active IS TRUE", List.of(), Dsl.PSC.select("*").from("users").where(isTrue).build());
+        assertSql("SELECT * FROM users WHERE deleted IS FALSE", List.of(), Dsl.PSC.select("*").from("users").where(isFalse).build());
+        assertSql("SELECT * FROM users WHERE archived IS NOT TRUE", List.of(), Dsl.PSC.select("*").from("users").where(isNotTrue).build());
+        assertSql("SELECT * FROM users WHERE locked IS NOT FALSE", List.of(), Dsl.PSC.select("*").from("users").where(isNotFalse).build());
+
+        final String expectedBlankMsg = "'expr' cannot be null or empty or blank";
+        for (final String blank : Arrays.asList((String) null, "", "   ", "\u00A0", "\u3000", "\u2007", "\u202F", "\u0000")) {
+            assertEquals(expectedBlankMsg, assertThrows(IllegalArgumentException.class, () -> Filters.where(blank), String.valueOf(blank)).getMessage());
+            assertEquals(expectedBlankMsg, assertThrows(IllegalArgumentException.class, () -> Filters.having(blank), String.valueOf(blank)).getMessage());
+            assertEquals(expectedBlankMsg, assertThrows(IllegalArgumentException.class, () -> Filters.on(blank), String.valueOf(blank)).getMessage());
         }
     }
 }

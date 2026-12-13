@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -560,5 +561,95 @@ public class UsingTest extends TestBase {
                 .sqlPolicy(com.landawn.abacus.query.SqlDialect.SqlPolicy.PARAMETERIZED_SQL)
                 .productInfo(com.landawn.abacus.query.SqlDialect.ProductInfo.of(product))
                 .build());
+    }
+
+    @Test
+    void testMultiColumnUsingRejectsDelimiterSwallowingItemsAndPreservesSingleColumnFastPath() {
+        for (final String hazardous : java.util.List.of("[a]] -- b]", "a[b']", "q'[a's", "$$a", "##$$a")) {
+            assertThrows(IllegalArgumentException.class, () -> new Using(hazardous, "tenantId"), hazardous);
+        }
+
+        final Using single = new Using("userId");
+        assertEquals("USING (user_id)", single.toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("USING (userId)", single.toSql(NamingPolicy.NO_CHANGE));
+    }
+
+    @Test
+    void testMultiColumnMarkerBracketAndWhitespacePaddingRendering() {
+        final Using markerBracket = new Using("[:a--b]", "tenantId");
+        assertEquals("USING ([:a--b], tenant_id)", markerBracket.toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("USING ([:a--b], tenantId)", markerBracket.toSql(NamingPolicy.NO_CHANGE));
+
+        // Leading whitespace on a subsequent column must not produce a double space after the comma.
+        final Using leadingSpace = new Using("userId", " tenantId");
+        assertEquals("USING (user_id, tenant_id)", leadingSpace.toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("USING (userId, tenantId)", leadingSpace.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("USING (userId, tenantId)", leadingSpace.toSql(null));
+    }
+
+    @Test
+    void testDelimitedColumnValidationRejectsExposedQuoteAndTrailingTokensWithExactMessages() {
+        // SQLite closes [...] at the first ']' without escaping ']]', exposing a quote/bracket delimiter after ']]'.
+        for (final String ambiguous : List.of("[a]] 'b]", "[a]] \"b]", "[a]] `b]", "[a]] [b]")) {
+            final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new Using(ambiguous), ambiguous);
+            assertEquals("Ambiguous quoted USING column name: " + ambiguous, ex.getMessage());
+        }
+
+        // Trailing non-comment tokens after a delimited identifier containing '--' must report delimiter scope, not comment token.
+        final IllegalArgumentException trailingEx = assertThrows(IllegalArgumentException.class, () -> new Using("\"a--b\" x"));
+        assertEquals("Quotes or brackets must delimit the entire USING column name: \"a--b\" x", trailingEx.getMessage());
+
+        // Contrast: a comment token outside the closing quote still reports the SQL comment token error.
+        final IllegalArgumentException commentEx = assertThrows(IllegalArgumentException.class, () -> new Using("\"a\" -- b"));
+        assertEquals("SQL comment token is not allowed in USING column names: \"a\" -- b", commentEx.getMessage());
+    }
+
+    @Test
+    void testDollarTagValidationAcrossDollarQuotedAndPlainDollarNames() {
+        for (final String dollarQuoted : List.of("$tag$a", "$tag_1$a", "$$a", "##$$a", "$1$tag$a", "1$tag$a", "1$$a", "a $$b", "a\u00A0$$b", "a\u3000$$b",
+                "\u0301$us$id", "a\u200B$$b")) {
+            final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new Using(dollarQuoted), dollarQuoted);
+            assertEquals("Dollar-quote delimiter is not allowed in USING column names: " + dollarQuoted, ex.getMessage());
+        }
+
+        // Valid dollar-containing identifiers (single '$', embedded '$tag$' continuing an identifier, and Unicode combining marks) and digit-led '$1$a' are accepted.
+        for (final String validDollarName : List.of("v$session", "customer$us$id", "col1$us$id", "a$b$c", "caf\u00E9$us$id", "cafe\u0301$us$id",
+                "cafe\u0301$$id", "a\u0300b$tag$c", "$1$a")) {
+            final Using col = new Using(validDollarName);
+            assertEquals("USING (" + validDollarName + ")", col.toSql(NamingPolicy.NO_CHANGE), validDollarName);
+            assertEquals("USING (" + validDollarName + ")", col.toSql(NamingPolicy.SNAKE_CASE), validDollarName);
+        }
+    }
+
+    @Test
+    void testSqlKeywordsUninitializedInstanceAndCustomSubclassRendering() {
+        // SQL keywords and truth literals keep their spelling under SNAKE_CASE while ordinary columns still convert.
+        assertEquals("USING (CURRENT_DATE)", new Using("CURRENT_DATE").toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("USING (ORDER, SELECT)", new Using("ORDER", "SELECT").toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("USING ( SELECT )", new Using(" SELECT ").toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("USING (TrUe, user_id)", new Using("TrUe", "userId").toSql(NamingPolicy.SNAKE_CASE));
+
+        // Uninitialized default-constructed Using (Kryo/serialization path).
+        final Using uninitialized = new Using();
+        assertNull(uninitialized.operator());
+        assertNull(uninitialized.condition());
+        assertTrue(uninitialized.columnNames().isEmpty());
+        assertTrue(uninitialized.parameters().isEmpty());
+        assertEquals("null", uninitialized.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("null", uninitialized.toSql(NamingPolicy.SNAKE_CASE));
+
+        // Custom subclass bypasses Using's exact-class fast path and delegates to Cell.toSql(namingPolicy).
+        final Using plainSubclass = new Using("userId", "tenantId") {
+        };
+        assertEquals("USING (user_id, tenant_id)", plainSubclass.toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("USING (userId, tenantId)", plainSubclass.toSql(NamingPolicy.NO_CHANGE));
+
+        final Using overridingSubclass = new Using("userId") {
+            @Override
+            public Condition condition() {
+                return Filters.expr("(customCol)");
+            }
+        };
+        assertEquals("USING (custom_col)", overridingSubclass.toSql(NamingPolicy.SNAKE_CASE));
     }
 }

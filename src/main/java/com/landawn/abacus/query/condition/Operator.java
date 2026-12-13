@@ -447,7 +447,7 @@ public enum Operator {
 
         final Operator value = operatorMap.get(name);
 
-        if (value != null || name.isEmpty()) {
+        if (value != null) {
             return value;
         }
 

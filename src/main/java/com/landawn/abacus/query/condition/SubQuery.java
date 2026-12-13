@@ -342,11 +342,15 @@ public class SubQuery extends AbstractCondition {
      *         or a binding contains an object-array cycle
      */
     protected SubQuery(final String sql, final boolean builderBackedSnapshot, final Collection<?> parameters) {
-        this(Strings.EMPTY, sql, parameters == null ? Collections.emptyList() : parameters, false);
+        this(Strings.EMPTY, sql, requireBuilderBackedSnapshot(builderBackedSnapshot, parameters), false);
+    }
 
+    private static Collection<?> requireBuilderBackedSnapshot(final boolean builderBackedSnapshot, final Collection<?> parameters) {
         if (!builderBackedSnapshot) {
             throw new IllegalArgumentException("builderBackedSnapshot must be true");
         }
+
+        return parameters == null ? Collections.emptyList() : parameters;
     }
 
     /**
@@ -436,7 +440,7 @@ public class SubQuery extends AbstractCondition {
      *         expression contains an unterminated block comment
      */
     public SubQuery(final String entityName, final String propName, final Condition condition) {
-        this(entityName, java.util.Collections.singletonList(propName), condition);
+        this(entityName, Collections.singletonList(propName), condition);
     }
 
     /**
@@ -517,7 +521,7 @@ public class SubQuery extends AbstractCondition {
      *         expression contains an unterminated block comment
      */
     public SubQuery(final Class<?> entityClass, final String propName, final Condition condition) {
-        this(entityClass, java.util.Collections.singletonList(propName), condition);
+        this(entityClass, Collections.singletonList(propName), condition);
     }
 
     /**
@@ -816,16 +820,16 @@ public class SubQuery extends AbstractCondition {
         final int aliasKeywordIndex = indexOfTopLevelAliasKeyword(item);
 
         if (aliasKeywordIndex >= 0) {
-            expression = item.substring(0, aliasKeywordIndex).strip();
-            alias = item.substring(aliasKeywordIndex + 2).strip();
+            expression = stripSqlAndUnicodeSpaces(item.substring(0, aliasKeywordIndex));
+            alias = stripSqlAndUnicodeSpaces(item.substring(aliasKeywordIndex + 2));
             separator = SK.SPACE + SK.AS + SK.SPACE;
         } else {
-            expression = item.strip();
+            expression = stripSqlAndUnicodeSpaces(item);
             final int headEnd = leadingNameEnd(expression);
 
             if (headEnd > 0) {
                 final String head = expression.substring(0, headEnd);
-                final String tail = expression.substring(headEnd).strip();
+                final String tail = stripSqlAndUnicodeSpaces(expression.substring(headEnd));
 
                 // A keyword in any case ("DISTINCT userId", "distinct userId", "all userId") modifies the projected
                 // expression; it is never the expression of an implicit alias.
@@ -852,11 +856,30 @@ public class SubQuery extends AbstractCondition {
         return alias == null ? rendered : rendered + separator + alias;
     }
 
+    private static boolean isSqlOrUnicodeSpace(final char ch) {
+        return Character.isWhitespace(ch) || Character.isSpaceChar(ch);
+    }
+
+    private static String stripSqlAndUnicodeSpaces(final String text) {
+        int start = 0;
+        int end = text.length();
+
+        while (start < end && isSqlOrUnicodeSpace(text.charAt(start))) {
+            start++;
+        }
+
+        while (end > start && isSqlOrUnicodeSpace(text.charAt(end - 1))) {
+            end--;
+        }
+
+        return start == 0 && end == text.length() ? text : text.substring(start, end);
+    }
+
     /**
      * Renders a bare name: an entity property or mapped column name resolves through the column mapping (see
      * {@link #mappedColumn}); otherwise a registered SQL keyword ({@code CURRENT_TIMESTAMP}) or a token that does
-     * not start with an ASCII letter or {@code _} (the number {@code 2faCode} or {@code .5E3}, the dollar-quoted
-     * string {@code $$text$$}, the name {@code $col} or a non-ASCII-leading name) is kept as written, as
+     * not start with a Unicode identifier start or {@code _} (the number {@code 2faCode} or {@code .5E3}, the dollar-quoted
+     * string {@code $$text$$}, or the name {@code $col}) is kept as written, as
      * {@link SqlExpression#toSql(NamingPolicy)} and the query builders keep it, and any other name goes through
      * {@link QueryUtil#convertIdentifier(String, NamingPolicy)}.
      */
@@ -891,9 +914,10 @@ public class SubQuery extends AbstractCondition {
 
     private static String convertUnmappedName(final String name, final NamingPolicy namingPolicy) {
         final char first = name.charAt(0);
+        final boolean identifierStart = first < 128 ? Strings.isAsciiAlpha(first) || first == '_' : Character.isUnicodeIdentifierStart(name.codePointAt(0));
 
-        // The builders and SqlExpression convert only a token that starts like an ASCII identifier (isRawIdentifierStart).
-        return !(Strings.isAsciiAlpha(first) || first == '_') || SqlExpression.isSqlKeyword(name) ? name : QueryUtil.convertIdentifier(name, namingPolicy);
+        // Match QueryUtil.isRawIdentifierStart used by SqlExpression and the query builders.
+        return !identifierStart || SqlExpression.isSqlKeyword(name) ? name : QueryUtil.convertIdentifier(name, namingPolicy);
     }
 
     /**
@@ -906,7 +930,7 @@ public class SubQuery extends AbstractCondition {
      */
     private static String renderExpression(final String expression, final String tableAlias, final Map<String, ColumnInfo> columnInfoMap,
             final NamingPolicy namingPolicy) {
-        final UnaryOperator<String> nameConverter = word -> SqlExpression.isSqlKeyword(word) ? word : QueryUtil.convertIdentifier(word, namingPolicy);
+        final UnaryOperator<String> nameConverter = SqlExpression.converter(namingPolicy);
         final UnaryOperator<String> columnConverter = columnInfoMap == null ? nameConverter : word -> {
             final String columnName = mappedColumn(word, tableAlias, columnInfoMap, namingPolicy);
 
@@ -1010,7 +1034,7 @@ public class SubQuery extends AbstractCondition {
                 final int close = QueryUtil.nestedBlockCommentEnd(item, i + 2);
                 i = close < 0 ? len : close + 1;
                 continue;
-            } else if (Character.isWhitespace(ch)) {
+            } else if (isSqlOrUnicodeSpace(ch)) {
                 // Whitespace and comments preserve both subscript chains and qualifiers. Even t. /* gap */ [?] names a column.
                 continue;
             } else {
@@ -1020,8 +1044,8 @@ public class SubQuery extends AbstractCondition {
                     depth++;
                 } else if (ch == ')') {
                     depth = Math.max(0, depth - 1);
-                } else if (depth == 0 && (ch == 'A' || ch == 'a') && i > 0 && i + 3 < len && Character.isWhitespace(item.charAt(i - 1))
-                        && (item.charAt(i + 1) == 'S' || item.charAt(i + 1) == 's') && Character.isWhitespace(item.charAt(i + 2))
+                } else if (depth == 0 && (ch == 'A' || ch == 'a') && i > 0 && i + 3 < len && isSqlOrUnicodeSpace(item.charAt(i - 1))
+                        && (item.charAt(i + 1) == 'S' || item.charAt(i + 1) == 's') && isSqlOrUnicodeSpace(item.charAt(i + 2))
                         && hasNonWhitespace(item, i + 3)) {
                     return i;
                 }
@@ -1035,7 +1059,7 @@ public class SubQuery extends AbstractCondition {
 
     private static boolean hasNonWhitespace(final String text, final int fromIndex) {
         for (int i = fromIndex, len = text.length(); i < len; i++) {
-            if (!Character.isWhitespace(text.charAt(i))) {
+            if (!isSqlOrUnicodeSpace(text.charAt(i))) {
                 return true;
             }
         }
@@ -1066,7 +1090,7 @@ public class SubQuery extends AbstractCondition {
         final int len = text.length();
         int first = openBracket + 1;
 
-        while (first < len && Character.isWhitespace(text.charAt(first))) {
+        while (first < len && isSqlOrUnicodeSpace(text.charAt(first))) {
             first++;
         }
 
@@ -1158,17 +1182,31 @@ public class SubQuery extends AbstractCondition {
             return false;
         }
 
-        for (int i = 0, len = text.length(); i < len; i++) {
-            if (!isBareNameChar(text.charAt(i))) {
-                return false;
+        for (int i = 0, len = text.length(); i < len;) {
+            final char ch = text.charAt(i);
+
+            if (ch < 128) {
+                if (!(Strings.isAsciiAlpha(ch) || (ch >= '0' && ch <= '9') || ch == '_' || ch == '$' || ch == '.')) {
+                    return false;
+                }
+
+                i++;
+            } else {
+                final int cp = text.codePointAt(i);
+
+                if (!Character.isLetterOrDigit(cp)) {
+                    return false;
+                }
+
+                i += Character.charCount(cp);
             }
         }
 
         return true;
     }
 
-    private static boolean isBareNameChar(final char ch) {
-        return Character.isLetterOrDigit(ch) || ch == '_' || ch == '$' || ch == '.';
+    private static boolean isBareNameCodePoint(final int cp) {
+        return Character.isLetterOrDigit(cp) || cp == '_' || cp == '$' || cp == '.';
     }
 
     /**
@@ -1193,7 +1231,7 @@ public class SubQuery extends AbstractCondition {
         for (int i = 0; i < len; i++) {
             final char ch = text.charAt(i);
 
-            if (Character.isWhitespace(ch) || tableReference && Character.isSpaceChar(ch)) {
+            if (isSqlOrUnicodeSpace(ch)) {
                 return i;
             } else if (partStart && ch == '$' && QueryUtil.dollarQuoteEnd(text, i) != 0) {
                 return -1;
@@ -1213,9 +1251,17 @@ public class SubQuery extends AbstractCondition {
 
                 partStart = false;
                 afterDelimitedPart = true;
-            } else if (afterDelimitedPart || !isBareNameChar(ch) && !(tableReference && (ch == '#' || ch == '@' || Character.isUnicodeIdentifierPart(ch)))) {
-                return -1;
             } else {
+                final int cp = Character.isHighSurrogate(ch) ? text.codePointAt(i) : ch;
+
+                if (afterDelimitedPart || !isBareNameCodePoint(cp) && !(tableReference && (cp == '#' || cp == '@' || Character.isUnicodeIdentifierPart(cp)))) {
+                    return -1;
+                }
+
+                if (Character.isSupplementaryCodePoint(cp)) {
+                    i++;
+                }
+
                 partStart = false;
             }
         }
@@ -1229,8 +1275,9 @@ public class SubQuery extends AbstractCondition {
      * identifiers {@code [...]} (doubled {@code ]]} escapes), and closed glued/chained/marker-led subscripts
      * (whose own interior comments are preserved verbatim by {@code QueryUtil.appendRawExpression}); it only decides
      * which rendering path an item takes. As for the tokenizer, the {@code #} that
-     * opens a {@code #{...}} marker or a {@code #>} / {@code #-} operator, or ends a {@code ?#} operator, is no
-     * comment; any other {@code #} counts, so a SQL Server {@code #temp} name stays on the identifier path. An
+     * opens a {@code #{...}} marker, a PostgreSQL {@code #>} / {@code #-} / {@code ##} operator (when {@code ##} is not
+     * followed by a temp-table name character or a third {@code #}), or ends a {@code ?#} operator, is no
+     * comment; any other {@code #} counts, so a SQL Server {@code #temp} or {@code ##temp} name stays on the identifier path. An
      * unterminated quoted region is scanned like unquoted text. An {@code E'...'} string honors backslash escapes
      * during scanning. Oracle alternative quotes and dollar-quoted strings are skipped too. An unclosed dollar quote holds the
      * rest of the text: {@link #renderExpression} copies such a string, comment openers included, as written.
@@ -1302,12 +1349,15 @@ public class SubQuery extends AbstractCondition {
                 // Only the '#' is passed over: the tokenizer still reads a comment inside a #{...} marker.
                 final char next = i + 1 < len ? text.charAt(i + 1) : 0;
 
-                if (next != '{' && next != '>' && next != '-' && (i == 0 || text.charAt(i - 1) != '?')) {
+                if (next == '#' && (i + 2 >= len || !isDoubleHashNameOrHashChar(text.charAt(i + 2)))) {
+                    // PostgreSQL '##' operator (not SQL Server '##temp' global temp table or '###').
+                    i++;
+                } else if (next != '{' && next != '>' && next != '-' && (i == 0 || text.charAt(i - 1) != '?')) {
                     return true;
                 }
 
                 subscriptChainOpen = false;
-            } else if (Character.isWhitespace(ch)) {
+            } else if (isSqlOrUnicodeSpace(ch)) {
                 continue;
             } else {
                 subscriptChainOpen = false;
@@ -1317,6 +1367,13 @@ public class SubQuery extends AbstractCondition {
         }
 
         return false;
+    }
+
+    // Align with QueryUtil.isTemporaryTableNameChar so SQL Server global temp tables like ##@tmp, ##$tmp, or
+    // supplementary-Unicode names stay on the identifier path rather than matching the PostgreSQL '##' operator.
+    private static boolean isDoubleHashNameOrHashChar(final char ch) {
+        return (ch >= 0x80 && !isSqlOrUnicodeSpace(ch) && !Character.isISOControl(ch)) || ch == '#' || ch == '_' || ch == '$' || ch == '@'
+                || Character.isLetterOrDigit(ch);
     }
 
     /**
@@ -1377,9 +1434,10 @@ public class SubQuery extends AbstractCondition {
      *       depends on the enclosing builder's naming or parameter policy, which a raw fragment cannot follow.</li>
      * </ul>
      * Inlined text ending in a line comment is terminated, and it is separated by a space from an adjacent
-     * identifier/number character, and from an adjacent {@code -} or {@code /} (before it) or {@code *} (after it)
-     * that it would otherwise fuse with into a {@code --} or {@code /*} comment opener ({@code 10-?} with {@code -1}
-     * renders {@code 10- -1}, {@code ?*2} with {@code a /} renders {@code a / *2}), mirroring how {@code RAW_SQL}
+     * identifier/number character, and from an adjacent {@code -}, {@code /}, {@code *}, {@code :}, or {@code #}
+     * that it would otherwise fuse with into a {@code --}, {@code /*}, or {@code //} comment opener or parameter
+     * marker ({@code 10-?} with {@code -1} renders {@code 10- -1}, {@code ?*2} with {@code a /} renders
+     * {@code a / *2}, {@code 1/?} with {@code /2} renders {@code 1/ /2}), mirroring how {@code RAW_SQL}
      * builders inline values.
      *
      * @param sql the validated raw SQL text
@@ -1403,7 +1461,7 @@ public class SubQuery extends AbstractCondition {
                 continue;
             }
 
-            final String text = QueryUtil.terminateLineComment(inlineText((Condition) binding, k, valueBindings));
+            final String text = inlineText((Condition) binding, k, valueBindings);
             final int i = offsets[k];
 
             sb.append(sql, last, i);
@@ -1421,7 +1479,7 @@ public class SubQuery extends AbstractCondition {
             sb.append(text);
             last = i + 1;
 
-            // As on the leading side: a trailing '-' or '/' must not fuse with a following '-' or '*' into "--" or "/*".
+            // As on the leading side: prevent fusing into "--", "/*", "//", or parameter markers across the boundary.
             if (last < sql.length()
                     && (isGlueChar(sql.charAt(last)) || !text.isEmpty() && fusesIntoSyntaxToken(text.charAt(text.length() - 1), sql.charAt(last)))) {
                 sb.append(_SPACE);
@@ -1477,7 +1535,7 @@ public class SubQuery extends AbstractCondition {
                         + "), which would have no binding; write the placeholder into the SQL text instead");
             }
 
-            return literal;
+            return QueryUtil.terminateLineComment(literal);
         }
 
         if (binding.getClass() == SubQuery.class && ((SubQuery) binding).sql != null) {
@@ -1498,26 +1556,24 @@ public class SubQuery extends AbstractCondition {
 
     /**
      * Returns {@code true} if {@code first} directly followed by {@code second} would fuse across a placeholder boundary
-     * into a {@code --}/{@code /*} comment opener or a {@code :name}/{@code #{...}} parameter marker (for example
+     * into a {@code --}/{@code //}/{@code /*} comment opener or a {@code :name}/{@code #{...}} parameter marker (for example
      * {@code arr[:?]} with {@code SqlExpression.of("upperBound")}).
      */
     private static boolean fusesIntoSyntaxToken(final char first, final char second) {
         // ParsedSql starts a ':name' at any Unicode identifier start (letter numbers such as U+2160 included), and a
         // surrogate may begin a supplementary-plane letter: a space there is harmless when it does not.
-        return (first == '-' && second == '-') || (first == '/' && second == '*')
+        return (first == '-' && second == '-') || (first == '/' && (second == '*' || second == '/'))
                 || (first == ':' && (second == '_' || second == '$' || Character.isUnicodeIdentifierStart(second) || Character.isSurrogate(second)))
                 || (first == '#' && second == '{');
     }
 
     /**
-     * Snapshots the already-validated raw bindings the way condition values are snapshotted: arrays are
-     * deep-copied and {@code Date}/{@code Calendar} values cloned via {@link #snapshotMutableValue(Object)};
-     * every other binding is kept by reference. The caller's later mutation of a bound array or date therefore
-     * never changes this subquery's {@link #parameters()}, {@link #equals(Object)}, or {@link #hashCode()}.
+     * Builds a fresh defensive copy of the stored raw bindings on read when {@link #rebuildParametersPerCall}
+     * is {@code true}: arrays are deep-copied and {@code Date}/{@code Calendar} values cloned via
+     * {@link #snapshotMutableValue(Object)}; every other binding is kept by reference.
      *
-     * @param bindings the copied, validated bindings in placeholder order (never {@code null})
-     * @return an immutable list of snapshotted bindings
-     * @throws IllegalArgumentException if an object-array binding contains a direct or indirect cycle
+     * @param bindings the stored raw bindings in placeholder order (never {@code null})
+     * @return an immutable list of defensively copied bindings
      */
     private static ImmutableList<Object> snapshotRawParameters(final List<Object> bindings) {
         if (bindings.isEmpty()) {
@@ -1588,7 +1644,9 @@ public class SubQuery extends AbstractCondition {
      * {@code $tag$?$tag$}, wherever they start: {@code [$$?$$]} is a DuckDB list) and {@code --} or block comments, in one
      * linear pass. The check must fail closed, so a {@code ?} counts if it is outside under either escape reading of
      * {@code '...'} and {@code "..."} (doubled quotes only, or backslash escapes as well); a line comment ends at a CR as
-     * well as an LF; a block comment ends at its first closer; and an unterminated dollar quote hides nothing. A {@code #}
+     * well as an LF; a block comment ends at its first closer; an unterminated dollar quote hides nothing; and
+     * {@code --} is also checked under MySQL's rule (only starting a comment when followed by ASCII whitespace,
+     * control/DEL, or EOF). A {@code #}
      * is as often a SQL Server temporary table as a MySQL comment, so it starts a comment only where the tokenizer's
      * context-aware reading drops the text after it ({@code "FROM t SELECT a # ?"}, but not {@code "FROM #t SELECT ?"}).
      *
@@ -1597,43 +1655,76 @@ public class SubQuery extends AbstractCondition {
      */
     private static boolean hasUnquotedQuestionMarkOutsideComments(final String sql) {
         final int[] droppedRanges = sql.indexOf('#') >= 0 ? droppedTextRanges(sql) : null;
+        final boolean hasBackslash = sql.indexOf('\\') >= 0;
+        final boolean hasDoubleDash = sql.indexOf("--") >= 0;
 
-        return scanUnquotedQuestionMarks(sql, false, false, droppedRanges, null)
-                || (sql.indexOf('\\') >= 0 && scanUnquotedQuestionMarks(sql, true, false, droppedRanges, null));
+        if (scanUnquotedQuestionMarks(sql, false, false, false, droppedRanges, null)) {
+            return true;
+        }
+
+        if (hasDoubleDash && scanUnquotedQuestionMarks(sql, false, false, true, droppedRanges, null)) {
+            return true;
+        }
+
+        if (!hasBackslash) {
+            return false;
+        }
+
+        return scanUnquotedQuestionMarks(sql, true, false, false, droppedRanges, null)
+                || (hasDoubleDash && scanUnquotedQuestionMarks(sql, true, false, true, droppedRanges, null));
     }
 
     /**
      * Returns whether the positions of {@code ?} outside quoted text and comments differ between
-     * flat and nested block comments under either escape reading.
+     * flat and nested block comments under any supported quote-escape, MySQL dash-comment, or
+     * hash-comment dialect reading (for example Oracle flat comments without {@code #} comments,
+     * MySQL flat comments where {@code --?} is not a comment, or PostgreSQL nested comments).
      *
      * @param sql the raw text
-     * @return {@code true} if the readings disagree on a {@code ?}
+     * @return {@code true} if flat and nested block-comment readings disagree on any {@code ?}
      */
     private static boolean placeholderPositionsDependOnCommentNesting(final String sql) {
         final int[] droppedRanges = sql.indexOf('#') >= 0 ? droppedTextRanges(sql) : null;
+        final boolean hasBackslash = sql.indexOf('\\') >= 0;
+        final boolean hasDoubleDash = sql.indexOf("--") >= 0;
         final IntList flat = new IntList();
         final IntList nested = new IntList();
 
-        // In "/* outer /* inner */ ? -- */ ?" each reading exposes one marker, at a different offset.
-        scanUnquotedQuestionMarks(sql, false, false, droppedRanges, flat);
-        scanUnquotedQuestionMarks(sql, false, true, droppedRanges, nested);
-        if (!flat.equals(nested)) {
-            return true;
+        // Always check without hash comments (Oracle/PostgreSQL/SQL Server); if '#' is present, also check
+        // with tokenizer-dropped hash comments (MySQL) so "/* a /* b */ # ? */" is caught for Oracle.
+        for (int hashMode = 0; hashMode < (droppedRanges != null ? 2 : 1); hashMode++) {
+            final int[] activeDroppedRanges = hashMode == 0 ? null : droppedRanges;
+
+            for (int dashMode = 0; dashMode < (hasDoubleDash ? 2 : 1); dashMode++) {
+                final boolean mysqlDashComments = dashMode == 1;
+
+                if (flatAndNestedPlaceholderPositionsDiffer(sql, false, mysqlDashComments, activeDroppedRanges, flat, nested)) {
+                    return true;
+                }
+
+                if (hasBackslash && flatAndNestedPlaceholderPositionsDiffer(sql, true, mysqlDashComments, activeDroppedRanges, flat, nested)) {
+                    return true;
+                }
+            }
         }
 
-        if (sql.indexOf('\\') < 0) {
-            return false;
-        }
+        return false;
+    }
+
+    private static boolean flatAndNestedPlaceholderPositionsDiffer(final String sql, final boolean backslashEscapes, final boolean mysqlDashComments,
+            final int[] droppedRanges, final IntList flat, final IntList nested) {
         flat.clear();
         nested.clear();
-        scanUnquotedQuestionMarks(sql, true, false, droppedRanges, flat);
-        scanUnquotedQuestionMarks(sql, true, true, droppedRanges, nested);
+        // In "/* outer /* inner */ ? -- */ ?" each reading exposes one marker, at a different offset.
+        scanUnquotedQuestionMarks(sql, backslashEscapes, false, mysqlDashComments, droppedRanges, flat);
+        scanUnquotedQuestionMarks(sql, backslashEscapes, true, mysqlDashComments, droppedRanges, nested);
         return !flat.equals(nested);
     }
 
     /**
-     * The source ranges the tokenizer drops, as {@code [start0, end0, start1, end1, ...]} in ascending order: its comments,
-     * between consecutive tokens (whitespace is a token of its own).
+     * The source ranges the cursor skips (contiguous whitespace and comment spans), as {@code [start0, end0, start1, end1, ...]}
+     * in ascending order. Used by {@link #scanUnquotedQuestionMarks} solely to determine whether a {@code '#'} was
+     * classified as a hash comment by the tokenizer (the scanner itself stops each hash comment at the end of its line).
      */
     private static int[] droppedTextRanges(final String sql) {
         final IntList ranges = new IntList();
@@ -1658,19 +1749,20 @@ public class SubQuery extends AbstractCondition {
     }
 
     /**
-     * Finds the {@code ?} of {@link #hasUnquotedQuestionMarkOutsideComments(String)} under one escape reading and one
-     * reading of block comments.
+     * Finds the {@code ?} of {@link #hasUnquotedQuestionMarkOutsideComments(String)} under one escape reading,
+     * one dash-comment reading, and one reading of block comments.
      *
      * @param sql the raw SQL being checked
      * @param backslashEscapes whether backslashes escape characters in ordinary single and double quotes
      * @param nestedComments whether a {@code /*} inside a block comment opens a nested level that needs its own closer
-     * @param droppedRanges the tokenizer's dropped ranges (see {@link #droppedTextRanges(String)}), or {@code null} if
-     *        {@code sql} holds no {@code #}
+     * @param mysqlDashComments whether {@code --} starts a line comment only when followed by ASCII whitespace/control or EOF (MySQL)
+     * @param droppedRanges the tokenizer's dropped ranges (see {@link #droppedTextRanges(String)}), or {@code null} when
+     *        {@code #} comments are disabled
      * @param offsets an empty list to receive the offsets, or {@code null} to stop at the first match
      * @return whether a visible question mark was found
      */
-    private static boolean scanUnquotedQuestionMarks(final String sql, final boolean backslashEscapes, final boolean nestedComments, final int[] droppedRanges,
-            final IntList offsets) {
+    private static boolean scanUnquotedQuestionMarks(final String sql, final boolean backslashEscapes, final boolean nestedComments,
+            final boolean mysqlDashComments, final int[] droppedRanges, final IntList offsets) {
         int droppedRange = 0;
         final QueryUtil.QuotedRegions quotes = new QueryUtil.QuotedRegions(sql);
         boolean oracleQuotes = true;
@@ -1689,7 +1781,11 @@ public class SubQuery extends AbstractCondition {
                 }
 
                 if (droppedRange < droppedRanges.length && droppedRanges[droppedRange] <= i) {
-                    i = droppedRanges[droppedRange + 1] - 1; // a hash comment the tokenizer drops
+                    // The tokenizer dropped this '#' as a hash comment; advance only to the end of its line
+                    // so a following line's "--?" or nested "/*" is still scanned under the current pass's dialect flags.
+                    while (i + 1 < len && sql.charAt(i + 1) != '\n' && sql.charAt(i + 1) != '\r') {
+                        i++;
+                    }
                 }
             } else if (ch == '\'' || ch == '"' || ch == '`') {
                 final int close = quotes.closingIndex(i, backslashEscapes && ch != '`', oracleQuotes);
@@ -1707,7 +1803,8 @@ public class SubQuery extends AbstractCondition {
                 if (end > 0) {
                     i = end - 1;
                 }
-            } else if (ch == '-' && i + 1 < len && sql.charAt(i + 1) == '-') {
+            } else if (ch == '-' && i + 1 < len && sql.charAt(i + 1) == '-'
+                    && (!mysqlDashComments || i + 2 >= len || sql.charAt(i + 2) <= ' ' || sql.charAt(i + 2) == '\u007F')) {
                 while (i + 1 < len && sql.charAt(i + 1) != '\n' && sql.charAt(i + 1) != '\r') {
                     i++;
                 }
@@ -1749,12 +1846,20 @@ public class SubQuery extends AbstractCondition {
      * @param cond the optional trailing condition
      * @return the clause or normalized predicate, or null for an absent filter
      * @throws IllegalArgumentException if a Criteria carries a SELECT modifier, a raw clause contains an unterminated
-     *         block comment, or a non-clause filter
-     *         contains a null operator, ON/USING connector, quantified operand, standalone SubQuery,
+     *         block comment, or any condition has a null operator, or a non-clause filter contains an
+     *         ON/USING connector, quantified operand, standalone SubQuery,
      *         nested Criteria, or another non-predicate component
      */
     private static Condition normalizeCondition(final Condition cond) {
-        if (cond == null || isClause(cond)) {
+        if (cond == null) {
+            return null;
+        }
+
+        if (cond.operator() == null) {
+            throw new IllegalArgumentException("A subquery filter must not have a null operator: " + describeForMessage(cond));
+        }
+
+        if (isClause(cond)) {
             if (cond instanceof final SqlExpression expr && QueryUtil.hasUnterminatedBlockComment(expr.literal())) {
                 throw new IllegalArgumentException("Subquery clause must not contain an unterminated block comment: " + expr.literal());
             }
@@ -1785,7 +1890,7 @@ public class SubQuery extends AbstractCondition {
             throw new IllegalArgumentException("A subquery filter must be a complete predicate, a clause, or a Criteria: " + describeForMessage(cond));
         }
 
-        return Filters.where(cond);
+        return new Where(cond, true);
     }
 
     /**
@@ -1901,7 +2006,7 @@ public class SubQuery extends AbstractCondition {
      * builder renders the same item minus the builder's table-alias prefix and the column alias it generates
      * ({@code AS "firstName"}): string literals, parameter markers,
      * delimited identifiers, function names, recognised (upper-case) SQL keywords and tokens that do not start
-     * with an ASCII letter or {@code _} (numbers such as {@code 2faCode}, dollar-quoted strings such as
+     * with a Unicode identifier start or {@code _} (numbers such as {@code 2faCode}, dollar-quoted strings such as
      * {@code $$text$$}) are kept as written ({@code COUNT(*) AS cnt}, {@code 'HelloWorld' AS s},
      * {@code CURRENT_TIMESTAMP AS ts}).
      * An alias is kept as written as well: one after {@code AS} ({@code firstName AS fn}), and an implicit one

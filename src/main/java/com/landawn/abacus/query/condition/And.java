@@ -17,6 +17,9 @@ package com.landawn.abacus.query.condition;
 import java.util.Collection;
 import java.util.List;
 
+import com.landawn.abacus.annotation.Internal;
+import com.landawn.abacus.util.N;
+
 /**
  * Represents a composable AND condition that combines multiple conditions.
  * All conditions within an AND must evaluate to true for the AND condition to be true.
@@ -160,6 +163,23 @@ public class And extends Junction {
      */
     And(final List<? extends Condition> validatedConditions, final boolean marker) {
         super(Operator.AND, validatedConditions, marker);
+    }
+
+    /**
+     * Internal factory used by framework helpers (such as {@link com.landawn.abacus.query.Filters}) that
+     * have already constructed and validated an owned list of composable conditions, avoiding redundant
+     * list copies and subtree re-validation.
+     *
+     * @param validatedConditions an already-validated, caller-owned list of conditions (must not be {@code null} or contain {@code null} elements) that will not be mutated afterwards
+     * @return a new {@link And} wrapping {@code validatedConditions} directly
+     * @throws IllegalArgumentException if {@code validatedConditions} is {@code null}
+     */
+    @Internal
+    public static And ofValidated(final List<? extends Condition> validatedConditions) {
+        N.checkArgNotNull(validatedConditions, "conditions");
+        final And result = new And(validatedConditions, true);
+        result.markOperandsValidated();
+        return result;
     }
 
     private And(final And previous, final Condition extra) {

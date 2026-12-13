@@ -152,15 +152,16 @@ final class ConditionValues {
     // The snapshots are acyclic. Iterate through nested reference arrays instead of letting
     // Arrays.deepEquals recurse once per level. A final child needs no return frame.
     private static boolean sameArrays(Object[] a, Object[] b) {
+        if (a.length != b.length) {
+            return false;
+        }
+
         record Parent(Object[] left, Object[] right, int next, Parent previous) {
         }
 
         Parent parent = null;
         int index = 0;
         while (true) {
-            if (a.length != b.length) {
-                return false;
-            }
             if (index == a.length) {
                 if (parent == null) {
                     return true;
@@ -178,6 +179,9 @@ final class ConditionValues {
                 continue;
             }
             if (left instanceof final Object[] nestedLeft && right instanceof final Object[] nestedRight) {
+                if (nestedLeft.length != nestedRight.length) {
+                    return false;
+                }
                 if (index < a.length) {
                     parent = new Parent(a, b, index, parent);
                 }

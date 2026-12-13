@@ -22,6 +22,7 @@ import java.util.List;
 import com.landawn.abacus.annotation.Beta;
 import com.landawn.abacus.annotation.Internal;
 import com.landawn.abacus.query.Filters;
+import com.landawn.abacus.query.QueryUtil;
 import com.landawn.abacus.query.cs;
 import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.N;
@@ -147,7 +148,8 @@ public class Using extends Cell {
      *                    {@code (}, or {@code )}).
      * @throws IllegalArgumentException if {@code columnNames} is {@code null}, empty, contains a {@code null}, empty,
      *                                  or blank entry, a qualified (dotted) column name, unquoted non-whitespace control characters,
-     *                                  a name with unmatched quotes or brackets,
+     *                                  a name with unmatched quotes or brackets, quotes/brackets that do not delimit the whole name,
+     *                                  an unquoted dollar-quote delimiter ({@code $$} or {@code $tag$}),
      *                                  a quoted name with an ambiguous backslash-escaped closing quote or an escaped {@code ]]}
      *                                  followed by a SQL comment token, a name containing
      *                                  {@code ,}, {@code (}, or {@code )}, or an unquoted name containing a SQL comment
@@ -196,7 +198,8 @@ public class Using extends Cell {
      * @throws IllegalArgumentException if {@code columnNames} is {@code null}, empty, yields no elements when iterated,
      *                                  contains a {@code null}, empty,
      *                                  or blank entry, a qualified (dotted) column name, unquoted non-whitespace control characters,
-     *                                  a name with unmatched quotes or brackets,
+     *                                  a name with unmatched quotes or brackets, quotes/brackets that do not delimit the whole name,
+     *                                  an unquoted dollar-quote delimiter ({@code $$} or {@code $tag$}),
      *                                  a quoted name with an ambiguous backslash-escaped closing quote or an escaped {@code ]]}
      *                                  followed by a SQL comment token, a name containing
      *                                  {@code ,}, {@code (}, or {@code )}, or an unquoted name containing a SQL comment
@@ -252,6 +255,87 @@ public class Using extends Cell {
         }
 
         return view;
+    }
+
+    /**
+     * Converts this USING clause to its SQL representation with each validated column name rendered
+     * independently according to the specified naming policy. Rendering columns individually prevents
+     * dialect-specific syntax in one column (such as a bracket-quoted identifier starting with {@code [:})
+     * from swallowing later columns, and avoids expression tokenization on plain and delimited column names.
+     *
+     * @param namingPolicy the naming policy to apply to unquoted identifiers; if {@code null},
+     *                     {@link NamingPolicy#NO_CHANGE} is used
+     * @return the SQL representation of this USING clause
+     */
+    @Override
+    public String toSql(final NamingPolicy namingPolicy) {
+        if (getClass() != Using.class || columnNames == null) {
+            return super.toSql(namingPolicy);
+        }
+
+        final NamingPolicy effectiveNamingPolicy = namingPolicy == null ? NamingPolicy.NO_CHANGE : namingPolicy;
+        final int size = columnNames.size();
+
+        if (size == 1) {
+            return Operator.USING.sqlToken() + " (" + renderUsingColumn(columnNames.get(0), effectiveNamingPolicy) + ")";
+        }
+
+        final StringBuilder sb = new StringBuilder(Operator.USING.sqlToken().length() + 3 + size * 16);
+        sb.append(Operator.USING.sqlToken()).append(" (");
+
+        for (int i = 0; i < size; i++) {
+            final String rendered = renderUsingColumn(columnNames.get(i), effectiveNamingPolicy);
+
+            if (i > 0) {
+                // Avoid emitting ",  col" when the next column already kept a leading whitespace separator.
+                sb.append(rendered.startsWith(" ") ? "," : ", ");
+            }
+
+            sb.append(rendered);
+        }
+
+        return sb.append(')').toString();
+    }
+
+    private static String renderUsingColumn(final String columnName, final NamingPolicy namingPolicy) {
+        if (columnName.length() < 64 && SqlExpression.isSimpleIdentifier(columnName)) {
+            if (namingPolicy == NamingPolicy.NO_CHANGE || !SqlExpression.isIdentifierStart(columnName.charAt(0)) || SqlExpression.isSqlKeyword(columnName)) {
+                return columnName;
+            }
+
+            return QueryUtil.convertIdentifier(columnName, namingPolicy);
+        }
+
+        final int len = columnName.length();
+        int start = 0;
+        int end = len;
+        while (start < end && isSqlWhitespaceOrUnicodeSpace(columnName.charAt(start))) {
+            start++;
+        }
+        while (end > start && isSqlWhitespaceOrUnicodeSpace(columnName.charAt(end - 1))) {
+            end--;
+        }
+
+        final String trimmed = start == 0 && end == len ? columnName : columnName.substring(start, end);
+        final String rendered;
+
+        if (trimmed.length() < 64 && SqlExpression.isSimpleIdentifier(trimmed)) {
+            rendered = namingPolicy == NamingPolicy.NO_CHANGE || !SqlExpression.isIdentifierStart(trimmed.charAt(0)) || SqlExpression.isSqlKeyword(trimmed)
+                    ? trimmed
+                    : QueryUtil.convertIdentifier(trimmed, namingPolicy);
+        } else if (isDelimiterStart(trimmed.charAt(0))) {
+            // Validated single delimited identifiers (e.g. "[a--b]", "[:a--b]", "\"a/* x */\"") are kept verbatim so
+            // SqlExpression tokenization cannot re-read a bracketed name like "[:a--b]" as a marker-led subscript.
+            rendered = trimmed;
+        } else {
+            rendered = SqlExpression.of(trimmed).toSql(namingPolicy);
+        }
+
+        if (start == 0 && end == len) {
+            return rendered;
+        }
+
+        return (start > 0 ? " " : "") + rendered + (end < len ? " " : "");
     }
 
     private record Prepared(List<String> columnNames, Condition condition) {
@@ -355,9 +439,10 @@ public class Using extends Cell {
      * @return a condition representing the USING clause
      * @throws IllegalArgumentException if {@code columnNames} is {@code null}, empty, contains a {@code null}, empty,
      *                                  or blank entry, a qualified (dotted) column name, unquoted non-whitespace control characters,
-     *                                  a name with unmatched quotes or brackets,
+     *                                  a name with unmatched quotes or brackets, quotes/brackets that do not delimit the whole name,
+     *                                  an unquoted dollar-quote delimiter ({@code $$} or {@code $tag$}),
      *                                  a quoted name with an ambiguous backslash-escaped closing quote or an escaped {@code ]]}
-     *                                  followed by a SQL comment token, a name containing
+     *                                  followed by a SQL comment token or quote delimiter, a name containing
      *                                  {@code ,}, {@code (}, or {@code )}, or an unquoted name containing a SQL comment
      *                                  token ({@code --}, {@code //}, {@code #} outside a {@code ##name} identifier, or {@code /*}),
      *                                  including the start of a closed or nested block comment
@@ -392,9 +477,10 @@ public class Using extends Cell {
      * @return a condition representing the USING clause
      * @throws IllegalArgumentException if {@code columnNames} is {@code null}, empty, contains a {@code null}, empty,
      *                                  or blank entry, a qualified (dotted) column name, unquoted non-whitespace control characters,
-     *                                  a name with unmatched quotes or brackets,
+     *                                  a name with unmatched quotes or brackets, quotes/brackets that do not delimit the whole name,
+     *                                  an unquoted dollar-quote delimiter ({@code $$} or {@code $tag$}),
      *                                  a quoted name with an ambiguous backslash-escaped closing quote or an escaped {@code ]]}
-     *                                  followed by a SQL comment token, a name containing
+     *                                  followed by a SQL comment token or quote delimiter, a name containing
      *                                  {@code ,}, {@code (}, or {@code )}, or an unquoted name containing a SQL comment
      *                                  token ({@code --}, {@code //}, {@code #} outside a {@code ##name} identifier, or {@code /*}),
      *                                  including the start of a closed or nested block comment
@@ -411,7 +497,7 @@ public class Using extends Cell {
      */
     private static Condition createUsingConditionFromSnapshot(final List<String> columnNames) {
         // Validated names contain no parentheses or commas, so the list is always parenthesized here, even for one column.
-        final String columnList = "(" + String.join(", ", columnNames) + ")";
+        final String columnList = columnNames.size() == 1 ? "(" + columnNames.get(0) + ")" : "(" + String.join(", ", columnNames) + ")";
         return Filters.expr(columnList);
     }
 
@@ -420,7 +506,8 @@ public class Using extends Cell {
      *
      * @param columnName the name to validate
      * @throws IllegalArgumentException if {@code columnName} is null, empty, blank, has an unmatched
-     *         quote or bracket, contains an unquoted SQL comment, or contains a dot, comma or parenthesis
+     *         quote or bracket, contains non-delimiting quotes/brackets or a dollar-quote delimiter,
+     *         contains an unquoted SQL comment, or contains a dot, comma or parenthesis
      */
     private static void validateColumnName(final String columnName) {
         if (isBlankOrControlOrSpace(columnName)) {
@@ -443,19 +530,167 @@ public class Using extends Cell {
             throw new IllegalArgumentException("USING column names must be single column names without ',', '(' or ')'");
         }
 
-        // Check separately before joining. An opening quote in one name could otherwise close in the next,
-        // merging two entries in columnNames() into one identifier in the SQL.
-        // A comment opener is data only inside one delimited name. An expression
-        // such as a prefixed literal or a subscript can end at a different quote
-        // in the renderer and consume the rest of the USING list.
-        if (hasCommentOpener(columnName, 0)) {
-            final String name = stripWhitespacePadding(columnName);
-            if (!isGlobalIdentifier(name)) {
-                checkColumnText(name, true, true);
-            }
-        } else {
-            checkColumnText(columnName, false, true);
+        // Check separately before joining. An opening quote, bracket, or dollar-quote in one name could otherwise
+        // close in the next or swallow the rest of the USING list (for example "a[b']", "q'[a's", "$$a", "##$$a").
+        final String name = stripWhitespacePadding(columnName);
+        final boolean hasComment = hasCommentOpener(name);
+
+        if (isDelimiterStart(name.charAt(0))) {
+            checkDelimitedColumn(columnName, name, hasComment);
+            return;
         }
+
+        if (hasComment && !isGlobalIdentifier(name)) {
+            throw new IllegalArgumentException("SQL comment token is not allowed in USING column names: " + columnName);
+        }
+
+        // Track whether the current unquoted token began with a PostgreSQL/H2 identifier-start character:
+        // a '$' inside such an identifier (e.g. "customer$us$id", "col1$us$id", "v$session") continues the identifier
+        // rather than opening a dollar-quoted literal, whereas leading "$$a"/"$tag$a", "##$$a", "a $$b", or "$1$tag$a"
+        // (where "$1" is a positional parameter, not an identifier) DO open a dollar quote in PostgreSQL/H2.
+        boolean inIdentifier = false;
+
+        for (int i = 0, len = name.length(); i < len;) {
+            final int cp = name.codePointAt(i);
+            final int charCount = Character.charCount(cp);
+            final char ch = name.charAt(i);
+
+            if (isNonSqlWhitespaceControl(ch)) {
+                throw new IllegalArgumentException("Control characters are not allowed outside quoted USING column names: " + columnName);
+            } else if (ch == ']') {
+                throw new IllegalArgumentException("Unmatched closing bracket in USING column name: " + columnName);
+            } else if (isDelimiterStart(ch)) {
+                throw new IllegalArgumentException("Quotes or brackets are only allowed when delimiting a USING column name: " + columnName);
+            } else if (ch == '$' && !inIdentifier && startsDollarQuote(name, i)) {
+                throw new IllegalArgumentException("Dollar-quote delimiter is not allowed in USING column names: " + columnName);
+            }
+
+            inIdentifier = inIdentifier ? isIdentifierPartCodePoint(cp) : isIdentifierStartCodePoint(cp);
+            i += charCount;
+        }
+    }
+
+    private static boolean isIdentifierStartCodePoint(final int cp) {
+        return (cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z') || cp == '_' || (cp >= 0x80 && Character.isJavaIdentifierStart(cp));
+    }
+
+    private static boolean isIdentifierPartCodePoint(final int cp) {
+        // Use Character.isJavaIdentifierPart (excluding ignorable controls/format characters) for non-ASCII
+        // characters so Unicode combining marks (e.g. U+0301 in "cafe\u0301$us$id") keep an unquoted identifier
+        // unbroken, matching PostgreSQL/H2 identifier continuation while still rejecting Unicode spaces.
+        return (cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z') || (cp >= '0' && cp <= '9') || cp == '_' || cp == '$'
+                || (cp >= 0x80 && Character.isJavaIdentifierPart(cp) && !Character.isIdentifierIgnorable(cp));
+    }
+
+    private static boolean isDelimiterStart(final char ch) {
+        return ch == '"' || ch == '\'' || ch == '`' || ch == '[';
+    }
+
+    // Matches PostgreSQL/H2 dollar-quote openers ("$$" or "$tag$") at non-identifier boundaries (like "$$a",
+    // "$tag$a", "##$$a", or "$1$tag$a"), while valid dollar-containing identifiers like "v$session" or "customer$us$id" stay valid.
+    private static boolean startsDollarQuote(final String text, final int pos) {
+        final int len = text.length();
+        final int next = pos + 1;
+
+        if (next >= len) {
+            return false;
+        }
+
+        final char first = text.charAt(next);
+
+        if (first == '$') {
+            return true;
+        }
+
+        if (!isDollarTagStart(first)) {
+            return false;
+        }
+
+        for (int i = next + 1; i < len; i++) {
+            final char ch = text.charAt(i);
+
+            if (ch == '$') {
+                return true;
+            }
+
+            if (!isDollarTagPart(ch)) {
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    private static boolean isDollarTagStart(final char ch) {
+        return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' || ch >= 0x80;
+    }
+
+    private static boolean isDollarTagPart(final char ch) {
+        return isDollarTagStart(ch) || (ch >= '0' && ch <= '9');
+    }
+
+    // Validates that a delimiter-starting column name is a single, cleanly closed delimited identifier with no
+    // trailing tokens, no ambiguous backslash escapes, and no SQLite-exposed comment tokens after "]]".
+    private static void checkDelimitedColumn(final String originalColumnName, final String trimmed, final boolean hasComment) {
+        final char open = trimmed.charAt(0);
+        final char close = open == '[' ? ']' : open;
+        final int len = trimmed.length();
+        int lastCommentOpener = -2;
+        int lastDelimiter = -2;
+
+        for (int i = 1; i < len; i++) {
+            if (trimmed.charAt(i) != close) {
+                continue;
+            }
+
+            if (close != ']' && trimmed.charAt(i - 1) == '\\') {
+                int start = i - 1;
+                while (start > 0 && trimmed.charAt(start - 1) == '\\') {
+                    start--;
+                }
+                if (((i - start) & 1) != 0) {
+                    throw new IllegalArgumentException("Ambiguous quoted USING column name: " + originalColumnName);
+                }
+            }
+
+            if (i + 1 < len && trimmed.charAt(i + 1) == close) {
+                // SQLite does not escape "]]" inside [...] and would expose any comment opener or quote delimiter after the first ']'.
+                if (close == ']') {
+                    if (hasComment) {
+                        if (lastCommentOpener == -2) {
+                            lastCommentOpener = lastCommentOpenerIndex(trimmed);
+                        }
+                        if (lastCommentOpener >= i + 2) {
+                            throw new IllegalArgumentException("Ambiguous quoted USING column name: " + originalColumnName);
+                        }
+                    }
+                    if (lastDelimiter == -2) {
+                        lastDelimiter = lastDelimiterIndex(trimmed);
+                    }
+                    if (lastDelimiter >= i + 2) {
+                        throw new IllegalArgumentException("Ambiguous quoted USING column name: " + originalColumnName);
+                    }
+                }
+                i++;
+            } else if (i == len - 1) {
+                return;
+            } else if (hasComment && lastCommentOpenerIndex(trimmed) > i) {
+                throw new IllegalArgumentException("SQL comment token is not allowed in USING column names: " + originalColumnName);
+            } else {
+                throw new IllegalArgumentException("Quotes or brackets must delimit the entire USING column name: " + originalColumnName);
+            }
+        }
+
+        throw new IllegalArgumentException("Unclosed quote or bracket in USING column name: " + originalColumnName);
+    }
+
+    private static int lastDelimiterIndex(final String text) {
+        for (int j = text.length() - 1; j >= 1; j--) {
+            if (isDelimiterStart(text.charAt(j))) {
+                return j;
+            }
+        }
+        return -1;
     }
 
     // Strip only whitespace characters recognized by SQL or normalized to space by SqlExpression (such as U+00A0),
@@ -480,9 +715,8 @@ public class Using extends Cell {
         return Character.isISOControl(ch) && ch != '\t' && ch != '\n' && ch != '\r' && ch != '\f';
     }
 
-    private static boolean hasCommentOpener(final String text, final int fromIndex) {
-        return text.indexOf("--", fromIndex) >= 0 || text.indexOf("/*", fromIndex) >= 0 || text.indexOf('#', fromIndex) >= 0
-                || text.indexOf("//", fromIndex) >= 0;
+    private static boolean hasCommentOpener(final String text) {
+        return text.indexOf("--") >= 0 || text.indexOf("/*") >= 0 || text.indexOf('#') >= 0 || text.indexOf("//") >= 0;
     }
 
     private static int lastCommentOpenerIndex(final String text) {
@@ -509,56 +743,27 @@ public class Using extends Cell {
      */
     @Internal
     public static void checkBalancedQuotes(final String columnName) {
-        checkColumnText(columnName, false, false);
-    }
-
-    // The renderer may retain an entire nested comment or a suffix after an ambiguous quote.
-    // Inspect each original column before joining it to the rest of the list.
-    private static void checkColumnText(final String columnName, final boolean requireDelimitedName, final boolean rejectAmbiguousEscapes) {
         N.checkArgNotNull(columnName, "columnName");
 
         char close = 0;
-        int lastCommentOpener = -2;
 
         for (int i = 0, len = columnName.length(); i < len; i++) {
             final char ch = columnName.charAt(i);
 
             if (close != 0) {
                 if (ch == close) {
-                    if (rejectAmbiguousEscapes && close != ']' && columnName.charAt(i - 1) == '\\') {
-                        int start = i - 1;
-                        while (start > 0 && columnName.charAt(start - 1) == '\\') {
-                            start--;
-                        }
-                        if (((i - start) & 1) != 0) {
-                            throw new IllegalArgumentException("Ambiguous quoted USING column name: " + columnName);
-                        }
-                    }
                     if (i + 1 < len && columnName.charAt(i + 1) == close) {
-                        // SQLite does not escape "]]" inside [...] and would expose any comment opener after the first ']'.
-                        if (requireDelimitedName && close == ']') {
-                            if (lastCommentOpener == -2) {
-                                lastCommentOpener = lastCommentOpenerIndex(columnName);
-                            }
-                            if (lastCommentOpener >= i + 2) {
-                                throw new IllegalArgumentException("Ambiguous quoted USING column name: " + columnName);
-                            }
-                        }
                         i++;
                     } else {
                         close = 0;
                     }
                 }
-            } else if (requireDelimitedName && (i != 0 || ch != '"' && ch != '\'' && ch != '`' && ch != '[')) {
-                throw new IllegalArgumentException("SQL comment token is not allowed in USING column names: " + columnName);
             } else if (ch == '"' || ch == '\'' || ch == '`') {
                 close = ch;
             } else if (ch == '[') {
                 close = ']';
             } else if (ch == ']') {
                 throw new IllegalArgumentException("Unmatched closing bracket in USING column name: " + columnName);
-            } else if (rejectAmbiguousEscapes && isNonSqlWhitespaceControl(ch)) {
-                throw new IllegalArgumentException("Control characters are not allowed outside quoted USING column names: " + columnName);
             }
         }
 

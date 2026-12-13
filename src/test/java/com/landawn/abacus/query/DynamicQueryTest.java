@@ -3787,4 +3787,157 @@ public class DynamicQueryTest extends TestBase {
         assertEquals("FOR UPDATE x", DynamicQuery.builder().append(" FOR UPDATE").append("x").build());
         assertEquals("UNION SELECT 1 UNION ALL SELECT 2", DynamicQuery.builder().union("SELECT 1").unionAll("SELECT 2").build());
     }
+
+    @Test
+    void testReviewFixesForNonNestingBracketsJoinedCommentsOverlappingDollarBlocksAndRollback() {
+        // Non-nesting SQL Server/SQLite brackets: "[['a] ' ] ' [open '" ends inside an open bracket.
+        assertTrue(DynamicQuery.mayEndInsideOpenRegion("[['a] ' ] ' [open '"));
+
+        // Overlapping "/*/" nested block comment before dollar quote must mark region as possibly open.
+        assertTrue(DynamicQuery.mayEndInsideOpenRegion("/* /*/ $a$ */ */ $a$"));
+
+        // Joined "--" and "//" line-comment boundaries in appendFramedPlaceholders must detect exposed "/*".
+        final Builder dashBoundary = DynamicQuery.builder();
+        dashBoundary.where().append("x = 1 -");
+        final IllegalArgumentException dashErr = assertThrows(IllegalArgumentException.class,
+                () -> dashBoundary.where().appendPlaceholders(1, "-'\n /* '", ")"));
+        assertEquals("The placeholder prefix opens an unterminated block comment", dashErr.getMessage());
+
+        final Builder slashBoundary = DynamicQuery.builder();
+        slashBoundary.where().append("x = 1 /");
+        final IllegalArgumentException slashErr = assertThrows(IllegalArgumentException.class,
+                () -> slashBoundary.where().appendPlaceholders(1, "/'\n /* '", ")"));
+        assertEquals("The placeholder prefix opens an unterminated block comment", slashErr.getMessage());
+
+        // Empty-prefix composed "/*" check: prefix and postfix are individually valid, while the earlier fragments
+        // in sb already compose into an unterminated block comment ("WHERE x = 'a AND ' /* '").
+        final Builder emptyPrefix = DynamicQuery.builder();
+        emptyPrefix.where().append("x = 'a").and("' /* '");
+        final String emptyPrefixBefore = emptyPrefix.where().sb.toString();
+        final IllegalArgumentException emptyPrefixErr = assertThrows(IllegalArgumentException.class,
+                () -> emptyPrefix.where().appendPlaceholders(1, "", " */"));
+        assertEquals("SQL before placeholders must not contain an unterminated block comment", emptyPrefixErr.getMessage());
+        assertEquals(emptyPrefixBefore, emptyPrefix.where().sb.toString());
+
+        final IllegalArgumentException nonEmptyPrefixErr = assertThrows(IllegalArgumentException.class,
+                () -> emptyPrefix.where().appendPlaceholders(1, " (", " */"));
+        assertEquals("The placeholder prefix opens an unterminated block comment", nonEmptyPrefixErr.getMessage());
+        assertEquals(emptyPrefixBefore, emptyPrefix.where().sb.toString());
+
+        // FromClause composed "/*" rollback: each fragment is valid on its own, so sb and FragmentState are mutated
+        // before checkComposedNoUnterminatedBlockComment catches the exposed "/*" and rolls BOTH back cleanly.
+        final Builder rollback = DynamicQuery.builder();
+        rollback.select().append("*");
+        final DynamicQuery.FromClause from = rollback.from();
+        from.append("users 'a");
+        final String fromBefore = from.sb.toString();
+        final long stateBefore = from.fragmentState.snapshot();
+
+        final IllegalArgumentException appendRollbackErr = assertThrows(IllegalArgumentException.class, () -> from.append("orders 'a//b' ' /* '"));
+        assertEquals("FROM clause must not contain an unterminated block comment", appendRollbackErr.getMessage());
+        assertEquals(fromBefore, from.sb.toString());
+        assertEquals(stateBefore, from.fragmentState.snapshot());
+
+        final IllegalArgumentException joinRollbackErr = assertThrows(IllegalArgumentException.class, () -> from.join("orders ' /* '", "1 = 1"));
+        assertEquals("FROM clause must not contain an unterminated block comment", joinRollbackErr.getMessage());
+        assertEquals(fromBefore, from.sb.toString());
+        assertEquals(stateBefore, from.fragmentState.snapshot());
+
+        final IllegalArgumentException singleArgJoinRollbackErr = assertThrows(IllegalArgumentException.class, () -> from.innerJoin("orders ' /* '"));
+        assertEquals("FROM clause must not contain an unterminated block comment", singleArgJoinRollbackErr.getMessage());
+        assertEquals(fromBefore, from.sb.toString());
+        assertEquals(stateBefore, from.fragmentState.snapshot());
+
+        final IllegalArgumentException collectionRollbackErr = assertThrows(IllegalArgumentException.class, () -> from.append(List.of("orders ' /* '")));
+        assertEquals("FROM clause must not contain an unterminated block comment", collectionRollbackErr.getMessage());
+        assertEquals(fromBefore, from.sb.toString());
+        assertEquals(stateBefore, from.fragmentState.snapshot());
+
+        from.append("orders '");
+        assertEquals("SELECT * FROM users 'a, orders '", rollback.build());
+    }
+
+    @Test
+    void testMayEndInsideBracketHandlesCompactDashDelAndMyBatisHashEndToEnd() {
+        // Compact "--y" is arithmetic on MySQL so a bracket on that line may open a region;
+        // ordinary "-- " and DEL (0x7F) after "--" always open a line comment even on MySQL.
+        assertTrue(DynamicQuery.mayEndInsideOpenRegion("x = 1 --y [a\n1 = 1"));
+        assertFalse(DynamicQuery.mayEndInsideOpenRegion("x = 1 -- [a\n1 = 1"));
+        assertFalse(DynamicQuery.mayEndInsideOpenRegion("x = 1 --\u007F[a\n1 = 1"));
+
+        // MyBatis "#{a}" is treated as a MySQL '#' comment by QueryUtil.hasUnterminatedBlockComment,
+        // which can hide the opening quote and leave a subsequent '[' open.
+        assertTrue(DynamicQuery.mayEndInsideOpenRegion("#{a} '\n[x'"));
+        assertFalse(DynamicQuery.mayEndInsideOpenRegion("#{a} 'x'"));
+        assertFalse(DynamicQuery.mayEndInsideOpenRegion("'[x' #{a}"));
+
+        // End-to-end DynamicQuery: compact "--y [a\n1 = 1" keeps open-region tracking active so a later fragment
+        // closing the bracket and exposing "/*" is rejected in both WHERE placeholders and FROM composition.
+        final Builder dashWhere = DynamicQuery.builder();
+        dashWhere.where().append("x = 1 --y [a\n1 = 1");
+        final IllegalArgumentException dashWhereErr = assertThrows(IllegalArgumentException.class,
+                () -> dashWhere.where().appendPlaceholders(1, "' ] /* '", " */"));
+        assertEquals("The placeholder prefix opens an unterminated block comment", dashWhereErr.getMessage());
+
+        final Builder dashFrom = DynamicQuery.builder();
+        dashFrom.from().append("t --y [a\n1 = 1");
+        final IllegalArgumentException dashFromErr = assertThrows(IllegalArgumentException.class, () -> dashFrom.from().append("u ' ] /* '"));
+        assertEquals("FROM clause must not contain an unterminated block comment", dashFromErr.getMessage());
+
+        // End-to-end DynamicQuery: "#{a} '\n[x'" keeps open-region tracking active so a later "' ] /* '" is caught.
+        final Builder hashWhere = DynamicQuery.builder();
+        hashWhere.where().append("#{a} '\n[x'");
+        final IllegalArgumentException hashWhereErr = assertThrows(IllegalArgumentException.class,
+                () -> hashWhere.where().appendPlaceholders(1, "' ] /* '", " */"));
+        assertEquals("The placeholder prefix opens an unterminated block comment", hashWhereErr.getMessage());
+
+        final Builder hashFrom = DynamicQuery.builder();
+        hashFrom.from().append("t #{a} '\n[x'");
+        final IllegalArgumentException hashFromErr = assertThrows(IllegalArgumentException.class, () -> hashFrom.from().append("u ' ] /* '"));
+        assertEquals("FROM clause must not contain an unterminated block comment", hashFromErr.getMessage());
+    }
+
+    @Test
+    void testMayEndInsideDollarQuoteHandlesMyBatisHashDelAndLoneCarriageReturnEndToEnd() {
+        // "#{a} $$\n$$": '#' may hide the first "$$" on line 1, leaving the second "$$" open.
+        assertTrue(DynamicQuery.mayEndInsideOpenRegion("#{a} $$\n$$"));
+        assertFalse(DynamicQuery.mayEndInsideOpenRegion("#{a}\n$$ok$$"));
+
+        // Compact "--x $$\n$$ok$$": MySQL treats "--x" as arithmetic so the first "$$" pairs with the second,
+        // leaving the third "$$" open; "-- " and "--\u007F" (DEL 0x7F) always start a comment so "$$ok$$" stays closed.
+        assertTrue(DynamicQuery.mayEndInsideOpenRegion("x = 1 --x $$\n$$ok$$"));
+        assertFalse(DynamicQuery.mayEndInsideOpenRegion("x = 1 -- $$\n$$ok$$"));
+        assertFalse(DynamicQuery.mayEndInsideOpenRegion("x = 1 --\u007F$$\n$$ok$$"));
+
+        // "#a\r$$\n$$": lone CR does not terminate MySQL '#' comments, hiding the first "$$" until '\n'.
+        assertTrue(DynamicQuery.mayEndInsideOpenRegion("#a\r$$\n$$"));
+        assertFalse(DynamicQuery.mayEndInsideOpenRegion("#a\r\n$$ok$$"));
+
+        // End-to-end DynamicQuery: each case keeps open-region tracking active so a later composed "/*" is rejected.
+        for (final String fragment : List.of("#{a} $$\n$$", "#a\r$$\n$$")) {
+            final Builder whereBuilder = DynamicQuery.builder();
+            whereBuilder.where().append(fragment);
+            final IllegalArgumentException whereErr = assertThrows(IllegalArgumentException.class,
+                    () -> whereBuilder.where().appendPlaceholders(1, "' $$ /* '", " */"), fragment);
+            assertEquals("The placeholder prefix opens an unterminated block comment", whereErr.getMessage(), fragment);
+
+            final Builder fromBuilder = DynamicQuery.builder();
+            fromBuilder.from().append("t " + fragment);
+            final IllegalArgumentException fromErr = assertThrows(IllegalArgumentException.class, () -> fromBuilder.from().append("u ' $$ /* '"), fragment);
+            assertEquals("FROM clause must not contain an unterminated block comment", fromErr.getMessage(), fragment);
+        }
+
+        // Compact "--x" with a quote opener alongside "$$": MySQL treats "--x" as arithmetic, leaving the single
+        // quote open across "$$ok$$" so a later "' /* '" closes the string and opens an unterminated block comment.
+        final Builder dashWhere = DynamicQuery.builder();
+        dashWhere.where().append("x = 1 --x ' $$\n$$ok$$");
+        final IllegalArgumentException dashWhereErr = assertThrows(IllegalArgumentException.class,
+                () -> dashWhere.where().appendPlaceholders(1, "' /* '", " */"));
+        assertEquals("The placeholder prefix opens an unterminated block comment", dashWhereErr.getMessage());
+
+        final Builder dashFrom = DynamicQuery.builder();
+        dashFrom.from().append("t --x ' $$\n$$ok$$");
+        final IllegalArgumentException dashFromErr = assertThrows(IllegalArgumentException.class, () -> dashFrom.from().append("u ' /* '"));
+        assertEquals("FROM clause must not contain an unterminated block comment", dashFromErr.getMessage());
+    }
 }

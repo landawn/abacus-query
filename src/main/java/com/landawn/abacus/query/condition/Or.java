@@ -17,6 +17,9 @@ package com.landawn.abacus.query.condition;
 import java.util.Collection;
 import java.util.List;
 
+import com.landawn.abacus.annotation.Internal;
+import com.landawn.abacus.util.N;
+
 /**
  * Represents a composable OR condition that combines multiple conditions.
  * The OR condition evaluates to true if at least one of its child conditions evaluates to true.
@@ -165,6 +168,23 @@ public class Or extends Junction {
      */
     Or(final List<? extends Condition> validatedConditions, final boolean marker) {
         super(Operator.OR, validatedConditions, marker);
+    }
+
+    /**
+     * Internal factory used by framework helpers (such as {@link com.landawn.abacus.query.Filters}) that
+     * have already constructed and validated an owned list of composable conditions, avoiding redundant
+     * list copies and subtree re-validation.
+     *
+     * @param validatedConditions an already-validated, caller-owned list of conditions (must not be {@code null} or contain {@code null} elements) that will not be mutated afterwards
+     * @return a new {@link Or} wrapping {@code validatedConditions} directly
+     * @throws IllegalArgumentException if {@code validatedConditions} is {@code null}
+     */
+    @Internal
+    public static Or ofValidated(final List<? extends Condition> validatedConditions) {
+        N.checkArgNotNull(validatedConditions, "conditions");
+        final Or result = new Or(validatedConditions, true);
+        result.markOperandsValidated();
+        return result;
     }
 
     private Or(final Or previous, final Condition extra) {

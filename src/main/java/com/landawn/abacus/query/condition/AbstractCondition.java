@@ -242,9 +242,9 @@ public abstract class AbstractCondition implements Condition {
 
     /**
      * Checks if the given condition is a clause condition.
-     * A condition is a clause if its {@link Condition#operator() operator} is a clause operator. For an
-     * {@link SqlExpression}, the operator carries no information, so the leading keyword(s) of its
-     * (non-empty) literal are inspected instead — one-word clauses ({@code WHERE}, {@code UNION}, …),
+     * A condition's {@link Condition#operator() operator} is checked first (including for {@link SqlExpression}
+     * subclasses that override {@code operator()}). If the operator is not a clause operator and the condition is an
+     * {@link SqlExpression}, the leading keyword(s) of its (non-empty) literal are inspected instead — one-word clauses ({@code WHERE}, {@code UNION}, …),
      * two-word clauses ({@code ORDER BY}, {@code LEFT JOIN}, …), the optional {@code OUTER} form
      * ({@code LEFT OUTER JOIN}), and multi-word {@code NATURAL} joins ({@code NATURAL LEFT [OUTER] JOIN},
      * {@code NATURAL INNER JOIN}, …) are all recognized, case-insensitively and skipping leading SQL comments.
@@ -280,6 +280,11 @@ public abstract class AbstractCondition implements Condition {
             return false;
         }
 
+        // Check operator() first so SqlExpression subclasses overriding operator() to a clause cannot bypass detection.
+        if (isClause(cond.operator())) {
+            return true;
+        }
+
         if (cond instanceof SqlExpression) {
             final String literal = ((SqlExpression) cond).literal();
 
@@ -291,7 +296,7 @@ public abstract class AbstractCondition implements Condition {
             return isClauseLiteral(checked, SqlParser.nextToken(checked, 0));
         }
 
-        return isClause(cond.operator());
+        return false;
     }
 
     /**
@@ -515,8 +520,9 @@ public abstract class AbstractCondition implements Condition {
 
     /**
      * Checks whether the given condition is an {@code ON} or {@code USING} join connector.
-     * For an {@link SqlExpression}, the first word of its (non-empty) literal is inspected; for any
-     * other condition, its {@link Condition#operator() operator} is checked.
+     * The condition's {@link Condition#operator() operator} is checked first (including for {@link SqlExpression}
+     * subclasses that override {@code operator()}); if it does not match and {@code cond} is an {@link SqlExpression},
+     * the first word of its (non-empty) literal is inspected.
      *
      * @param cond the condition to check (may be {@code null})
      * @return {@code true} if {@code cond} is an {@code ON}/{@code USING} connector, {@code false}
@@ -525,6 +531,11 @@ public abstract class AbstractCondition implements Condition {
     protected static boolean isOnOrUsing(final Condition cond) {
         if (cond == null) {
             return false;
+        }
+
+        // Check operator() first so SqlExpression subclasses overriding operator() to ON/USING cannot bypass detection.
+        if (isOnOrUsing(cond.operator())) {
+            return true;
         }
 
         if (cond instanceof SqlExpression) {
@@ -545,7 +556,7 @@ public abstract class AbstractCondition implements Condition {
             return isOnOrUsing(keywordPart(rawFirstToken));
         }
 
-        return isOnOrUsing(cond.operator());
+        return false;
     }
 
     /**
@@ -594,12 +605,33 @@ public abstract class AbstractCondition implements Condition {
         return equalsAsciiIgnoreCase("ON", word) || equalsAsciiIgnoreCase("USING", word);
     }
 
-    /** Returns {@code true} when {@code text} contains any non-ASCII whitespace or Unicode space separator. */
+    /**
+     * Checks whether the given operator is a SQL set operation ({@code UNION}, {@code UNION ALL},
+     * {@code INTERSECT}, {@code EXCEPT}, or {@code MINUS}).
+     */
+    static boolean isSetOperation(final Operator operator) {
+        return operator == Operator.UNION || operator == Operator.UNION_ALL || operator == Operator.INTERSECT || operator == Operator.EXCEPT
+                || operator == Operator.MINUS;
+    }
+
+    /**
+     * Returns {@code true} for characters that {@code QueryUtil.isControlOrSpaceChar(char)} treats as
+     * blank/space but {@code SqlParser}'s tokenizer does not split on (ASCII controls/DEL other than
+     * {@code \t}, {@code \n}, {@code \r}, {@code \f}, such as vertical tab {@code \u000B}, plus
+     * non-ASCII Unicode whitespace and space separators).
+     */
+    private static boolean isNonTokenizerSpace(final char ch) {
+        if (ch >= ' ' && ch < 0x7F) {
+            return false;
+        }
+
+        return ch <= 0x7F ? ch != '\t' && ch != '\n' && ch != '\r' && ch != '\f' : Character.isWhitespace(ch) || Character.isSpaceChar(ch);
+    }
+
+    /** Returns {@code true} when {@code text} contains any non-tokenizer control/whitespace or Unicode space separator. */
     static boolean containsNonAsciiSpace(final String text) {
         for (int i = 0, len = text.length(); i < len; i++) {
-            final char ch = text.charAt(i);
-
-            if (ch > 0x7F && (Character.isWhitespace(ch) || Character.isSpaceChar(ch))) {
+            if (isNonTokenizerSpace(text.charAt(i))) {
                 return true;
             }
         }
@@ -615,8 +647,7 @@ public abstract class AbstractCondition implements Condition {
     static String normalizeSpacesForTokenChecks(final String text) {
         StringBuilder normalized = null;
         for (int i = 0, len = text.length(); i < len; i++) {
-            final char ch = text.charAt(i);
-            if (ch > 0x7F && (Character.isWhitespace(ch) || Character.isSpaceChar(ch))) {
+            if (isNonTokenizerSpace(text.charAt(i))) {
                 if (normalized == null) {
                     normalized = new StringBuilder(text);
                 }
@@ -766,26 +797,78 @@ public abstract class AbstractCondition implements Condition {
         return nested ? String.join("", tokens) : literal;
     }
 
+    static final int SQL_EXPR_VALID = 0;
+    static final int SQL_EXPR_ON_OR_USING = 1;
+    static final int SQL_EXPR_EMPTY = 2;
+    static final int SQL_EXPR_CLAUSE = 3;
+    static final int SQL_EXPR_UNTERMINATED_BLOCK_COMMENT = 4;
+
+    /**
+     * Classifies a {@link SqlExpression} in a single lexical pass for clause, {@code ON}/{@code USING},
+     * empty-predicate, and unterminated block-comment checks. Also honors non-{@code EMPTY} overridden
+     * operators on {@code SqlExpression} subclasses.
+     */
+    static int classifySqlExpression(final SqlExpression expr) {
+        final Operator op = expr.operator();
+
+        if (isOnOrUsing(op)) {
+            return SQL_EXPR_ON_OR_USING;
+        }
+
+        if (isClause(op)) {
+            return SQL_EXPR_CLAUSE;
+        }
+
+        final String literal = expr.literal();
+
+        if (Strings.isEmpty(literal)) {
+            return SQL_EXPR_EMPTY;
+        }
+
+        final String checked = withoutNestedComments(literal);
+        final String rawFirstToken = SqlParser.nextToken(checked, 0);
+        final String tokenSource;
+        final String firstToken;
+        final boolean normalized;
+
+        if (containsNonAsciiSpace(rawFirstToken)) {
+            tokenSource = normalizeSpacesForTokenChecks(checked);
+            firstToken = SqlParser.nextToken(tokenSource, 0);
+            normalized = true;
+        } else {
+            tokenSource = checked;
+            firstToken = rawFirstToken;
+            normalized = false;
+        }
+
+        if (isOnOrUsing(keywordPart(firstToken))) {
+            return SQL_EXPR_ON_OR_USING;
+        }
+
+        if (isEmptyLiteral(literal, rawFirstToken)) {
+            return SQL_EXPR_EMPTY;
+        }
+
+        if (isClauseLiteral(tokenSource, firstToken, normalized)) {
+            return SQL_EXPR_CLAUSE;
+        }
+
+        if (QueryUtil.hasUnterminatedBlockComment(literal)) {
+            return SQL_EXPR_UNTERMINATED_BLOCK_COMMENT;
+        }
+
+        return SQL_EXPR_VALID;
+    }
+
+    /** Returns a non-empty class name for error messages, falling back to binary name for anonymous subclasses. */
+    static String typeName(final Condition cond) {
+        final String simpleName = cond.getClass().getSimpleName();
+        return simpleName.isEmpty() ? cond.getClass().getName() : simpleName;
+    }
+
     private static boolean invalidPredicateNode(final Condition cond) {
         if (cond instanceof final SqlExpression expr && cond.operator() != null) {
-            // Read an expression's first token once for the clause, connector and empty-predicate checks.
-            final String literal = expr.literal();
-
-            if (Strings.isEmpty(literal) || QueryUtil.hasUnterminatedBlockComment(literal)) {
-                return true;
-            }
-
-            final String checked = withoutNestedComments(literal);
-            final String rawFirstToken = SqlParser.nextToken(checked, 0);
-
-            if (containsNonAsciiSpace(rawFirstToken)) {
-                final String normalized = normalizeSpacesForTokenChecks(checked);
-                final String normalizedFirstToken = SqlParser.nextToken(normalized, 0);
-                return isClauseLiteral(normalized, normalizedFirstToken, true) || isOnOrUsing(keywordPart(normalizedFirstToken))
-                        || isEmptyLiteral(literal, rawFirstToken);
-            }
-
-            return isClauseLiteral(checked, rawFirstToken) || isOnOrUsing(keywordPart(rawFirstToken)) || isEmptyLiteral(literal, rawFirstToken);
+            return classifySqlExpression(expr) != SQL_EXPR_VALID;
         }
 
         return cond == null || cond.operator() == null || cond instanceof Criteria || cond instanceof SubQuery || isClause(cond) || isOnOrUsing(cond)
@@ -988,7 +1071,10 @@ public abstract class AbstractCondition implements Condition {
             if (ch == '(') {
                 depth++;
             } else if (ch == ')') {
-                depth--;
+                // Clamp at 0 so an unmatched ')' cannot underflow depth and hide later top-level commas.
+                if (depth > 0) {
+                    depth--;
+                }
             } else if (ch == ',' && depth == 0) {
                 if (split != null) {
                     split.add(QueryUtil.stripControlAndSpacePadding(item.substring(start, index)));
@@ -1120,7 +1206,10 @@ public abstract class AbstractCondition implements Condition {
             if ("(".equals(token)) {
                 depth++;
             } else if (")".equals(token)) {
-                depth--;
+                // Clamp at 0 so an unmatched ')' cannot underflow depth and hide a trailing top-level wildcard.
+                if (depth > 0) {
+                    depth--;
+                }
             } else if ("*".equals(token) && depth == 0
                     && (prev == null || isWildcardQualifierToken(prev) || ",".equals(prev) || equalsAsciiIgnoreCase("DISTINCT", prev)
                             || equalsAsciiIgnoreCase("DISTINCTROW", prev) || equalsAsciiIgnoreCase("ALL", prev) || hasNoRightOperand(tokens, i + 1))) {
@@ -1244,12 +1333,13 @@ public abstract class AbstractCondition implements Condition {
      *                                  known projection arity is not one
      */
     protected static void validateNonQuantifiedValueOperands(final Collection<?> values, final String argumentName) {
-        N.checkArgNotNull(values, argumentName == null ? cs.values : argumentName);
+        final String effectiveArgName = argumentName == null ? cs.values : argumentName;
+        N.checkArgNotNull(values, effectiveArgName);
 
         int index = 0;
 
         for (final Object value : values) {
-            validateNonQuantifiedValueOperand(value, argumentName, index++);
+            validateNonQuantifiedValueOperand(value, effectiveArgName, index++);
         }
     }
 
@@ -1265,12 +1355,13 @@ public abstract class AbstractCondition implements Condition {
      *                                  {@link #validateNonQuantifiedValueOperands(Collection, String)}
      */
     static void validateNonQuantifiedValueOperands(final Collection<?> values, final String argumentName, final int rowIndex) {
-        N.checkArgNotNull(values, argumentName == null ? cs.values : argumentName + "[" + rowIndex + "]");
+        final String effectiveArgName = argumentName == null ? cs.values : argumentName;
+        N.checkArgNotNull(values, effectiveArgName + "[" + rowIndex + "]");
 
         int index = 0;
 
         for (final Object value : values) {
-            validateNonQuantifiedValueOperand(value, argumentName, rowIndex, index);
+            validateNonQuantifiedValueOperand(value, effectiveArgName, rowIndex, index);
             index++;
         }
     }
@@ -1281,7 +1372,7 @@ public abstract class AbstractCondition implements Condition {
      */
     static <T> T validateNonQuantifiedValueOperand(final T operand, final String argumentName, final int rowIndex, final int elementIndex) {
         if (isRejectableValueOperand(operand)) {
-            validateNonQuantifiedValueOperand(operand, argumentName + "[" + rowIndex + "][" + elementIndex + "]");
+            validateNonQuantifiedValueOperand(operand, (argumentName == null ? cs.values : argumentName) + "[" + rowIndex + "][" + elementIndex + "]");
         }
 
         return operand;
@@ -1301,7 +1392,7 @@ public abstract class AbstractCondition implements Condition {
      */
     static <T> T validateNonQuantifiedValueOperand(final T operand, final String argumentName, final int index) {
         if (isRejectableValueOperand(operand)) {
-            validateNonQuantifiedValueOperand(operand, argumentName + "[" + index + "]");
+            validateNonQuantifiedValueOperand(operand, (argumentName == null ? cs.values : argumentName) + "[" + index + "]");
         }
 
         return operand;
@@ -1673,7 +1764,7 @@ public abstract class AbstractCondition implements Condition {
 
         switch (size) {
             case 1:
-                return propNames[0];
+                return String.valueOf(propNames[0]);
 
             case 2:
                 return SK.PARENTHESIS_L + propNames[0] + SK.COMMA_SPACE + propNames[1] + SK.PARENTHESIS_R;
@@ -1682,7 +1773,7 @@ public abstract class AbstractCondition implements Condition {
                 return SK.PARENTHESIS_L + propNames[0] + SK.COMMA_SPACE + propNames[1] + SK.COMMA_SPACE + propNames[2] + SK.PARENTHESIS_R;
 
             default: {
-                final StringBuilder sb = new StringBuilder(size * 16);
+                final StringBuilder sb = new StringBuilder(safeCapacity(size, 16, 64));
                 sb.append(SK._PARENTHESIS_L);
 
                 for (int i = 0; i < size; i++) {
@@ -1705,7 +1796,7 @@ public abstract class AbstractCondition implements Condition {
      * Handles different collection sizes efficiently, adding parentheses for multiple names.
      *
      * <p>This utility method is used internally for formatting multiple property names
-     * from collections, for example the column list of a USING clause.</p>
+     * from collections, for example tuple property lists in multi-column {@code IN} expressions.</p>
      *
      * <p>Formatting rules:</p>
      * <ul>
@@ -1730,40 +1821,41 @@ public abstract class AbstractCondition implements Condition {
      * @return a formatted string of property names, or an empty string if {@code propNames} is {@code null} or empty
      */
     protected static String concatPropNames(final Collection<String> propNames) {
-        if (N.isEmpty(propNames)) {
+        if (propNames == null) {
             return Strings.EMPTY;
         }
 
+        // Drive from the iterator rather than size()/isEmpty() so live or concurrent collections cannot
+        // short-circuit to "", throw NoSuchElementException, emit "()", or silently drop elements when size drifts.
         final Iterator<String> it = propNames.iterator();
-        final int size = propNames.size();
 
-        switch (size) {
-            case 1:
-                return it.next();
-
-            case 2:
-                return SK.PARENTHESIS_L + it.next() + SK.COMMA_SPACE + it.next() + SK.PARENTHESIS_R;
-
-            case 3:
-                return SK.PARENTHESIS_L + it.next() + SK.COMMA_SPACE + it.next() + SK.COMMA_SPACE + it.next() + SK.PARENTHESIS_R;
-
-            default: {
-                final StringBuilder sb = new StringBuilder(size * 16);
-                sb.append(SK._PARENTHESIS_L);
-
-                for (int i = 0; i < size; i++) {
-                    if (i > 0) {
-                        sb.append(SK.COMMA_SPACE);
-                    }
-
-                    sb.append(it.next());
-                }
-
-                sb.append(SK._PARENTHESIS_R);
-
-                return sb.toString();
-            }
+        if (!it.hasNext()) {
+            return Strings.EMPTY;
         }
+
+        final String first = it.next();
+
+        if (!it.hasNext()) {
+            return String.valueOf(first);
+        }
+
+        final StringBuilder sb = new StringBuilder(safeCapacity(Math.max(propNames.size(), 2), 16, 64));
+        sb.append(SK._PARENTHESIS_L).append(first);
+
+        do {
+            sb.append(SK.COMMA_SPACE).append(it.next());
+        } while (it.hasNext());
+
+        return sb.append(SK._PARENTHESIS_R).toString();
+    }
+
+    /** Computes an overflow-safe {@link StringBuilder} initial capacity for {@code count * factor}. */
+    static int safeCapacity(final int count, final int factor, final int fallback) {
+        if (count <= 0) {
+            return fallback;
+        }
+        final long estimated = (long) count * factor;
+        return estimated > Integer.MAX_VALUE - 8 ? fallback : (int) estimated;
     }
 
     /**
@@ -1785,7 +1877,7 @@ public abstract class AbstractCondition implements Condition {
             return QueryUtil.terminateLineComment(propNames[0]);
         }
 
-        final StringBuilder sb = new StringBuilder(propNames.length * 16);
+        final StringBuilder sb = new StringBuilder(safeCapacity(propNames.length, 16, 64));
 
         for (int i = 0; i < propNames.length; i++) {
             final String propName = propNames[i];
@@ -1827,7 +1919,7 @@ public abstract class AbstractCondition implements Condition {
             return QueryUtil.terminateLineComment(first);
         }
 
-        final StringBuilder sb = new StringBuilder(Math.max(propNames.size(), 2) * 16);
+        final StringBuilder sb = new StringBuilder(safeCapacity(Math.max(propNames.size(), 2), 16, 64));
         sb.append(QueryUtil.terminateLineComment(first));
 
         do {
@@ -1890,7 +1982,7 @@ public abstract class AbstractCondition implements Condition {
             // so keep validating the remaining names without rendering anything.
             if (direction != null) {
                 if (count == 0) {
-                    sb = new StringBuilder(Math.max(propNames.size(), 1) * 24);
+                    sb = new StringBuilder(safeCapacity(Math.max(propNames.size(), 1), 24, 64));
                 } else {
                     sb.append(COMMA_SPACE);
                 }
@@ -1936,7 +2028,7 @@ public abstract class AbstractCondition implements Condition {
     static String createSortSpec(final Map<String, SortDirection> orders, final String argName) {
         N.checkArgNotEmpty(orders, argName);
 
-        final StringBuilder sb = new StringBuilder(Math.max(orders.size(), 1) * 24);
+        final StringBuilder sb = new StringBuilder(safeCapacity(Math.max(orders.size(), 1), 24, 64));
         int count = 0;
 
         for (final Map.Entry<String, SortDirection> entry : orders.entrySet()) {
@@ -2190,6 +2282,59 @@ public abstract class AbstractCondition implements Condition {
         if (direction == null) {
             throw new IllegalArgumentException("SortDirection for '" + propName + "' must not be null");
         }
+    }
+
+    /**
+     * Validates two distinct property/direction pairs in signature order and formats them as a comma-separated
+     * sort specification without allocating an intermediate map or varargs array.
+     *
+     * @param propName1 the first property name
+     * @param direction1 the first sort direction
+     * @param propName2 the second property name
+     * @param direction2 the second sort direction
+     * @return the formatted sort specification {@code "propName1 direction1, propName2 direction2"}
+     * @throws IllegalArgumentException if either property name is invalid, either direction is {@code null}, or both property names are equal
+     */
+    static String createSortSpec(final String propName1, final SortDirection direction1, final String propName2, final SortDirection direction2) {
+        checkSortEntry(propName1, direction1);
+        checkSortEntry(propName2, direction2);
+
+        if (propName1.equals(propName2)) {
+            throw new IllegalArgumentException("Duplicate property name: " + propName1);
+        }
+
+        return QueryUtil.terminateLineComment(propName1) + SPACE + direction1 + COMMA_SPACE + QueryUtil.terminateLineComment(propName2) + SPACE + direction2;
+    }
+
+    /**
+     * Validates three distinct property/direction pairs in signature order and formats them as a comma-separated
+     * sort specification without allocating an intermediate map or varargs array.
+     *
+     * @param propName1 the first property name
+     * @param direction1 the first sort direction
+     * @param propName2 the second property name
+     * @param direction2 the second sort direction
+     * @param propName3 the third property name
+     * @param direction3 the third sort direction
+     * @return the formatted sort specification {@code "propName1 direction1, propName2 direction2, propName3 direction3"}
+     * @throws IllegalArgumentException if any property name is invalid, any direction is {@code null}, or any two property names are equal
+     */
+    static String createSortSpec(final String propName1, final SortDirection direction1, final String propName2, final SortDirection direction2,
+            final String propName3, final SortDirection direction3) {
+        checkSortEntry(propName1, direction1);
+        checkSortEntry(propName2, direction2);
+        checkSortEntry(propName3, direction3);
+
+        if (propName1.equals(propName2) || propName1.equals(propName3)) {
+            throw new IllegalArgumentException("Duplicate property name: " + propName1);
+        }
+
+        if (propName2.equals(propName3)) {
+            throw new IllegalArgumentException("Duplicate property name: " + propName2);
+        }
+
+        return QueryUtil.terminateLineComment(propName1) + SPACE + direction1 + COMMA_SPACE + QueryUtil.terminateLineComment(propName2) + SPACE + direction2
+                + COMMA_SPACE + QueryUtil.terminateLineComment(propName3) + SPACE + direction3;
     }
 
     /**

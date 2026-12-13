@@ -257,7 +257,8 @@ public class Junction extends ComposableCondition {
     // predicate tree also cannot contain an ON or USING connector.
     final Iterator<Condition> operandsToCheck() {
         if (!isStandardJunction(this)) {
-            return conditions().iterator();
+            final List<Condition> view = conditions();
+            return view == null ? Collections.emptyIterator() : view.iterator();
         }
         return operandsValidated ? Collections.emptyIterator() : conditions.iterator();
     }
@@ -404,6 +405,19 @@ public class Junction extends ComposableCondition {
     }
 
     /**
+     * Returns this junction's root condition list: direct field access for standard {@code Junction}/{@code And}/{@code Or}
+     * instances, or virtual {@link #conditions()} dispatch for custom subclasses that override it.
+     */
+    private List<Condition> rootConditions() {
+        if (isStandardJunction(this)) {
+            return conditions;
+        }
+
+        final List<Condition> view = conditions();
+        return view == null ? Collections.emptyList() : view;
+    }
+
+    /**
      * Returns all parameters from all conditions in this junction.
      * This method visits built-in junctions iteratively, collecting parameters from their
      * children in encounter order. The order of parameters matches
@@ -431,15 +445,16 @@ public class Junction extends ComposableCondition {
      */
     @Override
     public ImmutableList<Object> parameters() {
-        if (conditions.isEmpty()) {
+        final List<Condition> root = rootConditions();
+        if (root.isEmpty()) {
             return ImmutableList.empty();
         }
 
         // Default lazy capacity avoids backing-array allocation when no child binds parameters and avoids
         // small-array resize steps when walking nested 2-child trees.
-        final List<Object> parameters = conditions.size() > 10 ? new ArrayList<>(conditions.size()) : new ArrayList<>();
+        final List<Object> parameters = root.size() > 10 ? new ArrayList<>(root.size()) : new ArrayList<>();
 
-        appendChildParameters(parameters);
+        appendChildParameters(root, parameters);
 
         return parameters.isEmpty() ? ImmutableList.empty() : ImmutableList.wrap(parameters);
     }
@@ -456,16 +471,19 @@ public class Junction extends ComposableCondition {
      */
     @Override
     protected void appendParametersTo(final List<Object> out) {
-        appendChildParameters(out);
+        final List<Condition> root = rootConditions();
+        if (!root.isEmpty()) {
+            appendChildParameters(root, out);
+        }
     }
 
-    private void appendChildParameters(final List<Object> out) {
+    private void appendChildParameters(final List<Condition> root, final List<Object> out) {
         // Walk built-in NOT and Junction/And/Or trees iteratively using (list, nextIndex) frames
         // bounded by nesting depth (not sibling width) so deeply nested chains never overflow the
         // JVM stack, while still routing user subclasses through appendParametersOf.
         ArrayList<List<Condition>> listStack = null;
         int[] indexStack = null;
-        List<Condition> currentList = conditions;
+        List<Condition> currentList = root;
         int index = 0;
 
         while (true) {
@@ -552,23 +570,25 @@ public class Junction extends ComposableCondition {
     @Override
     public String toSql(final NamingPolicy namingPolicy) {
         final NamingPolicy effectiveNamingPolicy = namingPolicy == null ? NamingPolicy.NO_CHANGE : namingPolicy;
-        if (N.isEmpty(conditions)) {
+        final List<Condition> root = rootConditions();
+        if (root.isEmpty()) {
             return identitySql();
         }
 
         // Use one buffer even when junctions alternate with NOT. A run of negations needs only
         // a count of closing parentheses on the enclosing junction's frame, regardless of depth.
-        record Parent(Junction junction, int nextIndex, int negations, Parent parent) {
+        record Parent(Junction junction, List<Condition> conditions, int nextIndex, int negations, Parent parent) {
         }
 
-        final StringBuilder sb = new StringBuilder(conditions.size() * 32);
+        final StringBuilder sb = new StringBuilder(safeCapacity(root.size(), 32, 32));
         Parent parent = null;
         Junction current = this;
+        List<Condition> currentConditions = root;
         int index = 0;
         boolean isFirst = true;
 
         while (true) {
-            if (index == current.conditions.size()) {
+            if (index == currentConditions.size()) {
                 if (isFirst) {
                     sb.append(current.identitySql());
                 } else {
@@ -581,13 +601,14 @@ public class Junction extends ComposableCondition {
 
                 sb.repeat(_PARENTHESIS_R, parent.negations() + 1); // negations followed by the parent's operand wrapper
                 current = parent.junction();
+                currentConditions = parent.conditions();
                 index = parent.nextIndex();
                 parent = parent.parent();
                 isFirst = false;
                 continue;
             }
 
-            Condition condition = current.conditions.get(index++);
+            Condition condition = currentConditions.get(index++);
             if (condition == null) {
                 continue;
             }
@@ -606,8 +627,9 @@ public class Junction extends ComposableCondition {
                 negations++;
             }
             if (isStandardJunction(condition)) {
-                parent = new Parent(current, index, negations, parent);
+                parent = new Parent(current, currentConditions, index, negations, parent);
                 current = (Junction) condition;
+                currentConditions = current.conditions;
                 index = 0;
                 isFirst = true;
             } else {
@@ -654,18 +676,19 @@ public class Junction extends ComposableCondition {
     @Override
     public int hashCode() {
         // Reproduce List.hashCode and each wrapper's zero-hash rule. Subclasses keep their own hashCode.
-        record Parent(Junction junction, int next, int hash, int negations, Parent previous) {
+        record Parent(Junction junction, List<Condition> conditions, int next, int hash, int negations, Parent previous) {
         }
 
         Parent parent = null;
         IdentityHashMap<Junction, Integer> hashes = null;
         Junction current = this;
+        List<Condition> currentConditions = rootConditions();
         int index = 0;
         int listHash = 1;
 
         while (true) {
-            if (index < current.conditions.size()) {
-                Condition child = current.conditions.get(index++);
+            if (index < currentConditions.size()) {
+                Condition child = currentConditions.get(index++);
                 int negations = 0;
                 while (Not.isStandard(child)) {
                     child = ((Not) child).condition();
@@ -680,11 +703,12 @@ public class Junction extends ComposableCondition {
                             listHash = 31 * listHash + Not.wrapHash(hash, negations);
                             continue;
                         }
-                    } else if (hasJunctionSibling(current.conditions, index)) {
+                    } else if (hasJunctionSibling(currentConditions, index)) {
                         hashes = new IdentityHashMap<>();
                     }
-                    parent = new Parent(current, index, listHash, negations, parent);
+                    parent = new Parent(current, currentConditions, index, listHash, negations, parent);
                     current = nested;
+                    currentConditions = nested.conditions;
                     index = 0;
                     listHash = 1;
                 } else {
@@ -703,6 +727,7 @@ public class Junction extends ComposableCondition {
             }
 
             current = parent.junction();
+            currentConditions = parent.conditions();
             index = parent.next();
             listHash = 31 * parent.hash() + Not.wrapHash(hash, parent.negations());
             parent = parent.previous();
@@ -758,7 +783,14 @@ public class Junction extends ComposableCondition {
             return false;
         }
 
-        record Parent(Junction left, Junction right, int next, Parent previous) {
+        final Junction rightRoot = (Junction) obj;
+        List<Condition> leftConditions = rootConditions();
+        List<Condition> rightConditions = rightRoot.rootConditions();
+        if (operator() != rightRoot.operator() || leftConditions.size() != rightConditions.size()) {
+            return false;
+        }
+
+        record Parent(List<Condition> leftConditions, List<Condition> rightConditions, int next, Parent previous) {
         }
 
         // One shared branch can face several different peers. Track both identities, without
@@ -777,27 +809,22 @@ public class Junction extends ComposableCondition {
 
         Parent parent = null;
         Set<Comparison> compared = null;
-        Junction left = this;
-        Junction right = (Junction) obj;
         int index = 0;
 
         while (true) {
-            if (index == 0 && (left.operator() != right.operator() || left.conditions.size() != right.conditions.size())) {
-                return false;
-            }
-            if (index == left.conditions.size()) {
+            if (index == leftConditions.size()) {
                 if (parent == null) {
                     return true;
                 }
-                left = parent.left();
-                right = parent.right();
+                leftConditions = parent.leftConditions();
+                rightConditions = parent.rightConditions();
                 index = parent.next();
                 parent = parent.previous();
                 continue;
             }
 
-            Condition a = left.conditions.get(index);
-            Condition b = right.conditions.get(index++);
+            Condition a = leftConditions.get(index);
+            Condition b = rightConditions.get(index++);
             while (a != b && Not.isStandard(a)) {
                 if (!Not.isStandard(b)) {
                     return false;
@@ -812,19 +839,23 @@ public class Junction extends ComposableCondition {
                 if (b == null || a.getClass() != b.getClass()) {
                     return false;
                 }
-                if (compared == null && hasJunctionSibling(left.conditions, index)) {
+                final Junction nestedRight = (Junction) b;
+                if (nested.operator() != nestedRight.operator() || nested.conditions.size() != nestedRight.conditions.size()) {
+                    return false;
+                }
+                if (compared == null && hasJunctionSibling(leftConditions, index)) {
                     compared = new HashSet<>();
                 }
-                if (compared != null && !compared.add(new Comparison(nested, (Junction) b))) {
+                if (compared != null && !compared.add(new Comparison(nested, nestedRight))) {
                     continue;
                 }
                 // No return frame is needed for a final child. This also keeps a
                 // right-deep comparison with no branching constant in space.
-                if (index < left.conditions.size()) {
-                    parent = new Parent(left, right, index, parent);
+                if (index < leftConditions.size()) {
+                    parent = new Parent(leftConditions, rightConditions, index, parent);
                 }
-                left = nested;
-                right = (Junction) b;
+                leftConditions = nested.conditions;
+                rightConditions = nestedRight.conditions;
                 index = 0;
             } else if (!Objects.equals(a, b)) {
                 return false;

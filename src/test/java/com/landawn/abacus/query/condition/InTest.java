@@ -1,6 +1,7 @@
 package com.landawn.abacus.query.condition;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
@@ -849,5 +850,136 @@ public class InTest extends TestBase {
         row.put("lastName", "b");
         assertEquals("(LOWER(first_name), last_name) IN (('a', 'b'))",
                 Filters.in(List.of("LOWER(firstName)", "lastName"), List.of(row)).toSql(NamingPolicy.SNAKE_CASE));
+    }
+
+    public static class AlphaBean {
+        private int id;
+        private String code;
+
+        public AlphaBean() {
+        }
+
+        public AlphaBean(final int id, final String code) {
+            this.id = id;
+            this.code = code;
+        }
+
+        public int getId() {
+            return id;
+        }
+
+        public void setId(final int id) {
+            this.id = id;
+        }
+
+        public String getCode() {
+            return code;
+        }
+
+        public void setCode(final String code) {
+            this.code = code;
+        }
+    }
+
+    public static class BetaBean {
+        private int id;
+        private String code;
+
+        public BetaBean() {
+        }
+
+        public BetaBean(final int id, final String code) {
+            this.id = id;
+            this.code = code;
+        }
+
+        public int getId() {
+            return id;
+        }
+
+        public void setId(final int id) {
+            this.id = id;
+        }
+
+        public String getCode() {
+            return code;
+        }
+
+        public void setCode(final String code) {
+            this.code = code;
+        }
+    }
+
+    public static class GammaBean {
+        private int id;
+        private String code;
+
+        public GammaBean() {
+        }
+
+        public GammaBean(final int id, final String code) {
+            this.id = id;
+            this.code = code;
+        }
+
+        public int getId() {
+            return id;
+        }
+
+        public void setId(final int id) {
+            this.id = id;
+        }
+
+        public String getCode() {
+            return code;
+        }
+
+        public void setCode(final String code) {
+            this.code = code;
+        }
+    }
+
+    @Test
+    void testMultiColumnInWithHeterogeneousBeanRows() {
+        final List<Object> rows = List.of(new AlphaBean(1, "X"), new BetaBean(2, "Y"), new AlphaBean(3, "Z"), new GammaBean(4, "W"));
+
+        final In in = new In(List.of("id", "code"), rows);
+
+        assertTrue(in.usesRowValueConstructor());
+        assertEquals(List.of("id", "code"), in.propNames());
+        assertEquals(List.of(List.of(1, "X"), List.of(2, "Y"), List.of(3, "Z"), List.of(4, "W")), in.values());
+        assertEquals(List.of(1, "X", 2, "Y", 3, "Z", 4, "W"), in.parameters());
+        assertEquals("(id, code) IN ((1, 'X'), (2, 'Y'), (3, 'Z'), (4, 'W'))", in.toSql(NamingPolicy.NO_CHANGE));
+    }
+
+    @Test
+    void testOfPlainScalarsDirectValidationAndFastPath() {
+        final List<Object> callerList = new ArrayList<>(List.of(10, 20, 30));
+        final In in = In.ofPlainScalars("userId", callerList);
+
+        // Mutating the caller's list afterwards must not affect the constructed In condition.
+        callerList.set(0, 999);
+        callerList.clear();
+
+        assertEquals("userId", in.propName());
+        assertEquals(List.of("userId"), in.propNames());
+        assertEquals(Operator.IN, in.operator());
+        assertFalse(in.usesRowValueConstructor());
+        assertEquals(List.of(10, 20, 30), in.values());
+        assertSame(in.values(), in.parameters());
+        assertSame(in.parameters(), in.parameters());
+        assertEquals("userId IN (10, 20, 30)", in.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("user_id IN (10, 20, 30)", in.toSql(NamingPolicy.SNAKE_CASE));
+
+        final In equivalent = new In("userId", List.of(10, 20, 30));
+        assertEquals(equivalent, in);
+        assertEquals(equivalent.hashCode(), in.hashCode());
+
+        assertThrows(IllegalArgumentException.class, () -> In.ofPlainScalars("userId", null));
+        assertThrows(IllegalArgumentException.class, () -> In.ofPlainScalars("userId", List.of()));
+        assertThrows(IllegalArgumentException.class, () -> In.ofPlainScalars("userId", Collections.emptyList()));
+        assertThrows(IllegalArgumentException.class, () -> In.ofPlainScalars(null, List.of(1)));
+        assertThrows(IllegalArgumentException.class, () -> In.ofPlainScalars("   ", List.of(1)));
+        assertThrows(IllegalArgumentException.class, () -> In.ofPlainScalars("/* c */", List.of(1)));
     }
 }

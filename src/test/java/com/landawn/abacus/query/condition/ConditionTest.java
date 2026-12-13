@@ -497,7 +497,7 @@ public class ConditionTest extends TestBase {
                 assertNull(condition.propName());
                 assertNull(condition.minValue());
                 assertNull(condition.maxValue());
-                assertEquals(Arrays.asList(null, null), condition.parameters());
+                assertTrue(condition.parameters().isEmpty());
             }
             assertNull(new Exists().subQuery());
             assertNull(new NotExists().subQuery());

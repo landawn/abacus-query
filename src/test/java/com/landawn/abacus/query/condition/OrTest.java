@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -16,6 +17,7 @@ import org.junit.jupiter.api.Test;
 
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.query.Filters;
+import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.NamingPolicy;
 
 public class OrTest extends TestBase {
@@ -345,5 +347,52 @@ public class OrTest extends TestBase {
         final Or chained = customSubclass.or(Filters.eq("b", 2));
         assertEquals(2, chained.conditions().size());
         assertTrue(chained.conditions().get(0) == customSubclass);
+    }
+
+    @Test
+    void testOfValidated() {
+        // Stable built-in operands are immediately marked validated.
+        final Equal c1 = Filters.eq("a", 1);
+        final GreaterThan c2 = Filters.gt("b", 2);
+        final Or stable = Or.ofValidated(List.of(c1, c2));
+
+        assertEquals(Operator.OR, stable.operator());
+        assertEquals(List.of(c1, c2), stable.conditions());
+        assertTrue(stable.hasValidatedOperands());
+        assertFalse(stable.operandsToCheck().hasNext());
+        assertEquals(List.of(1, 2), stable.parameters());
+        assertEquals("((a = 1) OR (b > 2))", stable.toSql(NamingPolicy.NO_CHANGE));
+        final Or expected = new Or(c1, c2);
+        assertEquals(expected, stable);
+        assertEquals(expected.hashCode(), stable.hashCode());
+
+        // An unstable custom operand prevents marking operandsValidated so later compositions re-check it.
+        final String[] text = { "enabled = 1" };
+        final SqlExpression customExpr = new SqlExpression(text[0]) {
+            @Override
+            public String literal() {
+                return text[0];
+            }
+        };
+        final Or unstable = Or.ofValidated(List.of(c1, customExpr));
+        assertFalse(unstable.hasValidatedOperands());
+        assertTrue(unstable.operandsToCheck().hasNext());
+        assertEquals("((a = 1) OR (enabled = 1))", unstable.toSql(NamingPolicy.NO_CHANGE));
+        text[0] = "WHERE enabled = 1";
+        assertThrows(IllegalArgumentException.class, () -> new Where(unstable));
+        assertThrows(IllegalArgumentException.class, () -> unstable.or(c2));
+
+        // Empty list produces a validated empty OR identity.
+        final Or empty = Or.ofValidated(List.of());
+        assertEquals(Operator.OR, empty.operator());
+        assertSame(ImmutableList.empty(), empty.conditions());
+        assertSame(ImmutableList.empty(), empty.parameters());
+        assertTrue(empty.hasValidatedOperands());
+        assertFalse(empty.operandsToCheck().hasNext());
+        assertEquals("1 = 0", empty.toSql(NamingPolicy.NO_CHANGE));
+
+        // Null list throws IllegalArgumentException naming "conditions".
+        final IllegalArgumentException nullEx = assertThrows(IllegalArgumentException.class, () -> Or.ofValidated(null));
+        assertTrue(nullEx.getMessage().contains("conditions"), nullEx.getMessage());
     }
 }

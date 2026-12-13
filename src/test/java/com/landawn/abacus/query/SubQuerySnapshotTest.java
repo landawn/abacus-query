@@ -201,6 +201,25 @@ public class SubQuerySnapshotTest extends TestBase {
         assertNotEquals(other, snapshot(List.of()), scenario);
     }
 
+    @Test
+    void testConstructorRejectsNullPolicyAndPlaceholderMetadata() {
+        final IllegalArgumentException nullPolicy = assertThrows(IllegalArgumentException.class,
+                () -> new SubQuerySnapshot("SELECT id FROM users", List.of(), null, false, false, Map.of(), Set.of(), Map.of()));
+        assertEquals("'sqlPolicy' cannot be null", nullPolicy.getMessage());
+
+        final IllegalArgumentException nullOccurrences = assertThrows(IllegalArgumentException.class,
+                () -> new SubQuerySnapshot("SELECT id FROM users", List.of(), SqlPolicy.NAMED_SQL, false, false, null, Set.of(), Map.of()));
+        assertEquals("'namedParameterNameOccurrences' cannot be null", nullOccurrences.getMessage());
+
+        final IllegalArgumentException nullGeneratedNames = assertThrows(IllegalArgumentException.class,
+                () -> new SubQuerySnapshot("SELECT id FROM users", List.of(), SqlPolicy.NAMED_SQL, false, false, Map.of(), null, Map.of()));
+        assertEquals("'generatedNamedParameterNames' cannot be null", nullGeneratedNames.getMessage());
+
+        final IllegalArgumentException nullRenderedTokens = assertThrows(IllegalArgumentException.class,
+                () -> new SubQuerySnapshot("SELECT id FROM users", List.of(), SqlPolicy.NAMED_SQL, false, false, Map.of(), Set.of(), null));
+        assertEquals("'renderedNamedParameterTokens' cannot be null", nullRenderedTokens.getMessage());
+    }
+
     private static Stream<Arguments> mutableBindings() {
         return Stream.of(Arguments.of("byte array", (Supplier<Object>) () -> new byte[] { 1, 2, 3 }, (Consumer<Object>) value -> ((byte[]) value)[0] = 99),
                 Arguments.of("int array", (Supplier<Object>) () -> new int[] { 1, 2, 3 }, (Consumer<Object>) value -> ((int[]) value)[0] = 99),

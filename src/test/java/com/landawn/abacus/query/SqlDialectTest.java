@@ -83,5 +83,97 @@ public class SqlDialectTest extends TestBase {
                 assertFalse(mysql8032.isVersionAtMost(bad), String.valueOf(bad));
             }
         }
+
+        @Test
+        void testProductInfoTokenBoundariesAndAsciiMatchingAndDialectValidation() {
+            // Token boundaries prevent substring false positives in isH2() and isDB2().
+            assertTrue(ProductInfo.of("H2").isH2());
+            assertTrue(ProductInfo.of("H2 Database").isH2());
+            assertFalse(ProductInfo.of("PostgreSQL 16 (patch2)").isH2());
+            assertFalse(ProductInfo.of("branch2").isH2());
+            assertFalse(ProductInfo.of("oauth2").isH2());
+
+            assertTrue(ProductInfo.of("DB2").isDB2());
+            assertTrue(ProductInfo.of("IBM DB2").isDB2());
+            assertTrue(ProductInfo.of("DB2/LINUXX8664").isDB2());
+            assertFalse(ProductInfo.of("MariaDB2").isDB2());
+            assertFalse(ProductInfo.of("DuckDB2").isDB2());
+            assertFalse(ProductInfo.of("MySQLdb2").isDB2());
+
+            // ASCII-only matching avoids Turkish/Unicode case-folding false positives.
+            assertFalse(ProductInfo.of("my\u017Fql").isMySQL());
+            assertFalse(ProductInfo.of("sql \u017Ferver").isSQLServer());
+            assertFalse(ProductInfo.of("mar\u0131adb").isMariaDB());
+
+            // KEBAB_CASE is rejected eagerly at SqlDialect construction.
+            assertThrows(IllegalArgumentException.class, () -> SqlDialect.builder().namingPolicy(com.landawn.abacus.util.NamingPolicy.KEBAB_CASE).build());
+
+            // Unset sqlPolicy resolves to PARAMETERIZED_SQL in builders.
+            final Dsl defaultDsl = Dsl.forDialect(SqlDialect.builder().build());
+            assertEquals("SELECT * FROM users WHERE id = ?", defaultDsl.select("*").from("users").where(Filters.eq("id", 1)).build().query());
+        }
+
+        @Test
+        void testProductInfoSuffixNonAsciiBoundariesDelimitedFormsAndAsciiCaseFolding() {
+            // Suffix-adjacent tokens must not match isH2() / isDB2().
+            assertFalse(ProductInfo.of("H20").isH2());
+            assertFalse(ProductInfo.of("H2a").isH2());
+            assertFalse(ProductInfo.of("DB20").isDB2());
+            assertFalse(ProductInfo.of("DB2X").isDB2());
+
+            // Non-ASCII letters/digits (BMP and supplementary) adjacent to token must not match.
+            assertFalse(ProductInfo.of("Caf\u00E9H2").isH2());
+            assertFalse(ProductInfo.of("H2\u0660").isH2());
+            assertFalse(ProductInfo.of("\u0660H2").isH2());
+            assertFalse(ProductInfo.of("\uD835\uDC00H2").isH2());
+            assertFalse(ProductInfo.of("H2\uD835\uDFCE").isH2());
+
+            assertFalse(ProductInfo.of("Caf\u00E9DB2").isDB2());
+            assertFalse(ProductInfo.of("DB2\u0660").isDB2());
+            assertFalse(ProductInfo.of("\u0660DB2").isDB2());
+            assertFalse(ProductInfo.of("\uD835\uDC00DB2").isDB2());
+            assertFalse(ProductInfo.of("DB2\uD835\uDFCE").isDB2());
+
+            // Lowercase and non-alphanumeric delimited forms ('_', '(', ')', '-', '/') DO match.
+            assertTrue(ProductInfo.of("(H2)").isH2());
+            assertTrue(ProductInfo.of("h2").isH2());
+            assertTrue(ProductInfo.of("H2_Embedded").isH2());
+            assertTrue(ProductInfo.of("db-h2-mem").isH2());
+
+            assertTrue(ProductInfo.of("DB2_LUW").isDB2());
+            assertTrue(ProductInfo.of("db2").isDB2());
+            assertTrue(ProductInfo.of("(db2)").isDB2());
+            assertTrue(ProductInfo.of("IBM-DB2").isDB2());
+
+            // ASCII-only case folding works for standard ASCII case variants across all products...
+            assertTrue(ProductInfo.of("MySQL").isMySQL());
+            assertTrue(ProductInfo.of("MYSQL").isMySQL());
+            assertTrue(ProductInfo.of("mysql").isMySQL());
+            assertTrue(ProductInfo.of("MariaDB").isMariaDB());
+            assertTrue(ProductInfo.of("MARIADB").isMariaDB());
+            assertTrue(ProductInfo.of("PostgreSQL").isPostgreSQL());
+            assertTrue(ProductInfo.of("POSTGRES").isPostgreSQL());
+            assertTrue(ProductInfo.of("SQL Server").isSQLServer());
+            assertTrue(ProductInfo.of("SQLSERVER").isSQLServer());
+            assertTrue(ProductInfo.of("Oracle").isOracle());
+            assertTrue(ProductInfo.of("ORACLE Database").isOracle());
+            assertTrue(ProductInfo.of("SQLite").isSQLite());
+            assertTrue(ProductInfo.of("SQLITE").isSQLite());
+
+            // ...and rejects non-ASCII case-folding equivalents including Turkish U+0130 ('İ'), U+0131 ('ı'), and U+017F ('ſ').
+            assertFalse(ProductInfo.of("SQL\u0130te").isSQLite());
+            assertFalse(ProductInfo.of("SQL\u0131te").isSQLite());
+            assertFalse(ProductInfo.of("\u017FQLite").isSQLite());
+            assertFalse(ProductInfo.of("Oracl\u0130").isOracle());
+            assertFalse(ProductInfo.of("Oracl\u00C9").isOracle());
+            assertFalse(ProductInfo.of("Mar\u0130aDB").isMariaDB());
+            assertFalse(ProductInfo.of("mar\u0131adb").isMariaDB());
+            assertFalse(ProductInfo.of("My\u017FQL").isMySQL());
+            assertFalse(ProductInfo.of("my\u017Fql").isMySQL());
+            assertFalse(ProductInfo.of("Po\u017FtgreSQL").isPostgreSQL());
+            assertFalse(ProductInfo.of("po\u017Ftgres").isPostgreSQL());
+            assertFalse(ProductInfo.of("sql \u017Ferver").isSQLServer());
+            assertFalse(ProductInfo.of("sql\u017Ferver").isSQLServer());
+        }
     }
 }

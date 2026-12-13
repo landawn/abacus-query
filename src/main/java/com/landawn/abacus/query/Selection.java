@@ -24,6 +24,7 @@ import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.ImmutableSet;
 import com.landawn.abacus.util.ImmutableSortedSet;
 import com.landawn.abacus.util.N;
+import com.landawn.abacus.util.Strings;
 
 /**
  * Immutable selection specification for SQL queries, particularly useful for complex multi-table selections.
@@ -95,17 +96,22 @@ public final class Selection {
      */
     private Selection(final SelectionBuilder builder) {
         entityClass = builder.entityClass;
-        tableAlias = builder.tableAlias;
-        classAlias = builder.classAlias;
+        // An empty string means no alias, just like null; normalize "" to null so equal selections compare equal.
+        // Non-empty blank strings (e.g. " ") are intentionally preserved so Dsl validation rejects them at render time.
+        tableAlias = Strings.isEmpty(builder.tableAlias) ? null : builder.tableAlias;
+        classAlias = Strings.isEmpty(builder.classAlias) ? null : builder.classAlias;
+        // Snapshot before checking emptiness so a concurrent/live collection cannot become empty between isEmpty() and copyOf().
         // An empty collection means exactly what null means (derive the projection / exclude nothing), so both are stored
         // as null: selections that render the same SQL then compare equal, whatever kind of empty collection was supplied.
-        includedPropNames = N.isEmpty(builder.includedPropNames) ? null : ImmutableList.copyOf(builder.includedPropNames);
+        final ImmutableList<String> includedCopy = builder.includedPropNames == null ? null : ImmutableList.copyOf(builder.includedPropNames);
+        includedPropNames = includedCopy == null || includedCopy.isEmpty() ? null : includedCopy;
         includeSubEntityProperties = builder.includeSubEntityProperties;
         // A SortedSet keeps its comparator (e.g. String.CASE_INSENSITIVE_ORDER), so exclusions match exactly as when the
         // same set is passed to select(Class, Set); ImmutableSet.copyOf would re-hash it into exact String.equals matching.
-        excludedPropNames = N.isEmpty(builder.excludedPropNames) ? null
+        final ImmutableSet<String> excludedCopy = builder.excludedPropNames == null ? null
                 : builder.excludedPropNames instanceof SortedSet ? ImmutableSortedSet.copyOf(builder.excludedPropNames)
                         : ImmutableSet.copyOf(builder.excludedPropNames);
+        excludedPropNames = excludedCopy == null || excludedCopy.isEmpty() ? null : excludedCopy;
     }
 
     /**
@@ -131,7 +137,7 @@ public final class Selection {
      * account.tableAlias();   // "AS a"
      * }</pre>
      *
-     * @return the table alias, or {@code null} if none was specified
+     * @return the table alias, or {@code null} if none (or an empty string) was specified
      */
     public String tableAlias() {
         return tableAlias;
@@ -140,7 +146,7 @@ public final class Selection {
     /**
      * Returns the result class alias.
      *
-     * @return the class alias, or {@code null} if none was specified
+     * @return the class alias, or {@code null} if none (or an empty string) was specified
      */
     public String classAlias() {
         return classAlias;
@@ -232,8 +238,8 @@ public final class Selection {
      * Compares this selection with another object for equality.
      * Two selections are equal only when every attribute is equal: the entity class, table alias,
      * class alias, included property names, the sub-entity-properties flag, and excluded
-     * property names. An empty included or excluded collection supplied to the builder is stored as {@code null}, so
-     * it equals an unset one. Excluded names kept in a sorted set with a comparator (such as a case-insensitive
+     * property names. An empty table or class alias string ({@code ""}) and an empty included or excluded
+     * collection supplied to the builder are stored as {@code null}, so they equal unset ones. Excluded names kept in a sorted set with a comparator (such as a case-insensitive
      * {@code TreeSet}) equal only names kept with an equal comparator, in the same order.
      *
      * @param obj the object to compare with

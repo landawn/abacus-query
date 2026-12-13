@@ -739,4 +739,79 @@ public class LimitTest extends TestBase {
         assertTrue(ascii.isResolved());
         assertEquals(10, ascii.count());
     }
+
+    @Test
+    void testNonWhitespaceControlCharsAndNonAsciiDigitsAreRejected() {
+        for (final String bad : java.util.List.of("\u0000LIMIT 10", "LIMIT 10\u0000", "\u0007LIMIT 10", "LIMIT 10\u001B", "\u0661\u0660")) {
+            assertThrows(IllegalArgumentException.class, () -> new Limit(bad), bad);
+        }
+    }
+
+    @Test
+    void testLeadingAndTrailingAsciiWhitespaceCharactersAreTrimmed() {
+        for (final char ws : new char[] { '\u000B', '\f', '\t', '\r', '\n' }) {
+            final String label = String.format("U+%04X", (int) ws);
+
+            final Limit leading = new Limit(ws + "10");
+            assertEquals("LIMIT 10", leading.expression(), label);
+            assertEquals(10, leading.count(), label);
+            assertEquals(0, leading.offset(), label);
+            assertTrue(leading.isResolved(), label);
+
+            final Limit trailing = new Limit("10" + ws);
+            assertEquals("LIMIT 10", trailing.expression(), label);
+            assertEquals(10, trailing.count(), label);
+            assertTrue(trailing.isResolved(), label);
+
+            final Limit wrappedLimit = new Limit(ws + "limit" + ws + "10" + ws + "offset" + ws + "20" + ws);
+            assertEquals("LIMIT 10 OFFSET 20", wrappedLimit.expression(), label);
+            assertEquals(10, wrappedLimit.count(), label);
+            assertEquals(20, wrappedLimit.offset(), label);
+            assertTrue(wrappedLimit.isResolved(), label);
+
+            final Limit wrappedFetch = new Limit(ws + "fetch" + ws + "first" + ws + "5" + ws + "rows" + ws + "only" + ws);
+            assertEquals("FETCH FIRST 5 ROWS ONLY", wrappedFetch.expression(), label);
+            assertEquals(5, wrappedFetch.count(), label);
+            assertEquals(0, wrappedFetch.offset(), label);
+            assertTrue(wrappedFetch.isResolved(), label);
+        }
+    }
+
+    @Test
+    void testWhitespaceOnlyAndUnicodeSpaceOnlyExpressionsThrow() {
+        // ASCII whitespace-only strings trigger the blank-expression error.
+        for (final String asciiBlank : List.of("", " ", "   ", "\t", "\n", "\r", "\f", "\u000B", " \t\n\r\f\u000B ")) {
+            final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new Limit(asciiBlank));
+            assertEquals("Limit expression must not be null, empty, or blank", ex.getMessage());
+        }
+
+        // Unicode space-only strings are not ASCII \s whitespace and are rejected as invalid LIMIT expressions.
+        for (final String unicodeSpace : List.of("\u00A0", "\u2003", "\u3000", " \u00A0\t ")) {
+            final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new Limit(unicodeSpace));
+            assertTrue(ex.getMessage().startsWith("Invalid LIMIT expression."), ex.getMessage());
+        }
+    }
+
+    @Test
+    void testControlCharacterBoundariesAndNbspAreRejected() {
+        // '\u0008' (just below '\t'), '\u000E' (just above '\r'), '\u001F' (just below ' '), and '\u00A0' (NBSP).
+        for (final char ch : new char[] { '\u0008', '\u000E', '\u001F', '\u00A0' }) {
+            final String label = String.format("U+%04X", (int) ch);
+
+            for (final String bad : List.of(ch + "LIMIT 10", "LIMIT 10" + ch, ch + "10", "10" + ch, "LIMIT" + ch + "10", "LIMIT 10 OFFSET" + ch + "5")) {
+                final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new Limit(bad), label + ": " + bad);
+                assertTrue(ex.getMessage().startsWith("Invalid LIMIT expression."), ex.getMessage());
+            }
+        }
+    }
+
+    @Test
+    void testNonAsciiDigitsInMultiTokenFormsAreRejected() {
+        for (final String bad : List.of("LIMIT \u0661\u0660", "LIMIT 10 OFFSET \u0661\u0660", "\u0661\u0660 OFFSET 5", "10 OFFSET \u0665", "LIMIT \u0661, 5",
+                "LIMIT 5, \u0661", "\u0661, 5", "5, \u0661", "OFFSET \u0665 ROWS FETCH NEXT 10 ROWS ONLY", "OFFSET 5 ROWS FETCH NEXT \u0661\u0660 ROWS ONLY",
+                "FETCH FIRST \u0661 ROW ONLY", "LIMIT \uFF11\uFF10")) {
+            final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new Limit(bad), bad);
+            assertTrue(ex.getMessage().startsWith("Invalid LIMIT expression."), ex.getMessage());
+        }
+    }
 }

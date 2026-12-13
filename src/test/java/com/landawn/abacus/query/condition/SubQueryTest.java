@@ -28,6 +28,7 @@ import com.landawn.abacus.TestBase;
 import com.landawn.abacus.annotation.Table;
 import com.landawn.abacus.query.Dsl;
 import com.landawn.abacus.query.Filters;
+import com.landawn.abacus.query.QueryUtil;
 import com.landawn.abacus.query.SqlDialect;
 import com.landawn.abacus.util.NamingPolicy;
 
@@ -1055,8 +1056,13 @@ public class SubQueryTest extends TestBase {
                     Arguments.of("$col", "$col", "$col", "$col", "$col", "$col"), Arguments.of("$x", "$x", "$x", "$x", "$x", "$x"),
                     Arguments.of("$x AS y", "$x AS y", "$x AS y", "$x AS y", "$x AS y", "$x AS y"),
                     Arguments.of("t.$x", "t.$x", "t.$x", "T.$X", "T.$X", "t.$x"),
-                    Arguments.of((char) 0xC9 + "tatCivil", (char) 0xC9 + "tatCivil", (char) 0xC9 + "tatCivil", (char) 0xC9 + "tatCivil",
-                            (char) 0xC9 + "tatCivil", (char) 0xC9 + "tatCivil"),
+                    // Non-ASCII Unicode identifier starts follow QueryUtil.isRawIdentifierStart, matching SqlExpression and the query builders.
+                    Arguments.of((char) 0xC9 + "tatCivil",
+                            com.landawn.abacus.query.QueryUtil.convertIdentifier((char) 0xC9 + "tatCivil", NamingPolicy.SNAKE_CASE),
+                            com.landawn.abacus.query.QueryUtil.convertIdentifier((char) 0xC9 + "tatCivil", NamingPolicy.CAMEL_CASE),
+                            com.landawn.abacus.query.QueryUtil.convertIdentifier((char) 0xC9 + "tatCivil", NamingPolicy.SCREAMING_SNAKE_CASE),
+                            com.landawn.abacus.query.QueryUtil.convertIdentifier((char) 0xC9 + "tatCivil", NamingPolicy.UPPER_CAMEL_CASE),
+                            (char) 0xC9 + "tatCivil"),
                     Arguments.of(".5E3", ".5E3", ".5E3", ".5E3", ".5E3", ".5E3"),
                     // A subscript or an array constructor is an expression, so the trailing word is converted, as in the builders.
                     Arguments.of("ids[1] myAlias", "ids[1] my_alias", "ids[1] myAlias", "IDS[1] MY_ALIAS", "Ids[1] MyAlias", "ids[1] myAlias"),
@@ -2220,5 +2226,153 @@ public class SubQueryTest extends TestBase {
             assertEquals(2, query.selectPropNames().size(), projection);
             assertThrows(IllegalArgumentException.class, () -> new Equal("id", query), projection);
         }
+    }
+
+    @Test
+    void testUnicodeIdentifiersNonAsciiSpacesSlashFusionAndUninitializedCondition() {
+        // Non-ASCII Unicode camelCase identifiers are converted consistently with QueryUtil/SqlExpression.
+        final SubQuery unicodeCol = new SubQuery("users", "caféName", null);
+        assertEquals("SELECT café_name FROM users", unicodeCol.toSql(NamingPolicy.SNAKE_CASE));
+
+        // Non-ASCII spaces (\u00A0, \u2007, \u202F) around AS preserve alias splitting and do not treat trailing non-ASCII spaces as an alias.
+        final SubQuery nbspAlias = new SubQuery("users", "firstName\u00A0AS\u2007fn", null);
+        assertEquals("SELECT first_name AS fn FROM users", nbspAlias.toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals(new SubQuery("users", "firstName AS   ", null).toSql(NamingPolicy.SNAKE_CASE),
+                new SubQuery("users", "firstName AS\u00A0\u202F", null).toSql(NamingPolicy.SNAKE_CASE));
+
+        // Inlined SqlExpression starting with '/' after '/' inserts a space so it never fuses into H2 '//' comment.
+        final SubQuery slashFusion = new SubQuery("SELECT 1/? FROM t", java.util.List.of(SqlExpression.of("/2")));
+        assertEquals("SELECT 1/ /2 FROM t", slashFusion.toSql(NamingPolicy.NO_CHANGE));
+
+        // Raw placeholder validation fails closed on MySQL compact dashes (--?) in unrecognized SQL while allowing spaced comments (-- ?).
+        assertThrows(IllegalArgumentException.class, () -> new SubQuery("SHOW TABLES --?", java.util.List.of()));
+        assertEquals("SHOW TABLES -- ?", new SubQuery("SHOW TABLES -- ?", java.util.List.of()).toSql(NamingPolicy.NO_CHANGE));
+
+        // Uninitialized (null-operator) SqlExpression condition is rejected instead of silently dropped.
+        assertThrows(IllegalArgumentException.class, () -> new SubQuery("users", "id", new SqlExpression()));
+    }
+
+    @Test
+    void testHashCommentStopsAtEolAndCommentNestingModesRejectAmbiguousPlaceholders() {
+        // Unrecognized statement: '#' comment is in droppedRanges, but scanner must stop at EOL so '--?' on the next line is still caught.
+        assertThrows(IllegalArgumentException.class, () -> new SubQuery("SHOW TABLES # comment\n--?"));
+        assertThrows(IllegalArgumentException.class, () -> new SubQuery("SHOW TABLES # comment\n--?", List.of()));
+        assertEquals("SHOW TABLES # comment\n-- ?", new SubQuery("SHOW TABLES # comment\n-- ?", List.of()).toSql(NamingPolicy.NO_CHANGE));
+
+        // Combined hashMode=1 (MySQL '#' comment stopping at EOL) + dashMode=1 (MySQL '--?' non-comment):
+        // flat comments expose '?' after "# '\n--", whereas nested comments swallow the entire outer comment.
+        final IllegalArgumentException combinedEx = assertThrows(IllegalArgumentException.class, () -> new SubQuery("SELECT 1 /* a /* b */ # '\n--? ' */"));
+        assertTrue(combinedEx.getMessage().contains("block comments nest"), combinedEx.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> new SubQuery("SELECT 1 /* a /* b */ # '\n--? ' */", List.of()));
+
+        // hashMode=0 (Oracle/PostgreSQL/SQL Server where '#' is not a comment): flat comments expose '?', nested comments hide it.
+        final IllegalArgumentException hashModeZeroEx = assertThrows(IllegalArgumentException.class, () -> new SubQuery("SELECT /* a /* b */ # ? */ 1"));
+        assertTrue(hashModeZeroEx.getMessage().contains("block comments nest"), hashModeZeroEx.getMessage());
+
+        // dashMode=1 (MySQL where '--?' is not a comment): flat comments expose '?', nested comments hide it.
+        final IllegalArgumentException dashModeOneEx = assertThrows(IllegalArgumentException.class, () -> new SubQuery("SELECT /* a /* b */ --? */ 1"));
+        assertTrue(dashModeOneEx.getMessage().contains("block comments nest"), dashModeOneEx.getMessage());
+
+        // Positive controls where flat and nested readings agree across all hash/dash modes.
+        final SubQuery agreeingParam = new SubQuery("SELECT /* a /* b */ c */ ?", List.of(1));
+        assertEquals(List.of(1), agreeingParam.parameters());
+        assertTrue(new SubQuery("SELECT /* a /* b */ -- ? */ 1", List.of()).parameters().isEmpty());
+    }
+
+    @Test
+    void testPostgresDoubleHashOperatorVsSqlServerGlobalTempTableNames() {
+        // PostgreSQL '##' operator (not followed by a temp-table name character) takes the expression path;
+        // terminateLineComment still appends '\n' fail-safely under the dialect-agnostic MySQL '#' reading.
+        assertEquals("SELECT box_a ## box_b AS dist\n FROM geom", new SubQuery("geom", List.of("boxA ## boxB AS dist"), null).toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("SELECT box_a ## (box_b)\n FROM geom", new SubQuery("geom", List.of("boxA ## (boxB)"), null).toSql(NamingPolicy.SNAKE_CASE));
+
+        // SQL Server global temp tables ##$tmp, ##@tmp, and ##<supplementary-Unicode> stay on the identifier path
+        // (converting firstName -> first_name instead of treating @tmp as a SQL variable or $tmp as a non-identifier token).
+        assertEquals("SELECT ##$tmp.first_name FROM t", new SubQuery("t", List.of("##$tmp.firstName"), null).toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("SELECT ##@tmp.first_name\n FROM t", new SubQuery("t", List.of("##@tmp.firstName"), null).toSql(NamingPolicy.SNAKE_CASE));
+
+        final String convertedSupTemp = QueryUtil.convertIdentifier("##\uD801\uDC00", NamingPolicy.SNAKE_CASE);
+        final String supTempSql = new SubQuery("t", List.of("##\uD801\uDC00.firstName"), null).toSql(NamingPolicy.SNAKE_CASE);
+        assertEquals("SELECT " + QueryUtil.terminateLineComment(convertedSupTemp + ".first_name") + " FROM t", supTempSql);
+        assertTrue(supTempSql.contains(".first_name"), supTempSql);
+        assertEquals("SELECT ##\uD801\uDC00.firstName\n FROM t", new SubQuery("t", List.of("##\uD801\uDC00.firstName"), null).toSql(NamingPolicy.NO_CHANGE));
+
+        final String convertedSupInto = QueryUtil.convertIdentifier("##\uD801\uDC00.a into evil", NamingPolicy.SNAKE_CASE);
+        assertTrue(convertedSupInto.endsWith("_into_evil"), convertedSupInto);
+        assertEquals("SELECT " + QueryUtil.terminateLineComment(convertedSupInto) + " FROM t",
+                new SubQuery("t", List.of("##\uD801\uDC00.a into evil"), null).toSql(NamingPolicy.SNAKE_CASE));
+    }
+
+    @Test
+    void testTrailingSlashAndOperatorFusionPreventsSynthesizingCommentOpeners() {
+        // Trailing '/' in an inlined SqlExpression before '/' inserts a space so it never fuses into an H2 '//' line comment.
+        final SubQuery trailingSlash = new SubQuery("SELECT ?/2 FROM t", List.of(SqlExpression.of("1/")));
+        assertEquals("SELECT 1/ /2 FROM t", trailingSlash.toSql(NamingPolicy.NO_CHANGE));
+
+        // Trailing '/' before '*' and trailing '-' before '-' likewise prevent fusing into '/*' or '--'.
+        assertEquals("SELECT 1/ *2 FROM t", new SubQuery("SELECT ?*2 FROM t", List.of(SqlExpression.of("1/"))).toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("SELECT 1- -2 FROM t", new SubQuery("SELECT ?-2 FROM t", List.of(SqlExpression.of("1-"))).toSql(NamingPolicy.NO_CHANGE));
+    }
+
+    @Test
+    void testSupplementaryUnicodeIdentifiersInSelectItemsAliasesAndTableReferences() {
+        final String sup = "\uD801\uDC00"; // U+10400 DESERET CAPITAL LETTER LONG I (supplementary letter)
+
+        // Bare supplementary-Unicode column name converts via QueryUtil.convertIdentifier.
+        final String convertedCol = QueryUtil.convertIdentifier(sup + "Name", NamingPolicy.SNAKE_CASE);
+        assertNotEquals(sup + "Name", convertedCol);
+        assertEquals("SELECT " + convertedCol + " FROM users", new SubQuery("users", sup + "Name", null).toSql(NamingPolicy.SNAKE_CASE));
+
+        // Implicit alias after a supplementary-Unicode column keeps the alias verbatim (leadingNameEnd walks surrogate pairs).
+        assertEquals("SELECT " + QueryUtil.convertIdentifier(sup + "col", NamingPolicy.SNAKE_CASE) + " myAlias FROM users",
+                new SubQuery("users", List.of(sup + "col myAlias"), null).toSql(NamingPolicy.SNAKE_CASE));
+
+        // Implicit alias beginning with a supplementary-Unicode letter stays verbatim (isBareName walks surrogate pairs).
+        assertEquals("SELECT first_name " + sup + "Alias FROM users",
+                new SubQuery("users", List.of("firstName " + sup + "Alias"), null).toSql(NamingPolicy.SNAKE_CASE));
+
+        // Table reference with supplementary-Unicode SQL Server temp-table name preserves space before its alias.
+        assertEquals("SELECT id FROM " + QueryUtil.convertIdentifier("#a" + sup + "tmp", NamingPolicy.SNAKE_CASE) + " user_alias",
+                new SubQuery("#a" + sup + "tmp userAlias", "id", null).toSql(NamingPolicy.SNAKE_CASE));
+        final String convertedSupTableRef = QueryUtil.convertIdentifier("#" + sup + "tmp", NamingPolicy.SNAKE_CASE) + " user_alias";
+        assertEquals("SELECT id FROM " + QueryUtil.terminateLineComment(convertedSupTableRef),
+                new SubQuery("#" + sup + "tmp userAlias", "id", null).toSql(NamingPolicy.SNAKE_CASE));
+    }
+
+    @Test
+    void testBuilderBackedSnapshotRejectsFalseFlagBlankSqlAndCyclicParameters() {
+        final class BuilderSnapshotSubQuery extends SubQuery {
+            BuilderSnapshotSubQuery(final String sql, final boolean builderBackedSnapshot) {
+                super(sql, builderBackedSnapshot);
+            }
+
+            BuilderSnapshotSubQuery(final String sql, final boolean builderBackedSnapshot, final Collection<?> parameters) {
+                super(sql, builderBackedSnapshot, parameters);
+            }
+        }
+
+        // builderBackedSnapshot=false must fail fast across both protected overloads.
+        assertEquals("builderBackedSnapshot must be true",
+                assertThrows(IllegalArgumentException.class, () -> new BuilderSnapshotSubQuery("SELECT 1", false)).getMessage());
+        assertEquals("builderBackedSnapshot must be true",
+                assertThrows(IllegalArgumentException.class, () -> new BuilderSnapshotSubQuery("SELECT 1", false, List.of())).getMessage());
+        assertEquals("builderBackedSnapshot must be true",
+                assertThrows(IllegalArgumentException.class, () -> new BuilderSnapshotSubQuery("SELECT 1", false, null)).getMessage());
+
+        // Blank, empty, null, or NBSP-only SQL must fail fast even with builderBackedSnapshot=true.
+        for (final String blankSql : Arrays.asList(null, "", "   ", "\u00A0")) {
+            assertEquals("SQL statement must not be null, empty, or blank",
+                    assertThrows(IllegalArgumentException.class, () -> new BuilderSnapshotSubQuery(blankSql, true, List.of())).getMessage());
+        }
+
+        // Cyclic object array in builder-backed snapshot parameters must fail fast.
+        final Object[] cyclic = new Object[1];
+        cyclic[0] = cyclic;
+        assertThrows(IllegalArgumentException.class, () -> new BuilderSnapshotSubQuery("SELECT ?", true, List.of((Object) cyclic)));
+
+        // Valid builder-backed snapshot with null parameters normalizes to empty parameters.
+        final SubQuery validSnapshot = new BuilderSnapshotSubQuery("SELECT 1 FROM t", true, null);
+        assertEquals("SELECT 1 FROM t", validSnapshot.toSql(NamingPolicy.NO_CHANGE));
+        assertTrue(validSnapshot.parameters().isEmpty());
     }
 }

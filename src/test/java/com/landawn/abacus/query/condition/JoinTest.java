@@ -943,4 +943,97 @@ public class JoinTest extends TestBase {
             super(operator, joinEntities, condition);
         }
     }
+
+    @Test
+    void testTopLevelConnectorDetectionCoversDialectLexicalEdgeCases() {
+        // Inline ON/USING hidden behind standard-SQL backslash quotes, dollar quotes, marker-led brackets,
+        // MySQL compact dashes (--x), and H2 // comments must all be rejected when a condition is also supplied.
+        for (final String entityWithInlineConnector : java.util.List.of("orders o ON o.path = 'C:\\' AND o.id = u.id", "orders o $$'$$ ON o.id = u.id",
+                "orders o [:a--] ON o.id = u.id", "orders o --x ON o.id = u.id", "orders o // c\n ON o.id = u.id", "orders o USING (id)")) {
+            assertThrows(IllegalArgumentException.class, () -> new InnerJoin(entityWithInlineConnector, new Equal("o.id", 1)), entityWithInlineConnector);
+            assertThrows(IllegalArgumentException.class, () -> new CrossJoin(entityWithInlineConnector), entityWithInlineConnector);
+        }
+
+        // Valid escaped ]] inside bracket-quoted table names still accepted on CrossJoin.
+        assertEquals("CROSS JOIN [a]]b]", new CrossJoin("[a]]b]").toSql(NamingPolicy.NO_CHANGE));
+    }
+
+    @Test
+    void testDialectReadingsRejectTopLevelConnectorsAcrossSingleAndMultiEntityJoins() {
+        final List<String> rejectedEntities = List.of(
+                // Standard SQL reading closes 'C:\' without backslash escaping, exposing ON/USING.
+                "orders o WHERE x = 'C:\\' ON 1=1", "orders o WHERE x = 'C:\\' USING (id)",
+                // H2 // line comments skip an unmatched quote before ON.
+                "orders // '\n ON 1=1",
+                // H2 does not recognize tagged $a$ dollar quotes, while bare $$...$$ still closes before //.
+                "orders $a$ // '\n ON 1=1", "orders $$'$$ // '\n ON 1=1",
+                // Nested block comments (PostgreSQL / SQL Server / H2) close past inner */ before exposing ON.
+                "orders /* /* */ */ 'C:\\' ON 1=1", "orders /* /* */ ' */ 'C:\\' ON 1=1",
+                // Lone CR terminates a line comment in standard SQL, and does NOT terminate it in MySQL/SQLite.
+                "orders -- c\r ON 1=1", "orders -- c\r'\n ON 1=1",
+                // MySQL NO_BACKSLASH_ESCAPES + non-comment compact dashes (--x / --'x' / --'\n').
+                "orders --x 'C:\\' ON 1=1", "orders --'x' ON 1=1", "orders --'\n' ON 1=1",
+                // Raw NBSP after '--' is not ASCII whitespace in MySQL, so '--\u00A0' does not start a comment.
+                "orders --\u00A0ON 1=1", "orders --\u00A0USING (id)",
+                // PostgreSQL array subscripts / constructors keep nested brackets and quoted ']' balanced.
+                "t WHERE arr[']'] = 1 AND s = 'C:\\' ON 1=1", "t WHERE x = ARRAY[ARRAY[1]] AND s = 'C:\\' ON 1=1",
+                // Dollar + backslash non-dollar-quote pass (Oracle/SQL Server where '$$' does not open a quote).
+                "fn('C:\\', $$x) ON 1=1", "fn('C:\\\\', $$x) ON 1=1", "(SELECT id FROM orders) [ON] ON a.id = b.id",
+                "(SELECT id FROM orders) [a]] ON] ON a.id = b.id", "(SELECT id FROM orders) [a[b]] ON] ON a.id = b.id", "(SELECT id FROM orders) [a]]b] ON 1=1",
+                "\"orders\" [a]] USING] USING (id)", "(SELECT id FROM orders) [a'b] ON 1=1");
+
+        for (final String entity : rejectedEntities) {
+            final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new Join(entity, ON_AB), entity);
+            assertTrue(ex.getMessage().startsWith("joinEntity must not contain a top-level ON or USING connector"), entity + " -> " + ex.getMessage());
+
+            final IllegalArgumentException crossEx = assertThrows(IllegalArgumentException.class, () -> new CrossJoin(entity), entity);
+            assertTrue(crossEx.getMessage().startsWith("joinEntity must not contain a top-level ON or USING connector"),
+                    entity + " -> " + crossEx.getMessage());
+        }
+
+        // Multi-entity Join(Collection, Condition) validates every entity in joinEntities.
+        for (final String badEntity : List.of("orders o WHERE x = 'C:\\' ON 1=1", "orders --\u00A0USING (id)", "orders $a$ // '\n ON 1=1")) {
+            final IllegalArgumentException multiEx = assertThrows(IllegalArgumentException.class, () -> new Join(List.of("users u", badEntity), ON_AB),
+                    badEntity);
+            assertTrue(multiEx.getMessage().startsWith("joinEntity in joinEntities must not contain a top-level ON or USING connector"),
+                    badEntity + " -> " + multiEx.getMessage());
+        }
+    }
+
+    @Test
+    void testDialectReadingsPositiveControlsDoNotFalselyRejectValidJoinEntities() {
+        // Triple-dash line comment: advancing by 1 char on non-comment '--' lets index+1 match '-- note on orders'.
+        final Join tripleDash = assertDoesNotThrow(() -> new Join("orders --- note on orders", ON_AB));
+        assertEquals(List.of("orders --- note on orders"), tripleDash.joinEntities());
+        assertEquals("JOIN orders --- note on orders\n ON a.id = b.id", tripleDash.toSql(NamingPolicy.NO_CHANGE));
+
+        // Multiline derived tables using SQL Server #temp, MyBatis #{id}, and PostgreSQL #> / #- must not treat '#' as a MySQL comment.
+        final List<String> derivedTables = List.of("(SELECT * FROM #temp\nWHERE id = #{id} AND doc #> '{a}' = '1') t",
+                "(SELECT * FROM #temp WHERE x IN (\n1) JOIN b ON b.id = 1) t", "(SELECT * FROM a WHERE id = #{id} AND x IN (\n1) JOIN b ON a.id = b.id) t",
+                "(SELECT * FROM a WHERE doc #> '{a}' = '1' AND x IN (\n1) JOIN b ON a.id = b.id) t",
+                "(SELECT * FROM a WHERE doc #- '{a}' = '{}' AND x IN (\n1) JOIN b ON a.id = b.id) t");
+
+        for (final String derived : derivedTables) {
+            final Join join = assertDoesNotThrow(() -> new Join(derived, ON_AB), derived);
+            assertEquals(List.of(derived), join.joinEntities());
+            assertEquals("JOIN " + derived + " ON a.id = b.id", join.toSql(NamingPolicy.NO_CHANGE));
+        }
+
+        // Supplementary Unicode letter code points (U+10400) adjacent to "on" or "using" are part of the identifier, not a keyword boundary.
+        for (final String unicodeEntity : List.of("orders \uD801\uDC00on", "orders on\uD801\uDC00", "orders \uD801\uDC00using", "orders using\uD801\uDC00")) {
+            final Join join = assertDoesNotThrow(() -> new Join(unicodeEntity, ON_AB), unicodeEntity);
+            assertEquals(List.of(unicodeEntity), join.joinEntities());
+            assertEquals("JOIN " + unicodeEntity + " ON a.id = b.id", join.toSql(NamingPolicy.NO_CHANGE));
+        }
+        // SQL Server bracket-quoted aliases after ')' or '"' (e.g. "(SELECT id FROM orders) [ON]") must not be
+        // misclassified as PostgreSQL array subscripts exposing ON/USING as top-level join connectors.
+        for (final String bracketAliasEntity : List.of("(SELECT id FROM orders) [ON]", "(SELECT id FROM orders) [USING]", "(SELECT id FROM orders) AS [ON]",
+                "(SELECT id FROM orders) [a]] ON]", "(SELECT id FROM orders) AS [a]] ON]", "(SELECT id FROM orders) [a]] b]] USING]",
+                "(SELECT id FROM orders) [a[b]] ON]", "(SELECT id FROM orders) AS [a[b]] ON]", "(SELECT id FROM orders) [a[b]] ON 'x]",
+                "\"orders\" [a]] USING]", "(SELECT id FROM orders) [a'b]", "\"orders\" [ON]", "\"orders\" [USING]")) {
+            final Join join = assertDoesNotThrow(() -> new Join(bracketAliasEntity, ON_AB), bracketAliasEntity);
+            assertEquals(List.of(bracketAliasEntity), join.joinEntities());
+            assertEquals("JOIN " + bracketAliasEntity + " ON a.id = b.id", join.toSql(NamingPolicy.NO_CHANGE));
+        }
+    }
 }

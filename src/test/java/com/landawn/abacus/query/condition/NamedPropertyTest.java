@@ -28,6 +28,7 @@ import org.junit.jupiter.api.Test;
 
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.query.Filters;
+import com.landawn.abacus.util.NamingPolicy;
 
 /**
  * Comprehensive test class for NamedProperty.
@@ -1270,6 +1271,183 @@ public class NamedPropertyTest extends TestBase {
 
             final Or fromStrings = NamedProperty.of("tag").equalsAny(new Object[] { new String[] { "a", "b" } });
             assertEquals(List.of("a", "b"), fromStrings.parameters());
+        }
+
+        @Test
+        void testNewFactoryMethodsAndUninitializedToString() {
+            final NamedProperty score = NamedProperty.of("score");
+            final NamedProperty flag = NamedProperty.of("active");
+            final NamedProperty name = NamedProperty.of("name");
+
+            assertEquals("name LIKE CONCAT(?, '%')", name.like(SqlExpression.of("CONCAT(?, '%')")).toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
+            assertEquals("name NOT LIKE CONCAT(?, '%')",
+                    name.notLike(SqlExpression.of("CONCAT(?, '%')")).toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
+            assertEquals("((score IS NULL) OR (score = 0))", score.isNullOrZero().toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
+            assertEquals("((score IS NOT NULL) AND (score != 0))", score.isNotNullAndNotZero().toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
+            assertEquals("active IS TRUE", flag.isTrue().toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
+            assertEquals("active IS FALSE", flag.isFalse().toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
+            assertEquals("active IS NULL", flag.is(null).toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
+            assertEquals("active IS NOT NULL", flag.isNot(null).toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
+            assertEquals("((score > 1) AND (score < 10))", score.gtAndLt(1, 10).toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
+            assertEquals("((score >= 1) AND (score < 10))", score.geAndLt(1, 10).toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
+            assertEquals("((score >= 1) AND (score <= 10))", score.geAndLe(1, 10).toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
+            assertEquals("((score > 1) AND (score <= 10))", score.gtAndLe(1, 10).toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
+
+            final NamedProperty uninitialized = new NamedProperty();
+            assertEquals("null", uninitialized.toString());
+        }
+
+        @Test
+        void testUninitializedEqualsAnyRejectsAllPrimitiveObjectAndCollectionOverloads() {
+            final NamedProperty uninitialized = new NamedProperty();
+            final String expectedMessage = "Property name must not be null, empty, or blank";
+
+            assertEquals(expectedMessage, assertThrows(IllegalArgumentException.class, () -> uninitialized.equalsAny(new boolean[] { true })).getMessage());
+            assertEquals(expectedMessage, assertThrows(IllegalArgumentException.class, () -> uninitialized.equalsAny(new char[] { 'a' })).getMessage());
+            assertEquals(expectedMessage, assertThrows(IllegalArgumentException.class, () -> uninitialized.equalsAny(new byte[] { 1 })).getMessage());
+            assertEquals(expectedMessage, assertThrows(IllegalArgumentException.class, () -> uninitialized.equalsAny(new short[] { 1 })).getMessage());
+            assertEquals(expectedMessage, assertThrows(IllegalArgumentException.class, () -> uninitialized.equalsAny(new int[] { 1 })).getMessage());
+            assertEquals(expectedMessage, assertThrows(IllegalArgumentException.class, () -> uninitialized.equalsAny(new long[] { 1L })).getMessage());
+            assertEquals(expectedMessage, assertThrows(IllegalArgumentException.class, () -> uninitialized.equalsAny(new float[] { 1.0f })).getMessage());
+            assertEquals(expectedMessage, assertThrows(IllegalArgumentException.class, () -> uninitialized.equalsAny(new double[] { 1.0d })).getMessage());
+            assertEquals(expectedMessage, assertThrows(IllegalArgumentException.class, () -> uninitialized.equalsAny(new Object[] { "a", "b" })).getMessage());
+            assertEquals(expectedMessage, assertThrows(IllegalArgumentException.class, () -> uninitialized.equalsAny(List.of(1, 2))).getMessage());
+        }
+
+        @Test
+        void testIsAndIsNotWithBooleanNullSqlExpressionAndInvalidArguments() {
+            final NamedProperty flag = NamedProperty.of("isActive");
+
+            final Is isTrue = flag.is(Boolean.TRUE);
+            final Is isFalse = flag.is(Boolean.FALSE);
+            final Is isNull = flag.is(null);
+            final Is isUnknown = flag.is(Filters.expr("UNKNOWN"));
+
+            assertEquals("is_active IS TRUE", isTrue.toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("is_active IS FALSE", isFalse.toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("is_active IS NULL", isNull.toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("is_active IS UNKNOWN", isUnknown.toSql(NamingPolicy.SNAKE_CASE));
+            assertTrue(isTrue.parameters().isEmpty());
+            assertTrue(isFalse.parameters().isEmpty());
+            assertTrue(isNull.parameters().isEmpty());
+            assertTrue(isUnknown.parameters().isEmpty());
+            assertEquals(flag.isTrue(), isTrue);
+            assertEquals(flag.isFalse(), isFalse);
+            assertEquals(Filters.is("isActive", true), isTrue);
+            assertEquals(Filters.is("isActive", Filters.expr("UNKNOWN")), isUnknown);
+
+            final IsNot isNotTrue = flag.isNot(Boolean.TRUE);
+            final IsNot isNotFalse = flag.isNot(Boolean.FALSE);
+            final IsNot isNotNull = flag.isNot(null);
+            final IsNot isNotUnknown = flag.isNot(Filters.expr("UNKNOWN"));
+
+            assertEquals("is_active IS NOT TRUE", isNotTrue.toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("is_active IS NOT FALSE", isNotFalse.toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("is_active IS NOT NULL", isNotNull.toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("is_active IS NOT UNKNOWN", isNotUnknown.toSql(NamingPolicy.SNAKE_CASE));
+            assertTrue(isNotTrue.parameters().isEmpty());
+            assertTrue(isNotFalse.parameters().isEmpty());
+            assertTrue(isNotNull.parameters().isEmpty());
+            assertTrue(isNotUnknown.parameters().isEmpty());
+            assertEquals(Filters.isNot("isActive", false), isNotFalse);
+            assertEquals(Filters.isNot("isActive", Filters.expr("UNKNOWN")), isNotUnknown);
+
+            // Invalid arguments for IS / IS NOT (only null, Boolean, and valid SqlExpression are permitted).
+            final List<Object> invalidOperands = List.of("TRUE", 1, Filters.eq("a", 1), Filters.subQuery("SELECT 1"), Filters.expr(" "),
+                    Filters.expr("/* c */"), NamedProperty.of("other"));
+
+            for (final Object invalid : invalidOperands) {
+                assertThrows(IllegalArgumentException.class, () -> flag.is(invalid), String.valueOf(invalid));
+                assertThrows(IllegalArgumentException.class, () -> flag.isNot(invalid), String.valueOf(invalid));
+            }
+
+            final NamedProperty uninitialized = new NamedProperty();
+            assertThrows(IllegalArgumentException.class, () -> uninitialized.is(true));
+            assertThrows(IllegalArgumentException.class, () -> uninitialized.isNot(false));
+        }
+
+        @Test
+        void testLikeAndNotLikeObjectOverloadsWithScalarSubQueryAndNegativeCases() {
+            final NamedProperty name = NamedProperty.of("displayName");
+            final SubQuery scalarPattern = Filters.subQuery("patterns", List.of("patternValue"), Filters.eq("active", true));
+
+            final Like likeSub = name.like(scalarPattern);
+            final NotLike notLikeSub = name.notLike(scalarPattern);
+
+            assertEquals("display_name LIKE (SELECT pattern_value FROM patterns WHERE active = true)", likeSub.toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("display_name NOT LIKE (SELECT pattern_value FROM patterns WHERE active = true)", notLikeSub.toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals(List.of(true), likeSub.parameters());
+            assertEquals(List.of(true), notLikeSub.parameters());
+            assertEquals(Filters.like("displayName", scalarPattern), likeSub);
+            assertEquals(Filters.notLike("displayName", scalarPattern), notLikeSub);
+
+            // Negative cases: null, multi-column SubQuery, blank/comment-only SqlExpression, predicate, quantified, NamedProperty.
+            final SubQuery multiColSub = Filters.subQuery("patterns", List.of("a", "b"), (Condition) null);
+            assertThrows(IllegalArgumentException.class, () -> name.like((Object) null));
+            assertThrows(IllegalArgumentException.class, () -> name.notLike((Object) null));
+            assertThrows(IllegalArgumentException.class, () -> name.like((String) null));
+            assertThrows(IllegalArgumentException.class, () -> name.notLike((String) null));
+
+            for (final Object invalid : List.of(multiColSub, Filters.expr("   "), Filters.expr("/* comment */"), Filters.eq("a", 1), Filters.any(scalarPattern),
+                    NamedProperty.of("other"))) {
+                assertThrows(IllegalArgumentException.class, () -> name.like(invalid), String.valueOf(invalid));
+                assertThrows(IllegalArgumentException.class, () -> name.notLike(invalid), String.valueOf(invalid));
+            }
+
+            final NamedProperty uninitialized = new NamedProperty();
+            assertThrows(IllegalArgumentException.class, () -> uninitialized.like((Object) "A%"));
+            assertThrows(IllegalArgumentException.class, () -> uninitialized.notLike((Object) "A%"));
+        }
+
+        @Test
+        void testRangeConvenienceMethodsParametersFiltersParityAndNegativeCases() {
+            final NamedProperty score = NamedProperty.of("userScore");
+
+            final And gtAndLt = score.gtAndLt(10, 90);
+            final And geAndLt = score.geAndLt(10, 90);
+            final And geAndLe = score.geAndLe(10, 90);
+            final And gtAndLe = score.gtAndLe(10, 90);
+
+            assertEquals(List.of(10, 90), gtAndLt.parameters());
+            assertEquals(List.of(10, 90), geAndLt.parameters());
+            assertEquals(List.of(10, 90), geAndLe.parameters());
+            assertEquals(List.of(10, 90), gtAndLe.parameters());
+
+            // Parity with Filters factory methods.
+            assertEquals(Filters.gtAndLt("userScore", 10, 90), gtAndLt);
+            assertEquals(Filters.gtAndLt("userScore", 10, 90).hashCode(), gtAndLt.hashCode());
+            assertEquals(Filters.geAndLt("userScore", 10, 90), geAndLt);
+            assertEquals(Filters.geAndLt("userScore", 10, 90).hashCode(), geAndLt.hashCode());
+            assertEquals(Filters.geAndLe("userScore", 10, 90), geAndLe);
+            assertEquals(Filters.geAndLe("userScore", 10, 90).hashCode(), geAndLe.hashCode());
+            assertEquals(Filters.gtAndLe("userScore", 10, 90), gtAndLe);
+            assertEquals(Filters.gtAndLe("userScore", 10, 90).hashCode(), gtAndLe.hashCode());
+
+            // SubQuery bounds splice parameters in order.
+            final SubQuery minSub = Filters.subQuery("bounds", List.of("lo"), Filters.eq("kind", "min"));
+            final SubQuery maxSub = Filters.subQuery("bounds", List.of("hi"), Filters.eq("kind", "max"));
+            assertEquals(List.of("min", "max"), score.geAndLt(minSub, maxSub).parameters());
+
+            // Negative cases across all four range helpers: null bounds, invalid operands, and uninitialized property.
+            final SubQuery multiColSub = Filters.subQuery("bounds", List.of("lo", "hi"), (Condition) null);
+            final List<Object> invalidOperands = Arrays.asList(null, Filters.expr(" "), Filters.eq("a", 1), NamedProperty.of("other"), multiColSub);
+
+            for (final Object invalid : invalidOperands) {
+                assertThrows(IllegalArgumentException.class, () -> score.gtAndLt(invalid, 100), "gtAndLt min: " + invalid);
+                assertThrows(IllegalArgumentException.class, () -> score.gtAndLt(0, invalid), "gtAndLt max: " + invalid);
+                assertThrows(IllegalArgumentException.class, () -> score.geAndLt(invalid, 100), "geAndLt min: " + invalid);
+                assertThrows(IllegalArgumentException.class, () -> score.geAndLt(0, invalid), "geAndLt max: " + invalid);
+                assertThrows(IllegalArgumentException.class, () -> score.geAndLe(invalid, 100), "geAndLe min: " + invalid);
+                assertThrows(IllegalArgumentException.class, () -> score.geAndLe(0, invalid), "geAndLe max: " + invalid);
+                assertThrows(IllegalArgumentException.class, () -> score.gtAndLe(invalid, 100), "gtAndLe min: " + invalid);
+                assertThrows(IllegalArgumentException.class, () -> score.gtAndLe(0, invalid), "gtAndLe max: " + invalid);
+            }
+
+            final NamedProperty uninitialized = new NamedProperty();
+            assertThrows(IllegalArgumentException.class, () -> uninitialized.gtAndLt(1, 10));
+            assertThrows(IllegalArgumentException.class, () -> uninitialized.geAndLt(1, 10));
+            assertThrows(IllegalArgumentException.class, () -> uninitialized.geAndLe(1, 10));
+            assertThrows(IllegalArgumentException.class, () -> uninitialized.gtAndLe(1, 10));
         }
     }
 }

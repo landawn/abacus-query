@@ -481,4 +481,75 @@ public class OrderByTest extends TestBase {
         assertThrows(IllegalArgumentException.class, () -> new OrderBy("/* c */"));
         assertThrows(IllegalArgumentException.class, () -> new OrderBy("a /* open"));
     }
+
+    @Test
+    void testOfTwoAndThreePairOverloads() {
+        // 2-pair overload: normal rendering, naming policy, equality with Map constructor.
+        final OrderBy twoPairs = OrderBy.of("firstName", SortDirection.ASC, "lastName", SortDirection.DESC);
+        assertEquals(Operator.ORDER_BY, twoPairs.operator());
+        assertTrue(twoPairs.parameters().isEmpty());
+        assertEquals("ORDER BY firstName ASC, lastName DESC", twoPairs.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("ORDER BY first_name ASC, last_name DESC", twoPairs.toSql(NamingPolicy.SNAKE_CASE));
+
+        final Map<String, SortDirection> twoMap = new LinkedHashMap<>();
+        twoMap.put("firstName", SortDirection.ASC);
+        twoMap.put("lastName", SortDirection.DESC);
+        final OrderBy fromTwoMap = new OrderBy(twoMap);
+        assertEquals(fromTwoMap, twoPairs);
+        assertEquals(fromTwoMap.hashCode(), twoPairs.hashCode());
+
+        // 2-pair trailing "--" comments terminate before the direction so later tokens are preserved.
+        final OrderBy twoCommented = OrderBy.of("firstName -- primary", SortDirection.ASC, "lastName -- secondary", SortDirection.DESC);
+        assertEquals("firstName -- primary\n ASC, lastName -- secondary\n DESC", ((SqlExpression) twoCommented.condition()).literal());
+        assertEquals("ORDER BY firstName ASC, lastName DESC", twoCommented.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("ORDER BY first_name ASC, last_name DESC", twoCommented.toSql(NamingPolicy.SNAKE_CASE));
+
+        // 2-pair duplicate property names and invalid inputs.
+        final IllegalArgumentException dup2 = assertThrows(IllegalArgumentException.class,
+                () -> OrderBy.of("priority", SortDirection.DESC, "priority", SortDirection.ASC));
+        assertEquals("Duplicate property name: priority", dup2.getMessage());
+        final IllegalArgumentException nullDir2First = assertThrows(IllegalArgumentException.class, () -> OrderBy.of("priority", null, "", SortDirection.ASC));
+        assertEquals("SortDirection for 'priority' must not be null", nullDir2First.getMessage());
+        final IllegalArgumentException nullDir2Second = assertThrows(IllegalArgumentException.class,
+                () -> OrderBy.of("priority", SortDirection.ASC, "createdDate", null));
+        assertEquals("SortDirection for 'createdDate' must not be null", nullDir2Second.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> OrderBy.of(" ", SortDirection.ASC, "createdDate", SortDirection.DESC));
+        assertThrows(IllegalArgumentException.class, () -> OrderBy.of("priority", SortDirection.ASC, "createdDate /* open", SortDirection.DESC));
+
+        // 3-pair overload: normal rendering, naming policy, equality with Map constructor.
+        final OrderBy threePairs = OrderBy.of("countryCode", SortDirection.ASC, "stateName", SortDirection.DESC, "cityName", SortDirection.ASC);
+        assertEquals(Operator.ORDER_BY, threePairs.operator());
+        assertTrue(threePairs.parameters().isEmpty());
+        assertEquals("ORDER BY countryCode ASC, stateName DESC, cityName ASC", threePairs.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("ORDER BY country_code ASC, state_name DESC, city_name ASC", threePairs.toSql(NamingPolicy.SNAKE_CASE));
+
+        final Map<String, SortDirection> threeMap = new LinkedHashMap<>();
+        threeMap.put("countryCode", SortDirection.ASC);
+        threeMap.put("stateName", SortDirection.DESC);
+        threeMap.put("cityName", SortDirection.ASC);
+        final OrderBy fromThreeMap = new OrderBy(threeMap);
+        assertEquals(fromThreeMap, threePairs);
+        assertEquals(fromThreeMap.hashCode(), threePairs.hashCode());
+
+        // 3-pair trailing "--" comments terminate before each direction.
+        final OrderBy threeCommented = OrderBy.of("firstName -- c1", SortDirection.ASC, "middleName -- c2", SortDirection.DESC, "lastName -- c3",
+                SortDirection.ASC);
+        assertEquals("firstName -- c1\n ASC, middleName -- c2\n DESC, lastName -- c3\n ASC", ((SqlExpression) threeCommented.condition()).literal());
+        assertEquals("ORDER BY firstName ASC, middleName DESC, lastName ASC", threeCommented.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("ORDER BY first_name ASC, middle_name DESC, last_name ASC", threeCommented.toSql(NamingPolicy.SNAKE_CASE));
+
+        // 3-pair duplicate property names (all three pair combinations) and invalid inputs.
+        assertEquals("Duplicate property name: a",
+                assertThrows(IllegalArgumentException.class, () -> OrderBy.of("a", SortDirection.ASC, "a", SortDirection.DESC, "c", SortDirection.ASC))
+                        .getMessage());
+        assertEquals("Duplicate property name: a",
+                assertThrows(IllegalArgumentException.class, () -> OrderBy.of("a", SortDirection.ASC, "b", SortDirection.DESC, "a", SortDirection.ASC))
+                        .getMessage());
+        assertEquals("Duplicate property name: b",
+                assertThrows(IllegalArgumentException.class, () -> OrderBy.of("a", SortDirection.ASC, "b", SortDirection.DESC, "b", SortDirection.ASC))
+                        .getMessage());
+        assertEquals("SortDirection for 'c' must not be null",
+                assertThrows(IllegalArgumentException.class, () -> OrderBy.of("a", SortDirection.ASC, "b", SortDirection.DESC, "c", null)).getMessage());
+        assertThrows(IllegalArgumentException.class, () -> OrderBy.of("a", SortDirection.ASC, "b", SortDirection.DESC, "c /* open", SortDirection.ASC));
+    }
 }

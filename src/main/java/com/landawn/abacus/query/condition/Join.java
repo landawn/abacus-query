@@ -324,8 +324,9 @@ public class Join extends AbstractCondition {
             return;
         }
 
-        // A non-ASCII space glued to a keyword (an NBSP between "o" and "ON") would otherwise hide it inside one token.
-        final String text = "FROM " + normalizeSpacesForTokenChecks(joinEntity);
+        // A non-tokenizer space glued to a keyword (e.g., NBSP or vertical tab between "o" and "ON") would otherwise hide it inside one token.
+        final String normalized = normalizeSpacesForTokenChecks(joinEntity);
+        final String text = "FROM " + normalized;
         // The synthetic FROM context reads a leading #temp name as SQL Server does instead of as a MySQL hash comment.
         checkJoinTokens(joinEntity, argName, text);
         // A nested comment can contain a line comment opener after its first closer.
@@ -334,6 +335,252 @@ public class Join extends AbstractCondition {
         if (nested != text) {
             checkJoinTokens(joinEntity, argName, nested);
         }
+
+        // Also scan under dialect-aware lexical readings that SqlParser.tokenize(GENERAL) does not model:
+        // standard-SQL non-backslash quotes ("o\" ON ..."), dollar-quoted strings (fn($$'$$) ON ...),
+        // marker-led bracket-quoted aliases ([?:a--] ON ...), MySQL non-comment dashes (--x ON ...),
+        // H2 // line comments (// '\n ON ...), and lone-CR line-comment endings.
+        // Pass the raw joinEntity (not space-normalized) so Unicode spaces after '--' (e.g. "--\u00A0ON")
+        // are not converted into ASCII spaces that MySQL would treat as a line comment.
+        if (containsTopLevelJoinConnectorAcrossReadings(joinEntity)) {
+            throw new IllegalArgumentException(argName + " must not contain a top-level ON or USING connector; pass the join predicate as the join"
+                    + " condition (a nested join must be parenthesized): " + joinEntity);
+        }
+    }
+
+    private static boolean containsTopLevelJoinConnectorAcrossReadings(final String sql) {
+        final boolean hasBackslash = sql.indexOf('\\') >= 0;
+        final boolean hasBracket = sql.indexOf('[') >= 0;
+        final boolean hasDollar = sql.indexOf('$') >= 0;
+        final boolean hasSlashSlash = sql.contains("//");
+        final boolean hasHash = sql.indexOf('#') >= 0;
+        final boolean hasNestedBlock = sql.contains("/*");
+        final boolean hasCompactDashes = hasNonMySqlCommentDashes(sql);
+        final boolean hasLoneCr = hasLoneCarriageReturn(sql);
+        final QueryUtil.QuotedRegions quotes = new QueryUtil.QuotedRegions(sql);
+        final java.util.function.IntPredicate hashIdentifiers = hasHash ? QueryUtil.hashPrefixedIdentifierMatcher(sql) : null;
+
+        // Standard SQL reading with SQL Server bracket-quoted identifiers (e.g. "(SELECT id FROM orders) [a'b] ON 1=1").
+        if (scanTopLevelJoinConnector(sql, quotes, false, false, false, false, false, hasDollar, false, false, false, null)) {
+            return true;
+        }
+        // Standard SQL reading with PostgreSQL array subscripts/constructors (e.g. "arr[']'] ... 'C:\' ON 1=1", "ARRAY[ARRAY[1]] ... ON 1=1").
+        if (hasBracket && scanTopLevelJoinConnector(sql, quotes, false, false, false, false, false, hasDollar, false, false, true, null)) {
+            return true;
+        }
+        // Standard SQL reading without dollar quotes when both '$' and '\\' appear (Oracle/SQL Server where '$$' is not a quote).
+        if (hasDollar && hasBackslash && scanTopLevelJoinConnector(sql, quotes, false, false, false, false, false, false, false, false, hasBracket, null)) {
+            return true;
+        }
+        // Nested block comments (PostgreSQL / SQL Server / H2).
+        if (hasNestedBlock && scanTopLevelJoinConnector(sql, quotes, false, true, false, false, false, hasDollar, false, false, hasBracket, null)) {
+            return true;
+        }
+        // Backslash-escaped strings/identifiers (MySQL / legacy PostgreSQL).
+        if (hasBackslash && scanTopLevelJoinConnector(sql, quotes, true, false, hasCompactDashes, false, hasHash, false, false, hasLoneCr, hasBracket,
+                hashIdentifiers)) {
+            return true;
+        }
+        // MySQL NO_BACKSLASH_ESCAPES with non-comment dashes (--x) and # line comments (even when '\\' is present).
+        if ((hasCompactDashes || hasHash) && scanTopLevelJoinConnector(sql, quotes, false, false, hasCompactDashes, false, hasHash, false, false, hasLoneCr,
+                hasBracket, hashIdentifiers)) {
+            return true;
+        }
+        // H2 // line comments (with nested block comments and H2 '$$'-only dollar quotes).
+        if (hasSlashSlash && scanTopLevelJoinConnector(sql, quotes, false, true, false, true, false, hasDollar, true, false, hasBracket, null)) {
+            return true;
+        }
+        // Lone CR not ending a line comment (MySQL / SQLite).
+        if (hasLoneCr && scanTopLevelJoinConnector(sql, quotes, false, false, false, false, false, false, false, true, hasBracket, null)) {
+            return true;
+        }
+
+        return false;
+    }
+
+    // Scans for a depth-0 ON/USING keyword under one dialect reading. Unterminated quotes/comments return false
+    // because another reading (or checkJoinTokens) handles dialects where the construct closes or is not a delimiter.
+    private static boolean scanTopLevelJoinConnector(final String sql, final QueryUtil.QuotedRegions quotes, final boolean backslashEscapes,
+            final boolean nestedBlockComments, final boolean mysqlDashComments, final boolean h2SlashComments, final boolean hashComments,
+            final boolean dollarQuotes, final boolean h2DollarQuotes, final boolean lfOnlyLineComments, final boolean allowArraySubscripts,
+            final java.util.function.IntPredicate hashIdentifiers) {
+        final int len = sql.length();
+        int depth = 0;
+        int arrayBracketDepth = 0;
+        boolean sawArraySubscript = false;
+        boolean foundConnector = false;
+
+        for (int i = 0; i < len; i++) {
+            final char ch = sql.charAt(i);
+
+            if (ch == '\'' || ch == '"' || ch == '`') {
+                final int close = quotes.closingIndex(i, backslashEscapes && ch != '`', !backslashEscapes);
+                if (close >= len) {
+                    return false;
+                }
+                i = close;
+                continue;
+            }
+
+            if (ch == '[') {
+                // Under the array-subscript reading, keep PostgreSQL array subscripts/constructors (arr[']'], ARRAY[ARRAY[1]])
+                // open so their quoted strings and nested brackets are scanned normally, while arrayBracketDepth > 0
+                // still suppresses top-level ON/USING matching inside [...] (e.g. SQL Server "(SELECT ...) [ON]").
+                if (allowArraySubscripts && (arrayBracketDepth > 0 || QueryUtil.mayStartArrayAccess(sql, i))) {
+                    arrayBracketDepth++;
+                    sawArraySubscript = true;
+                    continue;
+                }
+                int j = i + 1;
+                while (j < len) {
+                    if (sql.charAt(j) == ']') {
+                        if (j + 1 < len && sql.charAt(j + 1) == ']') {
+                            j += 2;
+                            continue;
+                        }
+                        break;
+                    }
+                    j++;
+                }
+                if (j >= len) {
+                    return false;
+                }
+                i = j;
+                continue;
+            }
+
+            if (ch == ']') {
+                if (arrayBracketDepth > 0) {
+                    arrayBracketDepth--;
+                    continue;
+                }
+                if (allowArraySubscripts) {
+                    // An unmatched ']' invalidates the PostgreSQL array-subscript reading (for example,
+                    // SQL Server "(SELECT id FROM orders) [a]] ON]" or "[a[b]] ON]" where "]]" escapes ']'),
+                    // so discard this reading rather than treating text inside the bracket identifier as top-level.
+                    return false;
+                }
+            }
+
+            if (dollarQuotes && ch == '$') {
+                final int end = QueryUtil.dollarQuoteEnd(sql, i, h2DollarQuotes);
+                if (end < 0) {
+                    return false;
+                }
+                if (end > 0) {
+                    i = end - 1;
+                    continue;
+                }
+            }
+
+            if (ch == '-' && i + 1 < len && sql.charAt(i + 1) == '-') {
+                if (!mysqlDashComments || i + 2 >= len || sql.charAt(i + 2) <= ' ' || sql.charAt(i + 2) == '\u007F') {
+                    i = skipLineCommentEnd(sql, i + 2, lfOnlyLineComments);
+                    continue;
+                }
+                // Advance by only 1 char on non-comment '--' so '--- note' still recognizes '-- note' at the next index.
+                continue;
+            }
+
+            if (ch == '/' && i + 1 < len && sql.charAt(i + 1) == '*') {
+                final int closer = nestedBlockComments ? QueryUtil.nestedBlockCommentEnd(sql, i + 2) : sql.indexOf("*/", i + 2);
+                if (closer < 0) {
+                    return false;
+                }
+                i = closer + 1;
+                continue;
+            }
+
+            if (h2SlashComments && ch == '/' && i + 1 < len && sql.charAt(i + 1) == '/') {
+                i = skipLineCommentEnd(sql, i + 2, false);
+                continue;
+            }
+
+            if (hashComments && ch == '#') {
+                final char next = i + 1 < len ? sql.charAt(i + 1) : 0;
+                // Do not treat MyBatis #{...}, PostgreSQL #>/#>>/#- operators, or SQL Server #temp/##temp identifiers
+                // as MySQL '#' comments, which would otherwise swallow '(' in multiline derived tables.
+                if (next != '{' && next != '>' && next != '-' && (hashIdentifiers == null || !hashIdentifiers.test(i))) {
+                    i = skipLineCommentEnd(sql, i + 1, lfOnlyLineComments);
+                    continue;
+                }
+            }
+
+            if (ch == '(') {
+                depth++;
+            } else if (ch == ')') {
+                if (depth > 0) {
+                    depth--;
+                }
+            } else if (depth == 0 && arrayBracketDepth == 0 && (i == 0 || !isJoinKeywordCodePoint(sql.codePointBefore(i)))) {
+                if (matchesAsciiWordAt(sql, i, "ON") || matchesAsciiWordAt(sql, i, "USING")) {
+                    if (!allowArraySubscripts || !sawArraySubscript) {
+                        return true;
+                    }
+                    // After opening a '[' under the array-subscript reading, finish scanning to ensure the
+                    // reading remains lexically balanced (no trailing unmatched ']' or unclosed quote from a
+                    // SQL Server bracket-quoted alias such as "(SELECT id FROM orders) [a[b]] ON]").
+                    foundConnector = true;
+                }
+            }
+        }
+
+        return foundConnector && arrayBracketDepth == 0;
+    }
+
+    private static int skipLineCommentEnd(final String sql, int index, final boolean lfOnly) {
+        final int len = sql.length();
+        while (index < len) {
+            final char c = sql.charAt(index);
+            if (c == '\n' || (!lfOnly && c == '\r')) {
+                return index;
+            }
+            index++;
+        }
+        return len - 1;
+    }
+
+    private static boolean hasNonMySqlCommentDashes(final String sql) {
+        for (int i = sql.indexOf("--"); i >= 0; i = sql.indexOf("--", i + 2)) {
+            if (i + 2 < sql.length()) {
+                final char next = sql.charAt(i + 2);
+                if (next > ' ' && next != '\u007F') {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasLoneCarriageReturn(final String sql) {
+        for (int i = sql.indexOf('\r'); i >= 0; i = sql.indexOf('\r', i + 1)) {
+            if (i + 1 >= sql.length() || sql.charAt(i + 1) != '\n') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isJoinKeywordCodePoint(final int cp) {
+        return cp == '_' || cp == '$' || cp == '#' || Character.isLetterOrDigit(cp);
+    }
+
+    private static boolean matchesAsciiWordAt(final String sql, final int start, final String upperWord) {
+        final int wordLen = upperWord.length();
+        final int end = start + wordLen;
+        if (end > sql.length()) {
+            return false;
+        }
+        for (int i = 0; i < wordLen; i++) {
+            char ch = sql.charAt(start + i);
+            if (ch >= 'a' && ch <= 'z') {
+                ch -= ('a' - 'A');
+            }
+            if (ch != upperWord.charAt(i)) {
+                return false;
+            }
+        }
+        return end == sql.length() || !isJoinKeywordCodePoint(sql.codePointAt(end));
     }
 
     private static void checkJoinTokens(final String joinEntity, final String argName, final String text) {

@@ -130,7 +130,7 @@ import com.landawn.abacus.util.Strings;
  */
 public class SqlExpression extends ComposableCondition {
 
-    /** Lowercase {@code "null"} literal used when rendering a null value (distinct from the {@code "NULL"} SQL keyword in {@link #NULL_KEYWORD}). */
+    /** Lowercase {@code "null"} literal used when rendering a null value (distinct from SQL {@code IS NULL} / {@code IS NOT NULL}). */
     static final String NULL_STRING = Strings.NULL;
 
     /** SQL token for the bitwise left-shift operator used by {@link #leftShift(Object...)}. */
@@ -138,9 +138,6 @@ public class SqlExpression extends ComposableCondition {
 
     /** SQL token for the bitwise right-shift operator used by {@link #rightShift(Object...)}. */
     private static final String RIGHT_SHIFT = ">>";
-
-    /** SQL keyword rendered as the right-hand side of {@code IS NULL} / {@code IS NOT NULL}. */
-    private static final String NULL_KEYWORD = "NULL";
 
     /** Recognized SQL keywords (canonical upper-case forms) that {@link #toSql(NamingPolicy)} must not rewrite as identifiers. */
     private static final Set<String> SQL_KEY_WORDS;
@@ -165,7 +162,8 @@ public class SqlExpression extends ComposableCondition {
         final UnaryOperator<String>[] converters = (UnaryOperator<String>[]) new UnaryOperator<?>[policies.length];
 
         for (final NamingPolicy policy : policies) {
-            converters[policy.ordinal()] = word -> isSqlKeyword(word) ? word : QueryUtil.convertIdentifier(word, policy);
+            converters[policy.ordinal()] = policy == NamingPolicy.NO_CHANGE ? UnaryOperator.identity()
+                    : word -> isSqlKeyword(word) ? word : QueryUtil.convertIdentifier(word, policy);
         }
 
         CONVERTERS_BY_POLICY = converters;
@@ -283,7 +281,9 @@ public class SqlExpression extends ComposableCondition {
      * @return a SQL representation of the equality expression
      * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
      *             or if {@code value} is a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, or a {@link Float} or {@link Double} that is {@code NaN} or infinite,
+     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
+     *             an uninitialized or non-scalar {@link SubQuery}, an invalid quantified {@link All}/{@link Any}/{@link Some}
+     *             operand, a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
      *             or a {@link Number} whose text is not a valid numeric literal,
      *             or if {@code value} is a {@link Condition} whose rendering rejects one of its own values for the same reasons,
      *             or a nested {@link SubQuery} has an invalid entity class
@@ -310,7 +310,9 @@ public class SqlExpression extends ComposableCondition {
      * @return a SQL representation of the equality expression
      * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
      *             or if {@code value} is a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, or a {@link Float} or {@link Double} that is {@code NaN} or infinite,
+     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
+     *             an uninitialized or non-scalar {@link SubQuery}, an invalid quantified {@link All}/{@link Any}/{@link Some}
+     *             operand, a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
      *             or a {@link Number} whose text is not a valid numeric literal,
      *             or if {@code value} is a {@link Condition} whose rendering rejects one of its own values for the same reasons,
      *             or a nested {@link SubQuery} has an invalid entity class
@@ -344,7 +346,9 @@ public class SqlExpression extends ComposableCondition {
      * @return a SQL representation of the not-equal expression
      * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
      *             or if {@code value} is a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, or a {@link Float} or {@link Double} that is {@code NaN} or infinite,
+     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
+     *             an uninitialized or non-scalar {@link SubQuery}, an invalid quantified {@link All}/{@link Any}/{@link Some}
+     *             operand, a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
      *             or a {@link Number} whose text is not a valid numeric literal,
      *             or if {@code value} is a {@link Condition} whose rendering rejects one of its own values for the same reasons,
      *             or a nested {@link SubQuery} has an invalid entity class
@@ -371,7 +375,9 @@ public class SqlExpression extends ComposableCondition {
      * @return a SQL representation of the not-equal expression
      * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
      *             or if {@code value} is a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, or a {@link Float} or {@link Double} that is {@code NaN} or infinite,
+     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
+     *             an uninitialized or non-scalar {@link SubQuery}, an invalid quantified {@link All}/{@link Any}/{@link Some}
+     *             operand, a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
      *             or a {@link Number} whose text is not a valid numeric literal,
      *             or if {@code value} is a {@link Condition} whose rendering rejects one of its own values for the same reasons,
      *             or a nested {@link SubQuery} has an invalid entity class
@@ -401,7 +407,9 @@ public class SqlExpression extends ComposableCondition {
      * @return a SQL representation of the greater-than expression
      * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
      *             or if {@code value} is {@code null}, a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, or a {@link Float} or {@link Double} that is {@code NaN} or infinite,
+     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
+     *             an uninitialized or non-scalar {@link SubQuery}, an invalid quantified {@link All}/{@link Any}/{@link Some}
+     *             operand, a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
      *             or a {@link Number} whose text is not a valid numeric literal,
      *             or if {@code value} is a {@link Condition} whose rendering rejects one of its own values for the same reasons,
      *             or a nested {@link SubQuery} has an invalid entity class
@@ -428,7 +436,9 @@ public class SqlExpression extends ComposableCondition {
      * @return a SQL representation of the greater-than expression
      * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
      *             or if {@code value} is {@code null}, a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, or a {@link Float} or {@link Double} that is {@code NaN} or infinite,
+     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
+     *             an uninitialized or non-scalar {@link SubQuery}, an invalid quantified {@link All}/{@link Any}/{@link Some}
+     *             operand, a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
      *             or a {@link Number} whose text is not a valid numeric literal,
      *             or if {@code value} is a {@link Condition} whose rendering rejects one of its own values for the same reasons,
      *             or a nested {@link SubQuery} has an invalid entity class
@@ -455,7 +465,9 @@ public class SqlExpression extends ComposableCondition {
      * @return a SQL representation of the greater-than-or-equal expression
      * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
      *             or if {@code value} is {@code null}, a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, or a {@link Float} or {@link Double} that is {@code NaN} or infinite,
+     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
+     *             an uninitialized or non-scalar {@link SubQuery}, an invalid quantified {@link All}/{@link Any}/{@link Some}
+     *             operand, a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
      *             or a {@link Number} whose text is not a valid numeric literal,
      *             or if {@code value} is a {@link Condition} whose rendering rejects one of its own values for the same reasons,
      *             or a nested {@link SubQuery} has an invalid entity class
@@ -482,7 +494,9 @@ public class SqlExpression extends ComposableCondition {
      * @return a SQL representation of the greater-than-or-equal expression
      * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
      *             or if {@code value} is {@code null}, a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, or a {@link Float} or {@link Double} that is {@code NaN} or infinite,
+     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
+     *             an uninitialized or non-scalar {@link SubQuery}, an invalid quantified {@link All}/{@link Any}/{@link Some}
+     *             operand, a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
      *             or a {@link Number} whose text is not a valid numeric literal,
      *             or if {@code value} is a {@link Condition} whose rendering rejects one of its own values for the same reasons,
      *             or a nested {@link SubQuery} has an invalid entity class
@@ -509,7 +523,9 @@ public class SqlExpression extends ComposableCondition {
      * @return a SQL representation of the less-than expression
      * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
      *             or if {@code value} is {@code null}, a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, or a {@link Float} or {@link Double} that is {@code NaN} or infinite,
+     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
+     *             an uninitialized or non-scalar {@link SubQuery}, an invalid quantified {@link All}/{@link Any}/{@link Some}
+     *             operand, a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
      *             or a {@link Number} whose text is not a valid numeric literal,
      *             or if {@code value} is a {@link Condition} whose rendering rejects one of its own values for the same reasons,
      *             or a nested {@link SubQuery} has an invalid entity class
@@ -536,7 +552,9 @@ public class SqlExpression extends ComposableCondition {
      * @return a SQL representation of the less-than expression
      * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
      *             or if {@code value} is {@code null}, a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, or a {@link Float} or {@link Double} that is {@code NaN} or infinite,
+     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
+     *             an uninitialized or non-scalar {@link SubQuery}, an invalid quantified {@link All}/{@link Any}/{@link Some}
+     *             operand, a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
      *             or a {@link Number} whose text is not a valid numeric literal,
      *             or if {@code value} is a {@link Condition} whose rendering rejects one of its own values for the same reasons,
      *             or a nested {@link SubQuery} has an invalid entity class
@@ -563,7 +581,9 @@ public class SqlExpression extends ComposableCondition {
      * @return a SQL representation of the less-than-or-equal expression
      * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
      *             or if {@code value} is {@code null}, a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, or a {@link Float} or {@link Double} that is {@code NaN} or infinite,
+     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
+     *             an uninitialized or non-scalar {@link SubQuery}, an invalid quantified {@link All}/{@link Any}/{@link Some}
+     *             operand, a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
      *             or a {@link Number} whose text is not a valid numeric literal,
      *             or if {@code value} is a {@link Condition} whose rendering rejects one of its own values for the same reasons,
      *             or a nested {@link SubQuery} has an invalid entity class
@@ -590,7 +610,9 @@ public class SqlExpression extends ComposableCondition {
      * @return a SQL representation of the less-than-or-equal expression
      * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
      *             or if {@code value} is {@code null}, a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, or a {@link Float} or {@link Double} that is {@code NaN} or infinite,
+     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
+     *             an uninitialized or non-scalar {@link SubQuery}, an invalid quantified {@link All}/{@link Any}/{@link Some}
+     *             operand, a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
      *             or a {@link Number} whose text is not a valid numeric literal,
      *             or if {@code value} is a {@link Condition} whose rendering rejects one of its own values for the same reasons,
      *             or a nested {@link SubQuery} has an invalid entity class
@@ -622,7 +644,9 @@ public class SqlExpression extends ComposableCondition {
      * @return a SQL representation of the BETWEEN expression
      * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
      *             or if {@code minValue} or {@code maxValue} is {@code null}, a {@link NamedProperty}, a blank or comment-only
-     *             {@link SqlExpression}, an {@link SqlExpression} containing an unterminated block comment, or a {@link Float} or {@link Double} that is {@code NaN} or infinite,
+     *             {@link SqlExpression}, an {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
+     *             an uninitialized or non-scalar {@link SubQuery}, a quantified {@link All}/{@link Any}/{@link Some} operand,
+     *             a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
      *             or a {@link Number} whose text is not a valid numeric literal,
      *             or if {@code minValue} or {@code maxValue} is a {@link Condition} whose rendering rejects one of its own values for the same reasons,
      *             or a nested {@link SubQuery} has an invalid entity class
@@ -655,7 +679,9 @@ public class SqlExpression extends ComposableCondition {
      * @return a SQL representation of the NOT BETWEEN expression
      * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
      *             or if {@code minValue} or {@code maxValue} is {@code null}, a {@link NamedProperty}, a blank or comment-only
-     *             {@link SqlExpression}, an {@link SqlExpression} containing an unterminated block comment, or a {@link Float} or {@link Double} that is {@code NaN} or infinite,
+     *             {@link SqlExpression}, an {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
+     *             an uninitialized or non-scalar {@link SubQuery}, a quantified {@link All}/{@link Any}/{@link Some} operand,
+     *             a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
      *             or a {@link Number} whose text is not a valid numeric literal,
      *             or if {@code minValue} or {@code maxValue} is a {@link Condition} whose rendering rejects one of its own values for the same reasons,
      *             or a nested {@link SubQuery} has an invalid entity class
@@ -695,6 +721,34 @@ public class SqlExpression extends ComposableCondition {
     }
 
     /**
+     * Creates a LIKE expression for pattern matching against a dynamic pattern operand such as a
+     * {@link SqlExpression} or scalar {@link SubQuery}.
+     *
+     * <p><b>Usage Examples:</b></p>
+     * <pre>{@code
+     * String expr = SqlExpression.like("name", SqlExpression.of("CONCAT(prefix, '%')"));
+     * // Returns: "name LIKE CONCAT(prefix, '%')"
+     * }</pre>
+     *
+     * @param expr the expression to match
+     * @param value the pattern operand (such as a {@link String}, {@link SqlExpression}, or scalar {@link SubQuery});
+     *              must not be {@code null}
+     * @return a SQL representation of the LIKE expression
+     * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only,
+     *                                  or contains an unterminated block comment, or if {@code value} is {@code null},
+     *                                  a {@link NamedProperty}, a blank/comment-only/unterminated {@link SqlExpression},
+     *                                  an invalid or non-scalar {@link SubQuery}, an uninitialized {@link Condition}, a structural clause/{@link Criteria}/join connector,
+     *                                  a quantified subquery operand, a non-finite/non-numeric {@link Number}, a {@link Condition}
+     *                                  whose rendering rejects one of its own values, or a nested {@link SubQuery} with an invalid entity class
+     * @throws UnsupportedOperationException if a structured subquery inspects bean metadata that uses
+     *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
+     * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
+     */
+    public static String like(final String expr, final Object value) {
+        return link(Operator.LIKE, expr, value);
+    }
+
+    /**
      * Creates a NOT LIKE expression for pattern matching.
      * Use SQL wildcards: % for any sequence of characters, _ for any single character.
      *
@@ -719,6 +773,34 @@ public class SqlExpression extends ComposableCondition {
     }
 
     /**
+     * Creates a NOT LIKE expression for pattern matching against a dynamic pattern operand such as a
+     * {@link SqlExpression} or scalar {@link SubQuery}.
+     *
+     * <p><b>Usage Examples:</b></p>
+     * <pre>{@code
+     * String expr = SqlExpression.notLike("name", SqlExpression.of("CONCAT(prefix, '%')"));
+     * // Returns: "name NOT LIKE CONCAT(prefix, '%')"
+     * }</pre>
+     *
+     * @param expr the expression to match
+     * @param value the pattern operand to exclude (such as a {@link String}, {@link SqlExpression}, or scalar {@link SubQuery});
+     *              must not be {@code null}
+     * @return a SQL representation of the NOT LIKE expression
+     * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only,
+     *                                  or contains an unterminated block comment, or if {@code value} is {@code null},
+     *                                  a {@link NamedProperty}, a blank/comment-only/unterminated {@link SqlExpression},
+     *                                  an invalid or non-scalar {@link SubQuery}, an uninitialized {@link Condition}, a structural clause/{@link Criteria}/join connector,
+     *                                  a quantified subquery operand, a non-finite/non-numeric {@link Number}, a {@link Condition}
+     *                                  whose rendering rejects one of its own values, or a nested {@link SubQuery} with an invalid entity class
+     * @throws UnsupportedOperationException if a structured subquery inspects bean metadata that uses
+     *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
+     * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
+     */
+    public static String notLike(final String expr, final Object value) {
+        return link(Operator.NOT_LIKE, expr, value);
+    }
+
+    /**
      * Creates an IS NULL expression for the specified expression.
      *
      * <p><b>Usage Examples:</b></p>
@@ -734,7 +816,7 @@ public class SqlExpression extends ComposableCondition {
      */
     public static String isNull(final String expr) {
         checkExpr(expr);
-        return QueryUtil.terminateLineComment(expr) + SK._SPACE + Operator.IS.sqlToken() + SK._SPACE + NULL_KEYWORD;
+        return QueryUtil.terminateLineComment(expr) + SK._SPACE + SK.IS_NULL;
     }
 
     /**
@@ -753,7 +835,7 @@ public class SqlExpression extends ComposableCondition {
      */
     public static String isNotNull(final String expr) {
         checkExpr(expr);
-        return QueryUtil.terminateLineComment(expr) + SK._SPACE + Operator.IS_NOT.sqlToken() + SK._SPACE + NULL_KEYWORD;
+        return QueryUtil.terminateLineComment(expr) + SK._SPACE + SK.IS_NOT_NULL;
     }
 
     /**
@@ -866,7 +948,9 @@ public class SqlExpression extends ComposableCondition {
      * @param operands the values to add; a {@code null} or empty array yields an empty string
      * @return a SQL representation of the addition expression, or an empty string if no operands are supplied
      * @throws IllegalArgumentException if any value is a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, or a {@link Float} or {@link Double} that is {@code NaN} or infinite,
+     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
+     *             an uninitialized or non-scalar {@link SubQuery}, a quantified {@link All}/{@link Any}/{@link Some} operand,
+     *             a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
      *             or a {@link Number} whose text is not a valid numeric literal, or if any value is a {@link Condition}
      *             whose rendering rejects one of its own values for the same reasons,
      *             or a nested {@link SubQuery} has an invalid entity class
@@ -895,7 +979,9 @@ public class SqlExpression extends ComposableCondition {
      * @param operands the values to subtract; a {@code null} or empty array yields an empty string
      * @return a SQL representation of the subtraction expression, or an empty string if no operands are supplied
      * @throws IllegalArgumentException if any value is a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, or a {@link Float} or {@link Double} that is {@code NaN} or infinite,
+     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
+     *             an uninitialized or non-scalar {@link SubQuery}, a quantified {@link All}/{@link Any}/{@link Some} operand,
+     *             a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
      *             or a {@link Number} whose text is not a valid numeric literal, or if any value is a {@link Condition}
      *             whose rendering rejects one of its own values for the same reasons,
      *             or a nested {@link SubQuery} has an invalid entity class
@@ -930,7 +1016,9 @@ public class SqlExpression extends ComposableCondition {
      * @param operands the values to subtract; a {@code null} or empty array yields an empty string
      * @return a SQL representation of the subtraction expression, or an empty string if no operands are supplied
      * @throws IllegalArgumentException if any value is a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, or a {@link Float} or {@link Double} that is {@code NaN} or infinite,
+     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
+     *             an uninitialized or non-scalar {@link SubQuery}, a quantified {@link All}/{@link Any}/{@link Some} operand,
+     *             a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
      *             or a {@link Number} whose text is not a valid numeric literal, or if any value is a {@link Condition}
      *             whose rendering rejects one of its own values for the same reasons,
      *             or a nested {@link SubQuery} has an invalid entity class
@@ -961,7 +1049,9 @@ public class SqlExpression extends ComposableCondition {
      * @param operands the values to multiply; a {@code null} or empty array yields an empty string
      * @return a SQL representation of the multiplication expression, or an empty string if no operands are supplied
      * @throws IllegalArgumentException if any value is a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, or a {@link Float} or {@link Double} that is {@code NaN} or infinite,
+     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
+     *             an uninitialized or non-scalar {@link SubQuery}, a quantified {@link All}/{@link Any}/{@link Some} operand,
+     *             a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
      *             or a {@link Number} whose text is not a valid numeric literal, or if any value is a {@link Condition}
      *             whose rendering rejects one of its own values for the same reasons,
      *             or a nested {@link SubQuery} has an invalid entity class
@@ -990,7 +1080,9 @@ public class SqlExpression extends ComposableCondition {
      * @param operands the values to divide; a {@code null} or empty array yields an empty string
      * @return a SQL representation of the division expression, or an empty string if no operands are supplied
      * @throws IllegalArgumentException if any value is a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, or a {@link Float} or {@link Double} that is {@code NaN} or infinite,
+     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
+     *             an uninitialized or non-scalar {@link SubQuery}, a quantified {@link All}/{@link Any}/{@link Some} operand,
+     *             a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
      *             or a {@link Number} whose text is not a valid numeric literal, or if any value is a {@link Condition}
      *             whose rendering rejects one of its own values for the same reasons,
      *             or a nested {@link SubQuery} has an invalid entity class
@@ -1019,7 +1111,9 @@ public class SqlExpression extends ComposableCondition {
      * @param operands the values for modulus operation; a {@code null} or empty array yields an empty string
      * @return a SQL representation of the modulus expression, or an empty string if no operands are supplied
      * @throws IllegalArgumentException if any value is a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, or a {@link Float} or {@link Double} that is {@code NaN} or infinite,
+     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
+     *             an uninitialized or non-scalar {@link SubQuery}, a quantified {@link All}/{@link Any}/{@link Some} operand,
+     *             a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
      *             or a {@link Number} whose text is not a valid numeric literal, or if any value is a {@link Condition}
      *             whose rendering rejects one of its own values for the same reasons,
      *             or a nested {@link SubQuery} has an invalid entity class
@@ -1045,7 +1139,9 @@ public class SqlExpression extends ComposableCondition {
      * @param operands the values for left shift operation; a {@code null} or empty array yields an empty string
      * @return a SQL representation of the left shift expression, or an empty string if no operands are supplied
      * @throws IllegalArgumentException if any value is a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, or a {@link Float} or {@link Double} that is {@code NaN} or infinite,
+     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
+     *             an uninitialized or non-scalar {@link SubQuery}, a quantified {@link All}/{@link Any}/{@link Some} operand,
+     *             a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
      *             or a {@link Number} whose text is not a valid numeric literal, or if any value is a {@link Condition}
      *             whose rendering rejects one of its own values for the same reasons,
      *             or a nested {@link SubQuery} has an invalid entity class
@@ -1071,7 +1167,9 @@ public class SqlExpression extends ComposableCondition {
      * @param operands the values for right shift operation; a {@code null} or empty array yields an empty string
      * @return a SQL representation of the right shift expression, or an empty string if no operands are supplied
      * @throws IllegalArgumentException if any value is a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, or a {@link Float} or {@link Double} that is {@code NaN} or infinite,
+     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
+     *             an uninitialized or non-scalar {@link SubQuery}, a quantified {@link All}/{@link Any}/{@link Some} operand,
+     *             a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
      *             or a {@link Number} whose text is not a valid numeric literal, or if any value is a {@link Condition}
      *             whose rendering rejects one of its own values for the same reasons,
      *             or a nested {@link SubQuery} has an invalid entity class
@@ -1099,7 +1197,9 @@ public class SqlExpression extends ComposableCondition {
      * @param operands the values for bitwise AND operation; a {@code null} or empty array yields an empty string
      * @return a SQL representation of the bitwise AND expression, or an empty string if no operands are supplied
      * @throws IllegalArgumentException if any value is a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, or a {@link Float} or {@link Double} that is {@code NaN} or infinite,
+     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
+     *             an uninitialized or non-scalar {@link SubQuery}, a quantified {@link All}/{@link Any}/{@link Some} operand,
+     *             a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
      *             or a {@link Number} whose text is not a valid numeric literal, or if any value is a {@link Condition}
      *             whose rendering rejects one of its own values for the same reasons,
      *             or a nested {@link SubQuery} has an invalid entity class
@@ -1124,7 +1224,9 @@ public class SqlExpression extends ComposableCondition {
      * @param operands the values for bitwise OR operation; a {@code null} or empty array yields an empty string
      * @return a SQL representation of the bitwise OR expression, or an empty string if no operands are supplied
      * @throws IllegalArgumentException if any value is a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, or a {@link Float} or {@link Double} that is {@code NaN} or infinite,
+     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
+     *             an uninitialized or non-scalar {@link SubQuery}, a quantified {@link All}/{@link Any}/{@link Some} operand,
+     *             a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
      *             or a {@link Number} whose text is not a valid numeric literal, or if any value is a {@link Condition}
      *             whose rendering rejects one of its own values for the same reasons,
      *             or a nested {@link SubQuery} has an invalid entity class
@@ -1151,7 +1253,9 @@ public class SqlExpression extends ComposableCondition {
      * @param operands the values for bitwise XOR operation; a {@code null} or empty array yields an empty string
      * @return a SQL representation of the bitwise XOR expression, or an empty string if no operands are supplied
      * @throws IllegalArgumentException if any value is a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, or a {@link Float} or {@link Double} that is {@code NaN} or infinite,
+     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
+     *             an uninitialized or non-scalar {@link SubQuery}, a quantified {@link All}/{@link Any}/{@link Some} operand,
+     *             a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
      *             or a {@link Number} whose text is not a valid numeric literal, or if any value is a {@link Condition}
      *             whose rendering rejects one of its own values for the same reasons,
      *             or a nested {@link SubQuery} has an invalid entity class
@@ -1184,34 +1288,96 @@ public class SqlExpression extends ComposableCondition {
     }
 
     /**
-     * Rejects a {@link NamedProperty} operand, and a blank, comment-only, or unclosed-comment {@link SqlExpression}
-     * operand of the static helpers. These checks match the condition constructors
-     * (see {@link AbstractCondition#validateValueOperand(Object, String)}). A {@code NamedProperty} would
-     * render as a quoted string literal of its name ({@code a = 'b'}). A missing operand or an open block
-     * comment could truncate the expression or hide subsequent operators.
+     * Rejects invalid value operands passed to the static expression helpers: a {@link NamedProperty},
+     * a blank/comment-only/unterminated {@link SqlExpression}, an uninitialized or non-scalar {@link SubQuery},
+     * a structural clause/{@link Criteria}/join connector, or a quantified subquery operand ({@link All}, {@link Any},
+     * {@link Some}) outside a supported comparison operator.
      *
      * @param operand the operand to validate; any other value (including {@code null}) is accepted
      * @param argumentName the argument name used in the exception message
-     * @throws IllegalArgumentException if {@code operand} is a {@link NamedProperty}, a blank or comment-only
-     *                                  {@link SqlExpression}, or a {@link SqlExpression} containing an unterminated block comment
+     * @param allowQuantified whether {@link All}, {@link Any}, and {@link Some} operands are allowed in this position
+     * @throws IllegalArgumentException if {@code operand} is not a valid expression operand for this position
      */
-    private static void checkOperand(final Object operand, final String argumentName) {
+    private static void checkOperand(final Object operand, final String argumentName, final boolean allowQuantified) {
         if (operand instanceof final NamedProperty namedProperty) {
             throw new IllegalArgumentException(
                     argumentName + " must not be a NamedProperty; for a column reference use Filters.expr(\"" + namedProperty.propName() + "\")");
         }
 
         if (operand instanceof final SqlExpression expr) {
+            final Operator exprOp = expr.operator();
+
+            if (exprOp == null) {
+                throw new IllegalArgumentException(argumentName + " must not be an uninitialized Condition with a null operator: " + describeForMessage(expr));
+            }
+
+            if (isQuantifiedSubQueryOperator(exprOp)) {
+                if (!allowQuantified) {
+                    throw new IllegalArgumentException(
+                            argumentName + " must not be a quantified subquery operand in this expression: " + describeForMessage(expr));
+                }
+
+                throw new IllegalArgumentException(argumentName + " must wrap an initialized scalar SubQuery: " + describeForMessage(expr));
+            }
+
+            if (exprOp != Operator.EMPTY && (isClause(expr) || isOnOrUsing(expr))) {
+                throw new IllegalArgumentException(argumentName + " must not be a SQL clause, Criteria, or join connector: " + describeForMessage(expr));
+            }
+
             final String exprLiteral = expr.literal();
 
             if (isEmptyLiteral(exprLiteral)) {
                 throw new IllegalArgumentException(argumentName + " must not be a blank or comment-only SqlExpression");
             }
 
-            if (exprLiteral != null && QueryUtil.hasUnterminatedBlockComment(exprLiteral)) {
+            if (QueryUtil.hasUnterminatedBlockComment(exprLiteral)) {
                 throw new IllegalArgumentException(argumentName + " must not contain an unterminated block comment: " + exprLiteral);
             }
+
+            // Reject clause/connector-shaped raw SQL expressions (e.g. "ORDER BY x", "WHERE 1=1", "ON 1=1").
+            if (isClause(expr) || isOnOrUsing(expr)) {
+                throw new IllegalArgumentException(argumentName + " must not be a SQL clause, Criteria, or join connector: " + describeForMessage(expr));
+            }
+
+            return;
         }
+
+        if (operand instanceof final SubQuery subQuery) {
+            validateSubQuerySelectArity(1, subQuery);
+            return;
+        }
+
+        if (operand instanceof final Condition cond) {
+            // Reject any uninitialized Condition (including All/Any/Some/Join/On/Using with null operator) before checking specific types.
+            if (cond.operator() == null) {
+                throw new IllegalArgumentException(argumentName + " must not be an uninitialized Condition with a null operator: " + describeForMessage(cond));
+            }
+
+            if (isQuantifiedSubQueryOperand(cond) || cond instanceof All || cond instanceof Any || cond instanceof Some
+                    || isQuantifiedSubQueryOperator(cond.operator())) {
+                if (!allowQuantified) {
+                    throw new IllegalArgumentException(
+                            argumentName + " must not be a quantified subquery operand in this expression: " + describeForMessage(cond));
+                }
+
+                if (!(cond instanceof final ComposableCell cell) || !(cell.condition() instanceof final SubQuery subQuery)) {
+                    throw new IllegalArgumentException(argumentName + " must wrap an initialized scalar SubQuery: " + describeForMessage(cond));
+                }
+
+                validateSubQuerySelectArity(1, subQuery);
+                return;
+            }
+
+            if (cond instanceof Clause || cond instanceof Join || cond instanceof On || cond instanceof Using || cond instanceof Criteria || isClause(cond)
+                    || isOnOrUsing(cond)) {
+                throw new IllegalArgumentException(argumentName + " must not be a SQL clause, Criteria, or join connector: " + describeForMessage(cond));
+            }
+        }
+    }
+
+    private static boolean isQuantifiedComparisonOperator(final Operator operator) {
+        return operator == Operator.EQUAL || operator == Operator.NOT_EQUAL || operator == Operator.NOT_EQUAL_ANSI || operator == Operator.GREATER_THAN
+                || operator == Operator.GREATER_THAN_OR_EQUAL || operator == Operator.LESS_THAN || operator == Operator.LESS_THAN_OR_EQUAL;
     }
 
     /**
@@ -1232,7 +1398,9 @@ public class SqlExpression extends ComposableCondition {
      *             or contains an unterminated block comment; if {@code value} is {@code null} for any other operator than
      *             {@link Operator#EQUAL}, {@link Operator#NOT_EQUAL} or {@link Operator#NOT_EQUAL_ANSI};
      *             or if {@code value} is a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, or a {@link Float} or {@link Double} that is {@code NaN} or infinite,
+     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized or non-scalar {@link SubQuery},
+     *             a structural clause/{@link Criteria}/join connector, a quantified subquery operand with a non-comparison operator,
+     *             or a {@link Float} or {@link Double} that is {@code NaN} or infinite,
      *             or a {@link Number} whose text is not a valid numeric literal,
      *             or if {@code value} is a {@link Condition} whose rendering rejects one of its own values for the same reasons,
      *             or a nested {@link SubQuery} has an invalid entity class
@@ -1246,15 +1414,15 @@ public class SqlExpression extends ComposableCondition {
 
         if (value == null) {
             if (operator == Operator.EQUAL) {
-                return QueryUtil.terminateLineComment(literal) + SK._SPACE + Operator.IS.sqlToken() + SK._SPACE + NULL_KEYWORD;
+                return QueryUtil.terminateLineComment(literal) + SK._SPACE + SK.IS_NULL;
             } else if (operator == Operator.NOT_EQUAL || operator == Operator.NOT_EQUAL_ANSI) {
-                return QueryUtil.terminateLineComment(literal) + SK._SPACE + Operator.IS_NOT.sqlToken() + SK._SPACE + NULL_KEYWORD;
+                return QueryUtil.terminateLineComment(literal) + SK._SPACE + SK.IS_NOT_NULL;
             }
 
             throw new IllegalArgumentException("value must not be null for " + operator + "; use an IS NULL/IS NOT NULL condition instead");
         }
 
-        checkOperand(value, cs.value);
+        checkOperand(value, cs.value, isQuantifiedComparisonOperator(operator));
 
         // The rendered value is terminated like every operand of link(String, Object...): callers extend the returned
         // String (equal("a", of("b -- c")) + " AND tenant_id = 1"), and text appended after a value that ends inside a
@@ -1279,7 +1447,8 @@ public class SqlExpression extends ComposableCondition {
      * @throws IllegalArgumentException if {@code operator} is {@code null}; if {@code literal} is {@code null}, empty, blank, comment-only,
      *             or contains an unterminated block comment; if {@code min} or {@code max} is {@code null};
      *             or if {@code min} or {@code max} is a {@link NamedProperty}, a blank or comment-only {@link SqlExpression},
-     *             an {@link SqlExpression} containing an unterminated block comment, or a {@code NaN} or infinite {@link Float}/{@link Double},
+     *             an {@link SqlExpression} containing an unterminated block comment, an uninitialized or non-scalar {@link SubQuery},
+     *             a structural clause/{@link Criteria}/join connector, a quantified subquery operand, or a {@code NaN} or infinite {@link Float}/{@link Double},
      *             or a {@link Number} whose text is not a valid numeric literal,
      *             or if {@code min} or {@code max} is a {@link Condition} whose rendering rejects one of its own values for the same reasons,
      *             or a nested {@link SubQuery} has an invalid entity class
@@ -1291,9 +1460,9 @@ public class SqlExpression extends ComposableCondition {
         N.checkArgNotNull(operator, cs.operator);
         checkExpr(literal);
         N.checkArgNotNull(min, cs.minValue);
-        checkOperand(min, cs.minValue);
+        checkOperand(min, cs.minValue, false);
         N.checkArgNotNull(max, cs.maxValue);
-        checkOperand(max, cs.maxValue);
+        checkOperand(max, cs.maxValue, false);
 
         // String.valueOf keeps the literal "null" for a custom condition renderer that returns null.
         return QueryUtil.terminateLineComment(literal) + SK._SPACE + operator.sqlToken() + SK._SPACE
@@ -1369,8 +1538,10 @@ public class SqlExpression extends ComposableCondition {
      * @param linkedSymbol the non-null operator symbol to use for linking (e.g. {@code "+"}, {@code "*"}, {@code "&"})
      * @param objects the objects to link; a {@code null} or empty array yields an empty string
      * @return the joined SQL expression string, or an empty string if no objects are supplied
-     * @throws IllegalArgumentException if any object is a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, or a {@link Float} or {@link Double} that is {@code NaN} or infinite,
+     * @throws IllegalArgumentException if {@code linkedSymbol} is {@code null}, or if any object is a {@link NamedProperty},
+     *             a blank or comment-only {@link SqlExpression}, an {@link SqlExpression} containing an unterminated block comment,
+     *             an uninitialized or non-scalar {@link SubQuery}, a structural clause/{@link Criteria}/join connector,
+     *             a quantified subquery operand, or a {@link Float} or {@link Double} that is {@code NaN} or infinite,
      *             or a {@link Number} whose text is not a valid numeric literal, or if any object is a {@link Condition}
      *             whose rendering rejects one of its own values for the same reasons,
      *             or a nested {@link SubQuery} has an invalid entity class
@@ -1379,14 +1550,16 @@ public class SqlExpression extends ComposableCondition {
      * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
      */
     static String link(final String linkedSymbol, final Object... objects) {
+        N.checkArgNotNull(linkedSymbol, "linkedSymbol");
+
         if (N.isEmpty(objects)) {
             return Strings.EMPTY;
         }
 
         for (int i = 0; i < objects.length; i++) {
-            // checkOperand only inspects SqlExpression and NamedProperty operands; build the per-index label only for those.
-            if (objects[i] instanceof SqlExpression || objects[i] instanceof NamedProperty) {
-                checkOperand(objects[i], "operands[" + i + "]");
+            // checkOperand only inspects Condition and NamedProperty operands; build the per-index label only for those.
+            if (objects[i] instanceof Condition || objects[i] instanceof NamedProperty) {
+                checkOperand(objects[i], "operands[" + i + "]", false);
             }
         }
 
@@ -1455,7 +1628,8 @@ public class SqlExpression extends ComposableCondition {
      * @param value the value to render
      * @return the SQL representation of the value, or {@code null} if a custom non-subquery
      *         {@link Condition} renderer returns {@code null}; helpers composing that result emit the literal {@code "null"}
-     * @throws IllegalArgumentException if {@code value} is a {@link Float} or {@link Double} that is {@code NaN} or infinite
+     * @throws IllegalArgumentException if {@code value} is a {@link NamedProperty} (use {@link #of(String)} for a column reference),
+     *             a {@link Float} or {@link Double} that is {@code NaN} or infinite
      *             (these have no portable SQL literal form; use {@link IsNaN}/{@link IsInfinite} instead), or a
      *             {@link Number} whose text is not a valid numeric literal, or if {@code value} is a {@link Condition}
      *             whose rendering rejects one of its own values for the same reasons,
@@ -1467,6 +1641,11 @@ public class SqlExpression extends ComposableCondition {
     public static String renderValue(final Object value) {
         if (value == null) {
             return NULL_STRING;
+        }
+
+        if (value instanceof final NamedProperty namedProperty) {
+            throw new IllegalArgumentException(
+                    "value must not be a NamedProperty; for a column reference use Filters.expr(\"" + namedProperty.propName() + "\")");
         }
 
         if (value instanceof String) {
@@ -2239,12 +2418,22 @@ public class SqlExpression extends ComposableCondition {
     }
 
     /**
+     * Returns the shared identifier converter for {@code namingPolicy}.
+     *
+     * @param namingPolicy the naming policy to apply, or {@code null} for {@link NamingPolicy#NO_CHANGE}
+     * @return the precomputed identifier converter
+     */
+    static UnaryOperator<String> converter(final NamingPolicy namingPolicy) {
+        return CONVERTERS_BY_POLICY[(namingPolicy == null ? NamingPolicy.NO_CHANGE : namingPolicy).ordinal()];
+    }
+
+    /**
      * Returns whether the given character can start a SQL identifier.
      *
      * @param ch the character to check
      * @return {@code true} if {@code ch} is an ASCII letter or an underscore ({@code '_'})
      */
-    private static boolean isIdentifierStart(final char ch) {
+    static boolean isIdentifierStart(final char ch) {
         return Strings.isAsciiAlpha(ch) || ch == '_';
     }
 
@@ -2257,7 +2446,7 @@ public class SqlExpression extends ComposableCondition {
      * @param literal the non-empty literal to check
      * @return {@code true} if every character is in {@code [A-Za-z0-9_]}
      */
-    private static boolean isSimpleIdentifier(final String literal) {
+    static boolean isSimpleIdentifier(final String literal) {
         for (int i = 0, len = literal.length(); i < len; i++) {
             final char ch = literal.charAt(i);
 
@@ -2367,7 +2556,7 @@ public class SqlExpression extends ComposableCondition {
             // Hyphen-containing literals (e.g. "price-tax", SQL subtraction) are rejected by isSimpleIdentifier:
             // CAMEL_CASE/SNAKE_CASE conversion would swallow the '-', so they take the parser path below,
             // which converts each operand independently.
-            if (!isIdentifierStart(literal.charAt(0)) || isSqlKeyword(literal)) {
+            if (effectiveNamingPolicy == NamingPolicy.NO_CHANGE || !isIdentifierStart(literal.charAt(0)) || isSqlKeyword(literal)) {
                 return literal;
             }
 

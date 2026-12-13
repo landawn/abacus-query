@@ -20,7 +20,6 @@ import java.util.function.BiConsumer;
 
 import com.landawn.abacus.util.N;
 import com.landawn.abacus.util.NamingPolicy;
-import com.landawn.abacus.util.Strings;
 
 import lombok.Builder;
 import lombok.Value;
@@ -58,7 +57,7 @@ import lombok.experimental.Accessors;
  *
  * <p>Fields left unset on the builder remain {@code null}. When a dialect is used by
  * {@link AbstractQueryBuilder}, unset rendering choices are resolved to these defaults:
- * {@link NamingPolicy#SNAKE_CASE}, {@link SqlPolicy#RAW_SQL},
+ * {@link NamingPolicy#SNAKE_CASE}, {@link SqlPolicy#PARAMETERIZED_SQL},
  * {@link IdentifierQuote#DOUBLE_QUOTE} (or {@link IdentifierQuote#BACKTICK} when {@code productInfo}
  * names MySQL or MariaDB), {@link #DEFAULT_NAMED_PARAMETER_HANDLER}, and
  * {@link SqlParser#defaultTokenizerConfig()}. When {@code productInfo} is set, query builders also adapt
@@ -91,14 +90,14 @@ public class SqlDialect {
     /**
      * Naming policy used to translate Java property names into generated SQL identifiers. For example,
      * {@link NamingPolicy#SNAKE_CASE} renders {@code firstName} as {@code first_name}. When {@code null},
-     * builders use {@link NamingPolicy#SNAKE_CASE}. {@link NamingPolicy#KEBAB_CASE} is rejected by {@link Dsl#forDialect(SqlDialect)}
-     * because hyphenated names are not valid unquoted SQL identifiers.
+     * builders use {@link NamingPolicy#SNAKE_CASE}. {@link NamingPolicy#KEBAB_CASE} is rejected at dialect
+     * construction because hyphenated names are not valid unquoted SQL identifiers.
      */
     private NamingPolicy namingPolicy;
 
     /**
      * Parameter rendering policy for values supplied to builder operations. When {@code null}, builders
-     * use {@link SqlPolicy#RAW_SQL}.
+     * use {@link SqlPolicy#PARAMETERIZED_SQL}.
      */
     private SqlPolicy sqlPolicy;
 
@@ -145,15 +144,21 @@ public class SqlDialect {
      * package-private signature also supports the fluent builder and its {@code toBuilder()} copy.
      *
      * @param productInfo target database, or {@code null} for the default syntax
-     * @param namingPolicy mapping of Java names to SQL names
+     * @param namingPolicy mapping of Java names to SQL names (must not be {@link NamingPolicy#KEBAB_CASE})
      * @param sqlPolicy rendering policy for values
      * @param identifierQuote delimiter used for generated identifiers
      * @param namedParameterHandler custom renderer for named placeholders
      * @param tokenizerConfig tokenizer settings for raw SQL
+     * @throws IllegalArgumentException if {@code namingPolicy} is {@link NamingPolicy#KEBAB_CASE}
      */
     @Builder(toBuilder = true)
     SqlDialect(final ProductInfo productInfo, final NamingPolicy namingPolicy, final SqlPolicy sqlPolicy, final IdentifierQuote identifierQuote,
             final BiConsumer<StringBuilder, String> namedParameterHandler, final SqlParser.TokenizerConfig tokenizerConfig) {
+        if (namingPolicy == NamingPolicy.KEBAB_CASE) {
+            throw new IllegalArgumentException(
+                    "NamingPolicy.KEBAB_CASE is not supported by SQL builders because hyphenated names are not valid unquoted SQL identifiers");
+        }
+
         this.productInfo = productInfo;
         this.namingPolicy = namingPolicy;
         this.sqlPolicy = sqlPolicy;
@@ -222,8 +227,9 @@ public class SqlDialect {
      *
      * <p>When attached to a dialect via {@code SqlDialect.productInfo}, the {@link #name()} drives
      * product-specific SQL generation in query builders (for example, Oracle-style
-     * {@code FETCH FIRST ... ROWS ONLY} pagination). The name is matched case-insensitively as a
-     * substring, so raw JDBC values from {@code DatabaseMetaData.getDatabaseProductName()} such as
+     * {@code FETCH FIRST ... ROWS ONLY} pagination). The name is matched ASCII case-insensitively (as a
+     * substring for most products, and as a standalone token for {@link #isDB2()} and {@link #isH2()}),
+     * so raw JDBC values from {@code DatabaseMetaData.getDatabaseProductName()} such as
      * {@code "Microsoft SQL Server"} or {@code "Oracle Database 19c"} are recognized. The
      * {@link #version()} can be compared numerically via {@link #isVersionAtLeast(String)} and
      * {@link #isVersionAtMost(String)}.</p>
@@ -282,87 +288,138 @@ public class SqlDialect {
         }
 
         /**
-         * Returns whether this descriptor names MySQL. The match is a case-insensitive substring test
+         * Returns whether this descriptor names MySQL. The match is an ASCII case-insensitive substring test
          * against {@link #name()}. This is distinct from {@link #isMariaDB()}, although both share the
          * same {@code LIMIT}/{@code OFFSET} pagination and backtick-quoting behavior in query builders.
          *
-         * @return {@code true} if {@link #name()} contains {@code "mysql"} (case-insensitively)
+         * @return {@code true} if {@link #name()} contains {@code "mysql"} (ASCII case-insensitively)
          */
         public boolean isMySQL() {
-            return Strings.containsIgnoreCase(name, "mysql");
+            return containsAsciiIgnoreCase(name, "mysql");
         }
 
         /**
-         * Returns whether this descriptor names MariaDB. The match is a case-insensitive substring test
+         * Returns whether this descriptor names MariaDB. The match is an ASCII case-insensitive substring test
          * against {@link #name()}.
          *
-         * @return {@code true} if {@link #name()} contains {@code "mariadb"} (case-insensitively)
+         * @return {@code true} if {@link #name()} contains {@code "mariadb"} (ASCII case-insensitively)
          */
         public boolean isMariaDB() {
-            return Strings.containsIgnoreCase(name, "mariadb");
+            return containsAsciiIgnoreCase(name, "mariadb");
         }
 
         /**
-         * Returns whether this descriptor names PostgreSQL. The match is a case-insensitive substring
+         * Returns whether this descriptor names PostgreSQL. The match is an ASCII case-insensitive substring
          * test against {@link #name()} (the substring {@code "postgres"} also matches {@code "PostgreSQL"}).
          *
-         * @return {@code true} if {@link #name()} contains {@code "postgres"} (case-insensitively)
+         * @return {@code true} if {@link #name()} contains {@code "postgres"} (ASCII case-insensitively)
          */
         public boolean isPostgreSQL() {
-            return Strings.containsIgnoreCase(name, "postgres");
+            return containsAsciiIgnoreCase(name, "postgres");
         }
 
         /**
-         * Returns whether this descriptor names Microsoft SQL Server. The match is a case-insensitive
+         * Returns whether this descriptor names Microsoft SQL Server. The match is an ASCII case-insensitive
          * substring test against {@link #name()}, so raw JDBC values such as {@code "Microsoft SQL Server"}
          * are recognized.
          *
-         * @return {@code true} if {@link #name()} contains {@code "sql server"} or {@code "sqlserver"} (case-insensitively)
+         * @return {@code true} if {@link #name()} contains {@code "sql server"} or {@code "sqlserver"} (ASCII case-insensitively)
          */
         public boolean isSQLServer() {
-            return Strings.containsIgnoreCase(name, "sql server") || Strings.containsIgnoreCase(name, "sqlserver");
+            return containsAsciiIgnoreCase(name, "sql server") || containsAsciiIgnoreCase(name, "sqlserver");
         }
 
         /**
-         * Returns whether this descriptor names Oracle Database. The match is a case-insensitive
+         * Returns whether this descriptor names Oracle Database. The match is an ASCII case-insensitive
          * substring test against {@link #name()}, so raw JDBC values from
          * {@code DatabaseMetaData.getDatabaseProductName()} such as {@code "Oracle Database 19c"}
          * are recognized.
          *
-         * @return {@code true} if {@link #name()} contains {@code "oracle"} (case-insensitively)
+         * @return {@code true} if {@link #name()} contains {@code "oracle"} (ASCII case-insensitively)
          */
         public boolean isOracle() {
-            return Strings.containsIgnoreCase(name, "oracle");
+            return containsAsciiIgnoreCase(name, "oracle");
         }
 
         /**
-         * Returns whether this descriptor names IBM DB2. The match is a case-insensitive substring
-         * test against {@link #name()}.
+         * Returns whether this descriptor names IBM DB2. The match is an ASCII case-insensitive token test
+         * against {@link #name()} (bounded on both sides by start/end of string or a non-alphanumeric character),
+         * so JDBC product names such as {@code "DB2"}, {@code "IBM DB2"}, and {@code "DB2/LINUXX8664"} match
+         * without false positives on names like {@code "MariaDB2"} or {@code "DuckDB2"}.
          *
-         * @return {@code true} if {@link #name()} contains {@code "db2"} (case-insensitively)
+         * @return {@code true} if {@link #name()} contains {@code "db2"} as a standalone ASCII token (case-insensitively)
          */
         public boolean isDB2() {
-            return Strings.containsIgnoreCase(name, "db2");
+            return containsAsciiTokenIgnoreCase(name, "db2");
         }
 
         /**
-         * Returns whether this descriptor names H2 Database. The match is a case-insensitive substring
-         * test against {@link #name()}.
+         * Returns whether this descriptor names H2 Database. The match is an ASCII case-insensitive token test
+         * against {@link #name()} (bounded on both sides by start/end of string or a non-alphanumeric character),
+         * so JDBC product names such as {@code "H2"} and {@code "H2 Database"} match without false positives on
+         * strings like {@code "PostgreSQL 16 (patch2)"} or {@code "branch2"}.
          *
-         * @return {@code true} if {@link #name()} contains {@code "h2"} (case-insensitively)
+         * @return {@code true} if {@link #name()} contains {@code "h2"} as a standalone ASCII token (case-insensitively)
          */
         public boolean isH2() {
-            return Strings.containsIgnoreCase(name, "h2");
+            return containsAsciiTokenIgnoreCase(name, "h2");
         }
 
         /**
-         * Returns whether this descriptor names SQLite. The match is a case-insensitive substring test
+         * Returns whether this descriptor names SQLite. The match is an ASCII case-insensitive substring test
          * against {@link #name()}.
          *
-         * @return {@code true} if {@link #name()} contains {@code "sqlite"} (case-insensitively)
+         * @return {@code true} if {@link #name()} contains {@code "sqlite"} (ASCII case-insensitively)
          */
         public boolean isSQLite() {
-            return Strings.containsIgnoreCase(name, "sqlite");
+            return containsAsciiIgnoreCase(name, "sqlite");
+        }
+
+        // Strict ASCII case-folding prevents Unicode non-ASCII equivalents (such as U+017F 'ſ' for 's')
+        // from falsely matching database product names.
+        private static boolean containsAsciiIgnoreCase(final String text, final String lowerAsciiTarget) {
+            final int targetLen = lowerAsciiTarget.length();
+            final int limit = text.length() - targetLen;
+
+            for (int i = 0; i <= limit; i++) {
+                if (matchesAsciiLower(text, i, lowerAsciiTarget)) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        // Token-boundary check prevents short product names ("h2", "db2") from matching substrings inside
+        // unrelated words such as "patch2", "oauth2", "MariaDB2", "DuckDB2", or non-ASCII alphanumeric names ("CaféH2", "H2٠").
+        private static boolean containsAsciiTokenIgnoreCase(final String text, final String lowerAsciiToken) {
+            final int textLen = text.length();
+            final int tokenLen = lowerAsciiToken.length();
+            final int limit = textLen - tokenLen;
+
+            for (int i = 0; i <= limit; i++) {
+                if ((i == 0 || !Character.isLetterOrDigit(text.codePointBefore(i)))
+                        && (i + tokenLen == textLen || !Character.isLetterOrDigit(text.codePointAt(i + tokenLen)))
+                        && matchesAsciiLower(text, i, lowerAsciiToken)) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static boolean matchesAsciiLower(final String text, final int offset, final String lowerAsciiTarget) {
+            for (int j = 0, len = lowerAsciiTarget.length(); j < len; j++) {
+                char ch = text.charAt(offset + j);
+                if (ch >= 'A' && ch <= 'Z') {
+                    ch = (char) (ch + ('a' - 'A'));
+                }
+                if (ch != lowerAsciiTarget.charAt(j)) {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         /**
@@ -499,7 +556,6 @@ public class SqlDialect {
 
             while (i < len) {
                 long value = 0L;
-                final int compStart = i;
 
                 while (i < len && isAsciiDigit(version.charAt(i))) {
                     final int digit = version.charAt(i) - '0';
@@ -510,10 +566,6 @@ public class SqlDialect {
 
                     value = value * 10L + digit;
                     i++;
-                }
-
-                if (i == compStart) {
-                    return -1;
                 }
 
                 if (i < len && version.charAt(i) == '.') {

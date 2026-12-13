@@ -165,9 +165,4 @@ public abstract class Clause extends Cell {
 
         return cond;
     }
-
-    private static boolean isSetOperation(final Operator operator) {
-        return operator == Operator.UNION || operator == Operator.UNION_ALL || operator == Operator.INTERSECT || operator == Operator.EXCEPT
-                || operator == Operator.MINUS;
-    }
 }

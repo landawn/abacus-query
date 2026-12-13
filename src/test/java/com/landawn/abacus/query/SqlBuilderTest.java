@@ -1366,17 +1366,13 @@ public class SqlBuilderTest extends TestBase {
                     "Rejected input must not allocate a builder whose pooled StringBuilder cannot be released");
         }
 
-        // Regression: KEBAB_CASE was rejected only by the Dsl constructor, so a SqlBuilder subclass calling
-        // super(kebabDialect) still rendered hyphenated (invalid) identifiers.
+        // Regression: KEBAB_CASE is rejected at SqlDialect construction so neither Dsl nor any
+        // SqlBuilder subclass can ever receive a KEBAB_CASE dialect and render hyphenated identifiers.
         @Test
         void testKebabCaseNamingPolicyIsRejectedByBuilderConstructor() {
-            final SqlDialect kebab = SqlDialect.builder().namingPolicy(NamingPolicy.KEBAB_CASE).sqlPolicy(SqlDialect.SqlPolicy.PARAMETERIZED_SQL).build();
-            final IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> new SqlBuilder(kebab) {
-            });
+            final IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> SqlDialect.builder().namingPolicy(NamingPolicy.KEBAB_CASE).sqlPolicy(SqlDialect.SqlPolicy.PARAMETERIZED_SQL).build());
             assertTrue(e.getMessage().contains("KEBAB_CASE"), e.getMessage());
-
-            final IllegalArgumentException viaDsl = assertThrows(IllegalArgumentException.class, () -> Dsl.forDialect(kebab));
-            assertEquals(viaDsl.getMessage(), e.getMessage());
         }
 
         @Test
@@ -6802,7 +6798,7 @@ public class SqlBuilderTest extends TestBase {
     void testNullSqlDialectFallsBackToDefaultSqlDialect() {
         final SqlBuilder builder = new SqlBuilder((SqlDialect) null);
         assertEquals(NamingPolicy.SNAKE_CASE, builder._namingPolicy);
-        assertEquals(SqlPolicy.RAW_SQL, builder._sqlPolicy);
+        assertEquals(SqlPolicy.PARAMETERIZED_SQL, builder._sqlPolicy);
         builder.releaseResources();
     }
 
@@ -7182,5 +7178,388 @@ public class SqlBuilderTest extends TestBase {
         assertEquals("SELECT * FROM t WHERE id IN (SELECT id FROM s WHERE x = ?) UNION SELECT * FROM u WHERE y = ?", composed.query());
         assertEquals(List.of(2, 3), composed.parameters());
         assertNull(parent._namedParameterNameOccurrences);
+    }
+
+    @Test
+    void testNullOperatorRejectsBeforeMutatingBufferAndRollsBackOnWhere() {
+        final List<Condition> nullOpConditions = List.of(new com.landawn.abacus.query.condition.Equal("status", "active") {
+            @Override
+            public Operator operator() {
+                return null;
+            }
+        }, new com.landawn.abacus.query.condition.Between("age", 18, 65) {
+            @Override
+            public Operator operator() {
+                return null;
+            }
+        }, new com.landawn.abacus.query.condition.In("status", List.of("a", "b")) {
+            @Override
+            public Operator operator() {
+                return null;
+            }
+        }, new com.landawn.abacus.query.condition.In(List.of("a", "b"), List.of(List.of(1, 2))) {
+            @Override
+            public Operator operator() {
+                return null;
+            }
+        }, new com.landawn.abacus.query.condition.InSubQuery("deptId", Filters.subQuery("SELECT id FROM dept")) {
+            @Override
+            public Operator operator() {
+                return null;
+            }
+        }, new Where(Filters.eq("a", 1)) {
+            @Override
+            public Operator operator() {
+                return null;
+            }
+        }, new Having(Filters.gt("cnt", 5)) {
+            @Override
+            public Operator operator() {
+                return null;
+            }
+        }, new com.landawn.abacus.query.condition.On(Filters.eq("a", 1)) {
+            @Override
+            public Operator operator() {
+                return null;
+            }
+        }, new com.landawn.abacus.query.condition.Exists(Filters.subQuery("SELECT 1 FROM t")) {
+            @Override
+            public Operator operator() {
+                return null;
+            }
+        }, new com.landawn.abacus.query.condition.Not(Filters.eq("a", 1)) {
+            @Override
+            public Operator operator() {
+                return null;
+            }
+        }, new Junction(Operator.AND) {
+            @Override
+            public Operator operator() {
+                return null;
+            }
+        }, new Junction(Operator.AND, Filters.eq("a", 1)) {
+            @Override
+            public Operator operator() {
+                return null;
+            }
+        }, new Junction(Operator.AND, Filters.eq("a", 1), Filters.eq("b", 2)) {
+            @Override
+            public Operator operator() {
+                return null;
+            }
+        });
+
+        final SqlBuilder direct = PSC.select("*").from("t");
+        final String beforeSql = direct._sb.toString();
+        for (final Condition cond : nullOpConditions) {
+            final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> direct.appendCondition(cond),
+                    cond.getClass().getSuperclass().getSimpleName());
+            assertEquals("'operator' cannot be null", ex.getMessage());
+            assertEquals(beforeSql, direct._sb.toString(), "appendCondition must not mutate _sb before checking operator");
+            assertTrue(direct._parameters.isEmpty(), "appendCondition must not mutate _parameters before checking operator");
+        }
+        assertEquals("SELECT * FROM t WHERE ok = ?", direct.where(Filters.eq("ok", 1)).build().query());
+
+        // Subclass path for Not (ComposableCell branch) also checks operator before mutating _sb.
+        final SqlBuilder subclass = new SqlBuilder(PSC.sqlDialect()) {
+        };
+        subclass._op = com.landawn.abacus.util.OperationType.QUERY;
+        subclass._propOrColumnNames = List.of("*");
+        subclass.from("t");
+        final String subclassBefore = subclass._sb.toString();
+        final Condition nullOpNot = new com.landawn.abacus.query.condition.Not(Filters.eq("a", 1)) {
+            @Override
+            public Operator operator() {
+                return null;
+            }
+        };
+        final IllegalArgumentException subclassErr = assertThrows(IllegalArgumentException.class, () -> subclass.appendCondition(nullOpNot));
+        assertEquals("'operator' cannot be null", subclassErr.getMessage());
+        assertEquals(subclassBefore, subclass._sb.toString());
+        assertTrue(subclass._parameters.isEmpty());
+        assertEquals("SELECT * FROM t WHERE ok = ?", subclass.where(Filters.eq("ok", 2)).build().query());
+
+        // Junction whose operator() becomes null during rendering throws IAE and rolls back where(...) cleanly.
+        final boolean[] rendering = { false };
+        final SqlBuilder junctionBuilder = new SqlBuilder(PSC.sqlDialect()) {
+            @Override
+            protected void appendCondition(final Condition cond) {
+                rendering[0] = true;
+                super.appendCondition(cond);
+            }
+        };
+        junctionBuilder._op = com.landawn.abacus.util.OperationType.QUERY;
+        junctionBuilder._propOrColumnNames = List.of("*");
+        junctionBuilder.from("t");
+        final Junction flippingJunction = new Junction(Operator.AND, Filters.eq("a", 1), Filters.eq("b", 2)) {
+            @Override
+            public Operator operator() {
+                return rendering[0] ? null : Operator.AND;
+            }
+        };
+        final IllegalArgumentException junctionErr = assertThrows(IllegalArgumentException.class, () -> junctionBuilder.where(flippingJunction));
+        assertEquals("'operator' cannot be null", junctionErr.getMessage());
+        assertEquals("SELECT * FROM t", junctionBuilder._sb.toString());
+        assertTrue(junctionBuilder._parameters.isEmpty());
+        assertSql("SELECT * FROM t WHERE c = ?", List.of(3), junctionBuilder.where(Filters.eq("c", 3)).build());
+    }
+
+    @Test
+    void testUsingPerColumnRenderingCustomSubclassAndUninitializedUsing() throws Exception {
+        // Under SQLite, bracket-quoted "[:a--b]" is valid and each column is rendered individually so "--b]" does not swallow "firstName".
+        final Dsl sqlite = Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(ProductInfo.of("SQLite")).build());
+        final String usingConditionSql = sqlite.select("*")
+                .from("a")
+                .append(Criteria.builder().innerJoin("b", new Using("[:a--b]", "firstName")).build())
+                .build()
+                .query();
+        final String usingMethodSql = sqlite.select("*").from("a").innerJoin("b").using("[:a--b]", "firstName").build().query();
+        assertEquals("SELECT * FROM a INNER JOIN b USING ([:a--b], first_name)", usingConditionSql);
+        assertEquals(usingMethodSql, usingConditionSql);
+
+        // Under the default dialect, "[:a--b]" is rejected per-column identically to using("[:a--b]", "firstName") and rolls back cleanly.
+        final SqlBuilder defaultBuilder = PSC.select("*").from("a");
+        final IllegalArgumentException defaultErr = assertThrows(IllegalArgumentException.class,
+                () -> defaultBuilder.append(Criteria.builder().innerJoin("b", new Using("[:a--b]", "firstName")).build()));
+        assertEquals("SQL comment token is not allowed in column expression: [:a--b]", defaultErr.getMessage());
+        assertEquals("SELECT * FROM a", defaultBuilder._sb.toString());
+        assertEquals("SELECT * FROM a INNER JOIN b USING (first_name)",
+                defaultBuilder.append(Criteria.builder().innerJoin("b", new Using("firstName")).build()).build().query());
+
+        // Per-column rendering resolves entity mappings without the builder's table alias, then restores the alias.
+        assertEquals("SELECT a.id AS \"id\" FROM account a INNER JOIN other USING (first_name, last_name) WHERE a.id = ?",
+                PSC.select("id")
+                        .from(com.landawn.abacus.query.entity.Account.class, "a")
+                        .append(Criteria.builder().innerJoin("other", new Using("firstName", "lastName")).build())
+                        .where(Filters.eq("id", 1))
+                        .build()
+                        .query());
+
+        // Custom Using subclass takes the fallback appendCondition(using.condition()) branch inside appendUsingClause.
+        final Using customUsing = new Using("firstName") {
+            @Override
+            public Condition condition() {
+                return Filters.expr("(custom_col)");
+            }
+        };
+        assertEquals("SELECT * FROM a INNER JOIN b USING (custom_col)",
+                PSC.select("*").from("a").append(Criteria.builder().innerJoin("b", customUsing).build()).build().query());
+
+        // Uninitialized Using (package-private no-arg constructor for serialization) has empty columnNames() and null condition().
+        final java.lang.reflect.Constructor<Using> noArgCtor = Using.class.getDeclaredConstructor();
+        noArgCtor.setAccessible(true);
+        final Using uninitializedUsing = noArgCtor.newInstance();
+        assertTrue(uninitializedUsing.columnNames().isEmpty());
+        assertNull(uninitializedUsing.condition());
+
+        final SqlBuilder rollbackBuilder = PSC.select("id").from(com.landawn.abacus.query.entity.Account.class, "a");
+        final IllegalArgumentException uninitErr = assertThrows(IllegalArgumentException.class,
+                () -> rollbackBuilder.mutateAtomically(() -> rollbackBuilder.appendCondition(uninitializedUsing)));
+        assertEquals("'cond' cannot be null", uninitErr.getMessage());
+        assertEquals("a", rollbackBuilder._tableAlias);
+        assertEquals("SELECT a.id AS \"id\" FROM account a WHERE a.id = ?", rollbackBuilder.where(Filters.eq("id", 7)).build().query());
+    }
+
+    @Test
+    void testAppendMultiColumnInClauseRejectsMalformedAndLiveRowsWithRollback() {
+        final com.landawn.abacus.query.condition.In nonCollectionRowIn = new com.landawn.abacus.query.condition.In(List.of("a", "b"), List.of(List.of(1, 2))) {
+            @Override
+            public ImmutableList<?> values() {
+                return ImmutableList.wrap(Arrays.asList(List.of(1, 2), "not-a-row"));
+            }
+        };
+
+        final com.landawn.abacus.query.condition.In nullRowIn = new com.landawn.abacus.query.condition.In(List.of("a", "b"), List.of(List.of(1, 2))) {
+            @Override
+            public ImmutableList<?> values() {
+                return ImmutableList.wrap(Arrays.asList(List.of(1, 2), null));
+            }
+        };
+
+        final Collection<Integer> shrinkingRow = new java.util.AbstractCollection<>() {
+            @Override
+            public java.util.Iterator<Integer> iterator() {
+                return List.of(3).iterator();
+            }
+
+            @Override
+            public int size() {
+                return 2;
+            }
+        };
+        final com.landawn.abacus.query.condition.In shrinkingRowIn = new com.landawn.abacus.query.condition.In(List.of("a", "b"), List.of(List.of(1, 2))) {
+            @Override
+            public ImmutableList<?> values() {
+                return ImmutableList.wrap(Arrays.asList(List.of(1, 2), shrinkingRow));
+            }
+        };
+
+        final Collection<Integer> growingRow = new java.util.AbstractCollection<>() {
+            @Override
+            public java.util.Iterator<Integer> iterator() {
+                return List.of(3, 4, 5).iterator();
+            }
+
+            @Override
+            public int size() {
+                return 2;
+            }
+        };
+        final com.landawn.abacus.query.condition.In growingRowIn = new com.landawn.abacus.query.condition.In(List.of("a", "b"), List.of(List.of(1, 2))) {
+            @Override
+            public ImmutableList<?> values() {
+                return ImmutableList.wrap(Arrays.asList(List.of(1, 2), growingRow));
+            }
+        };
+
+        // Positional policy: row 0 emits (?, ?) and binds [1, 2], row 1 fails -> full rollback of _sb and _parameters.
+        final SqlBuilder positional = PSC.select("*").from("t");
+        assertEquals("Each IN value row must be a Collection, but found java.lang.String",
+                assertThrows(IllegalArgumentException.class, () -> positional.where(nonCollectionRowIn)).getMessage());
+        assertEquals("Each IN value row must be a Collection, but found null",
+                assertThrows(IllegalArgumentException.class, () -> positional.where(nullRowIn)).getMessage());
+        assertEquals("Each IN value row must have 2 elements, but found 1",
+                assertThrows(IllegalArgumentException.class, () -> positional.where(shrinkingRowIn)).getMessage());
+        assertEquals("Each IN value row must have 2 elements, but found more",
+                assertThrows(IllegalArgumentException.class, () -> positional.where(growingRowIn)).getMessage());
+        assertEquals("SELECT * FROM t", positional._sb.toString());
+        assertTrue(positional._parameters.isEmpty());
+        assertSql("SELECT * FROM t WHERE a = ?", List.of(99), positional.where(Filters.eq("a", 99)).build());
+
+        // Named policy: growing live row must throw IAE (not AIOOBE on baseParamNames[c]) and roll back parameter occurrences.
+        final SqlBuilder named = NSC.select("*").from("t");
+        assertEquals("Each IN value row must have 2 elements, but found more",
+                assertThrows(IllegalArgumentException.class, () -> named.where(growingRowIn)).getMessage());
+        assertEquals("Each IN value row must have 2 elements, but found 1",
+                assertThrows(IllegalArgumentException.class, () -> named.where(shrinkingRowIn)).getMessage());
+        assertEquals("SELECT * FROM t", named._sb.toString());
+        assertTrue(named._parameters.isEmpty());
+        assertTrue(named._namedParameterNameOccurrences.isEmpty());
+        assertSql("SELECT * FROM t WHERE a = :a", List.of(99), named.where(Filters.eq("a", 99)).build());
+    }
+
+    @Test
+    void testCreateSubQueryBuilderCustomOverrideValidationAndResourceSafety() {
+        final int activeBefore = AbstractQueryBuilder.activeStringBuilderCounter.get();
+        final SubQuery structuredSub = Filters.subQuery("orders", List.of("user_id"), Filters.eq("status", "PAID"));
+
+        // 1. Valid fresh custom subclass builder runs custom hooks inside structured subqueries.
+        final List<String> hookLog = new ArrayList<>();
+        class HookedSqlBuilder extends SqlBuilder {
+            HookedSqlBuilder(final SqlDialect dialect) {
+                super(dialect);
+            }
+
+            @Override
+            protected SqlBuilder createSubQueryBuilder(final SqlDialect dialect) {
+                hookLog.add("create:" + dialect.sqlPolicy());
+                return new HookedSqlBuilder(dialect);
+            }
+
+            @Override
+            protected void appendCondition(final Condition cond) {
+                if (cond instanceof com.landawn.abacus.query.condition.Equal) {
+                    hookLog.add("eq");
+                }
+                super.appendCondition(cond);
+            }
+        }
+        final HookedSqlBuilder hooked = new HookedSqlBuilder(PSC.sqlDialect());
+        hooked._op = com.landawn.abacus.util.OperationType.QUERY;
+        hooked._propOrColumnNames = List.of("*");
+        final SP hookedSp = hooked.from("users").where(Filters.in("id", structuredSub)).build();
+        assertEquals("SELECT * FROM users WHERE id IN (SELECT user_id FROM orders WHERE status = ?)", hookedSp.query());
+        assertEquals(List.of("PAID"), hookedSp.parameters());
+        assertEquals(List.of("create:PARAMETERIZED_SQL", "eq"), hookLog);
+        assertEquals(activeBefore, AbstractQueryBuilder.activeStringBuilderCounter.get());
+
+        // 2. Returning null throws IllegalStateException and leaves parent open/intact.
+        final SqlBuilder returnsNull = new SqlBuilder(PSC.sqlDialect()) {
+            @Override
+            protected SqlBuilder createSubQueryBuilder(final SqlDialect dialect) {
+                return null;
+            }
+        };
+        returnsNull._op = com.landawn.abacus.util.OperationType.QUERY;
+        returnsNull._propOrColumnNames = List.of("*");
+        returnsNull.from("users");
+        final IllegalStateException nullErr = assertThrows(IllegalStateException.class, () -> returnsNull.where(Filters.in("id", structuredSub)));
+        assertEquals("createSubQueryBuilder(SqlDialect) must not return null", nullErr.getMessage());
+        assertSql("SELECT * FROM users WHERE active = ?", List.of(true), returnsNull.where(Filters.eq("active", true)).build());
+        assertEquals(activeBefore, AbstractQueryBuilder.activeStringBuilderCounter.get());
+
+        // 3. Returning this throws IllegalStateException and MUST NOT close this.
+        final SqlBuilder returnsThis = new SqlBuilder(PSC.sqlDialect()) {
+            @Override
+            protected SqlBuilder createSubQueryBuilder(final SqlDialect dialect) {
+                return this;
+            }
+        };
+        returnsThis._op = com.landawn.abacus.util.OperationType.QUERY;
+        returnsThis._propOrColumnNames = List.of("*");
+        returnsThis.from("users");
+        final IllegalStateException thisErr = assertThrows(IllegalStateException.class, () -> returnsThis.where(Filters.in("id", structuredSub)));
+        assertEquals("createSubQueryBuilder(SqlDialect) must return a fresh SqlBuilder distinct from this", thisErr.getMessage());
+        assertSql("SELECT * FROM users WHERE active = ?", List.of(true), returnsThis.where(Filters.eq("active", true)).build());
+        assertEquals(activeBefore, AbstractQueryBuilder.activeStringBuilderCounter.get());
+
+        // 4. Returning a closed builder throws IllegalStateException and leaves parent open/intact.
+        final SqlBuilder closedExternal = PSC.select("id").from("x");
+        closedExternal.build();
+        final SqlBuilder returnsClosed = new SqlBuilder(PSC.sqlDialect()) {
+            @Override
+            protected SqlBuilder createSubQueryBuilder(final SqlDialect dialect) {
+                return closedExternal;
+            }
+        };
+        returnsClosed._op = com.landawn.abacus.util.OperationType.QUERY;
+        returnsClosed._propOrColumnNames = List.of("*");
+        returnsClosed.from("users");
+        final IllegalStateException closedErr = assertThrows(IllegalStateException.class, () -> returnsClosed.where(Filters.in("id", structuredSub)));
+        assertTrue(closedErr.getMessage().toLowerCase(java.util.Locale.ROOT).contains("closed"), closedErr.getMessage());
+        assertSql("SELECT * FROM users WHERE active = ?", List.of(true), returnsClosed.where(Filters.eq("active", true)).build());
+        assertEquals(activeBefore, AbstractQueryBuilder.activeStringBuilderCounter.get());
+
+        // 5. Returning an already-used active external builder (both _op != null and !_sb.isEmpty()) throws ISE without closing either builder.
+        final SqlBuilder activeStaged = PSC.select("id");
+        final SqlBuilder activeEmitted = PSC.select("id").from("other");
+        final SqlBuilder[] externalTarget = { activeStaged };
+        final SqlBuilder returnsUsed = new SqlBuilder(PSC.sqlDialect()) {
+            @Override
+            protected SqlBuilder createSubQueryBuilder(final SqlDialect dialect) {
+                return externalTarget[0];
+            }
+        };
+        returnsUsed._op = com.landawn.abacus.util.OperationType.QUERY;
+        returnsUsed._propOrColumnNames = List.of("*");
+        returnsUsed.from("users");
+
+        final IllegalStateException stagedErr = assertThrows(IllegalStateException.class, () -> returnsUsed.where(Filters.in("id", structuredSub)));
+        assertEquals("createSubQueryBuilder(SqlDialect) must return a fresh, unused SqlBuilder", stagedErr.getMessage());
+
+        externalTarget[0] = activeEmitted;
+        final IllegalStateException emittedErr = assertThrows(IllegalStateException.class, () -> returnsUsed.where(Filters.in("id", structuredSub)));
+        assertEquals("createSubQueryBuilder(SqlDialect) must return a fresh, unused SqlBuilder", emittedErr.getMessage());
+
+        // Both active external builders and parent builder remain intact and usable.
+        assertEquals("SELECT id FROM staged_tbl", activeStaged.from("staged_tbl").build().query());
+        assertEquals("SELECT id FROM other WHERE x = ?", activeEmitted.where(Filters.eq("x", 1)).build().query());
+        assertSql("SELECT * FROM users WHERE active = ?", List.of(true), returnsUsed.where(Filters.eq("active", true)).build());
+        assertEquals(activeBefore, AbstractQueryBuilder.activeStringBuilderCounter.get());
+
+        // 6. Returning a fresh builder with mismatched SqlPolicy throws ISE, releases the mismatched builder, and leaves parent intact.
+        final SqlBuilder returnsMismatchedPolicy = new SqlBuilder(PSC.sqlDialect()) {
+            @Override
+            protected SqlBuilder createSubQueryBuilder(final SqlDialect dialect) {
+                return new SqlBuilder(NSC.sqlDialect());
+            }
+        };
+        returnsMismatchedPolicy._op = com.landawn.abacus.util.OperationType.QUERY;
+        returnsMismatchedPolicy._propOrColumnNames = List.of("*");
+        returnsMismatchedPolicy.from("users");
+        final IllegalStateException policyErr = assertThrows(IllegalStateException.class, () -> returnsMismatchedPolicy.where(Filters.in("id", structuredSub)));
+        assertEquals("createSubQueryBuilder(SqlDialect) must return a SqlBuilder with the same SqlPolicy", policyErr.getMessage());
+        assertSql("SELECT * FROM users WHERE active = ?", List.of(true), returnsMismatchedPolicy.where(Filters.eq("active", true)).build());
+        assertEquals(activeBefore, AbstractQueryBuilder.activeStringBuilderCounter.get());
     }
 }

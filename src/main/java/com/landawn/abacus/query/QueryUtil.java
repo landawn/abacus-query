@@ -280,6 +280,13 @@ public final class QueryUtil {
          * Those lists are published once and never replaced, so an array built for a slot stays parallel to it.
          */
         final AtomicReferenceArray<PropInfo[]> noExclusionInsertPropInfos = new AtomicReferenceArray<>(2);
+
+        /**
+         * The {@link PropInfo} of each top-level selectable property in {@link #noExclusionPropNames} slot {@code 1},
+         * in list order; used by {@link Filters#anyEqual(Object)}, {@link Filters#allEqual(Object)}, and
+         * {@link Filters#anyOfAllEqual(Collection)} to avoid repeated {@code BeanInfo.getPropInfo} lookups per call.
+         */
+        final AtomicReference<PropInfo[]> noExclusionSelectPropInfos = new AtomicReference<>();
     }
 
     private static final Object UNCACHED_METADATA = new Object();
@@ -366,6 +373,50 @@ public final class QueryUtil {
         }
 
         return result;
+    }
+
+    /**
+     * Returns the cached {@link PropInfo} array for the top-level selectable properties of {@code entityClass}
+     * (parallel to {@code selectPropNames(entityClass, false, null)}), or {@code null} if {@code entityClass} has
+     * no selectable properties or any selectable property cannot be resolved directly as a non-sub-entity
+     * {@link PropInfo} on {@code entityClass}.
+     *
+     * @param entityClass the entity bean class
+     * @return the shared non-empty {@code PropInfo[]} (must not be modified), or {@code null} when there are no
+     *         selectable properties or callers should fall back to by-name resolution
+     * @throws IllegalArgumentException if {@code entityClass} is {@code null} or not a bean class
+     * @throws UnsupportedOperationException if bean metadata configures an unsupported date format
+     */
+    static PropInfo[] selectTopLevelPropInfos(final Class<?> entityClass) {
+        N.checkArgNotNull(entityClass, cs.entityClass);
+
+        final ClassMetadata metadata = metadataFor(entityClass);
+        PropInfo[] result = metadata.noExclusionSelectPropInfos.get();
+
+        if (result != null) {
+            return result;
+        }
+
+        final ImmutableList<String> propNames = getNoExclusionPropNames(metadata, entityClass, 1);
+
+        if (propNames.isEmpty()) {
+            return null;
+        }
+
+        final BeanInfo beanInfo = ParserUtil.getBeanInfo(entityClass);
+        final PropInfo[] resolved = new PropInfo[propNames.size()];
+
+        for (int i = 0, len = propNames.size(); i < len; i++) {
+            final PropInfo propInfo = beanInfo.getPropInfo(propNames.get(i));
+
+            if (propInfo == null || propInfo.isSubEntity) {
+                return null;
+            }
+
+            resolved[i] = propInfo;
+        }
+
+        return metadata.noExclusionSelectPropInfos.compareAndSet(null, resolved) ? resolved : metadata.noExclusionSelectPropInfos.get();
     }
 
     /**
@@ -488,20 +539,21 @@ public final class QueryUtil {
                 result = namingPropColumnInfoMap.get(slot);
 
                 if (result == null) {
-                    final Map<String, ColumnInfo> newPropColumnInfoMap = N.newHashMap(propToColumnNameMap.size() * 2);
+                    if (propToColumnNameMap.isEmpty()) {
+                        result = ImmutableMap.empty();
+                    } else {
+                        final Map<String, ColumnInfo> newPropColumnInfoMap = N.newHashMap(propToColumnNameMap.size() * 2);
 
-                    for (final Map.Entry<String, String> entry : propToColumnNameMap.entrySet()) {
-                        final ColumnInfo columnInfo = new ColumnInfo(entry.getValue(), isUnqualifiedColumnName(entry.getValue()));
-                        newPropColumnInfoMap.put(entry.getKey(), columnInfo);
+                        for (final Map.Entry<String, String> entry : propToColumnNameMap.entrySet()) {
+                            final ColumnInfo columnInfo = new ColumnInfo(entry.getValue(), isUnqualifiedColumnName(entry.getValue()));
+                            newPropColumnInfoMap.put(entry.getKey(), columnInfo);
 
-                        if (!propToColumnNameMap.containsKey(entry.getValue())) {
-                            newPropColumnInfoMap.put(entry.getValue(), columnInfo);
+                            if (!propToColumnNameMap.containsKey(entry.getValue())) {
+                                newPropColumnInfoMap.put(entry.getValue(), columnInfo);
+                            }
                         }
-                    }
 
-                    result = ImmutableMap.wrap(newPropColumnInfoMap);
-
-                    if (!result.isEmpty()) {
+                        result = ImmutableMap.wrap(newPropColumnInfoMap);
                         registerColumnInfoMapOwner(result, entityClass);
                     }
 
@@ -624,7 +676,7 @@ public final class QueryUtil {
 
         if (isUnicodeQuotedIdentifierStart(columnName, 0)) {
             final int end = unicodeQuotedIdentifierEnd(columnName, 0);
-            return end >= 0 && skipIdentifierWhitespace(columnName, end) == columnName.length();
+            return end == columnName.length();
         }
 
         if (first == SK._DOUBLE_QUOTE || first == SK._BACKTICK || first == '[') {
@@ -687,7 +739,7 @@ public final class QueryUtil {
         final int identifierEnd = closingQuote + 1;
         int index = skipIdentifierWhitespace(text, identifierEnd);
 
-        if (!text.regionMatches(true, index, "UESCAPE", 0, 7)) {
+        if (!matchesAsciiIgnoreCase(text, index, Math.min(text.length(), index + 7), "UESCAPE")) {
             return identifierEnd;
         }
 
@@ -775,10 +827,15 @@ public final class QueryUtil {
         return index + 1;
     }
 
-    /** Skips whitespace between the parts of a Unicode-quoted identifier without changing the rendered text. */
+    /** Skips ASCII SQL whitespace between the parts of a Unicode-quoted identifier without changing the rendered text. */
     private static int skipIdentifierWhitespace(final String text, int index) {
-        while (index < text.length() && Character.isWhitespace(text.charAt(index))) {
-            index++;
+        while (index < text.length()) {
+            final char ch = text.charAt(index);
+            if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\f') {
+                index++;
+            } else {
+                break;
+            }
         }
 
         return index;
@@ -820,7 +877,7 @@ public final class QueryUtil {
                 return i;
             }
 
-            if (isUnicodeQuotedIdentifierStart(text, i)) {
+            if ((i == fromIndex || !isUnquotedIdentifierCodePoint(text.codePointBefore(i))) && isUnicodeQuotedIdentifierStart(text, i)) {
                 final int end = unicodeQuotedIdentifierEnd(text, i);
 
                 if (end >= 0) {
@@ -857,6 +914,7 @@ public final class QueryUtil {
             | BLOCK_SCAN_DOLLAR_QUOTES;
     private static final int TRIPLE_QUOTE_READING = BLOCK_SCAN_TRIPLE_QUOTES | BLOCK_SCAN_BACKSLASH_ESCAPES | BLOCK_SCAN_HASH_COMMENTS
             | BLOCK_SCAN_CR_ENDS_LINE_COMMENT;
+    // CockroachDB terminates -- comments at '\n' only (not lone '\r'), unlike PostgreSQL.
     private static final int BYTE_STRING_READING = BLOCK_SCAN_BYTE_STRINGS | BLOCK_SCAN_ESCAPE_STRINGS | BLOCK_SCAN_NESTED_COMMENTS | BLOCK_SCAN_DOLLAR_QUOTES;
 
     private enum ScanEnd {
@@ -1004,7 +1062,16 @@ public final class QueryUtil {
         return false;
     }
 
-    static boolean mayStartArrayAccess(final String sql, final int bracket) {
+    /**
+     * Reports whether the {@code '['} at {@code bracket} can open a PostgreSQL/standard array subscript or
+     * {@code ARRAY[...]} constructor rather than a SQL Server/SQLite bracket-quoted identifier.
+     *
+     * @param sql the SQL text to inspect (must not be {@code null})
+     * @param bracket the index of {@code '['} in {@code sql}
+     * @return {@code true} if the preceding token indicates an array subscript or constructor
+     */
+    @Internal
+    public static boolean mayStartArrayAccess(final String sql, final int bracket) {
         if (SqlParser.isGluedSubscript(sql, bracket)) {
             return true;
         }
@@ -1045,7 +1112,17 @@ public final class QueryUtil {
             return true;
         }
 
-        return (sql.contains("b'") || sql.contains("B'")) && sql.contains("\\'") && scanComments(sql, BYTE_STRING_READING, lastBlockStart) == expected;
+        if ((sql.contains("b'") || sql.contains("B'")) && sql.contains("\\'")) {
+            if (scanComments(sql, BYTE_STRING_READING, lastBlockStart) == expected) {
+                return true;
+            }
+            // Also check CR-terminated line comments when scanning for open block comments (fail-closed across dialects).
+            if (expected == ScanEnd.BLOCK_COMMENT && scanComments(sql, BYTE_STRING_READING | BLOCK_SCAN_CR_ENDS_LINE_COMMENT, lastBlockStart) == expected) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -1183,9 +1260,42 @@ public final class QueryUtil {
      */
     @Internal
     public static int dollarQuoteEnd(final String sql, final int index) {
+        return dollarQuoteEnd(sql, index, false);
+    }
+
+    /**
+     * Returns the index just past the closing tag of a dollar-quoted literal starting at {@code index},
+     * {@code 0} if no dollar quote opens there, or {@code -1} if unterminated.
+     *
+     * @param sql the text to scan (must not be {@code null})
+     * @param index an index of {@code sql}
+     * @param h2 if {@code true}, only bare {@code $$} opens a dollar-quoted literal (H2 rules); if {@code false},
+     *           tagged {@code $tag$} delimiters are also recognized (PostgreSQL rules)
+     * @return the index just past the closing tag, {@code 0}, or {@code -1}
+     * @throws IllegalArgumentException if {@code sql} is {@code null}
+     * @throws IndexOutOfBoundsException if {@code index} is negative or not less than {@code sql.length()}
+     */
+    @Internal
+    public static int dollarQuoteEnd(final String sql, final int index, final boolean h2) {
         N.checkArgNotNull(sql, cs.sql);
 
-        return sql.charAt(index) == '$' ? SqlParser.dollarQuoteEnd(sql, index, false) : 0;
+        return sql.charAt(index) == '$' ? SqlParser.dollarQuoteEnd(sql, index, h2) : 0;
+    }
+
+    /**
+     * Returns a predicate matching {@code '#'} positions in {@code sql} that {@link SqlParser} classifies as
+     * SQL Server temporary-table identifiers (evaluated in synthetic {@code FROM} context) rather than MySQL
+     * hash comments.
+     *
+     * @param sql the SQL fragment to inspect (must not be {@code null})
+     * @return predicate accepting a zero-based index into {@code sql}
+     * @throws IllegalArgumentException if {@code sql} is {@code null}
+     */
+    @Internal
+    public static java.util.function.IntPredicate hashPrefixedIdentifierMatcher(final String sql) {
+        N.checkArgNotNull(sql, cs.sql);
+        final java.util.function.IntPredicate matcher = SqlParser.hashPrefixedIdentifierMatcher("FROM " + sql, SqlParser.tokenizer().tokenizerConfig());
+        return index -> index >= 0 && matcher.test(index + 5);
     }
 
     /**
@@ -1654,7 +1764,7 @@ public final class QueryUtil {
         }
 
         if (N.isEmpty(propColumnNameMap)) {
-            propColumnNameMap = N.emptyMap();
+            return ImmutableMap.empty();
         }
 
         return ImmutableMap.wrap(propColumnNameMap);
@@ -2224,8 +2334,13 @@ public final class QueryUtil {
             case 1000:
                 return QM_1000;
             default:
-                checkPlaceholderLength(placeholderCount, 0);
-                return Strings.repeat("?", placeholderCount, ", ");
+                if (placeholderCount < 1000) {
+                    return QM_1000.substring(0, 3 * placeholderCount - 2);
+                }
+
+                final StringBuilder sb = new StringBuilder(checkPlaceholderLength(placeholderCount, 0));
+                appendPlaceholders(sb, placeholderCount);
+                return sb.toString();
         }
     }
 
@@ -2913,6 +3028,7 @@ public final class QueryUtil {
         final String first = tokens.get(start);
         int last = start;
         boolean hasComment = false;
+        boolean pendingComment = false;
         StringBuilder joined = null;
         for (int i = start + 1; i < end; i++) {
             final String part = tokens.get(i);
@@ -2920,7 +3036,7 @@ public final class QueryUtil {
                 continue;
             }
             if (part.startsWith("/*") || isRetainedHashComment(part)) {
-                hasComment = true;
+                pendingComment = true;
                 continue;
             }
             if (tokens.get(last).endsWith(SK.PERIOD) ? !isRawIdentifierStart(part, 0) : !part.startsWith(SK.PERIOD)) {
@@ -2932,6 +3048,9 @@ public final class QueryUtil {
                 }
                 joined = new StringBuilder(first);
             }
+            // Only record comments that sat inside the joined path, not trailing comments after the final segment.
+            hasComment |= pendingComment;
+            pendingComment = false;
             joined.append(part);
             last = i;
             if (identifierNameEnd(part, 0) < part.length()) {
@@ -3012,20 +3131,31 @@ public final class QueryUtil {
         int typeNameState = TYPE_NAME_NONE; // the name after a "::" cast or COLLATE
         String previousNonTrivia = ""; // nearest preceding non-trivia token (O(1) lookbehind)
         int nextNonTriviaIndex = -1; // monotonic index of the nearest following non-trivia token (O(n) total lookahead)
+        // Tracks continued string literals across collapsed whitespace and retained block comments ("'a' /* /* c */ */\n'b'").
+        boolean afterStringLiteral = false;
+        int nextAfterBlockCommentIndex = -1;
+        boolean nextAfterBlockCommentIsSingleQuote = false;
 
         for (int i = 0; i < end; i++) {
             String token = tokens.get(i);
             boolean chainable = false; // a directly following "[...]" continues a subscript chain
 
-            if (token.startsWith("/*") || isRetainedHashComment(token)) {
+            if (token.startsWith("/*")) {
                 sb.append(token);
                 afterGluedSubscript = false;
                 continue;
             }
 
+            if (isRetainedHashComment(token)) {
+                sb.append(token);
+                afterGluedSubscript = false;
+                afterStringLiteral = false;
+                continue;
+            }
+
             // Projection discovery visits source columns only. A result label can look exactly
             // like a child property, while CAST(... AS type) still belongs to the expression.
-            if (rendering.stopAtResultAlias() && depth == 0 && parenLevel == 0 && !inBracedPlaceholder && "AS".equalsIgnoreCase(token)) {
+            if (rendering.stopAtResultAlias() && depth == 0 && parenLevel == 0 && !inBracedPlaceholder && equalsAsciiIgnoreCase(token, "AS")) {
                 return;
             }
 
@@ -3054,7 +3184,7 @@ public final class QueryUtil {
                 } else if (castTypeAngleDepth <= 0) {
                     if (SK.COMMA.equals(token)) {
                         castTypeLevel = 0;
-                    } else if ("FORMAT".equalsIgnoreCase(token) || "AT".equalsIgnoreCase(token) || "DEFAULT".equalsIgnoreCase(token)) {
+                    } else if (equalsAsciiIgnoreCase(token, "FORMAT") || equalsAsciiIgnoreCase(token, "AT") || equalsAsciiIgnoreCase(token, "DEFAULT")) {
                         if (nextNonTriviaIndex <= i) {
                             nextNonTriviaIndex = findNextNonTriviaIndex(tokens, i);
                         }
@@ -3197,26 +3327,42 @@ public final class QueryUtil {
                     // Propagate chainable so a chained subscript after the upper bound (e.g. arr[1:matrix[rowIdx][colIdx]])
                     // is recognized as continuing the subscript chain rather than copied as a bracket-quoted identifier.
                     chainable = endsWithGluedSubscript(token, colon + 1);
-                } else if (SK.SPACE.equals(token) && i > 0 && i + 1 < tokens.size() && tokens.get(i - 1).endsWith("'") && tokens.get(i + 1).startsWith("'")
-                        && sb.length() > 0 && sb.charAt(sb.length() - 1) == SK._SINGLE_QUOTE) {
+                } else if (SK.SPACE.equals(token) && afterStringLiteral && i > 0 && i + 1 < tokens.size()) {
                     // The tokenizer collapses a whitespace run, line breaks and line comments included, into " ". Between two
-                    // string literals that changes the SQL: the standard (and PostgreSQL) concatenate adjacent literals only
-                    // across a line break ('a'\n'b' is 'ab', 'a' 'b' is a syntax error), so keep a line break that the gap
-                    // contained, as ParsedSql does. The next token may be the first verbatim one; its offset is still known.
-                    if (sourceOffsets == null) {
-                        // Empty when the text has no line break at all, so most expressions are never aligned.
-                        sourceOffsets = containsLineBreak(expr, 0, expr.length())
-                                ? tokenSourceOffsets(expr, tokens, Math.min(end, tokens.size() - 1), rendering.hashComments())
-                                : N.EMPTY_INT_ARRAY;
+                    // string literals (even with retained block comments in between) that changes the SQL: the standard (and PostgreSQL)
+                    // concatenate adjacent literals only across a line break ('a'\n'b' is 'ab', 'a' 'b' is a syntax error),
+                    // so keep a line break that the gap contained, as ParsedSql does.
+                    if (nextAfterBlockCommentIndex <= i) {
+                        int k = i + 1;
+                        while (k < tokens.size() && (SK.SPACE.equals(tokens.get(k)) || tokens.get(k).startsWith("/*"))) {
+                            k++;
+                        }
+                        nextAfterBlockCommentIndex = k;
+                        nextAfterBlockCommentIsSingleQuote = k < tokens.size() && tokens.get(k).startsWith("'");
                     }
 
-                    final boolean lineBreak = sourceOffsets.length > 0 && sourceOffsets[i - 1] >= 0 && sourceOffsets[i + 1] >= 0
-                            && containsLineBreak(expr, sourceOffsets[i - 1] + tokens.get(i - 1).length(), sourceOffsets[i + 1]);
+                    if (nextAfterBlockCommentIsSingleQuote) {
+                        if (sourceOffsets == null) {
+                            // Empty when the text has no line break at all, so most expressions are never aligned.
+                            sourceOffsets = containsLineBreak(expr, 0, expr.length())
+                                    ? tokenSourceOffsets(expr, tokens, Math.min(end, tokens.size() - 1), rendering.hashComments())
+                                    : N.EMPTY_INT_ARRAY;
+                        }
 
-                    sb.append(lineBreak ? "\n" : token);
+                        final boolean lineBreak = sourceOffsets.length > 0 && sourceOffsets[i - 1] >= 0 && sourceOffsets[i + 1] >= 0
+                                && containsLineBreak(expr, sourceOffsets[i - 1] + tokens.get(i - 1).length(), sourceOffsets[i + 1]);
+
+                        sb.append(lineBreak ? "\n" : token);
+                    } else {
+                        sb.append(token);
+                    }
                 } else {
                     sb.append(token);
                 }
+            }
+
+            if (!SK.SPACE.equals(token)) {
+                afterStringLiteral = sb.length() > 0 && sb.charAt(sb.length() - 1) == SK._SINGLE_QUOTE && token.endsWith("'");
             }
 
             if (typeNamePart) {
@@ -3228,7 +3374,7 @@ public final class QueryUtil {
             } else if (!placeholder && castTypeLevel == 0) {
                 typeNameState = typeNameStateAfter(token);
 
-                if (castCallLevels != null && castCallLevels.get(parenLevel) && "AS".equalsIgnoreCase(token)) {
+                if (castCallLevels != null && castCallLevels.get(parenLevel) && equalsAsciiIgnoreCase(token, "AS")) {
                     castTypeLevel = parenLevel;
                     castTypeAngleDepth = 0;
                 }
@@ -3261,7 +3407,8 @@ public final class QueryUtil {
 
     /** Whether a '(' preceded by {@code previousNonTrivia} opens a {@code CAST}, {@code TRY_CAST} or {@code SAFE_CAST} call. */
     private static boolean isCastCall(final String previousNonTrivia) {
-        return "CAST".equalsIgnoreCase(previousNonTrivia) || "TRY_CAST".equalsIgnoreCase(previousNonTrivia) || "SAFE_CAST".equalsIgnoreCase(previousNonTrivia);
+        return equalsAsciiIgnoreCase(previousNonTrivia, "CAST") || equalsAsciiIgnoreCase(previousNonTrivia, "TRY_CAST")
+                || equalsAsciiIgnoreCase(previousNonTrivia, "SAFE_CAST");
     }
 
     /**
@@ -3270,7 +3417,7 @@ public final class QueryUtil {
      * is part of the type's name instead: the schema in {@code CAST(id AS format . order_status)}.
      */
     private static boolean isCastClauseAfterType(final String previousNonTrivia, final String nextNonTrivia) {
-        return !"AS".equalsIgnoreCase(previousNonTrivia) && !previousNonTrivia.endsWith(".") && !nextNonTrivia.startsWith(".");
+        return !equalsAsciiIgnoreCase(previousNonTrivia, "AS") && !previousNonTrivia.endsWith(".") && !nextNonTrivia.startsWith(".");
     }
 
     /** Index of the nearest non-trivia token after {@code tokens[index]}, or {@code tokens.size()} if none. */
@@ -3328,7 +3475,7 @@ public final class QueryUtil {
      * that glues a type to a cast ({@code id::"types"}, {@code id::types.}) leaves its name open to more parts.
      */
     private static int typeNameStateAfter(final String token) {
-        if ("COLLATE".equalsIgnoreCase(token)) {
+        if (equalsAsciiIgnoreCase(token, "COLLATE")) {
             return TYPE_NAME_PART_EXPECTED;
         }
 
@@ -3343,6 +3490,10 @@ public final class QueryUtil {
 
     /** The index just past the last {@code ::} in {@code token} outside quoted regions and subscripts, or {@code -1}. */
     private static int gluedCastTypeStart(final String token) {
+        if (token.length() < 2 || token.indexOf("::") < 0) {
+            return -1;
+        }
+
         int typeStart = -1;
         final SqlParser.QuoteScanMemo quotes = SqlParser.quoteMemoFor(token);
 
@@ -3949,14 +4100,15 @@ public final class QueryUtil {
 
     /**
      * Returns the index of the first token whose extent depends on whether a backslash escapes a quote, or
-     * {@code -1} if there is none (see {@link #containsBackslashEscapedQuote(String)}). A retained block comment
+     * {@code -1} if there is none (see {@link #containsBackslashEscapedQuote(String)}). A retained block or hash comment
      * never depends on it.
      */
     private static int firstEscapeDependentToken(final List<String> tokens) {
         for (int i = 0, size = tokens.size(); i < size; i++) {
             final String token = tokens.get(i);
 
-            if (token.length() > 2 && !token.startsWith("/*") && token.indexOf('\\') >= 0 && containsBackslashEscapedQuote(token)) {
+            if (token.length() > 2 && !token.startsWith("/*") && !isRetainedHashComment(token) && token.indexOf('\\') >= 0
+                    && containsBackslashEscapedQuote(token)) {
                 return i;
             }
         }
@@ -4453,7 +4605,7 @@ public final class QueryUtil {
      *
      * @param source original sort list, or {@code null} to check every item
      * @param rendered sort list after comment removal
-     * @throws IllegalArgumentException if a checked item has no key
+     * @throws IllegalArgumentException if {@code rendered} is {@code null} or if a checked item has no key
      */
     @Internal
     public static void checkRenderedSortItems(final String source, final String rendered) {
@@ -4462,7 +4614,9 @@ public final class QueryUtil {
 
     static void checkRenderedSortItems(final String source, final String rendered, final boolean mysqlHashComments) {
         N.checkArgNotNull(rendered, "rendered");
-        if (source != null && countHashes(source) <= countHashes(rendered)) {
+        // Do not compare countHashes(source) <= countHashes(rendered): column mapping can introduce a '#'
+        // into rendered (e.g. a mapped "#col" or comment) while another sort item lost its key to hash stripping.
+        if (source != null && source.indexOf('#') < 0) {
             return;
         }
 
@@ -4471,9 +4625,10 @@ public final class QueryUtil {
             return;
         }
 
+        final BitSet affected = source == null ? null : sortItemsWithHashes(source);
+
         int depth = 0;
         int item = 0;
-        final BitSet affected = source == null ? null : sortItemsWithHashes(source);
         boolean hasContent = false;
         boolean direction = false;
         final List<String> tokens = SqlParser.tokenizeForParameters(rendered);
@@ -4491,7 +4646,7 @@ public final class QueryUtil {
                 hasContent = false;
             } else {
                 // Keep MyBatis #{...} binding markers atomic so internal commas (e.g. #{x, jdbcType=VARCHAR})
-                // never split a single sort item and shift indices relative to sortItemsWithMySqlHashes.
+                // never split a single sort item and shift indices relative to sortItemsWithHashes.
                 final int markerEnd = skipMyBatisMarkerTokens(tokens, i);
                 if (markerEnd > i) {
                     hasContent = true;
@@ -4500,16 +4655,16 @@ public final class QueryUtil {
                 }
                 // A lone FIRST or LAST may itself be a key. Only NULLS FIRST/LAST forms a modifier.
                 if (!hasContent && depth == 0 && (affected == null || affected.get(item))) {
-                    if (!direction && ("ASC".equalsIgnoreCase(token) || "DESC".equalsIgnoreCase(token))) {
+                    if (!direction && (equalsAsciiIgnoreCase(token, "ASC") || equalsAsciiIgnoreCase(token, "DESC"))) {
                         direction = true;
                         continue;
                     }
-                    if ("NULLS".equalsIgnoreCase(token)) {
+                    if (equalsAsciiIgnoreCase(token, "NULLS")) {
                         int next = i + 1;
                         while (next < tokens.size() && isSortTrivia(tokens.get(next))) {
                             next++;
                         }
-                        if (next < tokens.size() && ("FIRST".equalsIgnoreCase(tokens.get(next)) || "LAST".equalsIgnoreCase(tokens.get(next)))) {
+                        if (next < tokens.size() && (equalsAsciiIgnoreCase(tokens.get(next), "FIRST") || equalsAsciiIgnoreCase(tokens.get(next), "LAST"))) {
                             i = next;
                             continue;
                         }
@@ -4544,6 +4699,9 @@ public final class QueryUtil {
      */
     private static void checkRenderedMySqlSortItems(final String source, final String rendered) {
         final BitSet affected = source == null ? null : sortItemsWithMySqlHashes(source);
+        if (affected != null && affected.isEmpty()) {
+            return;
+        }
         int depth = 0;
         int item = 0;
         boolean hasContent = false;
@@ -4668,9 +4826,29 @@ public final class QueryUtil {
         return ch == '_' || ch == '$' || Character.isLetterOrDigit(ch);
     }
 
-    private static boolean matchesAsciiIgnoreCase(final String text, final int start, final int end, final String keyword) {
-        final int len = keyword.length();
-        return end - start == len && text.regionMatches(true, start, keyword, 0, len);
+    // Strict ASCII case-insensitive comparison prevents Unicode equivalents (e.g. U+017F 'ſ', U+0130 'İ', U+0131 'ı')
+    // from folding into SQL keywords like ASC, DESC, NULLS, FIRST, LAST, AS, CAST, or UESCAPE.
+    private static boolean equalsAsciiIgnoreCase(final String token, final String upperAsciiKeyword) {
+        return token != null && matchesAsciiIgnoreCase(token, 0, token.length(), upperAsciiKeyword);
+    }
+
+    private static boolean matchesAsciiIgnoreCase(final String text, final int start, final int end, final String upperAsciiKeyword) {
+        final int len = upperAsciiKeyword.length();
+        if (end - start != len || start < 0 || end > text.length()) {
+            return false;
+        }
+
+        for (int i = 0; i < len; i++) {
+            char ch = text.charAt(start + i);
+            if (ch >= 'a' && ch <= 'z') {
+                ch = (char) (ch - ('a' - 'A'));
+            }
+            if (ch != upperAsciiKeyword.charAt(i)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
@@ -4765,8 +4943,8 @@ public final class QueryUtil {
         int searchFrom = 0;
         while (true) {
             final int open = token.indexOf("#{", searchFrom);
-            if (open < 0 || token.indexOf('\'', searchFrom, open) >= 0 || token.indexOf('"', searchFrom, open) >= 0
-                    || token.indexOf('`', searchFrom, open) >= 0) {
+            if (open < 0 || token.indexOf('\'', searchFrom, open) >= 0 || token.indexOf('"', searchFrom, open) >= 0 || token.indexOf('`', searchFrom, open) >= 0
+                    || token.indexOf('[', searchFrom, open) >= 0) {
                 return index;
             }
             final int sameTokenClose = token.indexOf('}', open + 2);

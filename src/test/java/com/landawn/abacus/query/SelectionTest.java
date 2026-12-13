@@ -53,13 +53,9 @@ public class SelectionTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> PSC.selectFrom(first.toBuilder().tableAlias(alias).build()), alias);
         }
 
-        final SqlBuilder staged = PSC.select(first.toBuilder().tableAlias("AS a b").build());
-        try {
-            assertThrows(IllegalArgumentException.class, () -> staged.from("account a"));
-            assertEquals("", staged._sb.toString());
-        } finally {
-            staged.releaseResources();
-        }
+        final int activeBefore = AbstractQueryBuilder.activeStringBuilderCounter.get();
+        assertThrows(IllegalArgumentException.class, () -> PSC.select(first.toBuilder().tableAlias("AS a b").build()));
+        assertEquals(activeBefore, AbstractQueryBuilder.activeStringBuilderCounter.get());
     }
 
     // Validate the complete alias declaration, including any text before the identifier.
@@ -444,5 +440,138 @@ public class SelectionTest extends TestBase {
                 return 1;
             }
         };
+    }
+
+    @Test
+    void testEmptyAliasesAndEmptyLiveCollectionsNormalizeToNull() {
+        final Selection withEmptyAliases = Selection.builder(Account.class).tableAlias("").classAlias("").build();
+        final Selection withNullAliases = Selection.builder(Account.class).build();
+        assertNull(withEmptyAliases.tableAlias());
+        assertNull(withEmptyAliases.classAlias());
+        assertEquals(withNullAliases, withEmptyAliases);
+        assertEquals(withNullAliases.hashCode(), withEmptyAliases.hashCode());
+
+        // Live collection reporting non-zero size() while iterating empty still normalizes to null.
+        final java.util.Collection<String> disappearingIncluded = new java.util.AbstractCollection<>() {
+            @Override
+            public java.util.Iterator<String> iterator() {
+                return java.util.Collections.emptyIterator();
+            }
+
+            @Override
+            public int size() {
+                return 1;
+            }
+        };
+        final Selection fromDisappearing = Selection.builder(Account.class).includedPropNames(disappearingIncluded).build();
+        assertNull(fromDisappearing.includedPropNames());
+        assertEquals(withNullAliases, fromDisappearing);
+    }
+
+    @Test
+    void testDisappearingAndChangingExcludedSetsAndSingleSpaceAliasPreservation() {
+        final Selection unset = Selection.builder(Account.class).build();
+
+        // Single-space " " aliases are preserved (unlike "") so Dsl rejects blank aliases at render time.
+        final Selection spaceTableAlias = Selection.builder(Account.class).tableAlias(" ").build();
+        final Selection spaceClassAlias = Selection.builder(Account.class).classAlias(" ").build();
+        final Selection spaceBothAliases = Selection.builder(Account.class).tableAlias(" ").classAlias(" ").build();
+        assertEquals(" ", spaceTableAlias.tableAlias());
+        assertNull(spaceTableAlias.classAlias());
+        assertNull(spaceClassAlias.tableAlias());
+        assertEquals(" ", spaceClassAlias.classAlias());
+        assertEquals(" ", spaceBothAliases.tableAlias());
+        assertEquals(" ", spaceBothAliases.classAlias());
+        assertEquals(spaceBothAliases, spaceBothAliases.toBuilder().build());
+        assertNotEquals(unset, spaceTableAlias);
+        assertNotEquals(unset, spaceClassAlias);
+
+        final int activeBefore = AbstractQueryBuilder.activeStringBuilderCounter.get();
+        final IllegalArgumentException tableErr = assertThrows(IllegalArgumentException.class, () -> PSC.selectFrom(spaceTableAlias));
+        assertTrue(tableErr.getMessage().contains("Table alias"), tableErr.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> PSC.select(spaceTableAlias));
+        final IllegalArgumentException classErr = assertThrows(IllegalArgumentException.class, () -> PSC.selectFrom(spaceClassAlias));
+        assertTrue(classErr.getMessage().contains("Column alias"), classErr.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> PSC.select(spaceClassAlias));
+        assertEquals(activeBefore, AbstractQueryBuilder.activeStringBuilderCounter.get());
+
+        // Disappearing Set (size() == 1, iterator() empty) normalizes excludedPropNames to null.
+        final Set<String> disappearingSet = new java.util.AbstractSet<>() {
+            @Override
+            public Iterator<String> iterator() {
+                return java.util.Collections.emptyIterator();
+            }
+
+            @Override
+            public int size() {
+                return 1;
+            }
+        };
+        final Selection fromDisappearingSet = Selection.builder(Account.class).excludedPropNames(disappearingSet).build();
+        assertNull(fromDisappearingSet.excludedPropNames());
+        assertEquals(unset, fromDisappearingSet);
+        assertEquals(unset.hashCode(), fromDisappearingSet.hashCode());
+
+        // Disappearing SortedSet (non-empty during isEmpty(), emptied before TreeSet copy) also normalizes to null.
+        final TreeSet<String> disappearingSortedSet = new TreeSet<>(String.CASE_INSENSITIVE_ORDER) {
+            private boolean cleared;
+
+            @Override
+            public boolean isEmpty() {
+                if (!cleared) {
+                    cleared = true;
+                    super.clear();
+                    return false;
+                }
+
+                return super.isEmpty();
+            }
+        };
+        disappearingSortedSet.add("status");
+        final Selection fromDisappearingSortedSet = Selection.builder(Account.class).excludedPropNames(disappearingSortedSet).build();
+        assertNull(fromDisappearingSortedSet.excludedPropNames());
+        assertEquals(unset, fromDisappearingSortedSet);
+        assertEquals(unset.hashCode(), fromDisappearingSortedSet.hashCode());
+
+        // Mutable Set / SortedSet whose elements change after first read is snapshotted once.
+        final Set<String> changingSet = new java.util.AbstractSet<>() {
+            private int reads;
+
+            @Override
+            public Iterator<String> iterator() {
+                return (++reads == 1 ? List.of("status") : List.<String> of()).iterator();
+            }
+
+            @Override
+            public int size() {
+                return reads == 0 ? 1 : 0;
+            }
+        };
+        final Selection fromChangingSet = Selection.builder(Account.class).excludedPropNames(changingSet).build();
+        assertEquals(Set.of("status"), fromChangingSet.excludedPropNames());
+        assertEquals(Selection.builder(Account.class).excludedPropNames(Set.of("status")).build(), fromChangingSet);
+
+        final TreeSet<String> changingSortedSet = new TreeSet<>(String.CASE_INSENSITIVE_ORDER) {
+            private int reads;
+
+            @Override
+            public boolean isEmpty() {
+                return false;
+            }
+
+            @Override
+            public Iterator<String> iterator() {
+                return (++reads == 1 ? List.of("STATUS") : List.of("email")).iterator();
+            }
+
+            @Override
+            public int size() {
+                return 1;
+            }
+        };
+        final Selection fromChangingSortedSet = Selection.builder(Account.class).excludedPropNames(changingSortedSet).build();
+        assertEquals(Set.of("STATUS"), fromChangingSortedSet.excludedPropNames());
+        assertTrue(fromChangingSortedSet.excludedPropNames().contains("status"), "SortedSet comparator must be preserved");
+        assertFalse(fromChangingSortedSet.excludedPropNames().contains("email"));
     }
 }

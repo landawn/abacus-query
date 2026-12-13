@@ -201,15 +201,17 @@ public class BetweenTest extends TestBase {
     @Test
     void testGetMaxValue() {
         Between condition = new Between("price", 10.0, 50.0);
-        Double max = condition.maxValue();
+        Double max = condition.maxValueAs(Double.class);
         assertEquals(50.0, max);
+        assertEquals(50.0, condition.maxValue());
     }
 
     @Test
     void testGetMinValue() {
         Between condition = new Between("price", 10.0, 50.0);
-        Double min = condition.minValue();
+        Double min = condition.minValueAs(Double.class);
         assertEquals(10.0, min);
+        assertEquals(10.0, condition.minValue());
     }
 
     @Test

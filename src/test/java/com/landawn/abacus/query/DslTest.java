@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -9916,6 +9917,151 @@ public class DslTest extends TestBase {
                 assertEquals(aliases.get(0), padded.tableAlias());
             }
         }
+
+        @Test
+        void testSelectFromSelectionsRejectsFallbackMultiTokenAndReservedKeywordTableAliasPreAllocation() {
+            final int activeBefore = AbstractQueryBuilder.activeStringBuilderCounter.get();
+
+            final Selection multiToken = Selection.builder(MultiTokenFallbackAliasParent.class).includeSubEntityProperties(true).build();
+            final IllegalArgumentException multiSingle = assertThrows(IllegalArgumentException.class, () -> PSC.selectFrom(multiToken));
+            assertEquals("Table alias for 'MultiTokenFallbackAliasParent' must be one identifier after an optional AS: a b", multiSingle.getMessage());
+            assertEquals(0, multiSingle.getSuppressed().length);
+
+            final IllegalArgumentException multiList = assertThrows(IllegalArgumentException.class, () -> PSC.selectFrom(List.of(multiToken)));
+            assertEquals("Table alias for 'MultiTokenFallbackAliasParent' must be one identifier after an optional AS: a b", multiList.getMessage());
+            assertEquals(0, multiList.getSuppressed().length);
+
+            final Selection asMultiToken = Selection.builder(AsMultiTokenFallbackAliasParent.class).includeSubEntityProperties(true).build();
+            final IllegalArgumentException asMultiErr = assertThrows(IllegalArgumentException.class, () -> PSC.selectFrom(List.of(asMultiToken)));
+            assertEquals("Table alias for 'AsMultiTokenFallbackAliasParent' must be one identifier after an optional AS: AS a b", asMultiErr.getMessage());
+            assertEquals(0, asMultiErr.getSuppressed().length);
+
+            final Selection reserved = Selection.builder(ReservedFallbackAliasParent.class).includeSubEntityProperties(true).build();
+            final IllegalArgumentException reservedSingle = assertThrows(IllegalArgumentException.class, () -> PSC.selectFrom(reserved));
+            assertEquals("Table alias for 'ReservedFallbackAliasParent' must not be a reserved SQL keyword: JOIN", reservedSingle.getMessage());
+            assertEquals(0, reservedSingle.getSuppressed().length);
+
+            final IllegalArgumentException reservedList = assertThrows(IllegalArgumentException.class, () -> PSC.selectFrom(List.of(reserved)));
+            assertEquals("Table alias for 'ReservedFallbackAliasParent' must not be a reserved SQL keyword: JOIN", reservedList.getMessage());
+            assertEquals(0, reservedList.getSuppressed().length);
+
+            final Selection asReserved = Selection.builder(AsReservedFallbackAliasParent.class).includeSubEntityProperties(true).build();
+            final IllegalArgumentException asReservedErr = assertThrows(IllegalArgumentException.class, () -> PSC.selectFrom(List.of(asReserved)));
+            assertEquals("Table alias for 'AsReservedFallbackAliasParent' must not be a reserved SQL keyword: AS LIMIT", asReservedErr.getMessage());
+            assertEquals(0, asReservedErr.getSuppressed().length);
+
+            assertEquals(activeBefore, AbstractQueryBuilder.activeStringBuilderCounter.get());
+        }
+
+        @Test
+        void testInsertStringAndMapObjectLeaveEntityClassNullAndMatchBatchInsert() {
+            final SqlBuilder stringInsert = PSC.insert((Object) "firstName");
+            assertNull(stringInsert._entityClass);
+            assertSql("INSERT INTO account (first_name) VALUES (?)", List.of(), stringInsert.into("account").build());
+
+            final SqlBuilder stringInsertWithExclusions = PSC.insert((Object) "firstName", Set.of("other"));
+            assertNull(stringInsertWithExclusions._entityClass);
+            assertSql("INSERT INTO account (first_name) VALUES (?)", List.of(), stringInsertWithExclusions.into("account").build());
+
+            final Map<String, Object> row = new LinkedHashMap<>();
+            row.put("firstName", "John");
+            row.put("lastName", "Doe");
+
+            final SqlBuilder mapInsert = PSC.insert((Object) row);
+            final SqlBuilder mapBatchInsert = PSC.batchInsert(List.of(row));
+            assertNull(mapInsert._entityClass);
+            assertNull(mapBatchInsert._entityClass);
+
+            final SP insertSp = mapInsert.into("account").build();
+            final SP batchSp = mapBatchInsert.into("account").build();
+            assertEquals("INSERT INTO account (first_name, last_name) VALUES (?, ?)", insertSp.query());
+            assertEquals(batchSp.query(), insertSp.query());
+            assertEquals(List.of("John", "Doe"), insertSp.parameters());
+            assertEquals(batchSp.parameters(), insertSp.parameters());
+
+            // Also verify targeting an entity class via into(Account.class) behaves identically to batchInsert.
+            final SP insertIntoClassSp = PSC.insert((Object) row).into(com.landawn.abacus.query.entity.Account.class).build();
+            final SP batchIntoClassSp = PSC.batchInsert(List.of(row)).into(com.landawn.abacus.query.entity.Account.class).build();
+            assertEquals(batchIntoClassSp.query(), insertIntoClassSp.query());
+            assertEquals(batchIntoClassSp.parameters(), insertIntoClassSp.parameters());
+
+            final SqlBuilder mapInsertWithExclusions = PSC.insert((Object) row, Set.of("lastName"));
+            assertNull(mapInsertWithExclusions._entityClass);
+            assertSql("INSERT INTO account (first_name) VALUES (?)", List.of("John"), mapInsertWithExclusions.into("account").build());
+        }
+
+        @Test
+        void testEntityDmlRejectsCommentOnlyAndPaddedInvalidTableNamesAndStripsValidPadding() {
+            final int before = AbstractQueryBuilder.activeStringBuilderCounter.get();
+
+            for (final Class<?> commentOnlyEntity : List.of(CommentOnlyTableEntity.class, PaddedCommentOnlyTableEntity.class,
+                    PaddedLineCommentOnlyTableEntity.class)) {
+                final IllegalArgumentException ins = assertThrows(IllegalArgumentException.class, () -> PSC.insertInto(commentOnlyEntity));
+                assertTrue(ins.getMessage().startsWith("tableName must contain more than comments: "), ins.getMessage());
+                assertEquals(0, ins.getSuppressed().length);
+
+                final IllegalArgumentException insEx = assertThrows(IllegalArgumentException.class, () -> PSC.insertInto(commentOnlyEntity, Set.of("label")));
+                assertTrue(insEx.getMessage().startsWith("tableName must contain more than comments: "), insEx.getMessage());
+                assertEquals(0, insEx.getSuppressed().length);
+
+                final SqlBuilder intoBuilder = PSC.insert("id");
+                try {
+                    final IllegalArgumentException intoErr = assertThrows(IllegalArgumentException.class, () -> intoBuilder.into(commentOnlyEntity));
+                    assertTrue(intoErr.getMessage().startsWith("tableName must contain more than comments: "), intoErr.getMessage());
+                } finally {
+                    intoBuilder.releaseResources();
+                }
+
+                final IllegalArgumentException upd = assertThrows(IllegalArgumentException.class, () -> PSC.update(commentOnlyEntity));
+                assertTrue(upd.getMessage().startsWith("tableName must contain more than comments: "), upd.getMessage());
+                assertEquals(0, upd.getSuppressed().length);
+
+                final IllegalArgumentException updEx = assertThrows(IllegalArgumentException.class, () -> PSC.update(commentOnlyEntity, Set.of("label")));
+                assertTrue(updEx.getMessage().startsWith("tableName must contain more than comments: "), updEx.getMessage());
+                assertEquals(0, updEx.getSuppressed().length);
+
+                final IllegalArgumentException del = assertThrows(IllegalArgumentException.class, () -> PSC.deleteFrom(commentOnlyEntity));
+                assertTrue(del.getMessage().startsWith("tableName must contain more than comments: "), del.getMessage());
+                assertEquals(0, del.getSuppressed().length);
+
+                assertEquals(before, AbstractQueryBuilder.activeStringBuilderCounter.get());
+            }
+
+            // Padded trailing line-comment table name is also rejected cleanly on insert/update/delete.
+            final IllegalArgumentException paddedLineIns = assertThrows(IllegalArgumentException.class,
+                    () -> PSC.insertInto(PaddedTrailingLineCommentTableEntity.class));
+            assertTrue(paddedLineIns.getMessage().startsWith("tableName must not end inside a line comment: "), paddedLineIns.getMessage());
+
+            final SqlBuilder paddedLineInto = PSC.insert("id");
+            try {
+                final IllegalArgumentException intoErr = assertThrows(IllegalArgumentException.class,
+                        () -> paddedLineInto.into(PaddedTrailingLineCommentTableEntity.class));
+                assertTrue(intoErr.getMessage().startsWith("tableName must not end inside a line comment: "), intoErr.getMessage());
+            } finally {
+                paddedLineInto.releaseResources();
+            }
+
+            final IllegalArgumentException paddedLineUpd = assertThrows(IllegalArgumentException.class,
+                    () -> PSC.update(PaddedTrailingLineCommentTableEntity.class));
+            assertTrue(paddedLineUpd.getMessage().startsWith("tableName must not end inside a line comment: "), paddedLineUpd.getMessage());
+
+            final IllegalArgumentException paddedLineDel = assertThrows(IllegalArgumentException.class,
+                    () -> PSC.deleteFrom(PaddedTrailingLineCommentTableEntity.class));
+            assertTrue(paddedLineDel.getMessage().startsWith("tableName must not end inside a line comment: "), paddedLineDel.getMessage());
+
+            // Padded blank table name (spaces + Unicode spaces) is rejected cleanly before builder allocation.
+            assertThrows(IllegalArgumentException.class, () -> PSC.insertInto(PaddedUnicodeBlankTableEntity.class));
+            assertThrows(IllegalArgumentException.class, () -> PSC.update(PaddedUnicodeBlankTableEntity.class));
+            assertThrows(IllegalArgumentException.class, () -> PSC.deleteFrom(PaddedUnicodeBlankTableEntity.class));
+            assertEquals(before, AbstractQueryBuilder.activeStringBuilderCounter.get());
+
+            // Valid table name with leading/trailing ASCII & Unicode space padding is stripped cleanly across DML.
+            assertEquals("INSERT INTO padded_orders (id, label) VALUES (?, ?)", PSC.insertInto(PaddedValidTableEntity.class).build().query());
+            assertEquals("INSERT INTO padded_orders (id) VALUES (?)", PSC.insert("id").into(PaddedValidTableEntity.class).build().query());
+            assertEquals("UPDATE padded_orders SET id = ?, label = ?", PSC.update(PaddedValidTableEntity.class).build().query());
+            assertEquals("DELETE FROM padded_orders", PSC.deleteFrom(PaddedValidTableEntity.class).build().query());
+            assertEquals(before, AbstractQueryBuilder.activeStringBuilderCounter.get());
+        }
     }
 
     enum Factory {
@@ -10449,6 +10595,226 @@ public class DslTest extends TestBase {
 
     @Table(name = "users -- trailing")
     static class TrailingLineCommentTableEntity {
+        private long id;
+        private String label;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public String getLabel() {
+            return label;
+        }
+
+        public void setLabel(final String label) {
+            this.label = label;
+        }
+    }
+
+    @Table(name = "multi_token_fallback_parent", alias = "a b")
+    static class MultiTokenFallbackAliasParent {
+        private long id;
+        private PlainSubChild child;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public PlainSubChild getChild() {
+            return child;
+        }
+
+        public void setChild(final PlainSubChild child) {
+            this.child = child;
+        }
+    }
+
+    @Table(name = "as_multi_token_fallback_parent", alias = "AS a b")
+    static class AsMultiTokenFallbackAliasParent {
+        private long id;
+        private PlainSubChild child;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public PlainSubChild getChild() {
+            return child;
+        }
+
+        public void setChild(final PlainSubChild child) {
+            this.child = child;
+        }
+    }
+
+    @Table(name = "reserved_fallback_parent", alias = "JOIN")
+    static class ReservedFallbackAliasParent {
+        private long id;
+        private PlainSubChild child;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public PlainSubChild getChild() {
+            return child;
+        }
+
+        public void setChild(final PlainSubChild child) {
+            this.child = child;
+        }
+    }
+
+    @Table(name = "as_reserved_fallback_parent", alias = "AS LIMIT")
+    static class AsReservedFallbackAliasParent {
+        private long id;
+        private PlainSubChild child;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public PlainSubChild getChild() {
+            return child;
+        }
+
+        public void setChild(final PlainSubChild child) {
+            this.child = child;
+        }
+    }
+
+    @Table(name = "/* only */")
+    static class CommentOnlyTableEntity {
+        private long id;
+        private String label;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public String getLabel() {
+            return label;
+        }
+
+        public void setLabel(final String label) {
+            this.label = label;
+        }
+    }
+
+    @Table(name = "\u00A0/* only */\u0001")
+    static class PaddedCommentOnlyTableEntity {
+        private long id;
+        private String label;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public String getLabel() {
+            return label;
+        }
+
+        public void setLabel(final String label) {
+            this.label = label;
+        }
+    }
+
+    @Table(name = "\u00A0-- only\n\u00A0")
+    static class PaddedLineCommentOnlyTableEntity {
+        private long id;
+        private String label;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public String getLabel() {
+            return label;
+        }
+
+        public void setLabel(final String label) {
+            this.label = label;
+        }
+    }
+
+    @Table(name = "\u00A0orders -- trailing\u00A0")
+    static class PaddedTrailingLineCommentTableEntity {
+        private long id;
+        private String label;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public String getLabel() {
+            return label;
+        }
+
+        public void setLabel(final String label) {
+            this.label = label;
+        }
+    }
+
+    @Table(name = "\u00A0\u2007\u202F")
+    static class PaddedUnicodeBlankTableEntity {
+        private long id;
+        private String label;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public String getLabel() {
+            return label;
+        }
+
+        public void setLabel(final String label) {
+            this.label = label;
+        }
+    }
+
+    @Table(name = "\u00A0padded_orders\u00A0")
+    static class PaddedValidTableEntity {
         private long id;
         private String label;
 

@@ -75,6 +75,7 @@ import com.landawn.abacus.query.entity.Account;
 import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.ImmutableMap;
 import com.landawn.abacus.util.NamingPolicy;
+import com.landawn.abacus.util.Strings;
 
 public class QueryUtilTest extends TestBase {
 
@@ -326,6 +327,8 @@ public class QueryUtilTest extends TestBase {
             ImmutableMap<String, String> result = QueryUtil.propToColumnNameMap(HashMap.class, NamingPolicy.SNAKE_CASE);
             assertNotNull(result);
             assertTrue(result.isEmpty());
+            assertSame(ImmutableMap.empty(), result);
+            assertSame(ImmutableMap.empty(), QueryUtil.propToColumnInfoMap(HashMap.class, NamingPolicy.SNAKE_CASE));
         }
 
         @Test
@@ -4019,5 +4022,193 @@ public class QueryUtilTest extends TestBase {
         QueryUtil.appendRawExpression(sb, expr, tokenizer.tokenize(expr), tokenizer, false, w -> QueryUtil.convertIdentifier(w, NamingPolicy.CAMEL_CASE),
                 w -> QueryUtil.convertIdentifier(w, NamingPolicy.CAMEL_CASE));
         assertEquals("myTable.u&\"FirstName\" uescape '!' = u&'val'", sb.toString());
+    }
+
+    @Test
+    void testReviewFixesForSortItemsByteStringBlocksAsciiKeywordsAndUnicodeQuotes() throws Exception {
+        // Rendered sort items with empty comma slot are rejected even when column mapping introduced '#' into rendered SQL.
+        assertThrows(IllegalArgumentException.class, () -> QueryUtil.checkRenderedSortItems("a, b # note", "\"col#1\", ", false));
+        // Bracket-quoted column before '#{' must not cause skipMyBatisMarkerTokens to swallow an empty sort item.
+        assertThrows(IllegalArgumentException.class, () -> QueryUtil.checkRenderedSortItems("t.[#{a], , ${x}", "t.[#{a], , ${x}", false));
+
+        // BYTE_STRING_READING honors CR line-comment termination in hasUnterminatedBlockComment.
+        assertTrue(QueryUtil.hasUnterminatedBlockComment("SELECT b'\\' -- c\r/* open"));
+
+        // Non-ASCII case-folding characters (\u017F, \u0131, \u0130) must not match ASCII SQL keywords like UESCAPE.
+        assertEquals("U&\"a\" UESCAPE '!'", QueryUtil.convertIdentifier("U&\"a\" UESCAPE '!'", NamingPolicy.SNAKE_CASE));
+        final java.lang.reflect.Method isUnqualifiedColumnName = QueryUtil.class.getDeclaredMethod("isUnqualifiedColumnName", String.class);
+        isUnqualifiedColumnName.setAccessible(true);
+        assertTrue((Boolean) isUnqualifiedColumnName.invoke(null, "U&\"a\" UESCAPE '!'"));
+        assertFalse((Boolean) isUnqualifiedColumnName.invoke(null, "U&\"a\" ue\u017Fcape '!'"));
+        assertFalse((Boolean) isUnqualifiedColumnName.invoke(null, "U&\"col\" "));
+
+        // U&"..." continuing an unquoted identifier ("colU&\"x\" UESCAPE '.'") is not treated as a standalone U& quoted name.
+        assertTrue(QueryUtil.indexOfQualifyingDot("colU&\"x\" UESCAPE '.'") >= 0);
+
+        // placeholders(int) produces exact comma-separated question marks.
+        assertEquals("?", QueryUtil.placeholders(1));
+        assertEquals("?, ?, ?", QueryUtil.placeholders(3));
+    }
+
+    public static class AllNonColumnBean {
+        @NonColumn
+        private String ignored;
+
+        public String getIgnored() {
+            return ignored;
+        }
+
+        public void setIgnored(final String ignored) {
+            this.ignored = ignored;
+        }
+    }
+
+    @Test
+    void testCockroachDbByteStringLoneCarriageReturnRegression() {
+        assertTrue(QueryUtil.endsInDialectLineComment("SELECT b'\\'' -- c\r1"));
+        assertFalse(QueryUtil.isClosedUnderDialectReadings("SELECT b'\\'' -- c\r1"));
+        assertTrue(QueryUtil.hasUnterminatedBlockComment("SELECT b'\\'' /* open"));
+        assertTrue(QueryUtil.hasUnterminatedBlockComment("SELECT b'\\'' -- c\r/* open"));
+    }
+
+    @Test
+    void testAppendRawExpressionPreservesLineBreakAcrossRetainedBlockCommentBetweenStringLiterals() {
+        final String expr = "'a' /* /* nested */ */\n'b'";
+        final StringBuilder sb = new StringBuilder();
+        final int verbatimFrom = QueryUtil.appendRawExpression(sb, expr, QueryUtil.tokenizeExpression(expr), SqlParser.tokenizer(), false, word -> word,
+                word -> word);
+        assertEquals(-1, verbatimFrom);
+        assertEquals(expr, sb.toString());
+
+        final String withColumn = "colName = 'a' /* /* nested */ */\n'b'";
+        final StringBuilder sb2 = new StringBuilder();
+        final int verbatimFrom2 = QueryUtil.appendRawExpression(sb2, withColumn, QueryUtil.tokenizeExpression(withColumn), SqlParser.tokenizer(), false,
+                w -> QueryUtil.convertIdentifier(w, NamingPolicy.SNAKE_CASE), w -> QueryUtil.convertIdentifier(w, NamingPolicy.SNAKE_CASE));
+        assertEquals(-1, verbatimFrom2);
+        assertEquals("col_name = 'a' /* /* nested */ */\n'b'", sb2.toString());
+
+        final String singleLine = "'a' /* /* nested */ */ 'b'";
+        final StringBuilder sb3 = new StringBuilder();
+        QueryUtil.appendRawExpression(sb3, singleLine, QueryUtil.tokenizeExpression(singleLine), SqlParser.tokenizer(), false, word -> word, word -> word);
+        assertEquals(singleLine, sb3.toString());
+    }
+
+    @Test
+    void testSelectTopLevelPropInfosCachingNullNonBeanAndEmptyColumnMaps() {
+        final PropInfo[] first = QueryUtil.selectTopLevelPropInfos(Account.class);
+        final PropInfo[] second = QueryUtil.selectTopLevelPropInfos(Account.class);
+        assertNotNull(first);
+        assertSame(first, second);
+        final ImmutableList<String> expectedNames = QueryUtil.selectPropNames(Account.class, false, null);
+        assertEquals(expectedNames.size(), first.length);
+        for (int i = 0; i < first.length; i++) {
+            assertEquals(expectedNames.get(i), first[i].name);
+            assertFalse(first[i].isSubEntity);
+        }
+
+        assertThrows(IllegalArgumentException.class, () -> QueryUtil.selectTopLevelPropInfos(null));
+        assertThrows(IllegalArgumentException.class, () -> QueryUtil.selectTopLevelPropInfos(String.class));
+        assertThrows(IllegalArgumentException.class, () -> QueryUtil.selectTopLevelPropInfos(HashMap.class));
+        assertNull(QueryUtil.selectTopLevelPropInfos(AllNonColumnBean.class));
+
+        // Non-bean Map types and beans with zero mapped columns reuse the singleton ImmutableMap.empty().
+        assertSame(ImmutableMap.empty(), QueryUtil.propToColumnNameMap(AllNonColumnBean.class, NamingPolicy.SNAKE_CASE));
+        assertSame(ImmutableMap.empty(), QueryUtil.propToColumnInfoMap(AllNonColumnBean.class, NamingPolicy.SNAKE_CASE));
+        assertSame(ImmutableMap.empty(), QueryUtil.propToColumnNameMap(java.util.LinkedHashMap.class, null));
+        assertSame(ImmutableMap.empty(), QueryUtil.propToColumnInfoMap(java.util.LinkedHashMap.class, null));
+    }
+
+    @Test
+    void testIsUnqualifiedColumnNameUnicodeSpacesAndTrailingSpaceAfterUescape() throws Exception {
+        final java.lang.reflect.Method isUnqualifiedColumnName = QueryUtil.class.getDeclaredMethod("isUnqualifiedColumnName", String.class);
+        isUnqualifiedColumnName.setAccessible(true);
+
+        assertTrue((Boolean) isUnqualifiedColumnName.invoke(null, "U&\"a\"\tUESCAPE\n'!'"));
+        assertFalse((Boolean) isUnqualifiedColumnName.invoke(null, "U&\"a\"\u00A0UESCAPE '!'"));
+        assertFalse((Boolean) isUnqualifiedColumnName.invoke(null, "U&\"a\"\u3000UESCAPE '!'"));
+        assertFalse((Boolean) isUnqualifiedColumnName.invoke(null, "U&\"a\" UESCAPE\u00A0'!'"));
+        assertFalse((Boolean) isUnqualifiedColumnName.invoke(null, "U&\"a\" UESCAPE\u3000'!'"));
+        assertFalse((Boolean) isUnqualifiedColumnName.invoke(null, "U&\"a\" UESCAPE '!' "));
+        assertFalse((Boolean) isUnqualifiedColumnName.invoke(null, "U&\"a\" UESCAPE '!'\t"));
+        assertFalse((Boolean) isUnqualifiedColumnName.invoke(null, "U&\"a\" UESCAPE '!'\n"));
+        assertFalse((Boolean) isUnqualifiedColumnName.invoke(null, "U&\"a\" UESCAPE '\u3000'"));
+        assertFalse((Boolean) isUnqualifiedColumnName.invoke(null, "U&\"col\"\u00A0"));
+        assertFalse((Boolean) isUnqualifiedColumnName.invoke(null, "U&\"col\"\u3000"));
+    }
+
+    @Test
+    void testPlaceholdersChunkBoundary2000And2001() {
+        final String p2000 = QueryUtil.placeholders(2000);
+        assertEquals(3 * 2000 - 2, p2000.length());
+        assertEquals(Strings.repeat("?", 2000, ", "), p2000);
+
+        final String p2001 = QueryUtil.placeholders(2001);
+        assertEquals(3 * 2001 - 2, p2001.length());
+        assertEquals(Strings.repeat("?", 2001, ", "), p2001);
+    }
+
+    @Test
+    void testJoinMappedNameWithTrailingRetainedComment() {
+        final String expr = "addr . street /* /* trailing */ */ = 1";
+        final StringBuilder sb = new StringBuilder();
+        QueryUtil.appendRawExpression(sb, expr, QueryUtil.tokenizeExpression(expr), SqlParser.tokenizer(), false,
+                w -> "addr.street".equals(w) ? "address_street" : w, w -> w, "addr.street"::equals);
+        assertEquals("address_street /* /* trailing */ */ = 1", sb.toString());
+
+        final String atEnd = "addr . street /* /* trailing */ */";
+        final StringBuilder sbEnd = new StringBuilder();
+        QueryUtil.appendRawExpression(sbEnd, atEnd, QueryUtil.tokenizeExpression(atEnd), SqlParser.tokenizer(), false,
+                w -> "addr.street".equals(w) ? "address_street" : w, w -> w, "addr.street"::equals);
+        assertEquals("address_street /* /* trailing */ */", sbEnd.toString());
+
+        final String midAndTrailing = "addr /* /* mid */ */ . street /* /* trailing */ */ = 1";
+        final StringBuilder sbMid = new StringBuilder();
+        QueryUtil.appendRawExpression(sbMid, midAndTrailing, QueryUtil.tokenizeExpression(midAndTrailing), SqlParser.tokenizer(), false,
+                w -> "addr.street".equals(w) ? "address_street" : w, w -> w, "addr.street"::equals);
+        assertEquals("/* /* mid */ */ address_street /* /* trailing */ */ = 1", sbMid.toString());
+
+        final String hashTrailing = "addr . street # note\n= 1";
+        final List<String> hashTokens = List.of("addr", " ", ".", " ", "street", " ", "# note\n", "=", " ", "1");
+        final StringBuilder sbHash = new StringBuilder();
+        QueryUtil.appendRawExpression(sbHash, hashTrailing, hashTokens, SqlParser.tokenizer(), false, w -> "addr.street".equals(w) ? "address_street" : w,
+                w -> w, "addr.street"::equals);
+        assertEquals("address_street # note\n= 1", sbHash.toString());
+    }
+
+    @Test
+    void testCheckRenderedSortItemsAsciiOnlyKeywords() {
+        for (final boolean mysqlHashComments : new boolean[] { false, true }) {
+            for (final String unicodeColumn : List.of("a\u017Fc", "de\u017Fc", "nulls f\u0131rst", "null\u017F first", "nulls la\u017Ft")) {
+                assertDoesNotThrow(() -> QueryUtil.checkRenderedSortItems(null, unicodeColumn, mysqlHashComments), unicodeColumn);
+                assertDoesNotThrow(() -> QueryUtil.checkRenderedSortItems(unicodeColumn + " # c", unicodeColumn, mysqlHashComments), unicodeColumn);
+            }
+
+            for (final String asciiDirectionOnly : List.of("asc", "desc", "nulls first", "nulls last")) {
+                assertThrows(IllegalArgumentException.class, () -> QueryUtil.checkRenderedSortItems(null, asciiDirectionOnly, mysqlHashComments),
+                        asciiDirectionOnly);
+                assertThrows(IllegalArgumentException.class,
+                        () -> QueryUtil.checkRenderedSortItems(asciiDirectionOnly + " # c", asciiDirectionOnly, mysqlHashComments), asciiDirectionOnly);
+            }
+        }
+    }
+
+    @Test
+    void testFirstEscapeDependentTokenIgnoresRetainedHashComment() {
+        final String expr = "# 'a\\'b'\nfirstName = 1";
+        final List<String> tokens = List.of("# 'a\\'b'\n", "firstName", " ", "=", " ", "1");
+        final StringBuilder sb = new StringBuilder();
+        final int verbatimFrom = QueryUtil.appendRawExpression(sb, expr, tokens, SqlParser.tokenizer(), false,
+                w -> QueryUtil.convertIdentifier(w, NamingPolicy.SNAKE_CASE), w -> QueryUtil.convertIdentifier(w, NamingPolicy.SNAKE_CASE));
+        assertEquals(-1, verbatimFrom);
+        assertEquals("# 'a\\'b'\nfirst_name = 1", sb.toString());
+
+        // A genuinely escape-dependent token after a retained hash comment still switches to verbatim from that token.
+        final String exprWithLiteral = "# 'a\\'b'\nfirstName = 'c\\'d' AND lastName = 1";
+        final List<String> tokensWithLiteral = List.of("# 'a\\'b'\n", "firstName", " ", "=", " ", "'c\\'d'", " ", "AND", " ", "lastName", " ", "=", " ", "1");
+        final StringBuilder sb2 = new StringBuilder();
+        final int verbatimFrom2 = QueryUtil.appendRawExpression(sb2, exprWithLiteral, tokensWithLiteral, SqlParser.tokenizer(), false,
+                w -> QueryUtil.convertIdentifier(w, NamingPolicy.SNAKE_CASE), w -> QueryUtil.convertIdentifier(w, NamingPolicy.SNAKE_CASE));
+        assertEquals(exprWithLiteral.indexOf("'c\\'d'"), verbatimFrom2);
+        assertEquals("# 'a\\'b'\nfirst_name = 'c\\'d' AND lastName = 1", sb2.toString());
     }
 }

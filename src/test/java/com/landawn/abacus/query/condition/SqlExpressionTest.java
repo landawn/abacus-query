@@ -24,6 +24,7 @@ import org.junit.jupiter.api.Test;
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.query.Filters;
 import com.landawn.abacus.query.QueryUtil;
+import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.N;
 import com.landawn.abacus.util.NamingPolicy;
 
@@ -2395,5 +2396,217 @@ public class SqlExpressionTest extends TestBase {
                 return literal;
             }
         };
+    }
+
+    @Test
+    void testRenderValueRejectsNamedPropertyAndCheckOperandValidatesSubQueryAndClauses() {
+        assertThrows(IllegalArgumentException.class, () -> SqlExpression.renderValue(NamedProperty.of("other_col")));
+
+        final SubQuery twoColSub = new SubQuery("t", java.util.List.of("a", "b"), null);
+        assertThrows(IllegalArgumentException.class, () -> SqlExpression.equal("id", twoColSub));
+        assertThrows(IllegalArgumentException.class, () -> SqlExpression.equal("id", new Where(new Equal("a", 1))));
+        assertThrows(IllegalArgumentException.class, () -> SqlExpression.equal("id", Criteria.builder().build()));
+        final IllegalArgumentException nullOperatorEx = assertThrows(IllegalArgumentException.class, () -> SqlExpression.link((Operator) null, "a", "b"));
+        assertTrue(nullOperatorEx.getMessage().contains("operator"), nullOperatorEx.getMessage());
+
+        final IllegalArgumentException nullSymbolWithArgsEx = assertThrows(IllegalArgumentException.class, () -> SqlExpression.link((String) null, "a", "b"));
+        assertTrue(nullSymbolWithArgsEx.getMessage().contains("linkedSymbol"), nullSymbolWithArgsEx.getMessage());
+
+        final IllegalArgumentException nullSymbolEmptyEx = assertThrows(IllegalArgumentException.class, () -> SqlExpression.link((String) null));
+        assertTrue(nullSymbolEmptyEx.getMessage().contains("linkedSymbol"), nullSymbolEmptyEx.getMessage());
+
+        // like(Object) / notLike(Object) accept SqlExpression and single-column SubQuery operands.
+        assertEquals("name LIKE CONCAT(prefix, '%')", SqlExpression.like("name", SqlExpression.of("CONCAT(prefix, '%')")));
+        assertEquals("name NOT LIKE (SELECT pat FROM patterns)", SqlExpression.notLike("name", new SubQuery("patterns", "pat", null)));
+    }
+
+    @Test
+    void testCheckOperandRejectsUninitializedConditionsAndSubQuery() {
+        final List<Condition> uninitializedNullOp = List.of(new All(), new Any(), new Some(), new Join(), new On(), new Using());
+
+        for (final Condition uninitialized : uninitializedNullOp) {
+            final String label = uninitialized.getClass().getSimpleName();
+
+            for (final IllegalArgumentException ex : List.of(
+                    assertThrows(IllegalArgumentException.class, () -> SqlExpression.equal("id", uninitialized), label + " equal"),
+                    assertThrows(IllegalArgumentException.class, () -> SqlExpression.greaterThan("id", uninitialized), label + " gt"),
+                    assertThrows(IllegalArgumentException.class, () -> SqlExpression.between("id", uninitialized, 10), label + " between min"),
+                    assertThrows(IllegalArgumentException.class, () -> SqlExpression.between("id", 1, uninitialized), label + " between max"),
+                    assertThrows(IllegalArgumentException.class, () -> SqlExpression.like("id", uninitialized), label + " like"),
+                    assertThrows(IllegalArgumentException.class, () -> SqlExpression.notLike("id", uninitialized), label + " notLike"),
+                    assertThrows(IllegalArgumentException.class, () -> SqlExpression.plus(SqlExpression.of("a"), uninitialized), label + " plus"))) {
+                assertTrue(ex.getMessage().contains("uninitialized Condition with a null operator"), label + ": " + ex.getMessage());
+            }
+        }
+
+        // Uninitialized SubQuery is rejected by validateSubQuerySelectArity -> checkSubQuery.
+        final SubQuery uninitializedSubQuery = new SubQuery();
+        for (final IllegalArgumentException ex : List.of(assertThrows(IllegalArgumentException.class, () -> SqlExpression.equal("id", uninitializedSubQuery)),
+                assertThrows(IllegalArgumentException.class, () -> SqlExpression.greaterThan("id", uninitializedSubQuery)),
+                assertThrows(IllegalArgumentException.class, () -> SqlExpression.between("id", uninitializedSubQuery, 10)),
+                assertThrows(IllegalArgumentException.class, () -> SqlExpression.like("id", uninitializedSubQuery)),
+                assertThrows(IllegalArgumentException.class, () -> SqlExpression.notLike("id", uninitializedSubQuery)),
+                assertThrows(IllegalArgumentException.class, () -> SqlExpression.plus(SqlExpression.of("a"), uninitializedSubQuery)))) {
+            assertEquals("subQuery operator must not be null", ex.getMessage());
+        }
+    }
+
+    @Test
+    void testQuantifiedOperandsAcceptedInComparisonsAndRejectedInNonComparisonExpressions() {
+        final SubQuery scalarSub = new SubQuery("results", "score", null);
+        final All all = new All(scalarSub);
+        final Any any = new Any(scalarSub);
+        final Some some = new Some(scalarSub);
+
+        // Accepted in all comparison operators.
+        assertEquals("score = ALL (SELECT score FROM results)", SqlExpression.equal("score", all));
+        assertEquals("score != ANY (SELECT score FROM results)", SqlExpression.notEqual("score", any));
+        assertEquals("score <> ANY (SELECT score FROM results)", SqlExpression.link(Operator.NOT_EQUAL_ANSI, "score", any));
+        assertEquals("score > ALL (SELECT score FROM results)", SqlExpression.greaterThan("score", all));
+        assertEquals("score >= SOME (SELECT score FROM results)", SqlExpression.greaterThanOrEqual("score", some));
+        assertEquals("score < ANY (SELECT score FROM results)", SqlExpression.lessThan("score", any));
+        assertEquals("score <= SOME (SELECT score FROM results)", SqlExpression.lessThanOrEqual("score", some));
+
+        // Rejected in non-comparison expressions (between, notBetween, like, notLike, plus).
+        for (final Condition quantified : List.of(all, any, some)) {
+            for (final IllegalArgumentException ex : List.of(
+                    assertThrows(IllegalArgumentException.class, () -> SqlExpression.between("score", quantified, 100)),
+                    assertThrows(IllegalArgumentException.class, () -> SqlExpression.between("score", 0, quantified)),
+                    assertThrows(IllegalArgumentException.class, () -> SqlExpression.notBetween("score", quantified, 100)),
+                    assertThrows(IllegalArgumentException.class, () -> SqlExpression.like("score", quantified)),
+                    assertThrows(IllegalArgumentException.class, () -> SqlExpression.notLike("score", quantified)),
+                    assertThrows(IllegalArgumentException.class, () -> SqlExpression.plus(SqlExpression.of("score"), quantified)))) {
+                assertTrue(ex.getMessage().contains("must not be a quantified subquery operand in this expression"), ex.getMessage());
+            }
+        }
+
+        // Custom quantified Condition that does not extend ComposableCell is rejected both in comparisons and non-comparisons.
+        final Condition customQuantified = new Condition() {
+            @Override
+            public Operator operator() {
+                return Operator.ANY;
+            }
+
+            @Override
+            public ImmutableList<Object> parameters() {
+                return ImmutableList.empty();
+            }
+
+            @Override
+            public String toSql(final NamingPolicy namingPolicy) {
+                return "ANY (SELECT 1)";
+            }
+        };
+
+        final IllegalArgumentException customCompEx = assertThrows(IllegalArgumentException.class, () -> SqlExpression.greaterThan("score", customQuantified));
+        assertTrue(customCompEx.getMessage().contains("must wrap an initialized scalar SubQuery"), customCompEx.getMessage());
+
+        final IllegalArgumentException customNonCompEx = assertThrows(IllegalArgumentException.class,
+                () -> SqlExpression.plus(SqlExpression.of("score"), customQuantified));
+        assertTrue(customNonCompEx.getMessage().contains("must not be a quantified subquery operand in this expression"), customNonCompEx.getMessage());
+
+        // Quantified subclass whose condition() returns a non-SubQuery or multi-column SubQuery is rejected in comparisons.
+        final All nonSubQueryAll = new All(scalarSub) {
+            @Override
+            public Condition condition() {
+                return new Equal("a", 1);
+            }
+        };
+        final IllegalArgumentException nonSubEx = assertThrows(IllegalArgumentException.class, () -> SqlExpression.equal("score", nonSubQueryAll));
+        assertTrue(nonSubEx.getMessage().contains("must wrap an initialized scalar SubQuery"), nonSubEx.getMessage());
+
+        final All multiColumnAll = new All(scalarSub) {
+            @Override
+            public Condition condition() {
+                return new SubQuery("results", List.of("a", "b"), null);
+            }
+        };
+        final IllegalArgumentException multiColEx = assertThrows(IllegalArgumentException.class, () -> SqlExpression.equal("score", multiColumnAll));
+        assertTrue(multiColEx.getMessage().contains("must match the required arity (1)"), multiColEx.getMessage());
+    }
+
+    @Test
+    void testLikeAndNotLikeObjectOverloadsNegativeCasesAndTrailingLineCommentHandling() {
+        final SubQuery scalarSub = new SubQuery("patterns", "pat", null);
+        final SubQuery multiColSub = new SubQuery("patterns", List.of("a", "b"), null);
+
+        // Negative cases for like(String, Object) and notLike(String, Object).
+        assertThrows(IllegalArgumentException.class, () -> SqlExpression.like("name", (Object) null));
+        assertThrows(IllegalArgumentException.class, () -> SqlExpression.notLike("name", (Object) null));
+        assertThrows(IllegalArgumentException.class, () -> SqlExpression.like("   ", (Object) "a%"));
+        assertThrows(IllegalArgumentException.class, () -> SqlExpression.notLike("/* c */", (Object) "a%"));
+
+        final List<Object> invalidPatternOperands = List.of(NamedProperty.of("patternCol"), SqlExpression.of("   "), SqlExpression.of("/* only comment */"),
+                SqlExpression.of("pat /* unclosed"), new SubQuery(), multiColSub, new All(scalarSub), new Any(scalarSub), new Some(scalarSub),
+                new Where(new Equal("a", 1)), Criteria.builder().build(), new Join("t", new On("a.id", "b.id")), new On("a.id", "b.id"), new Using("id"),
+                SqlExpression.of("ORDER BY x"), SqlExpression.of("WHERE 1 = 1"), SqlExpression.of("GROUP BY x"), SqlExpression.of("ON a.id = b.id"),
+                SqlExpression.of("USING (id)"), new SqlExpression("x") {
+                    @Override
+                    public Operator operator() {
+                        return null;
+                    }
+                }, new SqlExpression("x") {
+                    @Override
+                    public Operator operator() {
+                        return Operator.WHERE;
+                    }
+                }, new SqlExpression("x") {
+                    @Override
+                    public Operator operator() {
+                        return Operator.ON;
+                    }
+                }, new SqlExpression("x") {
+                    @Override
+                    public Operator operator() {
+                        return Operator.USING;
+                    }
+                }, new SqlExpression("x") {
+                    @Override
+                    public Operator operator() {
+                        return Operator.ANY;
+                    }
+                }, Double.NaN, Double.POSITIVE_INFINITY);
+
+        for (final Object invalid : invalidPatternOperands) {
+            assertThrows(IllegalArgumentException.class, () -> SqlExpression.like("name", invalid), "like: " + invalid);
+            assertThrows(IllegalArgumentException.class, () -> SqlExpression.notLike("name", invalid), "notLike: " + invalid);
+        }
+
+        // Clause-shaped and non-EMPTY-operator SqlExpressions are also rejected across comparison, range, and arithmetic helpers.
+        for (final SqlExpression badExpr : List.of(SqlExpression.of("ORDER BY x"), SqlExpression.of("WHERE 1 = 1"), SqlExpression.of("ON a.id = b.id"),
+                new SqlExpression("x") {
+                    @Override
+                    public Operator operator() {
+                        return null;
+                    }
+                }, new SqlExpression("x") {
+                    @Override
+                    public Operator operator() {
+                        return Operator.WHERE;
+                    }
+                }, new SqlExpression("x") {
+                    @Override
+                    public Operator operator() {
+                        return Operator.ON;
+                    }
+                }, new SqlExpression("x") {
+                    @Override
+                    public Operator operator() {
+                        return Operator.ANY;
+                    }
+                })) {
+            assertThrows(IllegalArgumentException.class, () -> SqlExpression.equal("a", badExpr), "equal: " + badExpr);
+            assertThrows(IllegalArgumentException.class, () -> SqlExpression.between("a", badExpr, 10), "between: " + badExpr);
+            assertThrows(IllegalArgumentException.class, () -> SqlExpression.plus("a", badExpr), "plus: " + badExpr);
+        }
+
+        // Trailing line comments on both expr and value operands must be newline-terminated.
+        assertEquals("name -- col\n LIKE CONCAT(prefix, '%') -- pat\n", SqlExpression.like("name -- col", SqlExpression.of("CONCAT(prefix, '%') -- pat")));
+        assertEquals("name -- col\n NOT LIKE CONCAT(prefix, '%') -- pat\n",
+                SqlExpression.notLike("name -- col", SqlExpression.of("CONCAT(prefix, '%') -- pat")));
+        assertEquals("name -- col\n LIKE (SELECT pat FROM patterns -- tail\n)",
+                SqlExpression.like("name -- col", new SubQuery("SELECT pat FROM patterns -- tail")));
+        assertEquals("name -- col\n NOT LIKE (SELECT pat FROM patterns -- tail\n)",
+                SqlExpression.notLike("name -- col", new SubQuery("SELECT pat FROM patterns -- tail")));
     }
 }

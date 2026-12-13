@@ -1194,7 +1194,7 @@ public class BinaryTest extends TestBase {
 
             final List<?> exposed = (List<?>) condition.propValue();
             final List<?> typedExposure = condition.propValueAs(List.class);
-            assertNotSame(exposed, typedExposure);
+            assertSame(exposed, typedExposure);
             assertSame(expression, exposed.get(0));
             assertSame(expression, typedExposure.get(0));
             assertThrows(UnsupportedOperationException.class, exposed::clear);
@@ -1582,5 +1582,205 @@ public class BinaryTest extends TestBase {
         assertEquals("count(user#id)\n > 5", Filters.gt("COUNT(user#id)", 5).toSql(NamingPolicy.SNAKE_CASE));
         assertEquals("a#b_+_c\n > 5", Filters.gt("a#b + c", 5).toSql(NamingPolicy.SNAKE_CASE));
         assertEquals("my_data #> '{a}' = 'x'", Filters.eq("myData #> '{a}'", "x").toSql(NamingPolicy.SNAKE_CASE));
+    }
+
+    @Test
+    void testPlainSqlExpressionInsideInAndNotInMemoizesParametersAndAppendsCorrectly() {
+        final SqlExpression expr = SqlExpression.of("UPPER(fallbackCode)");
+        final Binary inMixed = new Binary("code", Operator.IN, List.of("a", expr, "c"));
+        final Binary notInMixed = new Binary("code", Operator.NOT_IN, new Object[] { expr, "x" });
+
+        assertEquals("code IN ('a', UPPER(fallback_code), 'c')", inMixed.toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("code NOT IN (UPPER(fallback_code), 'x')", notInMixed.toSql(NamingPolicy.SNAKE_CASE));
+
+        // Plain SqlExpression elements contribute no bound parameters and allow parameter memoization.
+        final ImmutableList<Object> inParams = inMixed.parameters();
+        assertEquals(List.of("a", "c"), inParams);
+        assertSame(inParams, inMixed.parameters());
+
+        final ImmutableList<Object> notInParams = notInMixed.parameters();
+        assertEquals(List.of("x"), notInParams);
+        assertSame(notInParams, notInMixed.parameters());
+
+        // appendParametersTo must skip plain SqlExpression elements directly and inside composites.
+        final List<Object> directInOut = new ArrayList<>();
+        inMixed.appendParametersTo(directInOut);
+        assertEquals(List.of("a", "c"), directInOut);
+
+        final List<Object> directNotInOut = new ArrayList<>();
+        notInMixed.appendParametersTo(directNotInOut);
+        assertEquals(List.of("x"), directNotInOut);
+
+        assertEquals(List.of("a", "c", 1), new And(inMixed, new Equal("active", 1)).parameters());
+        assertEquals(List.of("x", 2), new Or(notInMixed, new Equal("active", 2)).parameters());
+
+        // propValue() still retains the full membership list including the SqlExpression element.
+        assertEquals(List.of("a", expr, "c"), inMixed.propValue());
+
+        // All-SqlExpression membership lists memoize an empty parameter list and append nothing.
+        final Binary allExprsIn = new Binary("status", Operator.IN, List.of(SqlExpression.of("DEFAULT"), SqlExpression.of("UPPER(otherCol)")));
+        final Binary allExprsNotIn = new Binary("status", Operator.NOT_IN, new Object[] { SqlExpression.of("DEFAULT") });
+
+        assertEquals("status IN (default, UPPER(other_col))", allExprsIn.toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("status IN (DEFAULT, UPPER(otherCol))", allExprsIn.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("status NOT IN (default)", allExprsNotIn.toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("status NOT IN (DEFAULT)", allExprsNotIn.toSql(NamingPolicy.NO_CHANGE));
+        assertSame(ImmutableList.empty(), allExprsIn.parameters());
+        assertSame(ImmutableList.empty(), allExprsNotIn.parameters());
+
+        final List<Object> emptyOut = new ArrayList<>();
+        allExprsIn.appendParametersTo(emptyOut);
+        allExprsNotIn.appendParametersTo(emptyOut);
+        assertTrue(emptyOut.isEmpty());
+        assertEquals(List.of(9), new And(allExprsIn, allExprsNotIn, new Equal("id", 9)).parameters());
+    }
+
+    @Test
+    void testAllEightPrimitiveArraysAndEmptyPrimitiveArraysInBinaryMembership() {
+        final boolean[] booleans = { true, false };
+        final byte[] bytes = { (byte) 1, (byte) 2 };
+        final short[] shorts = { (short) 10, (short) 20 };
+        final int[] ints = { 1, 2, 3 };
+        final long[] longs = { 100L, 200L };
+        final float[] floats = { 1.5f, 2.5f };
+        final double[] doubles = { 3.25d, 4.5d };
+        final char[] chars = { 'a', 'b' };
+
+        final Binary boolIn = new Binary("flag", Operator.IN, booleans);
+        final Binary byteIn = new Binary("b", Operator.IN, bytes);
+        final Binary shortIn = new Binary("s", Operator.IN, shorts);
+        final Binary intIn = new Binary("i", Operator.IN, ints);
+        final Binary longNotIn = new Binary("l", Operator.NOT_IN, longs);
+        final Binary floatIn = new Binary("f", Operator.IN, floats);
+        final Binary doubleNotIn = new Binary("d", Operator.NOT_IN, doubles);
+        final Binary charIn = new Binary("c", Operator.IN, chars);
+
+        // Mutating caller primitive arrays after construction must not affect snapshots.
+        booleans[0] = false;
+        bytes[0] = 99;
+        shorts[0] = 99;
+        ints[0] = 99;
+        longs[0] = 999L;
+        floats[0] = 9.5f;
+        doubles[0] = 9.5d;
+        chars[0] = 'z';
+
+        assertEquals(List.of(true, false), boolIn.parameters());
+        assertSame(boolIn.parameters(), boolIn.parameters());
+        assertEquals("flag IN (true, false)", boolIn.toSql(NamingPolicy.NO_CHANGE));
+
+        assertEquals(List.of((byte) 1, (byte) 2), byteIn.parameters());
+        assertSame(byteIn.parameters(), byteIn.parameters());
+        assertEquals("b IN (1, 2)", byteIn.toSql(NamingPolicy.NO_CHANGE));
+
+        assertEquals(List.of((short) 10, (short) 20), shortIn.parameters());
+        assertSame(shortIn.parameters(), shortIn.parameters());
+        assertEquals("s IN (10, 20)", shortIn.toSql(NamingPolicy.NO_CHANGE));
+
+        assertEquals(List.of(1, 2, 3), intIn.parameters());
+        assertSame(intIn.parameters(), intIn.parameters());
+        assertEquals("i IN (1, 2, 3)", intIn.toSql(NamingPolicy.NO_CHANGE));
+
+        assertEquals(List.of(100L, 200L), longNotIn.parameters());
+        assertSame(longNotIn.parameters(), longNotIn.parameters());
+        assertEquals("l NOT IN (100, 200)", longNotIn.toSql(NamingPolicy.NO_CHANGE));
+
+        assertEquals(List.of(1.5f, 2.5f), floatIn.parameters());
+        assertSame(floatIn.parameters(), floatIn.parameters());
+        assertEquals("f IN (1.5, 2.5)", floatIn.toSql(NamingPolicy.NO_CHANGE));
+
+        assertEquals(List.of(3.25d, 4.5d), doubleNotIn.parameters());
+        assertSame(doubleNotIn.parameters(), doubleNotIn.parameters());
+        assertEquals("d NOT IN (3.25, 4.5)", doubleNotIn.toSql(NamingPolicy.NO_CHANGE));
+
+        assertEquals(List.of('a', 'b'), charIn.parameters());
+        assertSame(charIn.parameters(), charIn.parameters());
+        assertEquals("c IN ('a', 'b')", charIn.toSql(NamingPolicy.NO_CHANGE));
+
+        // All 8 empty primitive arrays must be rejected for both IN and NOT_IN.
+        final Object[] emptyPrimitiveArrays = { new boolean[0], new byte[0], new short[0], new int[0], new long[0], new float[0], new double[0], new char[0] };
+
+        for (final Object emptyArray : emptyPrimitiveArrays) {
+            final IllegalArgumentException inEx = assertThrows(IllegalArgumentException.class, () -> new Binary("col", Operator.IN, emptyArray),
+                    emptyArray.getClass().getSimpleName());
+            assertTrue(inEx.getMessage().contains("propValue"), inEx.getMessage());
+
+            final IllegalArgumentException notInEx = assertThrows(IllegalArgumentException.class, () -> new Binary("col", Operator.NOT_IN, emptyArray),
+                    emptyArray.getClass().getSimpleName());
+            assertTrue(notInEx.getMessage().contains("propValue"), notInEx.getMessage());
+        }
+    }
+
+    @Test
+    void testFormatCollectionConditionWithNormalLargeOverflowAndNegativeSizeCollections() {
+        // Normal collection
+        final Binary normal = new Binary("userId", Operator.IN, List.of(1, 2, 3));
+        assertEquals("user_id IN (1, 2, 3)", normal.toSql(NamingPolicy.SNAKE_CASE));
+
+        // Large collection (500 elements)
+        final int count = 500;
+        final List<Integer> largeValues = new ArrayList<>(count);
+        final StringBuilder expectedLargeSql = new StringBuilder("user_id IN (");
+        for (int i = 1; i <= count; i++) {
+            largeValues.add(i);
+            if (i > 1) {
+                expectedLargeSql.append(", ");
+            }
+            expectedLargeSql.append(i);
+        }
+        expectedLargeSql.append(')');
+
+        final Binary large = new Binary("userId", Operator.IN, largeValues);
+        assertEquals(expectedLargeSql.toString(), large.toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals(count, large.parameters().size());
+        assertSame(large.parameters(), large.parameters());
+
+        // Exercise formatCollectionCondition's capacity-overflow fallback (size == Integer.MAX_VALUE)
+        // and negative-size clamp (size == -1) via a Binary subclass that reports IN/NOT_IN without
+        // copying the scalar collection during construction.
+        final class ReportingMembershipBinary extends Binary {
+            private final Operator reportedOperator;
+
+            ReportingMembershipBinary(final Operator reportedOperator, final Object value) {
+                super("userId", Operator.EQUAL, value);
+                this.reportedOperator = reportedOperator;
+            }
+
+            @Override
+            public Operator operator() {
+                return reportedOperator;
+            }
+        }
+
+        final AbstractCollection<Integer> hugeReportedSize = new AbstractCollection<>() {
+            private final List<Integer> backing = List.of(10, 20);
+
+            @Override
+            public Iterator<Integer> iterator() {
+                return backing.iterator();
+            }
+
+            @Override
+            public int size() {
+                return Integer.MAX_VALUE;
+            }
+        };
+
+        final AbstractCollection<Integer> negativeReportedSize = new AbstractCollection<>() {
+            private final List<Integer> backing = List.of(30, 40);
+
+            @Override
+            public Iterator<Integer> iterator() {
+                return backing.iterator();
+            }
+
+            @Override
+            public int size() {
+                return -1;
+            }
+        };
+
+        assertEquals("user_id IN (10, 20)", new ReportingMembershipBinary(Operator.IN, hugeReportedSize).toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("user_id NOT IN (30, 40)", new ReportingMembershipBinary(Operator.NOT_IN, negativeReportedSize).toSql(NamingPolicy.SNAKE_CASE));
     }
 }

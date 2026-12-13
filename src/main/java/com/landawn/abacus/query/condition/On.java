@@ -149,7 +149,7 @@ public class On extends Cell {
     }
 
     @SuppressWarnings("unused")
-    On(final Condition validatedCondition, final boolean trusted) {
+    private On(final Condition validatedCondition, final boolean trusted) {
         super(Operator.ON, validatedCondition);
     }
 
@@ -276,7 +276,7 @@ public class On extends Cell {
         Join.checkJoinFragment(leftPropName, "leftPropName");
         Join.checkJoinFragment(rightPropName, "rightPropName");
 
-        return new Equal(leftPropName, SqlExpression.of(rightPropName));
+        return new Equal(leftPropName, SqlExpression.of(rightPropName), true);
     }
 
     /**
@@ -332,7 +332,9 @@ public class On extends Cell {
         }
 
         if (conds != null) {
-            return new And(conds, true);
+            final And and = new And(conds, true);
+            and.markOperandsValidated();
+            return and;
         }
 
         if (first == null) {

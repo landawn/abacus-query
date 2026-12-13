@@ -5,11 +5,13 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -450,5 +452,136 @@ public class NotInTest extends TestBase {
         assertTrue(notIn.values().contains("two"));
         assertTrue(notIn.values().contains(3.0));
         assertTrue(notIn.values().contains(true));
+    }
+
+    public static class AlphaBean {
+        private int id;
+        private String code;
+
+        public AlphaBean() {
+        }
+
+        public AlphaBean(final int id, final String code) {
+            this.id = id;
+            this.code = code;
+        }
+
+        public int getId() {
+            return id;
+        }
+
+        public void setId(final int id) {
+            this.id = id;
+        }
+
+        public String getCode() {
+            return code;
+        }
+
+        public void setCode(final String code) {
+            this.code = code;
+        }
+    }
+
+    public static class BetaBean {
+        private int id;
+        private String code;
+
+        public BetaBean() {
+        }
+
+        public BetaBean(final int id, final String code) {
+            this.id = id;
+            this.code = code;
+        }
+
+        public int getId() {
+            return id;
+        }
+
+        public void setId(final int id) {
+            this.id = id;
+        }
+
+        public String getCode() {
+            return code;
+        }
+
+        public void setCode(final String code) {
+            this.code = code;
+        }
+    }
+
+    public static class GammaBean {
+        private int id;
+        private String code;
+
+        public GammaBean() {
+        }
+
+        public GammaBean(final int id, final String code) {
+            this.id = id;
+            this.code = code;
+        }
+
+        public int getId() {
+            return id;
+        }
+
+        public void setId(final int id) {
+            this.id = id;
+        }
+
+        public String getCode() {
+            return code;
+        }
+
+        public void setCode(final String code) {
+            this.code = code;
+        }
+    }
+
+    @Test
+    void testMultiColumnNotInWithHeterogeneousBeanRows() {
+        final List<Object> rows = List.of(new AlphaBean(1, "X"), new BetaBean(2, "Y"), new AlphaBean(3, "Z"), new GammaBean(4, "W"));
+
+        final NotIn notIn = new NotIn(List.of("id", "code"), rows);
+
+        assertTrue(notIn.usesRowValueConstructor());
+        assertEquals(List.of("id", "code"), notIn.propNames());
+        assertEquals(List.of(List.of(1, "X"), List.of(2, "Y"), List.of(3, "Z"), List.of(4, "W")), notIn.values());
+        assertEquals(List.of(1, "X", 2, "Y", 3, "Z", 4, "W"), notIn.parameters());
+        assertEquals("(id, code) NOT IN ((1, 'X'), (2, 'Y'), (3, 'Z'), (4, 'W'))", notIn.toSql(NamingPolicy.NO_CHANGE));
+    }
+
+    @Test
+    void testOfPlainScalarsDirectValidationAndFastPath() {
+        final List<Object> callerList = new ArrayList<>(List.of("deleted", "archived"));
+        final NotIn notIn = NotIn.ofPlainScalars("userId", callerList);
+
+        // Mutating the caller's list afterwards must not affect the constructed NotIn condition.
+        callerList.set(0, "mutated");
+        callerList.clear();
+
+        assertEquals("userId", notIn.propName());
+        assertEquals(List.of("userId"), notIn.propNames());
+        assertEquals(Operator.NOT_IN, notIn.operator());
+        assertFalse(notIn.usesRowValueConstructor());
+        assertEquals(List.of("deleted", "archived"), notIn.values());
+        assertSame(notIn.values(), notIn.parameters());
+        assertSame(notIn.parameters(), notIn.parameters());
+        assertEquals("userId NOT IN ('deleted', 'archived')", notIn.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("user_id NOT IN ('deleted', 'archived')", notIn.toSql(NamingPolicy.SNAKE_CASE));
+
+        final NotIn equivalent = new NotIn("userId", List.of("deleted", "archived"));
+        assertEquals(equivalent, notIn);
+        assertEquals(equivalent.hashCode(), notIn.hashCode());
+
+        assertThrows(IllegalArgumentException.class, () -> NotIn.ofPlainScalars("userId", null));
+        assertThrows(IllegalArgumentException.class, () -> NotIn.ofPlainScalars("userId", List.of()));
+        assertThrows(IllegalArgumentException.class, () -> NotIn.ofPlainScalars("userId", Collections.emptyList()));
+        assertThrows(IllegalArgumentException.class, () -> NotIn.ofPlainScalars(null, List.of(1)));
+        assertThrows(IllegalArgumentException.class, () -> NotIn.ofPlainScalars("   ", List.of(1)));
+        assertThrows(IllegalArgumentException.class, () -> NotIn.ofPlainScalars("/* c */", List.of(1)));
     }
 }

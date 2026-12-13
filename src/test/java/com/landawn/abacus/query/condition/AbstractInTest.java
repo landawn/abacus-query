@@ -978,4 +978,150 @@ public class AbstractInTest extends TestBase {
             super();
         }
     }
+
+    @Test
+    void testUsesRowValueConstructorIsFinalAndProtectedAgainstLayoutMismatch() throws Exception {
+        assertTrue(java.lang.reflect.Modifier.isFinal(AbstractIn.class.getMethod("usesRowValueConstructor").getModifiers()));
+
+        final AbstractIn scalar = new In("id", java.util.List.of(1, 2));
+        assertFalse(scalar.usesRowValueConstructor());
+        assertEquals(java.util.List.of(1, 2), scalar.parameters());
+        assertEquals("id IN (1, 2)", scalar.toSql(NamingPolicy.NO_CHANGE));
+
+        final AbstractIn tuple = new In(java.util.List.of("a", "b"), java.util.List.of(java.util.List.of(1, 2), java.util.List.of(3, 4)));
+        assertTrue(tuple.usesRowValueConstructor());
+        assertEquals(java.util.List.of(1, 2, 3, 4), tuple.parameters());
+        assertEquals("(a, b) IN ((1, 2), (3, 4))", tuple.toSql(NamingPolicy.NO_CHANGE));
+
+        final AbstractIn empty = new EmptyAbstractIn();
+        assertFalse(empty.usesRowValueConstructor());
+        assertTrue(empty.parameters().isEmpty());
+    }
+
+    public static class RowBeanA {
+        private int tenantId;
+        private String userCode;
+
+        public RowBeanA() {
+        }
+
+        public RowBeanA(final int tenantId, final String userCode) {
+            this.tenantId = tenantId;
+            this.userCode = userCode;
+        }
+
+        public int getTenantId() {
+            return tenantId;
+        }
+
+        public void setTenantId(final int tenantId) {
+            this.tenantId = tenantId;
+        }
+
+        public String getUserCode() {
+            return userCode;
+        }
+
+        public void setUserCode(final String userCode) {
+            this.userCode = userCode;
+        }
+    }
+
+    public static class RowBeanB {
+        private int tenantId;
+        private String userCode;
+
+        public RowBeanB() {
+        }
+
+        public RowBeanB(final int tenantId, final String userCode) {
+            this.tenantId = tenantId;
+            this.userCode = userCode;
+        }
+
+        public int getTenantId() {
+            return tenantId;
+        }
+
+        public void setTenantId(final int tenantId) {
+            this.tenantId = tenantId;
+        }
+
+        public String getUserCode() {
+            return userCode;
+        }
+
+        public void setUserCode(final String userCode) {
+            this.userCode = userCode;
+        }
+    }
+
+    public static class RowBeanC {
+        private int tenantId;
+        private String userCode;
+
+        public RowBeanC() {
+        }
+
+        public RowBeanC(final int tenantId, final String userCode) {
+            this.tenantId = tenantId;
+            this.userCode = userCode;
+        }
+
+        public int getTenantId() {
+            return tenantId;
+        }
+
+        public void setTenantId(final int tenantId) {
+            this.tenantId = tenantId;
+        }
+
+        public String getUserCode() {
+            return userCode;
+        }
+
+        public void setUserCode(final String userCode) {
+            this.userCode = userCode;
+        }
+    }
+
+    public static class IncompleteRowBean {
+        private int tenantId;
+
+        public IncompleteRowBean() {
+        }
+
+        public IncompleteRowBean(final int tenantId) {
+            this.tenantId = tenantId;
+        }
+
+        public int getTenantId() {
+            return tenantId;
+        }
+
+        public void setTenantId(final int tenantId) {
+            this.tenantId = tenantId;
+        }
+    }
+
+    @Test
+    void testHeterogeneousBeanRowsResolveAcrossAlternatingBeanTypes() {
+        final List<String> propNames = List.of("tenantId", "userCode");
+        final List<Object> rows = List.of(new RowBeanA(1, "A1"), new RowBeanB(2, "B1"), new RowBeanA(3, "A2"), new RowBeanC(4, "C1"), new RowBeanC(5, "C2"));
+
+        final In inCond = new In(propNames, rows);
+        assertTrue(inCond.usesRowValueConstructor());
+        assertEquals(List.of(1, "A1", 2, "B1", 3, "A2", 4, "C1", 5, "C2"), inCond.parameters());
+        assertEquals(List.of(List.of(1, "A1"), List.of(2, "B1"), List.of(3, "A2"), List.of(4, "C1"), List.of(5, "C2")), inCond.values());
+        assertEquals("(tenant_id, user_code) IN ((1, 'A1'), (2, 'B1'), (3, 'A2'), (4, 'C1'), (5, 'C2'))", inCond.toSql(NamingPolicy.SNAKE_CASE));
+
+        final NotIn notInCond = new NotIn(propNames, rows);
+        assertTrue(notInCond.usesRowValueConstructor());
+        assertEquals(List.of(1, "A1", 2, "B1", 3, "A2", 4, "C1", 5, "C2"), notInCond.parameters());
+        assertEquals("(tenant_id, user_code) NOT IN ((1, 'A1'), (2, 'B1'), (3, 'A2'), (4, 'C1'), (5, 'C2'))", notInCond.toSql(NamingPolicy.SNAKE_CASE));
+
+        // A later bean class missing a requested property or carrying a null property value must still be rejected.
+        assertThrows(IllegalArgumentException.class, () -> new In(propNames, List.of(new RowBeanA(1, "A1"), new IncompleteRowBean(2))));
+        assertThrows(IllegalArgumentException.class, () -> new NotIn(propNames, List.of(new RowBeanA(1, "A1"), new RowBeanB(2, null))));
+    }
 }
