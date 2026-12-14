@@ -32,14 +32,15 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 import com.landawn.abacus.annotation.Internal;
+import com.landawn.abacus.query.ParsedSql;
 import com.landawn.abacus.query.QueryUtil;
 import com.landawn.abacus.query.SortDirection;
 import com.landawn.abacus.query.SqlParser;
 import com.landawn.abacus.query.cs;
-import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.N;
 import com.landawn.abacus.util.NamingPolicy;
 import com.landawn.abacus.util.SK;
@@ -293,24 +294,25 @@ public abstract class AbstractCondition implements Condition {
             }
 
             final String checked = withoutNestedComments(literal);
-            return isClauseLiteral(checked, SqlParser.nextToken(checked, 0));
+            return isClauseLiteral(checked, SqlParser.nextToken(checked, 0), false, ExpressionPosition.PREDICATE);
         }
 
         return false;
+    }
+
+    private enum ExpressionPosition {
+        PREDICATE, SCALAR, SORT_KEY
     }
 
     /**
      * Implements {@link #isClause(Condition)} for a non-empty {@link SqlExpression} literal whose first token
      * ({@code SqlParser.nextToken(literal, 0)}) the caller already read.
      */
-    private static boolean isClauseLiteral(final String literal, final String rawFirstToken) {
-        return isClauseLiteral(literal, rawFirstToken, false);
-    }
-
-    private static boolean isClauseLiteral(final String literal, final String rawFirstToken, final boolean normalizedNonAsciiSpaces) {
+    private static boolean isClauseLiteral(final String literal, final String rawFirstToken, final boolean normalizedNonAsciiSpaces,
+            final ExpressionPosition position) {
         if (!normalizedNonAsciiSpaces && containsNonAsciiSpace(rawFirstToken)) {
             final String normalized = normalizeSpacesForTokenChecks(literal);
-            return isClauseLiteral(normalized, SqlParser.nextToken(normalized, 0), true);
+            return isClauseLiteral(normalized, SqlParser.nextToken(normalized, 0), true, position);
         }
 
         // SqlParser.nextToken keeps a quoted region glued to the preceding word ("BY\"id\"", "WHERE\"x\"", "JOIN[t]"
@@ -333,13 +335,26 @@ public abstract class AbstractCondition implements Condition {
 
             if (!normalizedNonAsciiSpaces && containsNonAsciiSpace(literal)) {
                 final String normalized = normalizeSpacesForTokenChecks(literal);
-                return isClauseLiteral(normalized, SqlParser.nextToken(normalized, 0), true);
+                return isClauseLiteral(normalized, SqlParser.nextToken(normalized, 0), true, position);
             }
 
             // nextTokenEndIndex mirrors nextToken's comment-skipping scan; a raw indexOf(firstToken) could bind to
             // an earlier occurrence of the token inside a leading SQL comment and misread the second token.
             final int secondTokenStart = SqlParser.nextTokenEndIndex(literal, 0);
             final String rawSecondToken = SqlParser.nextToken(literal, secondTokenStart);
+
+            if (rawFirstToken.length() == firstToken.length()) {
+                if (position != ExpressionPosition.PREDICATE && continuesScalarExpression(literal, firstToken, rawSecondToken, secondTokenStart, position)) {
+                    return false;
+                }
+                // A direction or list separator identifies an unreserved column name. Keep
+                // OFFSET 5, OFFSET ? ROWS and other actual clauses out of the sort-key slot.
+                if (position == ExpressionPosition.SORT_KEY && (rawSecondToken.isEmpty() || ",".equals(rawSecondToken)
+                        || equalsAsciiIgnoreCase("ASC", rawSecondToken) || equalsAsciiIgnoreCase("DESC", rawSecondToken)
+                        || equalsAsciiIgnoreCase("NULLS", rawSecondToken) || equalsAsciiIgnoreCase("COLLATE", rawSecondToken))) {
+                    return false;
+                }
+            }
 
             // A one-word clause keyword that is non-reserved in some databases (OFFSET in MySQL/SQL Server, MINUS
             // outside Oracle) can be an unquoted column name. Directly followed by a comparison or predicate
@@ -356,7 +371,7 @@ public abstract class AbstractCondition implements Condition {
 
         if (!normalizedNonAsciiSpaces && containsNonAsciiSpace(literal)) {
             final String normalized = normalizeSpacesForTokenChecks(literal);
-            return isClauseLiteral(normalized, SqlParser.nextToken(normalized, 0), true);
+            return isClauseLiteral(normalized, SqlParser.nextToken(normalized, 0), true, position);
         }
 
         final int secondTokenStart = SqlParser.nextTokenEndIndex(literal, 0);
@@ -403,6 +418,118 @@ public abstract class AbstractCondition implements Condition {
         }
 
         return false;
+    }
+
+    /** Distinguishes a scalar expression starting with an unreserved identifier such as {@code offset} from a clause. */
+    private static boolean continuesScalarExpression(final String literal, final String keyword, final String token, final int tokenStart,
+            final ExpressionPosition position) {
+        if ("(".equals(token) || "+".equals(token) || "-".equals(token)) {
+            return !hasClauseOperand(literal, keyword, token, position);
+        }
+
+        // A cast uses ::, whereas a lone colon can begin a bind parameter in "LIMIT :count".
+        if (token.isEmpty() || ".+-*/%^&|~[".indexOf(token.charAt(0)) >= 0) {
+            return true;
+        }
+
+        return switch (token) {
+            case "::", "<<", ">>", "#>", "#>>", "#-", "@>", "<@", "@@", "@?", "?|", "?&" -> true;
+            case "?" -> {
+                final String key = SqlParser.nextToken(literal, SqlParser.nextTokenEndIndex(literal, tokenStart));
+                // FIRST, LAST, NEXT and ROWS can name text columns. Only a pagination
+                // clause can give the marker a row count suffix, as in OFFSET ? ROWS.
+                final boolean rowCount = (equalsAsciiIgnoreCase("OFFSET", keyword) || equalsAsciiIgnoreCase("LIMIT", keyword))
+                        && (equalsAsciiIgnoreCase("ROW", key) || equalsAsciiIgnoreCase("ROWS", key));
+                yield !rowCount && ParsedSql.canFollowJsonQuestionOperator(key);
+            }
+            // A Boolean column can be a complete operand without an explicit comparison.
+            default -> equalsAsciiIgnoreCase("COLLATE", token) || equalsAsciiIgnoreCase("AT", token)
+                    || equalsAsciiIgnoreCase("DIV", token) || equalsAsciiIgnoreCase("MOD", token) || equalsAsciiIgnoreCase("AND", token)
+                    || equalsAsciiIgnoreCase("OR", token) || equalsAsciiIgnoreCase("XOR", token) || equalsAsciiIgnoreCase("ISNULL", token)
+                    || equalsAsciiIgnoreCase("NOTNULL", token);
+        };
+    }
+
+    /** A parenthesis can start a function call or a query, and a sign can be arithmetic or part of a row count. */
+    private static boolean hasClauseOperand(final String literal, final String keyword, final String token, final ExpressionPosition position) {
+        final boolean limit = equalsAsciiIgnoreCase("LIMIT", keyword);
+        final boolean offset = equalsAsciiIgnoreCase("OFFSET", keyword);
+        final SqlParser.TokenCursor cursor = SqlParser.cursor(literal);
+        cursor.next(); // clause-like identifier
+        cursor.next(); // opening parenthesis or sign
+
+        if (!limit && !offset) {
+            // EXCEPT, INTERSECT and MINUS take a query, possibly inside several pairs of parentheses.
+            return "(".equals(token) && startsSetQuery(cursor);
+        }
+
+        // Keep "offset + 1" and function arguments such as "limit(a, b)" scalar. Only a
+        // pagination or locking clause at the outer level identifies a signed or grouped count.
+        int depth = "(".equals(token) ? 1 : 0;
+        boolean afterValue = false;
+        while (cursor.next()) {
+            final String word = cursor.token();
+            if ("(".equals(word)) {
+                depth++;
+            } else if (")".equals(word)) {
+                afterValue = --depth == 0;
+            } else if (depth == 0) {
+                // A comma after a function call ends this sort item. Later keys cannot
+                // turn it into a LIMIT clause, even if one of them is named offset.
+                if (",".equals(word)) {
+                    return position != ExpressionPosition.SORT_KEY && limit && afterValue;
+                }
+                if (afterValue && (equalsAsciiIgnoreCase("FOR", word) || (limit ? equalsAsciiIgnoreCase("OFFSET", word)
+                        : equalsAsciiIgnoreCase("LIMIT", word) || equalsAsciiIgnoreCase("ROW", word) || equalsAsciiIgnoreCase("ROWS", word)
+                                || equalsAsciiIgnoreCase("FETCH", word)))) {
+                    return true;
+                }
+                // An operator can introduce a column named "rows" or "offset". Look at the end
+                // so that a variable such as @count can still supply the row count.
+                afterValue = ".+-*/%^&|~!=<>#@".indexOf(word.charAt(word.length() - 1)) < 0 && !expectsOperandAfter(word);
+            }
+        }
+        return false;
+    }
+
+    // Word operators expect an operand just like symbolic operators. The rows in
+    // "offset + 1 MOD rows" is a column, while the ROWS in "OFFSET +1 ROWS" is a suffix.
+    private static boolean expectsOperandAfter(final String word) {
+        return switch (word.length()) {
+            case 2 -> equalsAsciiIgnoreCase("OR", word) || equalsAsciiIgnoreCase("IS", word) || equalsAsciiIgnoreCase("IN", word);
+            case 3 -> equalsAsciiIgnoreCase("AND", word) || equalsAsciiIgnoreCase("XOR", word) || equalsAsciiIgnoreCase("DIV", word)
+                    || equalsAsciiIgnoreCase("MOD", word) || equalsAsciiIgnoreCase("NOT", word);
+            case 4 -> equalsAsciiIgnoreCase("LIKE", word) || equalsAsciiIgnoreCase("GLOB", word) || equalsAsciiIgnoreCase("FROM", word);
+            case 5 -> equalsAsciiIgnoreCase("ILIKE", word) || equalsAsciiIgnoreCase("RLIKE", word) || equalsAsciiIgnoreCase("MATCH", word);
+            case 6 -> equalsAsciiIgnoreCase("REGEXP", word);
+            case 7 -> equalsAsciiIgnoreCase("BETWEEN", word) || equalsAsciiIgnoreCase("COLLATE", word);
+            default -> false;
+        };
+    }
+
+    private static boolean startsSetQuery(final SqlParser.TokenCursor cursor) {
+        int depth = 1;
+        boolean query = false;
+        while (cursor.next()) {
+            final String word = cursor.token();
+            if ("(".equals(word)) {
+                depth++;
+            } else if (!query) {
+                final String head = keywordPart(word);
+                query = equalsAsciiIgnoreCase("SELECT", head) || equalsAsciiIgnoreCase("WITH", head)
+                        || equalsAsciiIgnoreCase("VALUES", head) || equalsAsciiIgnoreCase("TABLE", head);
+                if (!query || depth == 1) {
+                    return query;
+                }
+            } else if (")".equals(word) && --depth == 0) {
+                return true;
+            } else if (depth == 1 && ",".equals(word)) {
+                // The first argument may continue after the subquery, as in
+                // MINUS((SELECT 1) + f(a, b), c). Only a comma at call depth separates arguments.
+                return false;
+            }
+        }
+        return query;
     }
 
     /** Returns {@code true} for the three outer-join directions ({@code LEFT}, {@code RIGHT}, {@code FULL}). */
@@ -669,7 +796,7 @@ public abstract class AbstractCondition implements Condition {
      * @throws IllegalArgumentException if a cycle is encountered while checking the condition tree
      */
     protected static boolean containsOnOrUsing(final Condition cond) {
-        return containsDisallowedComponent(cond, true);
+        return cond != null && checkPredicate(cond, PredicateCheck.CONNECTORS, null) == null;
     }
 
     /**
@@ -687,7 +814,7 @@ public abstract class AbstractCondition implements Condition {
      * @throws IllegalArgumentException if a cycle is encountered while checking the condition tree
      */
     protected static boolean containsNonPredicateComponent(final Condition cond) {
-        return containsDisallowedComponent(cond, false);
+        return checkPredicate(cond, PredicateCheck.VALIDATE, null) == null;
     }
 
     // Only exact built-in leaves have a fixed predicate role. A subclass may override operator(),
@@ -707,74 +834,205 @@ public abstract class AbstractCondition implements Condition {
         return STABLE_PREDICATES.contains(validated.getClass());
     }
 
-    // Validate in postorder so a shared, stable subtree (for example, both sides of an XOR)
-    // is checked only once. Never cache validation of an overridable child accessor.
-    private static boolean containsDisallowedComponent(final Condition root, final boolean connectorsOnly) {
-        record Pending(Condition parent, Iterator<Condition> siblings, Pending previous) {
-        }
+    private enum PredicateCheck {
+        CONNECTORS, VALIDATE, CAPTURE
+    }
 
+    /**
+     * Validates a predicate and captures overridable literals and wrapper operands for one render, leaving the caller's predicate reusable.
+     *
+     * @param condition the predicate to capture
+     * @param clauseName the clause name for diagnostics
+     * @param prepare prepares operators and comments for validation, or {@code null} for the default rules
+     * @return the checked predicate, with any dynamic expressions replaced by their validated values
+     * @throws IllegalArgumentException if the condition is not a predicate
+     */
+    @Internal
+    public static Condition snapshotPredicate(final Condition condition, final String clauseName, final UnaryOperator<String> prepare) {
+        final Condition checked = checkPredicate(N.checkArgNotNull(condition, cs.condition), PredicateCheck.CAPTURE, prepare);
+        if (checked == null) {
+            throw invalidPredicate(condition, clauseName);
+        }
+        return checked;
+    }
+
+    /**
+     * Captures the operand of a GROUP BY or ORDER BY clause for one render. A direct
+     * sort key can include a direction or list, while nested predicates retain their own rules.
+     *
+     * @param clause the sort clause being rendered
+     * @param operator the captured sort operator
+     * @param prepare dialect-specific preparation for validation, or {@code null} for the default rules
+     * @return the validated sort operand
+     * @throws IllegalArgumentException if the operand is missing or invalid
+     */
+    @Internal
+    public static Condition snapshotSortOperand(final Clause clause, final Operator operator, final UnaryOperator<String> prepare) {
+        final Condition current = N.checkArgNotNull(clause.condition(), cs.condition);
+        if (!(current instanceof final SqlExpression expr)) {
+            return snapshotPredicate(current, operator.toString(), prepare);
+        }
+        if (prepare == null && expr.getClass() == SqlExpression.class) {
+            return clause.validateCurrentOperand(operator, expr);
+        }
+        final SqlExpression checked = predicateOperator(expr) == null ? null : checkedExpression(expr, true, prepare, ExpressionPosition.SORT_KEY);
+        if (checked == null) {
+            throw invalidPredicate(expr, operator.toString());
+        }
+        return checked;
+    }
+
+    static IllegalArgumentException invalidPredicate(final Condition cond, final String clauseName) {
+        return new IllegalArgumentException(clauseName + " condition type " + cond.getClass().getName()
+                + " is not allowed: use a predicate without clause, quantified, ON, or USING operators (a blank expression is not a predicate)");
+    }
+
+    // Validate in postorder so a shared, stable subtree (for example, both sides of an XOR)
+    // is checked only once. Capture overrides only for this render.
+    // Return null for a rejected component, otherwise the original tree or its rendering snapshot.
+    private static Condition checkPredicate(final Condition root, final PredicateCheck check, final UnaryOperator<String> prepare) {
+        final boolean capture = check == PredicateCheck.CAPTURE;
         Condition current = root;
-        Pending pending = null;
-        IdentityHashMap<Condition, Boolean> ancestors = null;
+        PredicateFrame pending = null;
+
+        // An entry pointing to itself marks an ancestor. A completed snapshot is reused
+        // for shared operands, including wrappers repeated by an XOR expansion.
+        IdentityHashMap<Condition, Condition> visited = null;
 
         while (true) {
-            // A custom accessor can point back to a wrapper already on this path. Track identities
-            // only while descending, so sharing an operand between sibling branches remains legal.
-            if (pending != null && (current == root || ancestors != null && ancestors.containsKey(current))) {
+            Condition checked = visited == null ? null : visited.get(current);
+            if (pending != null && (current == root || checked != null && checked == current)) {
                 throw new IllegalArgumentException("Cyclic condition tree");
             }
-            if (connectorsOnly ? isOnOrUsing(current) : invalidPredicateNode(current)) {
-                return true;
-            }
-
-            final Iterator<Condition> children = current instanceof final Junction junction ? junction.operandsToCheck() : null;
-            // Validated NOT nodes have a stable predicate shape. EXISTS owns a separate
-            // subquery scope, just as it does in the full predicate check.
-            final boolean unwrap = current instanceof Cell || current instanceof ComposableCell cell && needsOperandCheck(cell);
-            if (unwrap || children != null && children.hasNext()) {
-                // The root is compared directly. Shallow predicates need no identity map.
-                if (pending != null) {
-                    if (ancestors == null) {
-                        ancestors = new IdentityHashMap<>(4);
+            if (checked == null) {
+                final Operator operator;
+                checked = current;
+                if (check == PredicateCheck.CONNECTORS) {
+                    if (isOnOrUsing(current)) {
+                        return null;
                     }
-                    ancestors.put(current, Boolean.TRUE);
-                }
-                pending = new Pending(current, children, pending);
-                if (children != null) {
-                    current = children.next();
+                    operator = null;
                 } else {
-                    current = current instanceof final Cell cell ? cell.condition() : ((ComposableCell) current).condition();
+                    operator = predicateOperator(current);
+                    if (operator == null) {
+                        return null;
+                    }
+                    if (current instanceof final SqlExpression expr) {
+                        checked = checkedExpression(expr, capture, prepare, ExpressionPosition.PREDICATE);
+                        if (checked == null) {
+                            return null;
+                        }
+                    }
                 }
-                continue;
-            }
 
-            if (!connectorsOnly && current instanceof final Junction junction) {
-                junction.markOperandsValidated();
-            }
-            while (pending != null && (pending.siblings() == null || !pending.siblings().hasNext())) {
-                final Condition parent = pending.parent();
-                if (ancestors != null) {
-                    ancestors.remove(parent);
+                // A previously validated tree still needs the target dialect's lexical checks.
+                final Iterator<Condition> children = current instanceof final Junction junction
+                        ? prepare != null && junction.hasValidatedOperands() ? junction.conditions.iterator() : junction.operandsToCheck()
+                        : null;
+                final boolean unwrap = current instanceof Cell || current instanceof ComposableCell cell && needsOperandCheck(cell, prepare != null);
+                if (unwrap || children != null && children.hasNext()) {
+                    // The root is compared directly. Shallow predicates need no identity map.
+                    if (pending != null) {
+                        if (visited == null) {
+                            visited = new IdentityHashMap<>(4);
+                        }
+                        visited.put(current, current);
+                    }
+                    pending = new PredicateFrame(current, children, pending, capture ? operator : null);
+                    if (children != null) {
+                        current = children.next();
+                    } else {
+                        current = current instanceof final Cell cell ? cell.condition() : ((ComposableCell) current).condition();
+                    }
+                    continue;
                 }
-                if (!connectorsOnly) {
-                    if (parent instanceof final Junction junction) {
+
+                if (current instanceof final Junction junction) {
+                    if (check == PredicateCheck.VALIDATE) {
                         junction.markOperandsValidated();
-                    } else if (parent instanceof final Not not) {
+                    } else if (capture && junction.hasCustomOperands()) {
+                        // An empty custom junction has no frame, but its next read could be nonempty.
+                        checked = new Junction(operator, List.of(), true);
+                    }
+                }
+            }
+            while (pending != null) {
+                if (pending.captured != null) {
+                    pending.captured.add(checked);
+                }
+                if (checked != current) {
+                    if (visited == null) {
+                        visited = new IdentityHashMap<>(4);
+                    }
+                    visited.put(current, checked);
+                    pending.changed = true;
+                }
+                if (pending.siblings != null && pending.siblings.hasNext()) {
+                    break;
+                }
+                current = pending.parent;
+                checked = pending.changed ? pending.rebuild(checked) : current;
+                if (visited != null && !pending.changed) {
+                    visited.remove(current);
+                }
+                if (check == PredicateCheck.VALIDATE || pending.changed) {
+                    if (checked instanceof final Junction junction) {
+                        junction.markOperandsValidated();
+                    } else if (checked instanceof final Not not) {
                         not.markOperandValidated();
                     }
                 }
-                pending = pending.previous();
+                pending = pending.previous;
             }
             if (pending == null) {
-                return false;
+                return checked;
             }
-            current = pending.siblings().next();
+            current = pending.siblings.next();
         }
     }
 
-    private static boolean needsOperandCheck(final ComposableCell cell) {
+    // Only a junction with potentially dynamic children needs a list. Unary wrappers can
+    // use the completed child directly, and unchanged branches retain their original identity.
+    private static final class PredicateFrame {
+        final Condition parent;
+        final Iterator<Condition> siblings;
+        final PredicateFrame previous;
+        final Operator operator;
+        final List<Condition> captured;
+        boolean changed;
+
+        PredicateFrame(final Condition parent, final Iterator<Condition> siblings, final PredicateFrame previous, final Operator operator) {
+            this.parent = parent;
+            this.siblings = siblings;
+            this.previous = previous;
+            this.operator = operator;
+            captured = operator != null && siblings != null && !hasStablePredicateShape(parent) ? new ArrayList<>() : null;
+            // A custom accessor can return different immutable children on each call. Keep
+            // this read even when no child itself needed replacing.
+            changed = operator != null && (parent instanceof final Junction junction ? junction.hasCustomOperands() : parent.getClass() != Not.class);
+        }
+
+        Condition rebuild(final Condition child) {
+            if (parent instanceof Junction) {
+                if (parent instanceof And && operator == Operator.AND) {
+                    return new And(captured, true);
+                }
+                if (parent instanceof Or && operator == Operator.OR) {
+                    return new Or(captured, true);
+                }
+                return new Junction(operator, captured, true);
+            }
+            if (parent instanceof Not && operator == Operator.NOT) {
+                return new Not(child, true);
+            }
+            return new Cell(operator, child) {
+            };
+        }
+    }
+
+    private static boolean needsOperandCheck(final ComposableCell cell, final boolean dialectCheck) {
         // EXISTS owns a required subquery. Treating it as a standalone predicate would reject it.
-        return !(cell instanceof Exists || cell instanceof NotExists || cell instanceof final Not not && not.hasValidatedOperand());
+        return !(cell instanceof Exists || cell instanceof NotExists || !dialectCheck && cell instanceof final Not not && not.hasValidatedOperand());
     }
 
     // nextToken deliberately reads block comments flat. Before classifying a condition,
@@ -809,18 +1067,25 @@ public abstract class AbstractCondition implements Condition {
      * operators on {@code SqlExpression} subclasses.
      */
     static int classifySqlExpression(final SqlExpression expr) {
+        return classifySqlExpression(expr, null);
+    }
+
+    static int classifySqlExpression(final SqlExpression expr, final Operator enclosingClause) {
         final Operator op = expr.operator();
 
         if (isOnOrUsing(op)) {
             return SQL_EXPR_ON_OR_USING;
         }
 
-        if (isClause(op)) {
+        if (op == null || isClause(op) || isQuantifiedSubQueryOperator(op)) {
             return SQL_EXPR_CLAUSE;
         }
 
-        final String literal = expr.literal();
+        final boolean sortKey = enclosingClause == Operator.GROUP_BY || enclosingClause == Operator.ORDER_BY;
+        return classifySqlLiteral(expr.literal(), sortKey ? ExpressionPosition.SORT_KEY : ExpressionPosition.PREDICATE);
+    }
 
+    private static int classifySqlLiteral(final String literal, final ExpressionPosition position) {
         if (Strings.isEmpty(literal)) {
             return SQL_EXPR_EMPTY;
         }
@@ -849,7 +1114,7 @@ public abstract class AbstractCondition implements Condition {
             return SQL_EXPR_EMPTY;
         }
 
-        if (isClauseLiteral(tokenSource, firstToken, normalized)) {
+        if (isClauseLiteral(tokenSource, firstToken, normalized, position)) {
             return SQL_EXPR_CLAUSE;
         }
 
@@ -866,13 +1131,87 @@ public abstract class AbstractCondition implements Condition {
         return simpleName.isEmpty() ? cond.getClass().getName() : simpleName;
     }
 
-    private static boolean invalidPredicateNode(final Condition cond) {
-        if (cond instanceof final SqlExpression expr && cond.operator() != null) {
-            return classifySqlExpression(expr) != SQL_EXPR_VALID;
+    private static Operator predicateOperator(final Condition cond) {
+        if (cond == null || cond instanceof Criteria || cond instanceof SubQuery) {
+            return null;
         }
 
-        return cond == null || cond.operator() == null || cond instanceof Criteria || cond instanceof SubQuery || isClause(cond) || isOnOrUsing(cond)
-                || isQuantifiedSubQueryOperand(cond);
+        final Operator op = cond.operator();
+        return op == null || isClause(op) || isOnOrUsing(op) || isQuantifiedSubQueryOperator(op) ? null : op;
+    }
+
+    private static SqlExpression checkedExpression(final SqlExpression expr, final boolean capture, final UnaryOperator<String> prepare,
+            final ExpressionPosition position) {
+        final String literal = expr.literal();
+        if (literal == null || classifySqlLiteral(prepare == null ? literal : prepare.apply(literal), position) != SQL_EXPR_VALID) {
+            return null;
+        }
+        return capture && expr.getClass() != SqlExpression.class ? SqlExpression.of(literal) : expr;
+    }
+
+    /**
+     * Validates an expression for a scalar value position and returns the exact literal that passed
+     * validation. Callers rendering a custom expression should use that result directly because a
+     * second call to {@link SqlExpression#literal()} can expose a different value.
+     *
+     * @param expr the expression to validate
+     * @param argumentName the value argument's name for diagnostics
+     * @return the original, unmodified SQL text
+     * @throws IllegalArgumentException if the expression is null or uninitialized, its operator is
+     *         structural or quantified, or its text is blank, contains only comments, starts with a
+     *         clause or join connector, or includes an unterminated block comment
+     */
+    @Internal
+    public static String validateScalarExpression(final SqlExpression expr, final String argumentName) {
+        return validateScalarExpression(expr, argumentName, null);
+    }
+
+    /**
+     * Applies the target dialect's lexical rules to the validation text only.
+     *
+     * @param expr the scalar expression to capture
+     * @param argumentName the value argument's name for diagnostics
+     * @param prepare prepares operators and comments for validation, or {@code null} for the default rules
+     * @return the original literal for rendering
+     * @throws IllegalArgumentException if the expression is invalid in a scalar position
+     */
+    @Internal
+    public static String validateScalarExpression(final SqlExpression expr, final String argumentName, final UnaryOperator<String> prepare) {
+        N.checkArgNotNull(expr, "expr");
+        final Operator op = expr.operator();
+        if (op == null) {
+            throw new IllegalArgumentException(argumentName + " must not be an uninitialized Condition with a null operator: " + describeForMessage(expr));
+        }
+        if (isClause(op) || isOnOrUsing(op) || isQuantifiedSubQueryOperator(op)) {
+            throw new IllegalArgumentException(argumentName + " requires a scalar expression, but got operator " + op);
+        }
+
+        final String literal = expr.literal();
+        if (isBlankOrControlOrSpace(literal)) {
+            throw new IllegalArgumentException(argumentName + " must not be a blank SqlExpression");
+        }
+
+        // Common column names and keyword literals (TRUE, NULL, CURRENT_DATE) need no tokenization.
+        if (literal.length() < 64 && SqlExpression.isSimpleIdentifier(literal) && !isReservedEverywhere(literal) && !isOnOrUsing(literal)) {
+            return literal;
+        }
+
+        return switch (classifySqlLiteral(prepare == null ? literal : prepare.apply(literal), ExpressionPosition.SCALAR)) {
+            case SQL_EXPR_VALID -> literal;
+            case SQL_EXPR_EMPTY -> throw new IllegalArgumentException(argumentName + " must not be a comment-only SqlExpression");
+            case SQL_EXPR_UNTERMINATED_BLOCK_COMMENT -> throw new IllegalArgumentException(
+                    argumentName + " must not contain an unterminated block comment: " + literal);
+            default -> throw new IllegalArgumentException(argumentName + " must not be a SQL clause or join connector: " + literal);
+        };
+    }
+
+    static void validateQuantifiedOperand(final Condition operand, final String argumentName) {
+        // A subclass can expose a different condition() from the one validated by its constructor.
+        if (!isQuantifiedSubQueryOperand(operand) || !(operand instanceof final ComposableCell cell) || !(cell.condition() instanceof final SubQuery subQuery)) {
+            throw new IllegalArgumentException(argumentName + " must wrap an initialized scalar SubQuery: " + describeForMessage(operand));
+        }
+
+        validateSubQuerySelectArity(1, subQuery);
     }
 
     /**
@@ -883,10 +1222,10 @@ public abstract class AbstractCondition implements Condition {
      * <p>The only condition objects accepted here are the explicit scalar escape hatch
      * {@link SqlExpression}, a scalar {@link SubQuery}, and a direct quantified
      * {@link All}/{@link Any}/{@link Some} operand. Quantified operands require additional
-     * context-specific validation by the caller. A raw {@code SqlExpression} is accepted verbatim;
-     * callers choosing that escape hatch remain responsible for its SQL. Blank, comment-only and
-     * unterminated block-comment expressions are rejected because they can truncate a comparison
-     * or hide subsequent conditions.</p>
+     * context-specific validation by the caller. A raw {@code SqlExpression} may contain a column
+     * reference or a compound scalar expression. Leading clauses, join connectors, blank or comment-only
+     * expressions and unterminated block comments are rejected. Callers remain responsible for the
+     * remaining SQL syntax.</p>
      *
      * <p>Each scalar position requires a single-column subquery, including comparison operands,
      * BETWEEN bounds, and individual IN/NOT IN values or tuple elements. A structured {@link SubQuery}
@@ -910,10 +1249,9 @@ public abstract class AbstractCondition implements Condition {
      * @param operand the value-position operand to validate; may be {@code null} or a non-condition value
      * @param argumentName the argument name used in an exception message
      * @return {@code operand}, unchanged
-     * @throws IllegalArgumentException if {@code operand} is a {@link NamedProperty}, if a condition operand is not a supported
-     *                                  scalar SQL expression, or is a blank or comment-only {@link SqlExpression},
-     *                                  contains an unterminated block comment, or a structured
-     *                                  subquery has a known projection arity other than one
+     * @throws IllegalArgumentException if the operand is a {@link NamedProperty} or an unsupported condition,
+     *                                  an expression fails {@link #validateScalarExpression(SqlExpression, String)}, or
+     *                                  a structured subquery has a known projection arity other than one
      */
     protected static <T> T validateValueOperand(final T operand, final String argumentName) {
         return validateValueOperand(operand, argumentName, true);
@@ -927,36 +1265,33 @@ public abstract class AbstractCondition implements Condition {
                     argumentName + " must not be a NamedProperty; for a column reference use Filters.expr(\"" + namedProperty.propName() + "\")");
         }
 
-        if (operand instanceof Condition && !(operand instanceof SqlExpression) && !(operand instanceof SubQuery)
-                && !isQuantifiedSubQueryOperand((Condition) operand)) {
-            final Condition condition = (Condition) operand;
-            // Only advertise ALL/ANY/SOME where the caller accepts it; validateNonQuantifiedValueOperand rejects it next.
-            throw new IllegalArgumentException(argumentName + (quantifiedAllowed
-                    ? " must be a literal value, SqlExpression, scalar SubQuery, or a directly supported ALL/ANY/SOME operand, not a predicate or query clause: "
-                    : " must be a literal value, SqlExpression, or scalar SubQuery, not a predicate or query clause: ") + condition.getClass().getName());
-        }
-
-        if (operand instanceof SqlExpression) {
-            final String literal = ((SqlExpression) operand).literal();
-
-            if (isBlankOrControlOrSpace(literal)) {
-                throw new IllegalArgumentException(argumentName + " must not be a blank SqlExpression");
+        if (operand instanceof final SqlExpression expr) {
+            validateScalarExpression(expr, argumentName);
+        } else if (operand instanceof final SubQuery query) {
+            validateSubQuerySelectArity(1, query);
+        } else if (operand instanceof final Condition condition) {
+            if (!(condition instanceof All || condition instanceof Any || condition instanceof Some)) {
+                throw new IllegalArgumentException(argumentName + (quantifiedAllowed
+                        ? " must be a literal value, SqlExpression, scalar SubQuery, or a directly supported ALL/ANY/SOME operand, not a predicate or query clause: "
+                        : " must be a literal value, SqlExpression, or scalar SubQuery, not a predicate or query clause: ") + condition.getClass().getName());
             }
-
-            if (isEmptyLiteral(literal)) {
-                throw new IllegalArgumentException(argumentName + " must not be a comment-only SqlExpression");
+            if (!quantifiedAllowed) {
+                throw new IllegalArgumentException(
+                        argumentName + " must not be an ALL/ANY/SOME operand; quantified operands require a direct scalar-comparison RHS");
             }
-
-            if (QueryUtil.hasUnterminatedBlockComment(literal)) {
-                throw new IllegalArgumentException(argumentName + " must not contain an unterminated block comment: " + literal);
-            }
-        }
-
-        if (operand instanceof SubQuery) {
-            validateSubQuerySelectArity(1, (SubQuery) operand);
+            validateQuantifiedOperand(condition, argumentName);
         }
 
         return operand;
+    }
+
+    // A custom wrapper can return a different condition on every read. Check this particular
+    // value before the cast, preserving null for uninitialized serialization instances.
+    static SubQuery asSubQuery(final Condition current, final Operator operator) {
+        if (current == null || current instanceof SubQuery) {
+            return (SubQuery) current;
+        }
+        throw new IllegalArgumentException(operator + " requires a SubQuery operand");
     }
 
     /**
@@ -1301,19 +1636,13 @@ public abstract class AbstractCondition implements Condition {
      * @return {@code operand}, unchanged
      * @throws IllegalArgumentException if {@code operand} is a {@link NamedProperty}, or a condition other than a {@link SqlExpression} or
      *                                  {@link SubQuery} (including an {@code ALL}/{@code ANY}/{@code SOME} quantified
-     *                                  operand), is a blank, comment-only or unterminated block-comment {@link SqlExpression}, or is a structured subquery whose
+     *                                  operand), is a {@link SqlExpression} with no SQL token, a leading clause or join
+     *                                  connector, or an unterminated block comment, or is a structured subquery whose
      *                                  known projection arity is not one
      */
     @Internal
     public static <T> T validateNonQuantifiedValueOperand(final T operand, final String argumentName) {
-        validateValueOperand(operand, argumentName, false);
-
-        if (operand instanceof Condition && isQuantifiedSubQueryOperand((Condition) operand)) {
-            throw new IllegalArgumentException(
-                    argumentName + " must not be an ALL/ANY/SOME operand; quantified operands require a direct scalar-comparison RHS");
-        }
-
-        return operand;
+        return validateValueOperand(operand, argumentName, false);
     }
 
     /**
@@ -1327,10 +1656,8 @@ public abstract class AbstractCondition implements Condition {
      * @param values the value-position operands to validate; must not be {@code null}, though individual
      *               elements may be {@code null}
      * @param argumentName the argument name used as the prefix in an exception message
-     * @throws IllegalArgumentException if {@code values} is {@code null}, or if any element is a {@link NamedProperty} or a condition other than a {@link SqlExpression} or
-     *                                  {@link SubQuery} (including an {@code ALL}/{@code ANY}/{@code SOME} quantified
-     *                                  operand), is a blank, comment-only or unterminated block-comment {@link SqlExpression}, or is a structured subquery whose
-     *                                  known projection arity is not one
+     * @throws IllegalArgumentException if {@code values} is {@code null} or an element fails
+     *                                  {@link #validateNonQuantifiedValueOperand(Object, String) scalar validation}
      */
     protected static void validateNonQuantifiedValueOperands(final Collection<?> values, final String argumentName) {
         final String effectiveArgName = argumentName == null ? cs.values : argumentName;
@@ -2247,16 +2574,70 @@ public abstract class AbstractCondition implements Condition {
     }
 
     /**
+     * Checks whether every element in a membership list is known to contribute one ordinary
+     * binding. Only built-in conditions can guarantee that the getter still returns the list
+     * inspected by the constructor.
+     *
+     * @param condition the membership condition
+     * @return {@code true} if the builder can skip scanning the values for nested conditions
+     */
+    @Internal
+    public static boolean hasPlainMembershipValues(final Condition condition) {
+        if (condition instanceof final AbstractIn in) {
+            return (in.getClass() == In.class || in.getClass() == NotIn.class) && in.hasPlainScalarValues();
+        }
+
+        return condition instanceof final Binary binary && binary.hasPlainMembershipList();
+    }
+
+    /** An owned array and the results of validating its elements in a single pass. */
+    record NormalizedMembership(Object[] values, boolean copyValuesOnRead, boolean hasExpression, boolean rebuildParametersPerCall) {
+    }
+
+    // Callers supply a private array (toArray() or clone()). Validation can invoke user code
+    // that modifies the original list or array. Only the owned snapshot is checked and stored.
+    static NormalizedMembership normalizeMembershipValues(final Object[] snapshot, final Operator op, final String argumentName) {
+        N.checkArgNotEmpty(snapshot, argumentName);
+        boolean hasMutable = false;
+        boolean hasPlainExpression = false;
+        boolean hasDynamicCondition = false;
+
+        for (int i = 0; i < snapshot.length; i++) {
+            final Object value = snapshot[i];
+            if (value == null) {
+                if (cs.propValue.equals(argumentName)) {
+                    throw new IllegalArgumentException(argumentName + "[" + i + "] must not be null for " + op);
+                }
+                throw new IllegalArgumentException(argumentName + " must not contain null elements; null found at index " + i);
+            }
+
+            validateNonQuantifiedValueOperand(value, argumentName, i);
+
+            if (isSnapshotMutableValue(value)) {
+                hasMutable = true;
+                snapshot[i] = snapshotMutableValue(value);
+            } else if (value.getClass() == SqlExpression.class) {
+                // Subclasses can override parameters(), so only the exact class is known to be parameterless.
+                hasPlainExpression = true;
+            } else if (value instanceof Condition) {
+                hasDynamicCondition = true;
+            }
+        }
+
+        return new NormalizedMembership(snapshot, hasMutable, hasPlainExpression, hasMutable || hasDynamicCondition);
+    }
+
+    /**
      * Defensively copies the compared property names of a membership condition ({@link AbstractIn},
      * {@link AbstractInSubQuery}) and validates that the collection is non-{@code null} and non-empty and that
      * every element passes {@link #checkPropName(String)}.
      *
      * @param propNames the property names to copy and validate
-     * @return an immutable copy of {@code propNames}, in iteration order
+     * @return a private copy of {@code propNames} in iteration order, for use behind an immutable view
      * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or if any element is
      *         {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      */
-    static ImmutableList<String> copyAndValidateMembershipPropNames(final Collection<String> propNames) {
+    static List<String> copyAndValidateMembershipPropNames(final Collection<String> propNames) {
         N.checkArgNotNull(propNames, cs.propNames);
 
         final List<String> copy = new ArrayList<>(propNames);
@@ -2266,7 +2647,7 @@ public abstract class AbstractCondition implements Condition {
             checkPropName(propName);
         }
 
-        return ImmutableList.wrap(copy);
+        return copy;
     }
 
     /**

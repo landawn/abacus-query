@@ -131,6 +131,80 @@ public class BatchInsertRegressionTest {
         assertTrue(result.query().startsWith("INSERT INTO accounts (user_id, label) VALUES (:userId_0, :label_0), (:userId_1, :label_1)"));
         assertTrue(result.query().endsWith("(:userId_999, :label_999)"));
         assertEquals(bindings, result.parameters());
+
+        final SP positional = PSC.batchInsert(rows).into("accounts").build();
+        assertEquals("INSERT INTO accounts (user_id, label) VALUES (?, ?)" + ", (?, ?)".repeat(rows.size() - 1), positional.query());
+        assertEquals(bindings, positional.parameters());
+    }
+
+    @Test
+    void testPositionalBatchKeepsSparseBeanColumnsAndMixedRowsInOrder() {
+        final CompositeKey omitted = new CompositeKey(0, 0, "unset");
+        final SP sparse = PSC.batchInsert(Collections.nCopies(80, omitted)).into("items").build();
+        assertEquals("INSERT INTO items (label) VALUES (?)" + ", (?)".repeat(79), sparse.query());
+        assertEquals(Collections.nCopies(80, "unset"), sparse.parameters());
+
+        final CompositeKey assigned = new CompositeKey(0, 0, "assigned");
+        assigned.setLocalId(3);
+        final SP dense = PSC.batchInsert(List.of(omitted, assigned, omitted)).into("items").build();
+        assertEquals("INSERT INTO items (local_id, label) VALUES (?, ?), (?, ?), (?, ?)", dense.query());
+        assertEquals(List.of(0L, "unset", 3L, "assigned", 0L, "unset"), dense.parameters());
+
+        final Map<String, Object> first = new LinkedHashMap<>();
+        first.put("userId", 1);
+        first.put("label", null);
+        final List<Map<String, Object>> rows = List.of(first, Map.of("label", "two", "userId", 2), Map.of("userId", Filters.QME, "label", Filters.expr("DEFAULT")),
+                Map.of("userId", new SubQuery("SELECT id FROM names WHERE name = ?", List.of("Bo")), "label", "three"), first);
+        final SP mixed = PSC.batchInsert(rows).into("accounts").build();
+        assertEquals("INSERT INTO accounts (user_id, label) VALUES (?, ?), (?, ?), (?, DEFAULT), ((SELECT id FROM names WHERE name = ?), ?), (?, ?)", mixed.query());
+        assertEquals(Arrays.asList(1, null, 2, "two", "Bo", "three", 1, null), mixed.parameters());
+    }
+
+    @Test
+    void testMixedFirstRowAndAllExpressionRowsKeepTheirParameterPositions() {
+        final Map<String, Object> first = new LinkedHashMap<>();
+        first.put("id", Filters.expr("DEFAULT"));
+        first.put("value", new SubQuery("SELECT val FROM src WHERE id = ?", List.of(3)));
+        final Map<String, Object> expressions = Map.of("value", Filters.QME, "id", Filters.expr("DEFAULT"));
+        final Map<String, Object> bindings = Map.of("value", "last", "id", 9);
+        final SP result = PSC.batchInsert(List.of(first, expressions, expressions, expressions, expressions, bindings)).into("items").build();
+
+        assertEquals("INSERT INTO items (id, value) VALUES (DEFAULT, (SELECT val FROM src WHERE id = ?))" + ", (DEFAULT, ?)".repeat(4) + ", (?, ?)",
+                result.query());
+        assertEquals(List.of(3, 9, "last"), result.parameters());
+
+        final SP onlyExpressions = PSC.batchInsert(Collections.nCopies(10, expressions)).into("items").build();
+        assertEquals(10, onlyExpressions.query().chars().filter(ch -> ch == '?').count());
+        assertEquals(List.of(), onlyExpressions.parameters());
+    }
+
+    @Test
+    void testPositionalBatchValidatesUnresolvedPropertiesInCompactRows() {
+        final Object property = Filters.namedProperty("amount");
+        final List<Map<String, Object>> rows = List.of(Map.of("qty", 1), Map.of("qty", property), Map.of("qty", 2));
+        assertThrows(IllegalArgumentException.class, () -> PSC.batchInsert(rows).into("items"));
+
+        final Quantity first = new Quantity();
+        first.setQty(1);
+        final Quantity second = new Quantity();
+        second.setQty(property);
+        assertThrows(IllegalArgumentException.class, () -> PSC.batchInsert(List.of(first, second, first)).into("items"));
+    }
+
+    @Test
+    void testWidePositionalBatchSpansPlaceholderCacheBlocks() {
+        final Map<String, Object> row = new LinkedHashMap<>();
+        final List<Object> bindings = new ArrayList<>();
+        for (int i = 0; i < 1_003; i++) {
+            row.put("v" + i, i);
+        }
+        for (int i = 0; i < 3; i++) {
+            bindings.addAll(row.values());
+        }
+        final SP result = PSC.batchInsert(List.of(row, row, row)).into("t").build();
+        final String markers = "(?" + ", ?".repeat(row.size() - 1) + ")";
+        assertEquals("INSERT INTO t (" + String.join(", ", row.keySet()) + ") VALUES " + markers + (", " + markers).repeat(2), result.query());
+        assertEquals(bindings, result.parameters());
     }
 
     @Test
@@ -221,6 +295,18 @@ public class BatchInsertRegressionTest {
 
         public void setLabel(final String label) {
             this.label = label;
+        }
+    }
+
+    public static class Quantity {
+        private Object qty;
+
+        public Object getQty() {
+            return qty;
+        }
+
+        public void setQty(final Object qty) {
+            this.qty = qty;
         }
     }
 

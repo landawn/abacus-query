@@ -168,7 +168,7 @@ class QueryBuilderCompositionTuningTest {
                 columns.put(expression, "resultFlag");
                 columns.put("firstName", "firstName");
                 final SqlBuilder builder = dsl.select(columns).from("t").where(Filters.eq("active", 42)).union("SELECT false, first_name FROM u");
-                assertEquals(builder._sb.length(), projectionEnd(builder), expression);
+                assertEquals(builder._sb.indexOf(" FROM t WHERE") + 5, projectionEnd(builder), expression);
                 assertEquals(Set.of("resultFlag", "firstName"), resultLabels(builder), expression);
                 final SP result = builder.orderBy("resultFlag", "firstName").build();
                 assertTrue(result.query().endsWith(" ORDER BY \"resultFlag\", \"firstName\""), result.query());
@@ -328,7 +328,7 @@ class QueryBuilderCompositionTuningTest {
     }
 
     @Test
-    void testFallbackProjectionPreservesCustomAndAmbiguousPrefixes() throws ReflectiveOperationException {
+    void testProjectionBoundPreservesCustomAndAmbiguousPrefixes() throws ReflectiveOperationException {
         final Dsl custom = Dsl
                 .forDialect(Dsl.PSB.sqlDialect().toBuilder().tokenizerConfig(SqlParser.TokenizerConfig.builder().withSeparator(" FROM ").build()).build());
         final SqlBuilder configured = custom.select(Map.of("id", "resultId")).from("t").union("SELECT id FROM u");
@@ -337,12 +337,18 @@ class QueryBuilderCompositionTuningTest {
 
         for (final String prefix : List.of("$$ FROM $$ AS x", "'\\' AS x", "[field] AS x")) {
             final SqlBuilder builder = Dsl.PSB.select(prefix, "id").from("t").union("SELECT id, id FROM u");
-            assertEquals(builder._sb.length(), projectionEnd(builder), prefix);
+            assertEquals(builder._sb.indexOf(" FROM t UNION") + 5, projectionEnd(builder), prefix);
             builder.build();
         }
         final SqlBuilder commented = Dsl.PSB.select("id").selectModifier("/* kept */").from("t").union("SELECT id FROM u");
-        assertEquals(commented._sb.length(), projectionEnd(commented));
+        assertEquals(commented._sb.indexOf(" FROM t UNION") + 5, projectionEnd(commented));
         commented.build();
+
+        // A late modifier moves the first FROM. A later operand's modifier must not move that boundary again.
+        final SqlBuilder late = Dsl.PSC.select("displayName").from("t").distinct().unionSelect(List.of("name")).from("u").distinct();
+        assertEquals(late._sb.indexOf(" FROM t UNION") + 5, projectionEnd(late));
+        assertEquals(Set.of("displayName"), resultLabels(late));
+        assertTrue(late.orderBy("displayName").build().query().endsWith(" ORDER BY \"displayName\""));
     }
 
     @Test
@@ -358,9 +364,11 @@ class QueryBuilderCompositionTuningTest {
     @Test
     void testLowercaseFromBoundsIndependentProjection() throws ReflectiveOperationException {
         for (final String from : List.of("FROM", "from", "FrOm", "fRoM")) {
+            final SqlBuilder builder = Dsl.PSB.select(Map.of("coalesce(id, 0)", "result")).from("t").where("payload = '" + "x".repeat(65536) + "'")
+                    .union("SELECT id FROM u");
+            final int start = builder._sb.indexOf(" FROM t") + 1;
+            builder._sb.replace(start, start + 4, from);
             final String prefix = "SELECT coalesce(id, 0) AS \"result\" " + from;
-            final String sql = prefix + " t WHERE payload = '" + "x".repeat(65536) + "'";
-            final SqlBuilder builder = rawProjection(Dsl.PSB, sql);
             try {
                 assertEquals(prefix.length(), projectionEnd(builder));
                 assertEquals(Set.of("result"), resultLabels(builder));

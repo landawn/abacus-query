@@ -27,6 +27,7 @@ import com.landawn.abacus.pool.KeyedObjectPool;
 import com.landawn.abacus.pool.PoolFactory;
 import com.landawn.abacus.pool.Poolable;
 import com.landawn.abacus.pool.PoolableAdapter;
+import com.landawn.abacus.query.condition.SubQuery;
 import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.IntList;
 import com.landawn.abacus.util.Strings;
@@ -1895,6 +1896,19 @@ public class ParsedSqlTest extends TestBase {
 
     @Nested
     class NamedParameters {
+        @Test
+        void testMarkerLeftBoundaryPreservesJsonKeysCastsAndSliceBounds() {
+            for (final int previous : new int[] { '\'', '"', '`', ')', ']', '$', ':', '.', '_', '5', 'a', 0x301, 0x10400 }) {
+                assertFalse(ParsedSql.isNamedParameterStartAfter(previous));
+            }
+            assertTrue(ParsedSql.isNamedParameterStartAfter(' '));
+            assertTrue(ParsedSql.isNamedParameterStartAfter('='));
+            final String sql = "SELECT JSON_OBJECT('k':id), arr[f(x):id], c::id FROM t WHERE id = :id";
+            final ParsedSql parsed = ParsedSql.parse(sql);
+            assertEquals(List.of("id"), parsed.namedParameters());
+            assertEquals("SELECT JSON_OBJECT('k':id), arr[f(x):id], c::id FROM t WHERE id = ?", parsed.parameterizedSql());
+        }
+
         // R09-3: Character.isUnicodeIdentifierPart accepts invisible identifier-ignorable characters, so ":id<U+200B>" bound the
         // name "id<U+200B>", which no caller-supplied "id" matches; it is now rejected. U+200C/U+200D stay name characters.
         @Test
@@ -2944,6 +2958,96 @@ public class ParsedSqlTest extends TestBase {
     @Nested
     class QuestionMarkOperators {
         @Test
+        void testParseGlobAndMatchOperandsKeepTheirBindings() {
+            for (final String operator : List.of("GLOB", "NOT GLOB", "match", "NOT MATCH")) {
+                for (final String expression : List.of("name " + operator + " ?||'*'", "lower(name) " + operator + " ? COLLATE NOCASE")) {
+                    final String sql = "SELECT ? FROM files WHERE " + expression;
+                    final ParsedSql parsed = ParsedSql.parse(sql);
+                    assertEquals(sql, parsed.parameterizedSql(), sql);
+                    assertEquals(2, parsed.parameterCount(), sql);
+                    assertArrayEquals(new int[] { sql.indexOf('?'), sql.lastIndexOf('?') }, parsed.positionalParameterOffsets(), sql);
+                }
+            }
+
+            // The same words may be column names before a PostgreSQL JSON existence operator.
+            for (final String column : List.of("glob", "match", "NOT glob", "t. match", "DISTINCT ON (id) glob", "DISTINCT ON (id) NOT glob")) {
+                final String sql = "SELECT " + column + " ? 'key' FROM files WHERE id = :id";
+                final ParsedSql parsed = ParsedSql.parse(sql);
+                assertEquals(sql.replace(":id", "?"), parsed.parameterizedSql(), sql);
+                assertEquals(List.of("id"), parsed.namedParameters(), sql);
+            }
+        }
+
+        @Test
+        void testParseGlobAndMatchOperandsWithOperatorPrefixes() {
+            for (final String column : List.of("match", "glob", "NOT match", "NOT glob")) {
+                for (final String prefix : List.of("?||", "? || ", "?|| /* key */ ", "?-", "? - ")) {
+                    final String sql = "SELECT " + prefix + column + " ? 'key' FROM docs";
+                    final ParsedSql parsed = ParsedSql.parse(sql);
+                    assertEquals(1, parsed.parameterCount(), sql);
+                    assertArrayEquals(new int[] { sql.indexOf('?') }, parsed.positionalParameterOffsets(), sql);
+                    assertEquals(List.of("{}"), new SubQuery(sql, List.of("{}")).parameters(), sql);
+                }
+                for (final String prefix : List.of("doc || ", "doc OPERATOR(pg_catalog.||) ", "doc OPERATOR(pg_catalog . =) ")) {
+                    final String sql = "SELECT " + prefix + column + " ? 'key' FROM docs WHERE id = :id";
+                    assertEquals(List.of("id"), ParsedSql.parse(sql).namedParameters(), sql);
+                }
+                final String pattern = "SELECT ? " + column + " ?||'*' FROM docs";
+                assertEquals(2, ParsedSql.parse(pattern).parameterCount(), pattern);
+                assertEquals(1, ParsedSql.parse("SELECT lower(name) " + column + " ?||'*' FROM docs").parameterCount(), column);
+            }
+        }
+
+        @Test
+        void testParseJsonKeysNamedLikePaginationKeywords() {
+            for (final String key : List.of("first", "last", "next", "row", "rows", "lower(tag_key)", "'key'")) {
+                final String sql = "SELECT minus ? " + key + " FROM docs WHERE has_tag = (minus ? " + key + ") AND id = ?";
+                assertArrayEquals(new int[] { sql.lastIndexOf('?') }, ParsedSql.parse(sql).positionalParameterOffsets(), sql);
+                assertEquals(List.of(3), new SubQuery(sql, List.of(3)).parameters(), sql);
+            }
+            assertEquals(2, ParsedSql.parse("SELECT id FROM t OFFSET ? ROWS FETCH NEXT ? ROWS ONLY").parameterCount());
+        }
+
+        @Test
+        void testParsePatternOperandsBeforeImplicitResultAliases() {
+            for (final String expression : List.of("first GLOB ? hit", "last MATCH ? found", "row NOT MATCH ? /* alias */ \"is hit\"",
+                    "first NOT GLOB ? [pattern]", "last GLOB ? AS hit")) {
+                final String sql = "SELECT " + expression + " FROM docs";
+                assertArrayEquals(new int[] { sql.indexOf('?') }, ParsedSql.parse(sql).positionalParameterOffsets(), sql);
+                assertEquals(List.of("A*"), new SubQuery(sql, List.of("A*")).parameters(), sql);
+            }
+            for (final String prefix : List.of("SELECT", "SELECT NOT", "SELECT DISTINCT", "SELECT DISTINCT ON (id)", "SELECT ?||")) {
+                final String sql = prefix + " match ? tag_key FROM docs";
+                assertEquals(prefix.contains("?") ? 1 : 0, ParsedSql.parse(sql).parameterCount(), sql);
+            }
+        }
+
+        @Test
+        void testParsePatternOperandsNamedLikeClauseWords() {
+            // SQLite's two-argument JSON_OBJECT can contain a column named key. It is
+            // distinct from the KEY prefix in a standard SQL/JSON key-value entry.
+            for (final String sql : List.of("SELECT json_object('hit', key GLOB ?||'*') FROM t", "SELECT first NOT GLOB ? COLLATE NOCASE FROM t",
+                    "SELECT last MATCH ?||'*' FROM t", "SELECT row NOT MATCH ? COLLATE NOCASE FROM t", "SELECT xor GLOB ?||'*' FROM t")) {
+                assertArrayEquals(new int[] { sql.indexOf('?') }, ParsedSql.parse(sql).positionalParameterOffsets(), sql);
+                final ParsedSql named = ParsedSql.parse(sql.replace("?", ":pattern"));
+                assertEquals(List.of("pattern"), named.namedParameters(), sql);
+                assertEquals(sql, named.parameterizedSql(), sql);
+            }
+        }
+
+        @Test
+        void testParseNonAsciiIdentifiersRemainJsonOperands() {
+            for (final String expression : List.of("\u017Felect ? 'key'", "l\u0131ke ? 'key'", "doc ? \u017Fome", "\u017Fkip ? 'key'")) {
+                final String sql = "SELECT " + expression + " FROM t WHERE id = :id";
+                final ParsedSql parsed = ParsedSql.parse(sql);
+                assertEquals(sql.replace(":id", "?"), parsed.parameterizedSql(), sql);
+                assertEquals(List.of("id"), parsed.namedParameters(), sql);
+            }
+            assertEquals(0, ParsedSql.parse("SELECT \u017Fkip ? lookup FROM t").parameterCount());
+            assertEquals(1, ParsedSql.parse("SELECT skip ? lookup FROM t").parameterCount());
+        }
+
+        @Test
         void testPlaceholderImmediatelyAfterDistinctOn() {
             for (final String expression : List.of("? label", "?-1", "?||'x'", "? ? 'key'")) {
                 final String sql = "SELECT DISTINCT ON (id) /* comment */ " + expression + " FROM t";
@@ -3333,6 +3437,36 @@ public class ParsedSqlTest extends TestBase {
 
     @Nested
     class SqlJsonExpressions {
+        @Test
+        void testJsonEntryKeywordsBeforeGlobAndMatchColumns() {
+            for (final String entry : List.of("KEY glob ? :arg VALUE 1", "KEY NOT match ? :arg VALUE 1", "'hit' VALUE glob ? :arg",
+                    "'hit' VALUE NOT match ? :arg", "KEY key VALUE glob ? :arg", "KEY value VALUE NOT match ? :arg", "value VALUE xor ? :arg",
+                    "key VALUE match ? :arg", "KEY xor VALUE match ? :arg", "t. key VALUE glob ? :arg", "prefix || value VALUE match ? :arg")) {
+                for (final String template : List.of("SELECT JSON_OBJECT(%s) FROM t", "SELECT ARRAY[JSON_OBJECTAGG(%s)] FROM t")) {
+                    final String sql = template.formatted(entry);
+                    final String positional = sql.replace(":arg", "?");
+                    // The first '?' tests a JSON column. Only the right operand is bound.
+                    assertArrayEquals(new int[] { sql.indexOf(":arg") }, ParsedSql.parse(positional).positionalParameterOffsets(), sql);
+                    for (final String marker : List.of(":arg", "#{arg}")) {
+                        final ParsedSql parsed = ParsedSql.parse(sql.replace(":arg", marker));
+                        assertEquals(List.of("arg"), parsed.namedParameters(), sql);
+                        assertEquals(positional, parsed.parameterizedSql(), sql);
+                    }
+                }
+            }
+        }
+
+        @Test
+        void testJsonEntryKeywordsDoNotFoldNonAsciiIdentifiers() {
+            for (final String sql : List.of("SELECT JSON_OBJECT(\u212Aey ? :arg VALUE 1) FROM t", "SELECT JSON_OBJECT(\u017Felect VALUE glob ? :arg) FROM t",
+                    "SELECT JSON_OBJECT(l\u0131ke VALUE NOT match ? :arg) FROM t", "SELECT j\u017Fon_object(key ? :arg) FROM t")) {
+                final ParsedSql parsed = ParsedSql.parse(sql);
+                assertEquals(List.of("arg"), parsed.namedParameters(), sql);
+                assertEquals(sql.replace(":arg", "?"), parsed.parameterizedSql(), sql);
+                assertArrayEquals(new int[] { sql.indexOf(":arg") }, ParsedSql.parse(parsed.parameterizedSql()).positionalParameterOffsets(), sql);
+            }
+        }
+
         // R10-3: the search for a later VALUE/':' separator in a JSON_OBJECT entry jumps over nested groups instead of walking
         // them, so each nested entry's search no longer rescans the entries inside it (quadratic in the nesting depth).
         @Test
@@ -3903,6 +4037,23 @@ public class ParsedSqlTest extends TestBase {
                 assertEquals(List.of("id"), parsed.namedParameters());
                 assertEquals(1, parsed.parameterCount());
             });
+        }
+
+        @Test
+        void testParseBlockCommentBeforePunctuationKeepsDialectLineBreaks() {
+            // No whitespace token separates the discarded block from the punctuation after it.
+            for (final String lineComment : List.of("//", "#>")) {
+                for (final String newline : List.of("\n", "\r", "\r\n")) {
+                    final String sql = "SELECT ? " + lineComment + " note/* ?" + newline + "+ 2 " + lineComment + " */, ?";
+                    final ParsedSql parsed = ParsedSql.parse(sql);
+                    assertEquals(sql, parsed.parameterizedSql(), sql);
+                    assertArrayEquals(new int[] { sql.indexOf('?'), sql.lastIndexOf('?') }, parsed.positionalParameterOffsets(), sql);
+                }
+            }
+
+            assertEquals("SELECT (? // note/* x\n+ 2 // */) + ?", ParsedSql.parse("SELECT (:a // note/* x\n+ 2 // */) + :b").parameterizedSql());
+            assertEquals("SELECT ?, ?", ParsedSql.parse("SELECT :a/* x\n y */, :b").parameterizedSql());
+            assertEquals("SELECT ? // note, ?\nFROM t", ParsedSql.parse("SELECT :a // note/* x */, :b\nFROM t").parameterizedSql());
         }
 
         // Regression: a block comment that opens on a "//" line and closes on a later line mid-statement was dropped,
@@ -4761,6 +4912,18 @@ public class ParsedSqlTest extends TestBase {
         }
 
         @Test
+        void testLeadingVerbRequiresAsciiLetters() {
+            for (final String sql : List.of("\u017Felect :id", "/* before */ (\u0130NSERT INTO t VALUES (?))", "W\u0131TH c AS (SELECT :id) SELECT * FROM c",
+                    "\uFEFFup\u017Fert INTO t VALUES (#{id})", "EXPLA\u0130N SELECT :id")) {
+                final ParsedSql parsed = ParsedSql.parse(sql);
+                assertFalse(parsed.isDataOperation(), sql);
+                assertEquals(sql, parsed.parameterizedSql(), sql);
+                assertEquals(0, parsed.parameterCount(), sql);
+                assertEquals(List.of(), parsed.namedParameters(), sql);
+            }
+        }
+
+        @Test
         void testLeadingUnicodeWhitespaceDoesNotHideTheStatementOrShiftBindings() {
             for (final String prefix : List.of("\u3000", "\u2028", "\u2000\u200A", "\uFEFF\u2003", "\u2003 /* header */ \u2009")) {
                 final ParsedSql named = ParsedSql.parse(prefix + "SELECT id FROM t WHERE a = :a");
@@ -5093,6 +5256,52 @@ public class ParsedSqlTest extends TestBase {
                     assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("SELECT " + expression + " FROM t"), expression);
                     assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("SELECT ARRAY[" + expression + "] FROM t"), expression);
                 }
+            }
+        }
+
+        @Test
+        void testParseEscapePrefixCannotContinueADollarIdentifier() {
+            // These are typed literals. Their type names end in E, which is not the E'...' prefix.
+            for (final String prefix : List.of("type$E", "type\u0301e", "type\uD801\uDC00E")) {
+                for (final String marker : List.of(":inner", "#{inner}", "?")) {
+                    final String sql = "SELECT ARRAY[" + prefix + "'it\\'s " + marker + "', " + marker + "], ?";
+                    final ParsedSql parsed = ParsedSql.parse(sql);
+                    assertEquals(sql, parsed.parameterizedSql(), sql);
+                    assertEquals(List.of(), parsed.namedParameters(), sql);
+                    assertArrayEquals(new int[] { sql.lastIndexOf('?') }, parsed.positionalParameterOffsets(), sql);
+                    assertArrayEquals(new int[0], ParsedSql.subscriptOpeningOffsets(sql), sql);
+                }
+            }
+        }
+
+        @Test
+        void testParseIdentifierEndingInBackslashDoesNotExtendItsSubscript() {
+            for (final String quote : List.of("\"", "`")) {
+                final String first = "SELECT ARRAY[" + quote + "a\\" + quote + ", ";
+                final String positional = first + "?], t.[?], b[?] FROM t WHERE z = ?";
+                final ParsedSql parsed = ParsedSql.parse(positional);
+                final int[] expected = { first.length(), positional.indexOf("b[?]") + 2, positional.lastIndexOf('?') };
+                assertArrayEquals(expected, parsed.positionalParameterOffsets());
+                assertArrayEquals(new int[] { positional.indexOf('['), positional.indexOf("b[?]") + 1 }, ParsedSql.subscriptOpeningOffsets(positional));
+
+                final String named = first + ":id], t.[:hidden], b[:x] FROM t WHERE z = :outer";
+                final ParsedSql bindings = ParsedSql.parse(named);
+                assertEquals(first + "?], t.[:hidden], b[?] FROM t WHERE z = ?", bindings.parameterizedSql());
+                assertEquals(List.of("id", "x", "outer"), bindings.namedParameters());
+            }
+        }
+
+        @Test
+        void testParseSubscriptQuoteRulesKeepPropertyAndLiteralDelimiters() {
+            final String sql = "SELECT \"it\\\"s :literal\", $tag$ \"x\\\", :ignored] $tag$, arr[$$]$$, :index], :id";
+            final ParsedSql parsed = ParsedSql.parse(sql);
+            assertEquals("SELECT \"it\\\"s :literal\", $tag$ \"x\\\", :ignored] $tag$, arr[$$]$$, ?], ?", parsed.parameterizedSql());
+            assertEquals(List.of("index", "id"), parsed.namedParameters());
+            assertArrayEquals(new int[] { sql.indexOf('[') }, ParsedSql.subscriptOpeningOffsets(sql));
+
+            for (final String property : List.of("#{map[\"x\\\"y\"]}", "#{ map[\"x\\\"y\"] }", "#{map[0][\"x\\\"y\"]}")) {
+                final IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("{" + property + " = call p(#{a})}"));
+                assertTrue(error.getMessage().contains("Malformed iBatis/MyBatis parameter"));
             }
         }
 
@@ -5630,6 +5839,44 @@ public class ParsedSqlTest extends TestBase {
             }
         }
 
+        @Test
+        void testSubscriptOpeningOffsetsApplyParameterQuotingWithExplicitTokenizers() {
+            for (final SqlParser.Tokenizer tokenizer : List.of(SqlParser.tokenizer(), SqlParser.tokenizer(SqlParser.defaultTokenizerConfig()),
+                    SqlParser.tokenizer(SqlParser.tokenizerConfigBuilder().withSeparator("::").build()))) {
+                for (final String sql : List.of("SELECT $$ arr[?] $$, arr[?]", "SELECT $tag$ arr[?] $tag$, arr[?]::int",
+                        "SELECT /* outer /* inner */ arr[?] */ arr[?]")) {
+                    assertArrayEquals(new int[] { sql.lastIndexOf('[') }, ParsedSql.subscriptOpeningOffsets(sql, tokenizer), sql);
+                }
+
+                final String chained = "SELECT arr[$$]$$]['x] :literal', :idx]";
+                assertArrayEquals(new int[] { chained.indexOf('['), chained.lastIndexOf('[') }, ParsedSql.subscriptOpeningOffsets(chained, tokenizer));
+            }
+        }
+
+        @Test
+        void testSubscriptOpeningOffsetsHandleSeparatedRootsAndQualifiedNames() {
+            final SqlParser.Tokenizer tokenizer = SqlParser.tokenizer(SqlParser.tokenizerConfigBuilder().withSeparator("arr").withSeparator("e")
+                    .withSeparator(" . ").withSeparator(":: ").withSeparator('[').build());
+            final String sql = "SELECT arr[0][i], name[1], t . [?], x:: [:hidden], name [alias], name/* gap */[label]";
+            final int[] expected = { sql.indexOf("[0]"), sql.indexOf("[i]"), sql.indexOf("[1]") };
+            assertArrayEquals(expected, ParsedSql.subscriptOpeningOffsets(sql));
+            assertArrayEquals(expected, ParsedSql.subscriptOpeningOffsets(sql, tokenizer));
+        }
+
+        @Test
+        void testSubscriptOpeningOffsetsKeepBracketContextAcrossCustomWhitespace() {
+            for (final String separator : List.of("  ", "\r\n", "\t\t", "\t ")) {
+                final SqlParser.Tokenizer tokenizer = SqlParser.tokenizer(SqlParser.tokenizerConfigBuilder().withSeparator(separator).build());
+                for (final String gap : List.of(separator, "/* note */" + separator, separator + "/* note */" + separator)) {
+                    final String sql = "SELECT a[0]" + gap + "['x]', ?], t." + gap + "[?], b[i] FROM t";
+                    final int[] expected = { sql.indexOf('['), sql.indexOf("['x"), sql.indexOf("[i]") };
+                    assertArrayEquals(expected, ParsedSql.subscriptOpeningOffsets(sql), sql);
+                    assertArrayEquals(expected, ParsedSql.subscriptOpeningOffsets(sql, tokenizer), sql);
+                    assertArrayEquals(new int[] { sql.indexOf('?') }, ParsedSql.parse(sql).positionalParameterOffsets(), sql);
+                }
+            }
+        }
+
         // Regression: a custom separator starting with whitespace (" AND") could not be realigned, so subscriptOpeningOffsets threw IllegalStateException.
         @Test
         void testSubscriptOpeningOffsets_customSeparatorStartingWithWhitespace() {
@@ -5849,14 +6096,32 @@ public class ParsedSqlTest extends TestBase {
 
         @Test
         void testQuestionMarkOffsetFastPathsRejectMismatchedCounts() throws Exception {
-            final var scan = ParsedSql.class.getDeclaredMethod("allQuestionMarkOffsets", String.class, int.class);
+            final var scan = ParsedSql.class.getDeclaredMethod("fillQuestionMarkOffsets", String.class, int[].class);
             scan.setAccessible(true);
-            assertArrayEquals(new int[] { 0, 1 }, (int[]) scan.invoke(null, "??", 2));
-            assertArrayEquals(new int[] { 7 }, (int[]) scan.invoke(null, "SELECT ?", 1));
-            assertNull(scan.invoke(null, "??", 1));
-            assertNull(scan.invoke(null, "?", 2));
-            assertNull(scan.invoke(null, "SELECT 1", 1));
-            assertNull(scan.invoke(null, "SELECT ?, ?", 1));
+            final int[] dense = new int[2];
+            final int[] sparse = new int[1];
+            assertTrue((boolean) scan.invoke(null, "??", dense));
+            assertArrayEquals(new int[] { 0, 1 }, dense);
+            assertTrue((boolean) scan.invoke(null, "SELECT ?", sparse));
+            assertArrayEquals(new int[] { 7 }, sparse);
+            assertFalse((boolean) scan.invoke(null, "??", sparse));
+            assertFalse((boolean) scan.invoke(null, "?", dense));
+            assertFalse((boolean) scan.invoke(null, "SELECT 1", sparse));
+            assertFalse((boolean) scan.invoke(null, "SELECT ?, ?", sparse));
+        }
+
+        @Test
+        void testQuestionMarkOffsetsOverwritePartialResultsDuringTokenAlignment() {
+            for (final String separator : List.of(",", ", /* gap */ ")) {
+                final String sql = "SELECT '?', " + ("?" + separator).repeat(512) + "?";
+                final int[] expected = new int[513];
+                int cursor = sql.indexOf('?');
+                for (int i = 0; i < expected.length; i++) {
+                    cursor = sql.indexOf('?', cursor + 1);
+                    expected[i] = cursor;
+                }
+                assertArrayEquals(expected, ParsedSql.parse(sql).positionalParameterOffsets());
+            }
         }
 
         @Test
@@ -5917,6 +6182,20 @@ public class ParsedSqlTest extends TestBase {
             assertEquals(1, ParsedSql.parse("SELECT 1 FROM t WHERE a = 1 XOR ? IS NOT NULL").parameterCount());
             assertEquals(1, ParsedSql.parse("SELECT 1 FROM t WHERE ? XOR a = 1").parameterCount());
             assertEquals(2, ParsedSql.parse("SELECT 1 FROM t WHERE ? XOR ?").parameterCount());
+        }
+
+        @Test
+        void testAmbiguousSubscriptsUseTheSameOuterMarkerContext() {
+            final String sql = "SELECT arr[(SELECT skip ? x FROM u)], b[(SELECT skip ? id FROM v)] FROM t";
+            assertOffsets(sql, sql.indexOf('?'), sql.lastIndexOf('?'));
+
+            // A later named marker disambiguates both earlier question marks as JSON operators.
+            for (final String marker : List.of(":idx", "#{idx}", "#{ idx }")) {
+                final ParsedSql parsed = ParsedSql.parse(sql + " WHERE id = " + marker);
+                assertEquals(List.of("idx"), parsed.namedParameters());
+                assertEquals(1, parsed.parameterCount());
+                assertEquals(sql + " WHERE id = ?", parsed.parameterizedSql());
+            }
         }
 
         @Test

@@ -3067,8 +3067,19 @@ public class FiltersTest extends TestBase {
 
         @Test
         void testPrimitiveArrayInAndNotInDoNotAliasTheCallersArray() {
-            // The primitive overloads pass a live List view over the caller's array to the In/NotIn constructor, which
-            // must copy it: mutating the array afterwards must not change the condition's values, SQL, or equality.
+            // Boxing must leave a detached snapshot, including when the primitive array came through Object varargs.
+            final byte[] bytes = { 1, 2 };
+            final NotIn byteValues = Filters.notIn("flag", bytes);
+            final NotIn binary = Filters.notIn("hash", (Object) bytes);
+            bytes[0] = 9;
+            assertEquals(List.of((byte) 1, (byte) 2), byteValues.parameters());
+            assertEquals(1, binary.parameters().size());
+
+            final Object ids = new int[] { 7, 12 };
+            final In objectValues = Filters.in("id", ids);
+            ((int[]) ids)[0] = 99;
+            assertEquals(List.of(7, 12), objectValues.parameters());
+
             final int[] ints = { 1, 2, 3 };
             final In in = Filters.in("x", ints);
             final String sql = in.toString();
@@ -3892,6 +3903,17 @@ public class FiltersTest extends TestBase {
             assertEquals(0, bean.reads);
             assertEquals("name = 'Ada'", Filters.allEqual(bean, Collections.singletonList("name")).conditions().get(0).toString());
             assertEquals(1, bean.reads);
+        }
+
+        @Test
+        @SuppressWarnings("unchecked")
+        void testRawPropertyNamesAreRejectedBeforeReadingBeanValues() {
+            final CountingBean bean = new CountingBean();
+            final List<String> names = (List<String>) (List<?>) List.of("name", 1);
+            assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(bean, names));
+            assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual(bean, names));
+            assertThrows(IllegalArgumentException.class, () -> Filters.anyOfAllEqual(List.of(bean), names));
+            assertEquals(0, bean.reads);
         }
 
         @Test

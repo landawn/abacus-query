@@ -3,6 +3,7 @@ package com.landawn.abacus.query.condition;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -135,6 +136,34 @@ public class ComposableCellTest extends TestBase {
     void testQuantifiedOperatorRequiresSubQuery() {
         // A quantified operator (ANY/ALL/SOME) must wrap a SubQuery; any other condition is rejected.
         assertThrows(IllegalArgumentException.class, () -> new TestComposableCell(Operator.ANY, Filters.eq("a", 1)));
+    }
+
+    @Test
+    void testSubQueryAccessorsPreserveUninitializedState() {
+        assertNull(new All().subQuery());
+        assertNull(new Any().subQuery());
+        assertNull(new Some().subQuery());
+        assertNull(new Exists().subQuery());
+        assertNull(new NotExists().subQuery());
+    }
+
+    @Test
+    void testSubQueryAccessorsRejectNonSubQueryReplacements() {
+        final SubQuery query = new SubQuery("SELECT id FROM t");
+        final Any any = new Any(query) {
+            @Override
+            public Condition condition() {
+                return Filters.eq("id", 1);
+            }
+        };
+        final Exists exists = new Exists(query) {
+            @Override
+            public Condition condition() {
+                return Filters.eq("id", 2);
+            }
+        };
+        assertThrows(IllegalArgumentException.class, any::subQuery);
+        assertThrows(IllegalArgumentException.class, exists::subQuery);
     }
 
     @Test

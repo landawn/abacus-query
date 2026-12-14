@@ -1068,6 +1068,17 @@ public class SqlMapperTest extends TestBase {
             }
         }
 
+        @Test
+        void testLoadFromInterleavedLayoutAndSqlNodesRetainsDefinitionOrder() {
+            final String xml = "<sqlMapper>\n<!-- first --><sql id=\"z\">SELECT 1</sql>\n"
+                    + "<?pi note?><sql id=\"a\" timeout=\"10\"><![CDATA[SELECT 2]]></sql><![CDATA[ \t ]]>"
+                    + "<sql id=\"b\">SELECT 3</sql><!-- end --></sqlMapper>";
+            final SqlMapper mapper = SqlMapper.loadFrom(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
+            assertEquals(Arrays.asList("z", "a", "b"), new ArrayList<>(mapper.ids()));
+            assertEquals("SELECT 2", mapper.get("a").originalSql());
+            assertEquals("10", mapper.attributes("a").get("timeout"));
+        }
+
         // R19-1: non-blank text or CDATA directly under <sqlMapper> (most likely a misplaced SQL body) used to be dropped
         // silently; it is now rejected like an unexpected child element. Whitespace, comments and PIs are still layout.
         @Test
@@ -2008,6 +2019,17 @@ public class SqlMapperTest extends TestBase {
                 cause = cause.getCause();
             }
             assertSame(failure, cause);
+        }
+
+        @Test
+        void testSaveToRejectsControlAndUnicodeSpaceOnlyPathsBeforeSerialization() {
+            final SqlMapper mapper = new SqlMapper();
+            // Invalid XML guarantees that even a missed path check cannot create a file in the working directory.
+            mapper.add("q", "SELECT '\u0001'");
+            for (final String path : new String[] { null, "", " ", "\u0001", "\u007f", "\u00a0\u2007\u202f" }) {
+                assertThrows(IllegalArgumentException.class, () -> mapper.saveTo(path));
+            }
+            assertThrows(IllegalStateException.class, () -> mapper.saveTo(new File(tempDir, "query.xml").getAbsolutePath()));
         }
 
         @Test

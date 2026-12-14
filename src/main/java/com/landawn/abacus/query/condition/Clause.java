@@ -14,6 +14,7 @@
 
 package com.landawn.abacus.query.condition;
 
+import com.landawn.abacus.annotation.Internal;
 import com.landawn.abacus.query.cs;
 import com.landawn.abacus.util.N;
 
@@ -157,12 +158,28 @@ public abstract class Clause extends Cell {
             return cond;
         }
 
-        if (containsNonPredicateComponent(cond)) {
+        if (cond instanceof final SqlExpression expr ? classifySqlExpression(expr, operator) != SQL_EXPR_VALID : containsNonPredicateComponent(cond)) {
             // Operator.EMPTY renders as "", so an SqlExpression or SubQuery operand would otherwise produce
             // "Condition with operator '' cannot be nested inside a clause". Describe the condition itself.
             throw new IllegalArgumentException("Condition " + describeForMessage(cond) + " cannot be nested inside a clause");
         }
 
         return cond;
+    }
+
+    /**
+     * Checks the captured operand before a criteria object is published or a query is rendered.
+     * Subclasses can override {@link #condition()} or change a predicate after construction.
+     *
+     * @param operator the clause to render
+     * @param current the operand that will be used, read once by the caller
+     * @return the validated operand
+     */
+    @Internal
+    public final Condition validateCurrentOperand(final Operator operator, final Condition current) {
+        if (current != null && operator == this.operator && current == super.condition() && hasStablePredicateShape(current)) {
+            return current;
+        }
+        return validateClauseOperand(operator, current);
     }
 }

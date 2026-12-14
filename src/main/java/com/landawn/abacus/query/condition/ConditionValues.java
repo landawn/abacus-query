@@ -14,6 +14,7 @@
 
 package com.landawn.abacus.query.condition;
 
+import java.lang.reflect.Array;
 import java.lang.reflect.Modifier;
 import java.sql.Timestamp;
 import java.util.Calendar;
@@ -31,6 +32,63 @@ import com.landawn.abacus.util.N;
  */
 final class ConditionValues {
     private ConditionValues() {
+    }
+
+    // The returned array holds the only boxed copy, including when a byte[] is explicitly
+    // passed to a typed membership overload. Reflect only once for the length, never per element.
+    static Object[] boxPrimitiveArray(final Object array, final String argumentName) {
+        if (array == null || !array.getClass().isArray() || array instanceof Object[]) {
+            throw new IllegalArgumentException(argumentName + " must be a non-null primitive array");
+        }
+
+        final Object[] boxed = new Object[Array.getLength(array)];
+        N.checkArgNotEmpty(boxed, argumentName);
+
+        switch (array) {
+            case final boolean[] a -> {
+                for (int i = 0; i < a.length; i++) {
+                    boxed[i] = a[i];
+                }
+            }
+            case final char[] a -> {
+                for (int i = 0; i < a.length; i++) {
+                    boxed[i] = a[i];
+                }
+            }
+            case final byte[] a -> {
+                for (int i = 0; i < a.length; i++) {
+                    boxed[i] = a[i];
+                }
+            }
+            case final short[] a -> {
+                for (int i = 0; i < a.length; i++) {
+                    boxed[i] = a[i];
+                }
+            }
+            case final int[] a -> {
+                for (int i = 0; i < a.length; i++) {
+                    boxed[i] = a[i];
+                }
+            }
+            case final long[] a -> {
+                for (int i = 0; i < a.length; i++) {
+                    boxed[i] = a[i];
+                }
+            }
+            case final float[] a -> {
+                for (int i = 0; i < a.length; i++) {
+                    boxed[i] = a[i];
+                }
+            }
+            case final double[] a -> {
+                for (int i = 0; i < a.length; i++) {
+                    boxed[i] = a[i];
+                }
+            }
+            default -> throw new AssertionError("Unexpected array type: " + array.getClass().getName());
+        }
+
+        return boxed;
     }
 
     static Object snapshot(final Object value) {

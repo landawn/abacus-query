@@ -661,6 +661,16 @@ public class SubQueryTest extends TestBase {
     @Nested
     class ProjectionRendering {
         @Test
+        void testImplicitAliasesPreserveCombiningMarksAndLetterNumbers() {
+            for (final String name : List.of("e\u0301Name", "\u2160column")) {
+                assertEquals("SELECT " + QueryUtil.convertIdentifier(name, NamingPolicy.SNAKE_CASE) + " myAlias FROM users",
+                        new SubQuery("users", List.of(name + " myAlias"), null).toSql(NamingPolicy.SNAKE_CASE));
+                assertEquals("SELECT first_name " + name + "Alias FROM users",
+                        new SubQuery("users", List.of("firstName " + name + "Alias"), null).toSql(NamingPolicy.SNAKE_CASE));
+            }
+        }
+
+        @Test
         void testOracleLiteralContentsAreNotAliasesOrComments() {
             for (final String literal : List.of("q'[it's   as   if firstName, ?]'", "NQ'!isn't  as  expected!'", "Q'{don't /* hide */ firstName}'",
                     "nq'\uD83C\uDF15it's  as  written\uD83C\uDF15'")) {
@@ -1131,6 +1141,15 @@ public class SubQueryTest extends TestBase {
 
             // The final placeholder count alone is insufficient when two bindings form one block comment.
             assertThrows(IllegalArgumentException.class, () -> new SubQuery("SELECT ?, ?, ?", List.of(Filters.expr("1 /*"), 2, Filters.expr("*/ ?"))));
+        }
+
+        @Test
+        void testInliningKeepsUnicodeIdentifiersSeparate() {
+            for (final String suffix : List.of("\uD801\uDC00", "\u2160", "\u0301")) {
+                final SubQuery query = new SubQuery("SELECT ?" + suffix + ", ? FROM t", List.of(SqlExpression.of("name"), 23));
+                assertEquals("SELECT name " + suffix + ", ? FROM t", query.rawSql());
+                assertEquals(List.of(23), query.parameters());
+            }
         }
 
         @Test
@@ -1889,6 +1908,27 @@ public class SubQueryTest extends TestBase {
 
             final SubQuery rawExplicitEmpty = new SubQuery("SELECT id FROM users", com.landawn.abacus.util.ImmutableList.empty());
             assertSame(com.landawn.abacus.util.ImmutableList.empty(), rawExplicitEmpty.parameters());
+        }
+
+        @Test
+        void testAppendParametersDoesNotExposeTheOwnedListToTheDestination() {
+            class CapturingList extends ArrayList<Object> {
+                Collection<?> captured;
+
+                @Override
+                public boolean addAll(final Collection<?> values) {
+                    captured = values;
+                    return super.addAll(values);
+                }
+            }
+            final SubQuery query = new SubQuery("SELECT id FROM t WHERE a = ? AND b = ?", Arrays.asList(3, null));
+            final CapturingList output = new CapturingList();
+            output.add("before");
+            query.appendParametersTo(output);
+            assertEquals(Arrays.asList("before", 3, null), output);
+            assertNull(output.captured);
+            output.clear();
+            assertEquals(Arrays.asList(3, null), query.parameters());
         }
 
         @Test

@@ -146,7 +146,11 @@ public class SubQuery extends AbstractCondition {
     final String sql;
 
     /** Owned bindings for raw SQL and builder-backed snapshots. Structured subqueries obtain them from their condition. */
-    private final ImmutableList<Object> rawParameters;
+    private final List<Object> rawParameters;
+
+    // Keep the immutable wrapper out of the serialized form. Collection serializers need to
+    // populate the owned list before it can be exposed through an immutable view.
+    private transient ImmutableList<Object> cachedRawParametersView;
 
     /** {@code true} when {@link #rawParameters} holds an array/{@code Date}/{@code Calendar} binding, so
      *  {@link #parameters()} must hand out fresh defensive copies on every call. Evaluated once at construction. */
@@ -164,13 +168,13 @@ public class SubQuery extends AbstractCondition {
      * This constructor creates an uninitialized SubQuery instance and should not be used
      * directly in application code. It exists solely for serialization/deserialization purposes.
      */
-    SubQuery() {
+    protected SubQuery() {
         entityName = null;
         entityClass = null;
         propNames = null;
         condition = null;
         sql = null;
-        rawParameters = ImmutableList.empty();
+        rawParameters = Collections.emptyList();
         rebuildParametersPerCall = false;
     }
 
@@ -272,7 +276,7 @@ public class SubQuery extends AbstractCondition {
      *         query such as {@code SELECT}, {@code WITH}, {@code VALUES} or {@code TABLE}, or a DML statement) but contains
      *         a {@code ?} outside quoted text and comments; an object-array binding contains a cycle; a binding is
      *         a {@link NamedProperty} (use an explicit {@link SqlExpression} for a column reference) or a
-     *         {@link SqlExpression} that is blank, comment-only, contains an unterminated block comment
+     *         {@link SqlExpression} that is blank, comment-only, starts with a clause or join connector, contains an unterminated block comment
      *         or contains parameter markers of its own (such as
      *         {@link Filters#QME}); a binding is any other {@link Condition} (a predicate, or a structured or
      *         builder-backed subquery), whose SQL would depend on the enclosing builder's policy; inlining changes
@@ -396,7 +400,7 @@ public class SubQuery extends AbstractCondition {
             }
         }
 
-        // Both paths own the binding list. Snapshot mutable values in place before wrapping it,
+        // Both paths own the binding list. Snapshot mutable values in place before storing it,
         // avoiding a second list and a separate pass to decide whether reads need defensive copies.
         boolean hasMutableBinding = false;
         for (int i = 0, size = bindings.size(); i < size; i++) {
@@ -412,7 +416,7 @@ public class SubQuery extends AbstractCondition {
         propNames = null;
         condition = null;
         this.sql = rawText;
-        rawParameters = bindings.isEmpty() ? ImmutableList.empty() : ImmutableList.wrap(bindings);
+        rawParameters = bindings.isEmpty() ? Collections.emptyList() : bindings;
         rebuildParametersPerCall = hasMutableBinding;
     }
 
@@ -495,7 +499,7 @@ public class SubQuery extends AbstractCondition {
         this.condition = validatedCondition;
 
         sql = null;
-        rawParameters = ImmutableList.empty();
+        rawParameters = Collections.emptyList();
         rebuildParametersPerCall = false;
     }
 
@@ -585,7 +589,7 @@ public class SubQuery extends AbstractCondition {
         this.condition = validatedCondition;
 
         sql = null;
-        rawParameters = ImmutableList.empty();
+        rawParameters = Collections.emptyList();
         rebuildParametersPerCall = false;
     }
 
@@ -1173,40 +1177,23 @@ public class SubQuery extends AbstractCondition {
         return len;
     }
 
-    /**
-     * Returns whether {@code text} is a bare, optionally dot-qualified name: letters, digits, {@code _},
-     * {@code $} and {@code .} only. Such a name is a property name candidate for the entity column mapping.
-     */
+    /** A bare, optionally dot-qualified name is a candidate for the entity column mapping. */
     private static boolean isBareName(final String text) {
-        if (text.isEmpty()) {
-            return false;
-        }
-
         for (int i = 0, len = text.length(); i < len;) {
-            final char ch = text.charAt(i);
-
-            if (ch < 128) {
-                if (!(Strings.isAsciiAlpha(ch) || (ch >= '0' && ch <= '9') || ch == '_' || ch == '$' || ch == '.')) {
-                    return false;
-                }
-
-                i++;
-            } else {
-                final int cp = text.codePointAt(i);
-
-                if (!Character.isLetterOrDigit(cp)) {
-                    return false;
-                }
-
-                i += Character.charCount(cp);
+            final int cp = text.codePointAt(i);
+            if (!isBareNameCodePoint(cp)) {
+                return false;
             }
+            i += Character.charCount(cp);
         }
 
-        return true;
+        return !text.isEmpty();
     }
 
+    // Alias recognition and raw binding expansion must agree on the full identifier boundary,
+    // including combining marks and supplementary letters spanning two UTF-16 code units.
     private static boolean isBareNameCodePoint(final int cp) {
-        return Character.isLetterOrDigit(cp) || cp == '_' || cp == '$' || cp == '.';
+        return cp == '$' || cp == '.' || Character.isUnicodeIdentifierPart(cp) && !Character.isISOControl(cp);
     }
 
     /**
@@ -1254,7 +1241,7 @@ public class SubQuery extends AbstractCondition {
             } else {
                 final int cp = Character.isHighSurrogate(ch) ? text.codePointAt(i) : ch;
 
-                if (afterDelimitedPart || !isBareNameCodePoint(cp) && !(tableReference && (cp == '#' || cp == '@' || Character.isUnicodeIdentifierPart(cp)))) {
+                if (afterDelimitedPart || !isBareNameCodePoint(cp) && !(tableReference && (cp == '#' || cp == '@'))) {
                     return -1;
                 }
 
@@ -1466,7 +1453,7 @@ public class SubQuery extends AbstractCondition {
 
             sb.append(sql, last, i);
 
-            if (i > 0 && (isGlueChar(sql.charAt(i - 1)) || !text.isEmpty() && fusesIntoSyntaxToken(sql.charAt(i - 1), text.charAt(0)))) {
+            if (i > 0 && (isBareNameCodePoint(sql.codePointBefore(i)) || !text.isEmpty() && fusesIntoSyntaxToken(sql.charAt(i - 1), text.charAt(0)))) {
                 sb.append(_SPACE);
             }
 
@@ -1481,7 +1468,7 @@ public class SubQuery extends AbstractCondition {
 
             // As on the leading side: prevent fusing into "--", "/*", "//", or parameter markers across the boundary.
             if (last < sql.length()
-                    && (isGlueChar(sql.charAt(last)) || !text.isEmpty() && fusesIntoSyntaxToken(text.charAt(text.length() - 1), sql.charAt(last)))) {
+                    && (isBareNameCodePoint(sql.codePointAt(last)) || !text.isEmpty() && fusesIntoSyntaxToken(text.charAt(text.length() - 1), sql.charAt(last)))) {
                 sb.append(_SPACE);
             }
         }
@@ -1518,14 +1505,7 @@ public class SubQuery extends AbstractCondition {
      */
     private static String inlineText(final Condition binding, final int index, final List<Object> valueBindings) {
         if (binding instanceof final SqlExpression expr) {
-            final String literal = expr.literal();
-            if (isEmptyLiteral(literal)) {
-                throw new IllegalArgumentException("Raw subquery binding parameters[" + index + "] is a blank or comment-only SqlExpression");
-            }
-
-            if (QueryUtil.hasUnterminatedBlockComment(literal)) {
-                throw new IllegalArgumentException("Raw subquery binding parameters[" + index + "] contains an unterminated block comment: " + literal);
-            }
+            final String literal = validateScalarExpression(expr, "Raw subquery binding parameters[" + index + "]");
 
             // ParsedSql counts markers only for recognized statements. Inspect each expression in a SELECT
             // context before splicing it, so an extra marker cannot offset a missing one in the combined SQL.
@@ -1540,18 +1520,13 @@ public class SubQuery extends AbstractCondition {
 
         if (binding.getClass() == SubQuery.class && ((SubQuery) binding).sql != null) {
             final SubQuery subQuery = (SubQuery) binding;
-            valueBindings.addAll(subQuery.rawParameters);
+            QueryUtil.appendBindings(valueBindings, subQuery.rawParameters);
 
             return SK.PARENTHESIS_L + QueryUtil.terminateLineComment(subQuery.sql) + SK.PARENTHESIS_R;
         }
 
         throw new IllegalArgumentException("Raw subquery binding parameters[" + index + "] must be a bind value, a SqlExpression or a raw SubQuery, not "
                 + describeForMessage(binding) + ": its SQL depends on the enclosing builder's naming or parameter policy");
-    }
-
-    /** Returns {@code true} for a character that would fuse with adjacent inlined text into one identifier or number. */
-    private static boolean isGlueChar(final char ch) {
-        return Character.isLetterOrDigit(ch) || ch == '_' || ch == '$' || ch == '.';
     }
 
     /**
@@ -1970,7 +1945,16 @@ public class SubQuery extends AbstractCondition {
             return condition == null ? ImmutableList.empty() : condition.parameters();
         }
 
-        return rebuildParametersPerCall ? snapshotRawParameters(rawParameters) : rawParameters;
+        if (rebuildParametersPerCall) {
+            return snapshotRawParameters(rawParameters);
+        }
+
+        ImmutableList<Object> view = cachedRawParametersView;
+        if (view == null) {
+            view = rawParameters.isEmpty() ? ImmutableList.empty() : ImmutableList.wrap(rawParameters);
+            cachedRawParametersView = view;
+        }
+        return view;
     }
 
     /**
@@ -1990,8 +1974,8 @@ public class SubQuery extends AbstractCondition {
             for (final Object binding : rawParameters) {
                 out.add(snapshotMutableValue(binding));
             }
-        } else if (!rawParameters.isEmpty()) {
-            out.addAll(rawParameters);
+        } else {
+            QueryUtil.appendBindings(out, rawParameters);
         }
     }
 

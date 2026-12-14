@@ -41,7 +41,6 @@ import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.NamedNodeMap;
 import org.w3c.dom.Node;
-import org.w3c.dom.NodeList;
 import org.xml.sax.ErrorHandler;
 import org.xml.sax.SAXException;
 import org.xml.sax.SAXParseException;
@@ -522,13 +521,11 @@ public final class SqlMapper {
 
             // Names and text read out of an XML 1.0 document are already valid XML 1.0, so only the cheap checks apply. XML 1.1
             // Names and characters (such as &#1;) are wider than what saveTo(...), an XML 1.0 serializer, accepts, so any
-            // other version is still validated: names by store(...), characters by checkLoadedXmlCharacters(...).
+            // other version is still validated: names by store(...), characters by describeInvalidXmlDefinition(...).
             final boolean validateNames = !"1.0".equals(doc.getXmlVersion());
-            final NodeList children = sqlMapperElement.getChildNodes();
             int loadedCount = 0;
 
-            for (int idx = 0, childCount = children.getLength(); idx < childCount; idx++) {
-                final Node child = children.item(idx);
+            for (Node child = sqlMapperElement.getFirstChild(); child != null; child = child.getNextSibling()) {
                 final short nodeType = child.getNodeType();
 
                 if (nodeType != Node.ELEMENT_NODE) {
@@ -584,7 +581,10 @@ public final class SqlMapper {
                     final String body = XmlUtil.getTextContent(sqlElement);
 
                     if (validateNames) {
-                        checkLoadedXmlCharacters(id, body, attrMap);
+                        final String error = describeInvalidXmlDefinition(id, body, attrMap);
+                        if (error != null) {
+                            throw new IllegalArgumentException(error);
+                        }
                     }
 
                     // This map belongs exclusively to the loader. Public add methods must snapshot caller-owned maps.
@@ -1147,7 +1147,9 @@ public final class SqlMapper {
      * @throws UncheckedIOException if creating, opening, writing, flushing, or closing the file fails
      */
     public void saveTo(final String filePath) {
-        N.checkArgNotBlank(filePath, cs.filePath);
+        if (QueryUtil.isBlankOrControlOrSpaceOnly(filePath)) {
+            throw new IllegalArgumentException("'" + cs.filePath + "' cannot be null or empty or blank");
+        }
         saveTo(new File(filePath));
     }
 
@@ -1279,15 +1281,10 @@ public final class SqlMapper {
         for (final Map.Entry<String, ParsedSql> entry : sqlMap.entrySet()) {
             final String id = entry.getKey();
             final String sql = entry.getValue().originalSql();
-            checkXmlCharacters(id, null, null);
-            checkXmlCharacters(sql, id, null);
-
             final ImmutableMap<String, String> attrs = attrsMap.get(id);
-
-            if (attrs != null) {
-                for (final Map.Entry<String, String> attribute : attrs.entrySet()) {
-                    checkXmlCharacters(attribute.getValue(), id, attribute.getKey());
-                }
+            final String error = describeInvalidXmlDefinition(id, sql, attrs);
+            if (error != null) {
+                throw new IllegalStateException(error);
             }
 
             definitions[index++] = new XmlDefinition(id, sql, attrs);
@@ -1297,32 +1294,10 @@ public final class SqlMapper {
     }
 
     /**
-     * Validates XML 1.0 text without depending on a serializer's handling of malformed UTF-16.
-     *
-     * @param value the stored non-null value to inspect
-     * @param sqlId the owning SQL identifier, or {@code null} when checking the identifier itself
-     * @param attrName the attribute name, or {@code null} when checking the identifier or SQL body
-     * @throws IllegalStateException if {@code value} contains a character that XML 1.0 cannot represent
+     * Apply the same XML 1.0 character checks before writing and when reading another XML version.
+     * XML 1.1 can represent characters that cannot be saved again in the mapper's output format.
      */
-    private static void checkXmlCharacters(final String value, final String sqlId, final String attrName) {
-        final String error = describeInvalidXmlCharacter(value, sqlId, attrName);
-
-        if (error != null) {
-            throw new IllegalStateException(error);
-        }
-    }
-
-    /**
-     * Rejects a definition read out of a document whose XML version is not 1.0 (such as XML 1.1, which allows
-     * {@code &#1;}) when it holds a character that XML 1.0 cannot represent: it would otherwise load, and only a later
-     * {@code saveTo(...)}, which writes XML 1.0, would fail.
-     *
-     * @param id the validated non-null identifier
-     * @param body the loaded SQL body, or {@code null}
-     * @param attrs the loaded attributes other than {@code id}, or {@code null}
-     * @throws IllegalArgumentException if {@code id}, {@code body}, or an attribute value contains such a character
-     */
-    private static void checkLoadedXmlCharacters(final String id, final String body, final Map<String, String> attrs) {
+    private static String describeInvalidXmlDefinition(final String id, final String body, final Map<String, String> attrs) {
         String error = describeInvalidXmlCharacter(id, null, null);
 
         if (error == null && body != null) {
@@ -1339,9 +1314,7 @@ public final class SqlMapper {
             }
         }
 
-        if (error != null) {
-            throw new IllegalArgumentException(error);
-        }
+        return error;
     }
 
     /**

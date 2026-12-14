@@ -24,11 +24,49 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import com.landawn.abacus.TestBase;
+import com.landawn.abacus.query.Dsl;
 import com.landawn.abacus.query.Filters;
 import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.NamingPolicy;
 
 public class AbstractInTest extends TestBase {
+
+    @Test
+    void testConstructorsSnapshotMembersBeforeRunningCustomAccessors() {
+        final List<Object> source = new ArrayList<>();
+        final SqlExpression expression = new SqlExpression("col") {
+            @Override
+            public String literal() {
+                if (source.size() > 1) {
+                    source.removeLast();
+                }
+                return super.literal();
+            }
+        };
+
+        // Removing the last element can end an ArrayList iterator early without throwing.
+        source.add(expression);
+        source.add(7);
+        assertEquals(List.of(7), new In("x", source).parameters());
+        source.clear();
+        source.add(expression);
+        source.add(8);
+        assertEquals(List.of(8), new Binary("x", Operator.NOT_IN, source).parameters());
+        source.clear();
+        source.add(expression);
+        source.add(9);
+        assertEquals(List.of(9), NamedProperty.of("x").equalsAny(source).parameters());
+
+        final Object[] array = { null, 11 };
+        array[0] = new SqlExpression("col") {
+            @Override
+            public String literal() {
+                array[1] = 99;
+                return super.literal();
+            }
+        };
+        assertEquals(List.of(11), new Binary("x", Operator.IN, array).parameters());
+    }
 
     @Test
     void testConstructorsValidateDefensiveSnapshotsAreNonEmpty() {
@@ -288,7 +326,7 @@ public class AbstractInTest extends TestBase {
     }
 
     @Test
-    void testOversizedIterableConsumesOnlyArityPlusOneElements() {
+    void testOversizedIterableDoesNotReadTheExcessElement() {
         final int[] nextCalls = { 0 };
         final Iterable<Integer> unboundedRow = () -> new Iterator<>() {
             @Override
@@ -298,14 +336,17 @@ public class AbstractInTest extends TestBase {
 
             @Override
             public Integer next() {
+                if (nextCalls[0] == 2) {
+                    throw new IllegalStateException("Unneeded cell was evaluated");
+                }
                 return nextCalls[0]++;
             }
         };
 
         final IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
-                () -> new TestRowAbstractIn(Arrays.asList("a", "b"), Arrays.asList(unboundedRow)));
+                () -> Filters.notIn(List.of("a", "b"), List.of(unboundedRow)));
 
-        assertEquals(3, nextCalls[0]);
+        assertEquals(2, nextCalls[0]);
         assertTrue(error.getMessage().contains("found at least 3"));
     }
 
@@ -377,6 +418,23 @@ public class AbstractInTest extends TestBase {
     }
 
     @Test
+    void testPrimitiveFactoriesValidateArrayTypeAndOwnTheBoxedMembers() {
+        for (final Object invalid : new Object[] { null, new int[0], 7, "text", new Integer[] { 3 }, new byte[][] { { 4 } } }) {
+            assertThrows(IllegalArgumentException.class, () -> In.ofPrimitiveArray("x", invalid));
+            assertThrows(IllegalArgumentException.class, () -> NotIn.ofPrimitiveArray("x", invalid));
+        }
+
+        final byte[] bytes = { 1, 2 };
+        final In in = In.ofPrimitiveArray("x", bytes);
+        final NotIn notIn = NotIn.ofPrimitiveArray("x", bytes);
+        bytes[1] = 99;
+        assertEquals(List.of((byte) 1, (byte) 2), in.values());
+        assertEquals(in.values(), notIn.values());
+        assertSame(in.values(), in.parameters());
+        assertSame(notIn.values(), notIn.parameters());
+    }
+
+    @Test
     void testRejectsNullScalarAndTupleMembers() {
         assertThrows(IllegalArgumentException.class, () -> new TestAbstractIn("status", Arrays.asList("A", null, "B")));
         assertThrows(IllegalArgumentException.class, () -> new TestRowAbstractIn(Arrays.asList("id", "tenant"), Arrays.asList(Arrays.asList(1, null))));
@@ -416,6 +474,24 @@ public class AbstractInTest extends TestBase {
     }
 
     @Test
+    void testRowValueBeanWithMissingPropertyFailsBeforeAnEarlierGetterRuns() {
+        final IncompleteRowBean incomplete = new IncompleteRowBean(11);
+        final List<String> properties = List.of("tenantId", "userCode");
+        final RowBeanA first = new RowBeanA(10, "A");
+        final IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> Filters.in(properties, List.of(first, incomplete)));
+        assertTrue(error.getMessage().contains("userCode"), error.getMessage());
+        assertTrue(error.getMessage().contains("IncompleteRowBean"), error.getMessage());
+        assertEquals(0, incomplete.getterReads);
+        assertEquals(List.of(11), Filters.in(List.of("tenantId"), List.of(incomplete)).parameters());
+        assertEquals(1, incomplete.getterReads);
+
+        final Iterable<Object> second = () -> List.<Object> of(12, "B").iterator();
+        final var result = Dsl.PSC.select("id").from("users").where(Filters.notIn(properties, List.of(first, second))).build();
+        assertEquals("SELECT id FROM users WHERE (tenant_id, user_code) NOT IN ((?, ?), (?, ?))", result.query());
+        assertEquals(List.of(10, "A", 12, "B"), result.parameters());
+    }
+
+    @Test
     void testRowValueCollectionRowIsValidatedByCopiedWidthNotSize() {
         // A Collection row whose size() disagrees with its iterator: the tuple that gets rendered is the
         // iterated one, so its width (not size()) must match the arity.
@@ -431,7 +507,7 @@ public class AbstractInTest extends TestBase {
             }
         };
 
-        // the copied width is one past the arity, so it is reported as a lower bound
+        // hasNext() proves there is at least one more element without consuming it.
         final IllegalArgumentException over = assertThrows(IllegalArgumentException.class,
                 () -> new TestRowAbstractIn(Arrays.asList("a", "b"), Arrays.asList(oversized)));
         assertEquals("Each value row must have exactly 2 element(s) to match the number of property names, but found at least 3", over.getMessage());
@@ -472,6 +548,21 @@ public class AbstractInTest extends TestBase {
 
         // an honest Collection row is unaffected
         assertEquals("(a, b) IN ((1, 2))", new TestRowAbstractIn(Arrays.asList("a", "b"), Arrays.asList(Arrays.asList(1, 2))).toString());
+    }
+
+    @Test
+    void testRowValueSnapshotsKeepEachRowIndependentAcrossInputTypes() {
+        final Object[] first = { 1, "one" };
+        final List<Object> second = new ArrayList<>(List.of(2, "two"));
+        final Map<String, Object> third = new LinkedHashMap<>(Map.of("id", 3, "name", "three"));
+        final In in = new In(List.of("id", "name"), List.of(first, second, third));
+
+        first[0] = 9;
+        second.clear();
+        third.clear();
+        assertEquals(List.of(List.of(1, "one"), List.of(2, "two"), List.of(3, "three")), in.values());
+        assertEquals(List.of(1, "one", 2, "two", 3, "three"), in.parameters());
+        assertThrows(UnsupportedOperationException.class, () -> ((List<?>) in.values().get(0)).clear());
     }
 
     @Test
@@ -516,7 +607,7 @@ public class AbstractInTest extends TestBase {
         assertTrue(oversizedList.getMessage().endsWith("but found 5"), oversizedList.getMessage());
         assertFalse(oversizedList.getMessage().contains("at least"), oversizedList.getMessage());
 
-        // Only a non-Collection Iterable is read one element past the width, so its count stays a lower bound.
+        // A non-Collection Iterable supplies only a lower bound once a further element is known.
         final Iterable<Integer> oversizedIterable = () -> Arrays.asList(1, 2, 3, 4, 5).iterator();
         final IllegalArgumentException oversizedIter = assertThrows(IllegalArgumentException.class,
                 () -> new TestRowAbstractIn(Arrays.asList("a", "b"), Arrays.asList(oversizedIterable)));
@@ -1086,21 +1177,24 @@ public class AbstractInTest extends TestBase {
     }
 
     public static class IncompleteRowBean {
-        private int tenantId;
+        // Without a field named tenantId, the property reader must invoke the getter.
+        private int storedTenant;
+        private int getterReads;
 
         public IncompleteRowBean() {
         }
 
         public IncompleteRowBean(final int tenantId) {
-            this.tenantId = tenantId;
+            this.storedTenant = tenantId;
         }
 
         public int getTenantId() {
-            return tenantId;
+            getterReads++;
+            return storedTenant;
         }
 
         public void setTenantId(final int tenantId) {
-            this.tenantId = tenantId;
+            this.storedTenant = tenantId;
         }
     }
 

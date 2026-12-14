@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -70,6 +71,23 @@ public class SelectionTest extends TestBase {
         assertEquals(PSC.selectFrom(Selection.builder(Account.class).build()).build().query(),
                 PSC.selectFrom(Selection.builder(Account.class).tableAlias("").build()).build().query());
         assertTrue(PSC.selectFrom(Selection.builder(Account.class).tableAlias("a").classAlias("acc").build()).build().query().endsWith("FROM account a"));
+    }
+
+    @Test
+    void testAliasLineBreaksRejectEmbeddedSeparatorsAndRetainPadding() {
+        final Selection base = Selection.builder(Account.class).includedPropNames(List.of("id")).build();
+        for (final String separator : List.of("\n", "\r", "\u000b", "\f", "\u0085", "\u2028", "\u2029")) {
+            final String alias = "a" + separator + "b";
+            assertThrows(IllegalArgumentException.class, () -> PSC.selectFrom(base.toBuilder().tableAlias(alias).build()));
+            assertThrows(IllegalArgumentException.class, () -> PSC.select(base.toBuilder().classAlias(alias).build()));
+            assertThrows(IllegalArgumentException.class, () -> PSC.select(java.util.Map.of("id", alias)));
+            assertThrows(IllegalArgumentException.class, () -> QueryUtil.normalizeTableAlias("[" + alias + "]"));
+        }
+
+        for (final String padding : List.of("\u000b", "\f", "\u2028", "\u2029", "\u2007", "\u00a0")) {
+            final Selection padded = base.toBuilder().tableAlias(padding + "a" + padding).classAlias(padding + "acc" + padding).build();
+            assertEquals("SELECT a.id AS \"acc.id\" FROM account a", PSC.selectFrom(padded).build().query());
+        }
     }
 
     @Test
@@ -228,6 +246,39 @@ public class SelectionTest extends TestBase {
     }
 
     @Test
+    void testLivePropertySnapshotsUseIteratorEvenWhenReportedEmpty() {
+        final Set<String> names = new java.util.AbstractSet<>() {
+            @Override
+            public Iterator<String> iterator() {
+                return List.of("firstName").iterator();
+            }
+
+            @Override
+            public int size() {
+                return 0;
+            }
+        };
+        final Selection explicit = Selection.builder(Account.class).includedPropNames(names).build();
+        assertEquals(List.of("firstName"), explicit.includedPropNames());
+        assertEquals("SELECT first_name AS \"firstName\" FROM account", PSC.selectFrom(explicit).build().query());
+
+        final Selection filtered = Selection.builder(Account.class).excludedPropNames(names).build();
+        assertEquals(Set.of("firstName"), filtered.excludedPropNames());
+        assertFalse(filtered.selectedPropNames().contains("firstName"));
+        assertSame(filtered.selectedPropNames(), filtered.selectedPropNames());
+        assertTrue(filtered.toBuilder().excludedPropNames(null).build().selectedPropNames().contains("firstName"));
+
+        final Set<String> sorted = new TreeSet<>(String.CASE_INSENSITIVE_ORDER) {
+            @Override
+            public boolean isEmpty() {
+                return true;
+            }
+        };
+        sorted.add("FIRSTNAME");
+        assertFalse(Selection.builder(Account.class).excludedPropNames(sorted).build().selectedPropNames().contains("firstName"));
+    }
+
+    @Test
     void testNullPropertyCollectionsPreserveDefaultSemantics() {
         final Selection selection = Selection.builder(Account.class).includedPropNames(null).excludedPropNames(null).build();
 
@@ -250,6 +301,14 @@ public class SelectionTest extends TestBase {
         assertEquals(Set.of("status"), selection.excludedPropNames());
         assertThrows(UnsupportedOperationException.class, () -> selection.includedPropNames().add("other"));
         assertThrows(UnsupportedOperationException.class, () -> selection.excludedPropNames().add("other"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void testRawPropertyCollectionsRejectNonStringElementsAtSnapshotTime() {
+        final Set<String> names = (Set<String>) (Set<?>) Set.of("firstName", 2);
+        assertThrows(IllegalArgumentException.class, () -> Selection.builder(Account.class).includedPropNames(names).build());
+        assertThrows(IllegalArgumentException.class, () -> Selection.builder(Account.class).excludedPropNames(names).build());
     }
 
     @Test
@@ -512,19 +571,13 @@ public class SelectionTest extends TestBase {
         assertEquals(unset, fromDisappearingSet);
         assertEquals(unset.hashCode(), fromDisappearingSet.hashCode());
 
-        // Disappearing SortedSet (non-empty during isEmpty(), emptied before TreeSet copy) also normalizes to null.
+        // The live sorted set disappears when its elements are first observed. A snapshot
+        // must use that iterator even if the size would have indicated a non-empty set.
         final TreeSet<String> disappearingSortedSet = new TreeSet<>(String.CASE_INSENSITIVE_ORDER) {
-            private boolean cleared;
-
             @Override
-            public boolean isEmpty() {
-                if (!cleared) {
-                    cleared = true;
-                    super.clear();
-                    return false;
-                }
-
-                return super.isEmpty();
+            public Iterator<String> iterator() {
+                super.clear();
+                return super.iterator();
             }
         };
         disappearingSortedSet.add("status");
@@ -556,7 +609,7 @@ public class SelectionTest extends TestBase {
 
             @Override
             public boolean isEmpty() {
-                return false;
+                throw new AssertionError("Snapshotting should inspect the iterator only");
             }
 
             @Override

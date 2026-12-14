@@ -54,6 +54,56 @@ public class JunctionTest extends TestBase {
     }
 
     @Test
+    void testChainedAppendsKeepIndependentFlatSnapshots() {
+        final And base = new And(Filters.eq("a", 1)).and(Filters.eq("b", 2)).and(Filters.eq("c", 3));
+        final And left = base.and(Filters.eq("d", 4));
+        final And right = base.and(Filters.eq("e", 5));
+
+        assertEquals(List.of(1, 2, 3, 4), left.parameters());
+        assertEquals(List.of(1, 2, 3), base.parameters());
+        assertEquals(List.of(1, 2, 3, 5), right.parameters());
+        assertEquals("((a = 1) AND (b = 2) AND (c = 3) AND (e = 5))", right.toString());
+        final And flat = new And(Filters.eq("a", 1), Filters.eq("b", 2), Filters.eq("c", 3), Filters.eq("e", 5));
+        assertEquals(flat, right);
+        assertEquals(flat.hashCode(), right.hashCode());
+        assertThrows(UnsupportedOperationException.class, () -> left.conditions().set(0, Filters.eq("a", 0)));
+
+        Or chain = new Or(List.of());
+        for (int i = 0; i < 10_000; i++) {
+            chain = chain.or(Filters.eq("x", i));
+        }
+        assertEquals(10_000, chain.conditions().size());
+        assertEquals(Filters.eq("x", 9_999), chain.conditions().getLast());
+        assertEquals(Filters.eq("x", 0), chain.conditions().getFirst());
+        final List<Object> values = chain.parameters();
+        assertEquals(10_000, values.size());
+        for (int i = 0; i < values.size(); i++) {
+            assertEquals(i, values.get(i));
+        }
+    }
+
+    @Test
+    void testChainingAndAvoidsRepeatedCopiesOfThePrefix() {
+        final com.sun.management.ThreadMXBean counter = allocationCounter();
+        final Equal leaf = Filters.eq("x", 42);
+        long fewestBytes = Long.MAX_VALUE;
+
+        for (int run = 0; run < 3; run++) {
+            final long before = counter.getCurrentThreadAllocatedBytes();
+            And chain = new And(List.of());
+            for (int i = 0; i < 5_000; i++) {
+                chain = chain.and(leaf);
+            }
+            final int count = chain.parameters().size();
+            fewestBytes = Math.min(fewestBytes, counter.getCurrentThreadAllocatedBytes() - before);
+            assertEquals(5_000, count);
+        }
+
+        // Copying the complete list at each append needs about 100 MB for this input.
+        assertTrue(fewestBytes < 5_000_000, "Building and reading a flat AND chain allocated " + fewestBytes + " bytes");
+    }
+
+    @Test
     void testChildConditionSnapshotsMutableArrayValue() {
         final byte[] value = { 1 };
         final Junction junction = new Junction(Operator.AND, Filters.eq("payload", value));
@@ -69,6 +119,24 @@ public class JunctionTest extends TestBase {
     @Test
     void testClear() {
         assertFalse(Arrays.stream(Junction.class.getDeclaredMethods()).anyMatch(method -> method.getName().equals("clear")));
+    }
+
+    @Test
+    void testCollectionConstructorCapturesAllOperandsBeforeValidation() {
+        final List<Condition> operands = new ArrayList<>();
+        final Condition last = new Equal("tenant", 2);
+        operands.add(new Equal("id", 1) {
+            @Override
+            public Operator operator() {
+                operands.remove(last);
+                return super.operator();
+            }
+        });
+        operands.add(last);
+
+        final And and = new And(operands);
+        assertEquals(List.of(1, 2), and.parameters());
+        assertEquals("((id = 1) AND (tenant = 2))", and.toString());
     }
 
     @Test
@@ -455,11 +523,7 @@ public class JunctionTest extends TestBase {
 
         // Allocated bytes are deterministic where wall-clock time is not: the previous per-level copy
         // implementation allocated ~64 MB per call on this depth-3000 tree (quadratic), the shared-list walk ~0.2 MB.
-        final java.lang.management.ThreadMXBean threadBean = ManagementFactory.getThreadMXBean();
-        assumeTrue(threadBean instanceof com.sun.management.ThreadMXBean, "per-thread allocation counter unavailable");
-        final com.sun.management.ThreadMXBean allocationBean = (com.sun.management.ThreadMXBean) threadBean;
-        assumeTrue(allocationBean.isThreadAllocatedMemorySupported() && allocationBean.isThreadAllocatedMemoryEnabled(),
-                "per-thread allocation counter unsupported or disabled");
+        final com.sun.management.ThreadMXBean allocationBean = allocationCounter();
 
         for (int i = 0; i < 20; i++) {
             assertEquals(3001, deep.parameters().size());
@@ -1094,6 +1158,15 @@ public class JunctionTest extends TestBase {
             prefix = (prefix * 31) + Operator.EQUAL.hashCode();
             return new Equal(propName, target - (prefix * 31));
         }
+    }
+
+    private static com.sun.management.ThreadMXBean allocationCounter() {
+        final java.lang.management.ThreadMXBean threadBean = ManagementFactory.getThreadMXBean();
+        assumeTrue(threadBean instanceof com.sun.management.ThreadMXBean, "per-thread allocation counter unavailable");
+        final com.sun.management.ThreadMXBean allocationBean = (com.sun.management.ThreadMXBean) threadBean;
+        assumeTrue(allocationBean.isThreadAllocatedMemorySupported() && allocationBean.isThreadAllocatedMemoryEnabled(),
+                "per-thread allocation counter unsupported or disabled");
+        return allocationBean;
     }
 
     /**

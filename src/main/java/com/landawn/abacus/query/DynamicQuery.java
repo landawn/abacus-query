@@ -137,26 +137,20 @@ public final class DynamicQuery {
     }
 
     /**
-     * Snapshots {@code values} and validates that the snapshot is non-empty and every element
-     * is a non-blank SQL fragment. The snapshot is taken before validation so that validation
-     * and rendering observe the same elements even if the supplied collection is live or mutable.
+     * Snapshots {@code values} and validates every element before rendering. A null or empty
+     * collection contributes no fragments.
      *
-     * @param values the SQL fragments to copy and validate (must not be {@code null} or empty)
+     * @param values the SQL fragments to copy and validate
      * @param argName the argument name used in exception messages
      * @return a snapshot of {@code values} preserving iteration order
-     * @throws IllegalArgumentException if {@code values} is {@code null} or empty, or any element
+     * @throws IllegalArgumentException if a non-empty collection produces an empty snapshot, or any element
      *         is {@code null}, empty, blank, or contains an unterminated block comment
      */
     private static String[] copyAndCheckSqlFragments(final Collection<String> values, final String argName) {
-        N.checkArgNotNull(values, argName);
-
-        // Validate and render the same snapshot. Iterating a live/weakly-consistent input twice can
-        // otherwise validate one set of values and append a different set.
-        final String[] copy;
-        try {
-            copy = values.toArray(N.EMPTY_STRING_ARRAY);
-        } catch (final ArrayStoreException e) {
-            throw new IllegalArgumentException("Elements in " + argName + " must be strings", e);
+        // A live collection can report size zero even when its snapshot contains fragments.
+        final String[] copy = QueryUtil.snapshotStrings(values, argName);
+        if (copy == null || copy.length == 0 && values.isEmpty()) {
+            return N.EMPTY_STRING_ARRAY;
         }
         N.checkArgNotEmpty(copy, argName);
 
@@ -275,7 +269,11 @@ public final class DynamicQuery {
         // that character plus the fragment. Whether they join is unknown: the '/' may close an earlier "*/" (then
         // "/* note */" + "* -- c" is no "/*" opener and the "--" starts a comment), so both readings are checked.
         final char before = fragmentStart > 0 ? sb.charAt(fragmentStart - 1) : 0;
-        state.hasBlockOpener |= fragment.contains("/*") || before == '/' && fragment.startsWith("*");
+        // A balanced, independent block cannot cover a later marker, even if the quote
+        // state changes at merge time. Keep rescanning only for ambiguous delimiters.
+        if (!state.mayHaveOpenBlock) {
+            state.mayHaveOpenBlock = before == '/' && fragment.startsWith("*") || !QueryUtil.hasIndependentBlockClosers(fragment, fragment.indexOf("/*"));
+        }
         final String joined = (before == '-' && fragment.startsWith("-")) || (before == '/' && (fragment.startsWith("*") || fragment.startsWith("/")))
                 ? before + fragment
                 : null;
@@ -803,7 +801,7 @@ public final class DynamicQuery {
         int nextOpenRegionRescan;
 
         private boolean trackBoundaries;
-        private boolean hasBlockOpener;
+        private boolean mayHaveOpenBlock;
         private boolean spansFragments;
         private boolean afterQuotedSlashes;
         // An escaped bracket can be resolved for this buffer alone. Another clause may
@@ -836,7 +834,7 @@ public final class DynamicQuery {
 
         /** Captures the mutable lexical flags into a primitive bit-packed snapshot for zero-allocation rollback. */
         long snapshot() {
-            final int flags = (mayEndInsideOpenRegion ? 1 : 0) | (hasBlockOpener ? 2 : 0) | (spansFragments ? 4 : 0) | (afterQuotedSlashes ? 8 : 0)
+            final int flags = (mayEndInsideOpenRegion ? 1 : 0) | (mayHaveOpenBlock ? 2 : 0) | (spansFragments ? 4 : 0) | (afterQuotedSlashes ? 8 : 0)
                     | (recheckAtMerge ? 16 : 0);
             return (((long) flags) << 32) | (nextOpenRegionRescan & 0xFFFFFFFFL);
         }
@@ -844,7 +842,7 @@ public final class DynamicQuery {
         void rollback(final int mark, final long snapshot) {
             final int flags = (int) (snapshot >>> 32);
             mayEndInsideOpenRegion = (flags & 1) != 0;
-            hasBlockOpener = (flags & 2) != 0;
+            mayHaveOpenBlock = (flags & 2) != 0;
             spansFragments = (flags & 4) != 0;
             afterQuotedSlashes = (flags & 8) != 0;
             recheckAtMerge = (flags & 16) != 0;
@@ -1665,7 +1663,7 @@ public final class DynamicQuery {
                 merged.append(clause.sb, start, end);
                 if (placeholders) {
                     if (checkBlocks < 0) {
-                        checkBlocks = state.hasBlockOpener || merged.indexOf("/*") >= 0 ? 1 : 0;
+                        checkBlocks = state.mayHaveOpenBlock || !QueryUtil.hasIndependentBlockClosers(merged, merged.indexOf("/*")) ? 1 : 0;
                     }
                     if (checkBlocks == 1) {
                         checkNoUnterminatedBlockComment(merged.toString(), "SQL before placeholders");
@@ -2006,7 +2004,7 @@ public final class DynamicQuery {
 
         final String[] snapshotFragments(final Collection<String> values, final String argName) {
             assertNotClosed();
-            final String[] snapshot = N.isEmpty(values) ? N.EMPTY_STRING_ARRAY : copyAndCheckSqlFragments(values, argName);
+            final String[] snapshot = copyAndCheckSqlFragments(values, argName);
             // An input collection can call build() from isEmpty(), toArray() or iterator() and release this buffer.
             assertNotClosed();
             return snapshot;
@@ -2014,7 +2012,7 @@ public final class DynamicQuery {
 
         final void appendPlaceholderSequence(final int placeholderCount) {
             if (placeholderCount > 0) {
-                if (fragmentState.mayEndInsideOpenRegion && fragmentState.hasBlockOpener) {
+                if (fragmentState.mayEndInsideOpenRegion && fragmentState.mayHaveOpenBlock) {
                     checkNoUnterminatedBlockComment(sb.toString(), "SQL before placeholders");
                 }
                 sb.ensureCapacity(QueryUtil.checkPlaceholderLength(placeholderCount, sb.length()));
@@ -2038,8 +2036,8 @@ public final class DynamicQuery {
                 // ("--", "//") opener, finish a quote from earlier fragments, or continue the preceding token,
                 // exposing an unterminated block comment. Check before appending anything, even if postfix closes it.
                 final char before = sb.charAt(sb.length() - 1);
-                final boolean prefixHasBlockOpener = prefix.contains("/*");
-                final boolean hasAnyBlockOpener = fragmentState.hasBlockOpener || prefixHasBlockOpener;
+                final boolean prefixHasBlockOpener = !QueryUtil.hasIndependentBlockClosers(prefix, prefix.indexOf("/*"));
+                final boolean hasAnyBlockOpener = fragmentState.mayHaveOpenBlock || prefixHasBlockOpener;
                 final boolean joinedOpener = before == '/' && prefix.startsWith("*")
                         || hasAnyBlockOpener && (before == '-' && prefix.startsWith("-") || before == '/' && prefix.startsWith("/"));
                 final boolean exposedOpener = fragmentState.mayEndInsideOpenRegion && hasAnyBlockOpener
@@ -2340,8 +2338,6 @@ public final class DynamicQuery {
      * released and any subsequent operation on it throws {@link IllegalStateException}.</p>
      */
     public static class FromClause extends ClauseBuilder {
-
-        private boolean needsBlockCommentScan;
 
         /**
          * Creates a new {@code FromClause} wrapping the given buffer.
@@ -2756,34 +2752,11 @@ public final class DynamicQuery {
          * opener that neither fragment left unclosed on its own.
          */
         private void checkComposedNoUnterminatedBlockComment(final int mark, final long stateSnapshot) {
-            // FROM always inserts a separator. If each possible opener already has its own closer,
-            // even a different pairing of quotes cannot expose an unclosed block. Only inspect the
-            // new text in that case, including after a name like [Customer's Name] left a quote open
-            // under a different reading. Keep the full check once a delimiter could be ambiguous.
-            if (!needsBlockCommentScan && hasIndependentBlockClosers(mark)) {
-                return;
-            }
-
-            if (fragmentState.mayEndInsideOpenRegion && QueryUtil.hasUnterminatedBlockComment(sb.toString())) {
+            if (fragmentState.mayHaveOpenBlock && fragmentState.mayEndInsideOpenRegion && QueryUtil.hasUnterminatedBlockComment(sb.toString())) {
                 sb.setLength(mark);
                 fragmentState.rollback(mark, stateSnapshot);
                 throw new IllegalArgumentException("FROM clause must not contain an unterminated block comment");
             }
-
-            needsBlockCommentScan = true;
-        }
-
-        private boolean hasIndependentBlockClosers(final int mark) {
-            int open = sb.indexOf("/*", mark);
-            while (open >= 0) {
-                final int close = sb.indexOf("*/", open + 2);
-                final int next = sb.indexOf("/*", open + 2);
-                if (close < 0 || next >= 0 && next < close + 2) {
-                    return false; // Missing, nested or overlapping delimiters require the lexical scan.
-                }
-                open = next;
-            }
-            return true;
         }
 
         /**

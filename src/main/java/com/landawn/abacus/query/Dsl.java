@@ -15,6 +15,7 @@
 package com.landawn.abacus.query;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
@@ -244,11 +245,11 @@ public final class Dsl {
         return instance;
     }
 
-    /** Copies a caller-owned column array into one mutable, exactly sized list without an intermediate array copy. */
-    private static List<String> snapshotPropOrColumnNames(final String[] propOrColumnNames) {
-        final List<String> snapshot = new ArrayList<>(propOrColumnNames.length);
-        Collections.addAll(snapshot, propOrColumnNames);
-        return snapshot;
+    /** The private snapshot can back the builder's list directly. Validate exactly what the builder will render. */
+    private SqlBuilder createColumnBuilder(final OperationType operation, final String[] snapshot) {
+        N.checkArgNotEmpty(snapshot, operation == OperationType.ADD ? SqlBuilder.INSERTION_PART_MSG : SqlBuilder.SELECTION_PART_MSG);
+        AbstractQueryBuilder.checkSqlFragmentsNotBlank(snapshot, cs.propOrColumnNames);
+        return createColumnBuilder(operation, Arrays.asList(snapshot));
     }
 
     /**
@@ -280,8 +281,9 @@ public final class Dsl {
 
         // checkMultiSelects repeats these checks, but with messages naming its own 'multiSelects'
         // parameter; checking here first keeps the messages aligned with 'selections'.
-        for (final Selection selection : snapshots) {
+        for (final Object selection : snapshots) {
             N.checkArgNotNull(selection, "Selection can't be null in 'selections'");
+            N.checkArgument(selection instanceof Selection, "Elements in selections must be Selection instances");
         }
 
         SqlBuilder.checkMultiSelects(snapshots);
@@ -411,11 +413,7 @@ public final class Dsl {
      * @throws IllegalArgumentException if propOrColumnNames is null or empty, or contains a null, empty, or blank element
      */
     public SqlBuilder insert(final String... propOrColumnNames) {
-        N.checkArgNotEmpty(propOrColumnNames, SqlBuilder.INSERTION_PART_MSG);
-        final List<String> propOrColumnNameSnapshot = snapshotPropOrColumnNames(propOrColumnNames);
-        AbstractQueryBuilder.checkSqlFragmentsNotBlank(propOrColumnNameSnapshot, "propOrColumnNames");
-
-        return createColumnBuilder(OperationType.ADD, propOrColumnNameSnapshot);
+        return createColumnBuilder(OperationType.ADD, propOrColumnNames == null ? null : propOrColumnNames.clone());
     }
 
     /**
@@ -436,11 +434,7 @@ public final class Dsl {
      * @throws IllegalArgumentException if propOrColumnNames is null or empty, or contains a null, empty, or blank element
      */
     public SqlBuilder insert(final Collection<String> propOrColumnNames) {
-        N.checkArgNotEmpty(propOrColumnNames, SqlBuilder.INSERTION_PART_MSG);
-        final List<String> propOrColumnNameSnapshot = new ArrayList<>(propOrColumnNames);
-        AbstractQueryBuilder.checkSqlFragmentsNotBlank(propOrColumnNameSnapshot, "propOrColumnNames");
-
-        return createColumnBuilder(OperationType.ADD, propOrColumnNameSnapshot);
+        return createColumnBuilder(OperationType.ADD, QueryUtil.snapshotStrings(propOrColumnNames, cs.propOrColumnNames));
     }
 
     /**
@@ -1153,11 +1147,7 @@ public final class Dsl {
      * @throws IllegalArgumentException if propOrColumnNames is null or empty, or contains a null, empty, or blank element
      */
     public SqlBuilder select(final String... propOrColumnNames) {
-        N.checkArgNotEmpty(propOrColumnNames, SqlBuilder.SELECTION_PART_MSG);
-        final List<String> propOrColumnNameSnapshot = snapshotPropOrColumnNames(propOrColumnNames);
-        AbstractQueryBuilder.checkSqlFragmentsNotBlank(propOrColumnNameSnapshot, "propOrColumnNames");
-
-        return createColumnBuilder(OperationType.QUERY, propOrColumnNameSnapshot);
+        return createColumnBuilder(OperationType.QUERY, propOrColumnNames == null ? null : propOrColumnNames.clone());
     }
 
     /**
@@ -1180,11 +1170,7 @@ public final class Dsl {
      * @throws IllegalArgumentException if propOrColumnNames is null or empty, or contains a null, empty, or blank element
      */
     public SqlBuilder select(final Collection<String> propOrColumnNames) {
-        N.checkArgNotEmpty(propOrColumnNames, SqlBuilder.SELECTION_PART_MSG);
-        final List<String> propOrColumnNameSnapshot = new ArrayList<>(propOrColumnNames);
-        AbstractQueryBuilder.checkSqlFragmentsNotBlank(propOrColumnNameSnapshot, "propOrColumnNames");
-
-        return createColumnBuilder(OperationType.QUERY, propOrColumnNameSnapshot);
+        return createColumnBuilder(OperationType.QUERY, QueryUtil.snapshotStrings(propOrColumnNames, cs.propOrColumnNames));
     }
 
     /**
@@ -2416,7 +2402,7 @@ public final class Dsl {
         // or corrupt the statement when the alias is emitted unquoted (e.g. inline "expr AS alias" or "alias.col").
         // Also reject Unicode-space-only (e.g. U+00A0) and ASCII-control-only aliases alongside blank ones.
         if (QueryUtil.isBlankOrControlOrSpaceOnly(alias) || alias.indexOf('"') >= 0 || alias.indexOf('`') >= 0 || alias.indexOf('\'') >= 0
-                || alias.indexOf('\r') >= 0 || alias.indexOf('\n') >= 0 || alias.contains("--") || alias.contains("/*") || alias.contains("*/")
+                || QueryUtil.containsAliasLineBreak(alias) || alias.contains("--") || alias.contains("/*") || alias.contains("*/")
                 || alias.indexOf('#') >= 0) {
             throw new IllegalArgumentException(aliasKind + " for '" + ownerName + "' must not be null, blank, quoted, or contain SQL comment tokens: " + alias);
         }

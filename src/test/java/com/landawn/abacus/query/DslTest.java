@@ -14,6 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.AbstractCollection;
 import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -96,6 +97,19 @@ public class DslTest extends TestBase {
             values.put("\u00a0BB\u00a0", 5);
             assertThrows(IllegalArgumentException.class, () -> update.set(values));
             assertSql("UPDATE t SET BB = ?", List.of(6), update.set("BB", 6).build());
+        }
+
+        @Test
+        void testDefaultAssignmentsPreserveKeywordSpellingAndSkipBindings() {
+            for (final String keyword : List.of("DEFAULT", "default", "DeFaUlT")) {
+                final SqlExpression value = Filters.expr(keyword);
+                assertSql("INSERT INTO items (unit_price) VALUES (" + keyword + ")", List.of(), PSC.insert(Map.of("unitPrice", value)).into("items").build());
+                assertSql("UPDATE items SET unit_price = " + keyword + " WHERE id = ?", List.of(3),
+                        PSC.update("items").set("unitPrice", value).where(Filters.eq("id", 3)).build());
+                assertSql("INSERT INTO items (unit_price) VALUES (" + keyword + "), (?)", List.of(9),
+                        PSC.batchInsert(List.of(Map.of("unitPrice", value), Map.of("unitPrice", 9))).into("items").build());
+            }
+            assertSql("UPDATE items SET unit_price = default_price", List.of(), PSC.update("items").set("unitPrice", Filters.expr("defaultPrice")).build());
         }
 
         @Test
@@ -838,6 +852,36 @@ public class DslTest extends TestBase {
             assertEquals("INSERT INTO users (id, email) VALUES (?, ?)", insert.into("users").build().query());
             assertSql("SELECT count(*) FROM users WHERE id = ?", List.of(9), firstCount.where(Filters.eq("id", 9)).build());
             assertSql("SELECT count(*) FROM teams", List.of(), secondCount.build());
+        }
+
+        @Test
+        @SuppressWarnings("unchecked")
+        void testColumnFactoriesRejectMixedTypesBeforeAllocatingBuilders() {
+            final Collection<String> columns = (Collection<String>) (Collection<?>) List.of("id", 7);
+            assertThrows(IllegalArgumentException.class, () -> PSC.select(columns));
+            assertThrows(IllegalArgumentException.class, () -> PSC.insert(columns));
+
+            final List<Selection> selections = (List<Selection>) (List<?>) List.of("id");
+            assertThrows(IllegalArgumentException.class, () -> PSC.select(selections));
+            assertThrows(IllegalArgumentException.class, () -> PSC.selectFrom(selections));
+        }
+
+        @Test
+        void testColumnFactoriesUseActualContentsWhenSizeUnderestimatesSnapshot() {
+            final Collection<String> columns = new AbstractCollection<>() {
+                @Override
+                public java.util.Iterator<String> iterator() {
+                    return List.of("id", "email").iterator();
+                }
+
+                @Override
+                public int size() {
+                    return 0;
+                }
+            };
+
+            assertSql("SELECT id, email FROM users", List.of(), PSC.select(columns).from("users").build());
+            assertSql("INSERT INTO users (id, email) VALUES (?, ?)", List.of(), PSC.insert(columns).into("users").build());
         }
 
         @Test

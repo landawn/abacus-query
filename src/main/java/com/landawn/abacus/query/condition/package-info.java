@@ -118,9 +118,9 @@
  * are rejected when composed directly.</p>
  *
  * <p>A raw {@code SqlExpression} used as a predicate or scalar value must contain a SQL token.
- * Blank text, comment-only text and unterminated block comments are rejected, because removing
- * comments can leave an incomplete predicate or hide an operand. Quoted comment markers are ordinary
- * literal contents and do not make an expression empty. Leading {@code #name}/{@code ##name}
+ * Leading clauses or join connectors, blank text, comment-only text and unterminated block comments
+ * are rejected. Quoted identifiers and string literals can still contain clause names or comment
+ * markers. Leading {@code #name}/{@code ##name}
  * references remain accepted because they can identify SQL Server temporary tables; their
  * interpretation is deferred to the configured query builder.</p>
  *

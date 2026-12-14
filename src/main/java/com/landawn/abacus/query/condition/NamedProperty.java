@@ -266,12 +266,12 @@ public class NamedProperty {
                 case final long[] a -> equalsAny(a);
                 case final float[] a -> equalsAny(a);
                 case final double[] a -> equalsAny(a);
-                case final Object[] a -> equalsAnyArray(a);
+                case final Object[] a -> equalsAnyArray(a.clone());
                 default -> throw new AssertionError("Unexpected array type: " + values[0].getClass().getName());
             };
         }
 
-        return equalsAnyArray(values);
+        return equalsAnyArray(values.clone());
     }
 
     private Or equalsAnyArray(final Object[] values) {
@@ -549,17 +549,8 @@ public class NamedProperty {
         N.checkArgNotEmpty(values, cs.values);
         AbstractCondition.checkPropName(propName);
 
-        final List<Condition> conditions = new ArrayList<>(values.size());
-
-        for (final Object propValue : values) {
-            conditions.add(new Equal(propName, propValue));
-        }
-
-        // A live/custom collection may become empty after the initial validation. Returning an
-        // empty OR would silently erase the caller's intended predicate.
-        N.checkArgNotEmpty(conditions, cs.values);
-
-        return Or.ofValidated(conditions);
+        // Read the whole list before an Equal constructor can invoke a custom value's accessors.
+        return equalsAnyArray(values.toArray());
     }
 
     /**

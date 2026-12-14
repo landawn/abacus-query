@@ -19,8 +19,6 @@ import java.util.List;
 import java.util.Map;
 
 import com.landawn.abacus.annotation.Internal;
-import com.landawn.abacus.util.N;
-import com.landawn.abacus.util.cs;
 
 /**
  * Represents a NOT IN condition in SQL queries.
@@ -111,24 +109,33 @@ public class NotIn extends AbstractIn {
         super(propName, Operator.NOT_IN, values);
     }
 
-    private NotIn(final String validatedPropName, final List<Object> validatedPlainScalars) {
-        super(validatedPropName, Operator.NOT_IN, validatedPlainScalars, true);
+    private NotIn(final String propName, final Object primitiveValues) {
+        super(propName, Operator.NOT_IN, primitiveValues);
     }
 
     /**
-     * Internal factory for pre-validated single-column plain scalar lists (such as boxed primitive arrays from
-     * {@link com.landawn.abacus.query.Filters}), avoiding anonymous list wrappers and per-element re-validation.
+     * Boxes the elements of a primitive array for the corresponding {@link com.landawn.abacus.query.Filters} overload.
      *
-     * @param propName the property/column name to validate
-     * @param validatedPlainScalars a non-empty list of non-null plain scalar values (no arrays, dates, calendars, or conditions);
-     *                              defensively copied so later caller mutations do not affect the returned condition
-     * @return a new {@link NotIn} condition
-     * @throws IllegalArgumentException if {@code propName} is invalid or {@code validatedPlainScalars} is {@code null} or empty
+     * @param propName the property or column name
+     * @param values a nonempty primitive array, including a {@code byte[]} interpreted as individual bytes
+     * @return a new {@link NotIn} condition with the boxed values in encounter order
+     * @throws IllegalArgumentException if the name is invalid or {@code values} is not a nonempty primitive array
+     */
+    @Internal
+    public static NotIn ofPrimitiveArray(final String propName, final Object values) {
+        return new NotIn(propName, values);
+    }
+
+    /**
+     * Creates a single-column condition from an existing list of scalar values.
+     *
+     * @param propName the property or column name
+     * @param validatedPlainScalars a nonempty list of scalar values
+     * @return a new {@link NotIn} condition holding a defensive snapshot of the values
+     * @throws IllegalArgumentException if the property name or value list is invalid
      */
     @Internal
     public static NotIn ofPlainScalars(final String propName, final List<Object> validatedPlainScalars) {
-        checkPropName(propName);
-        N.checkArgNotEmpty(validatedPlainScalars, cs.values);
         return new NotIn(propName, validatedPlainScalars);
     }
 

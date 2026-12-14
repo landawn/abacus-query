@@ -295,7 +295,7 @@ public class SqlDialect {
          * @return {@code true} if {@link #name()} contains {@code "mysql"} (ASCII case-insensitively)
          */
         public boolean isMySQL() {
-            return containsAsciiIgnoreCase(name, "mysql");
+            return matchesProduct("MYSQL", false);
         }
 
         /**
@@ -305,7 +305,7 @@ public class SqlDialect {
          * @return {@code true} if {@link #name()} contains {@code "mariadb"} (ASCII case-insensitively)
          */
         public boolean isMariaDB() {
-            return containsAsciiIgnoreCase(name, "mariadb");
+            return matchesProduct("MARIADB", false);
         }
 
         /**
@@ -315,7 +315,7 @@ public class SqlDialect {
          * @return {@code true} if {@link #name()} contains {@code "postgres"} (ASCII case-insensitively)
          */
         public boolean isPostgreSQL() {
-            return containsAsciiIgnoreCase(name, "postgres");
+            return matchesProduct("POSTGRES", false);
         }
 
         /**
@@ -326,7 +326,7 @@ public class SqlDialect {
          * @return {@code true} if {@link #name()} contains {@code "sql server"} or {@code "sqlserver"} (ASCII case-insensitively)
          */
         public boolean isSQLServer() {
-            return containsAsciiIgnoreCase(name, "sql server") || containsAsciiIgnoreCase(name, "sqlserver");
+            return matchesProduct("SQL SERVER", false) || matchesProduct("SQLSERVER", false);
         }
 
         /**
@@ -338,7 +338,7 @@ public class SqlDialect {
          * @return {@code true} if {@link #name()} contains {@code "oracle"} (ASCII case-insensitively)
          */
         public boolean isOracle() {
-            return containsAsciiIgnoreCase(name, "oracle");
+            return matchesProduct("ORACLE", false);
         }
 
         /**
@@ -350,7 +350,7 @@ public class SqlDialect {
          * @return {@code true} if {@link #name()} contains {@code "db2"} as a standalone ASCII token (case-insensitively)
          */
         public boolean isDB2() {
-            return containsAsciiTokenIgnoreCase(name, "db2");
+            return matchesProduct("DB2", true);
         }
 
         /**
@@ -362,7 +362,7 @@ public class SqlDialect {
          * @return {@code true} if {@link #name()} contains {@code "h2"} as a standalone ASCII token (case-insensitively)
          */
         public boolean isH2() {
-            return containsAsciiTokenIgnoreCase(name, "h2");
+            return matchesProduct("H2", true);
         }
 
         /**
@@ -372,54 +372,25 @@ public class SqlDialect {
          * @return {@code true} if {@link #name()} contains {@code "sqlite"} (ASCII case-insensitively)
          */
         public boolean isSQLite() {
-            return containsAsciiIgnoreCase(name, "sqlite");
+            return matchesProduct("SQLITE", false);
         }
 
-        // Strict ASCII case-folding prevents Unicode non-ASCII equivalents (such as U+017F 'ſ' for 's')
-        // from falsely matching database product names.
-        private static boolean containsAsciiIgnoreCase(final String text, final String lowerAsciiTarget) {
-            final int targetLen = lowerAsciiTarget.length();
-            final int limit = text.length() - targetLen;
-
-            for (int i = 0; i <= limit; i++) {
-                if (matchesAsciiLower(text, i, lowerAsciiTarget)) {
+        // Short product names require token boundaries. For example, "oauth2" is not H2
+        // and "MariaDB2" is not DB2. Check Unicode code points at both boundaries.
+        private boolean matchesProduct(final String upperName, final boolean wholeToken) {
+            final int length = name.length();
+            final int tokenLength = upperName.length();
+            for (int i = 0, limit = length - tokenLength; i <= limit; i++) {
+                final int end = i + tokenLength;
+                if (!SqlParser.matchesAsciiKeyword(name, i, end, upperName)) {
+                    continue;
+                }
+                if (!wholeToken || (i == 0 || !Character.isLetterOrDigit(name.codePointBefore(i)))
+                        && (end == length || !Character.isLetterOrDigit(name.codePointAt(end)))) {
                     return true;
                 }
             }
-
             return false;
-        }
-
-        // Token-boundary check prevents short product names ("h2", "db2") from matching substrings inside
-        // unrelated words such as "patch2", "oauth2", "MariaDB2", "DuckDB2", or non-ASCII alphanumeric names ("CaféH2", "H2٠").
-        private static boolean containsAsciiTokenIgnoreCase(final String text, final String lowerAsciiToken) {
-            final int textLen = text.length();
-            final int tokenLen = lowerAsciiToken.length();
-            final int limit = textLen - tokenLen;
-
-            for (int i = 0; i <= limit; i++) {
-                if ((i == 0 || !Character.isLetterOrDigit(text.codePointBefore(i)))
-                        && (i + tokenLen == textLen || !Character.isLetterOrDigit(text.codePointAt(i + tokenLen)))
-                        && matchesAsciiLower(text, i, lowerAsciiToken)) {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        private static boolean matchesAsciiLower(final String text, final int offset, final String lowerAsciiTarget) {
-            for (int j = 0, len = lowerAsciiTarget.length(); j < len; j++) {
-                char ch = text.charAt(offset + j);
-                if (ch >= 'A' && ch <= 'Z') {
-                    ch = (char) (ch + ('a' - 'A'));
-                }
-                if (ch != lowerAsciiTarget.charAt(j)) {
-                    return false;
-                }
-            }
-
-            return true;
         }
 
         /**
@@ -449,8 +420,7 @@ public class SqlDialect {
          * @see #isVersionAtMost(String)
          */
         public boolean isVersionAtLeast(final String minVersion) {
-            final int cmp = compareVersions(version(), minVersion);
-            return cmp != Integer.MIN_VALUE && cmp >= 0;
+            return compareVersions(version(), minVersion) >= 0;
         }
 
         /**

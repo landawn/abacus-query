@@ -51,9 +51,11 @@ import com.landawn.abacus.query.QueryTestSupport.Order;
 import com.landawn.abacus.query.SqlDialect.ProductInfo;
 import com.landawn.abacus.query.SqlDialect.SqlPolicy;
 import com.landawn.abacus.query.condition.And;
+import com.landawn.abacus.query.condition.Binary;
 import com.landawn.abacus.query.condition.Condition;
 import com.landawn.abacus.query.condition.Criteria;
 import com.landawn.abacus.query.condition.Having;
+import com.landawn.abacus.query.condition.In;
 import com.landawn.abacus.query.condition.Junction;
 import com.landawn.abacus.query.condition.Limit;
 import com.landawn.abacus.query.condition.Operator;
@@ -2803,6 +2805,43 @@ public class SqlBuilderTest extends TestBase {
         }
 
         @Test
+        void testPositionalInReadsEachCustomValueOnce() {
+            // Above the bulk threshold the old lookahead inspected a value, then read a different
+            // one for binding. An expression can even change the number of required parameters.
+            class LiveValues extends java.util.AbstractList<Object> {
+                private final int[] reads = new int[17];
+
+                @Override
+                public Object get(final int index) {
+                    assertEquals(0, reads[index]++, "duplicate read at index " + index);
+                    return index == 16 ? Filters.expr("42") : 7;
+                }
+
+                @Override
+                public int size() {
+                    return reads.length;
+                }
+            }
+
+            final In in = new In("id", List.of(1)) {
+                @Override
+                public ImmutableList<?> values() {
+                    return ImmutableList.wrap(new LiveValues());
+                }
+            };
+            final Binary notIn = new Binary("id", Operator.NOT_IN, List.of(1)) {
+                @Override
+                public Object propValue() {
+                    return new LiveValues();
+                }
+            };
+            final List<Integer> expected = Collections.nCopies(16, 7);
+            final String values = "(" + String.join(", ", Collections.nCopies(16, "?")) + ", 42)";
+            assertSql("SELECT id FROM t WHERE id IN " + values, expected, PSC.select("id").from("t").where(in).build());
+            assertSql("SELECT id FROM t WHERE id NOT IN " + values, expected, PSC.select("id").from("t").where(notIn).build());
+        }
+
+        @Test
         void testMixedPositionalInFailureRestoresPriorBindingsAndAllowsRetry() {
             final List<Object> values = new ArrayList<>(Collections.nCopies(32, 1));
             values.set(31, NSB.select("id").from("archive").where(Filters.eq("id", 7)).toSubQuery());
@@ -2844,6 +2883,8 @@ public class SqlBuilderTest extends TestBase {
                             PSB.select("id").from("records").where(Filters.in("id", values)).build());
                     assertSql("SELECT id FROM records WHERE id NOT IN " + membership, bindings,
                             PSB.select("id").from("records").where(Filters.notIn("id", values)).build());
+                    assertSql("SELECT id FROM records WHERE id IN " + membership, bindings,
+                            PSB.select("id").from("records").where(new Binary("id", Operator.IN, values)).build());
                 }
             }
         }
@@ -5399,6 +5440,23 @@ public class SqlBuilderTest extends TestBase {
             final SP passThrough = PSC.select("*").from("x").where(Filters.in("id", raw)).build();
             assertTrue(passThrough.query().contains("a=?AND b=?"), passThrough.query());
             assertEquals(Arrays.asList(1, 2), passThrough.parameters());
+        }
+
+        @Test
+        void testRawSubQueryPlaceholderBoundariesUseUnicodeCodePoints() {
+            // A split surrogate pair or combining mark used to change the re-parsed parameter name or hide it entirely.
+            for (final String part : List.of("\uD801\uDC00", "\u0301", "\u2160", "\u200C", "\u200D", "\u200B", "\u00AD", "\uFEFF")) {
+                for (final boolean before : List.of(true, false)) {
+                    final String sql = "SELECT " + (before ? part + "?" : "?" + part) + " FROM t";
+                    final SubQuery raw = new SubQuery(sql, List.of(42));
+                    final SP result = NSC.select("id").from("records").where(Filters.exists(raw)).build();
+                    final String value = before ? part + " :param" : ":param " + part;
+                    assertSql("SELECT id FROM records WHERE EXISTS (SELECT " + value + " FROM t)", List.of(42), result);
+                    assertEquals(List.of("param"), ParsedSql.parse(result.query()).namedParameters(), sql);
+                    assertSql("SELECT id FROM records WHERE EXISTS (" + sql + ")", List.of(42),
+                            PSC.select("id").from("records").where(Filters.exists(raw)).build());
+                }
+            }
         }
 
         @Test

@@ -163,8 +163,9 @@ public class UnionAll extends Clause {
      *
      * @return the {@link SubQuery} supplied at construction time, or {@code null} for an uninitialized
      *         serialization-framework instance
+     * @throws IllegalArgumentException if an overridden {@link #condition()} returns a non-subquery operand
      */
     public SubQuery subQuery() {
-        return (SubQuery) condition();
+        return asSubQuery(condition(), operator);
     }
 }

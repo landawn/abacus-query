@@ -923,6 +923,16 @@ public class QueryUtilTest extends TestBase {
             assertFalse(QueryUtil.hasUnterminatedBlockComment("t --x"));
         }
 
+        @Test
+        void testHasIndependentBlockClosersRejectsOverlapsAndNesting() {
+            for (final String sql : List.of("", "plain", "/* a */", "prefix /**//**/ /* last */")) {
+                assertTrue(QueryUtil.hasIndependentBlockClosers(sql, sql.indexOf("/*")), sql);
+            }
+            for (final String sql : List.of("/*", "/*/", "/*a*/*", "/* /* */", "/**/ /* open", "/* one */ /* /* nested */ */")) {
+                assertFalse(QueryUtil.hasIndependentBlockClosers(new StringBuilder(sql), sql.indexOf("/*")), sql);
+            }
+        }
+
         // Regression: PostgreSQL, SQL Server and H2 nest block comments, so "id /* outer /* inner */" is still open there; the scan
         // stopped at the first "*/" and accepted it.
         @Test
@@ -942,6 +952,14 @@ public class QueryUtilTest extends TestBase {
             // A quoted "/*" is data, not a nested opener.
             assertFalse(QueryUtil.hasUnterminatedBlockComment("'/*' /* a */"));
             assertFalse(QueryUtil.hasUnterminatedBlockComment("/* a */ \"/*\""));
+        }
+
+        @Test
+        void testHasUnterminatedBlockCommentOnlySkipsUnambiguousPairs() {
+            assertTrue(QueryUtil.hasUnterminatedBlockComment("name /*/"));
+            assertTrue(QueryUtil.hasUnterminatedBlockComment("name /* /* */"));
+            assertFalse(QueryUtil.hasUnterminatedBlockComment("name /**/"));
+            assertFalse(QueryUtil.hasUnterminatedBlockComment("'a\\'b' --x [key] # note\r/* block */ $ quote $"));
         }
 
         @Test
@@ -1006,7 +1024,7 @@ public class QueryUtilTest extends TestBase {
                 assertEquals("f(" + converted + ")", SqlExpression.of("f(" + name + ")").toSql(NamingPolicy.SNAKE_CASE));
                 assertEquals("SELECT " + converted + " AS n FROM t", PSC.select(name + " AS n").from("t").build().query());
             }
-            for (final String keyword : List.of("nUlL", "tRue", "FaLsE", "UnKnoWn")) {
+            for (final String keyword : List.of("nUlL", "tRue", "FaLsE", "UnKnoWn", "DeFaUlT")) {
                 assertTrue(QueryUtil.isSqlLiteralKeyword(keyword));
                 assertEquals(keyword, SqlExpression.of(keyword).toSql(NamingPolicy.SNAKE_CASE));
             }
@@ -1085,6 +1103,31 @@ public class QueryUtilTest extends TestBase {
 
     @Nested
     class Placeholders {
+        @Test
+        void testAppendBindingsPreservesOrderAndNullsWithoutCopyingASingletonArray() {
+            final List<Object> single = new ArrayList<>() {
+                @Override
+                public Object[] toArray() {
+                    throw new AssertionError("A single binding can be appended directly");
+                }
+            };
+            single.add("first");
+            final List<Object> target = new ArrayList<>();
+            final List<Object> expected = new ArrayList<>(Arrays.asList("first", null, "a", "b"));
+            QueryUtil.appendBindings(target, List.of());
+            QueryUtil.appendBindings(target, single);
+            QueryUtil.appendBindings(target, Arrays.asList(null, "a", "b"));
+            final List<Object> bindings = new ArrayList<>();
+            for (int i = 0; i < 2_048; i++) {
+                final Object value = i % 7 == 0 ? null : Integer.valueOf(i);
+                bindings.add(value);
+                expected.add(value);
+            }
+            QueryUtil.appendBindings(target, bindings);
+            bindings.clear();
+            assertEquals(expected, target);
+        }
+
         @Test
         void testPlaceholdersComposeInsertValues() {
             String placeholders = QueryUtil.placeholders(3);
@@ -1339,9 +1382,23 @@ public class QueryUtilTest extends TestBase {
             ImmutableList<String> second = QueryUtil.selectPropNames(TestUser.class, false, null);
             assertSame(first, second);
 
-            // Sub-entity variant uses a different slot, so it is a different (but also stable) instance.
             ImmutableList<String> withSub = QueryUtil.selectPropNames(TestUser.class, true, null);
             assertSame(withSub, QueryUtil.selectPropNames(TestUser.class, true, null));
+        }
+
+        @Test
+        void testGetSelectPropNames_NoExclusionSharesOnlyIdenticalPropertySets() {
+            final ImmutableList<String> names = QueryUtil.updatePropNames(ExclusionLeaf.class, null);
+            assertEquals(List.of("firstName", "lastName"), names);
+            assertSame(names, QueryUtil.insertPropNames(ExclusionLeaf.class, null));
+            assertSame(names, QueryUtil.selectPropNames(ExclusionLeaf.class, false, null));
+            assertSame(names, QueryUtil.selectPropNames(ExclusionLeaf.class, true, null));
+
+            final ImmutableList<String> root = QueryUtil.selectPropNames(ExclusionRoot.class, false, null);
+            final ImmutableList<String> expanded = QueryUtil.selectPropNames(ExclusionRoot.class, true, null);
+            assertNotSame(root, expanded);
+            assertFalse(root.contains("child.firstName"));
+            assertTrue(expanded.contains("child.firstName"));
         }
 
         @Test
@@ -1762,11 +1819,13 @@ public class QueryUtilTest extends TestBase {
 
         @Test
         void testSubscriptCommentGuardPreservesQuotedAndBracketedText() throws Exception {
-            final var contains = QueryUtil.class.getDeclaredMethod("containsUnquotedCommentOrHash", String.class);
+            final var contains = QueryUtil.class.getDeclaredMethod("containsUnquotedCommentOrHash", String.class, boolean.class);
             contains.setAccessible(true);
-            assertEquals(true, contains.invoke(null, "[name'#']"));
-            assertEquals(false, contains.invoke(null, "'#' / -"));
-            assertEquals(true, contains.invoke(null, "'#' + #"));
+            assertEquals(true, contains.invoke(null, "[name'#']", false));
+            assertEquals(false, contains.invoke(null, "'#' / -", false));
+            assertEquals(true, contains.invoke(null, "'#' + #", false));
+            assertEquals(false, contains.invoke(null, "[firstName, '#'], [lastName]", true));
+            assertEquals(true, contains.invoke(null, "[firstName, '#'], /* gap */ [lastName]", true));
             final var ends = QueryUtil.class.getDeclaredMethod("endsWithDelimiter", String.class);
             ends.setAccessible(true);
             assertEquals(false, ends.invoke(null, ""));
@@ -2430,6 +2489,72 @@ public class QueryUtilTest extends TestBase {
 
     @Nested
     class RawExpressionSubscripts {
+        @Test
+        void testArrayRowsSeparatedByExpressionsKeepTheirIndividualMappings() {
+            for (final String expression : List.of("ARRAY[[firstName], ARRAY[lastName], [firstName]]",
+                    "ARRAY[ARRAY[firstName], [lastName], ARRAY[firstName]]", "ARRAY[[firstName]::text[], [lastName]::text[]]",
+                    "ARRAY[ [firstName] ,  ARRAY[COALESCE(lastName, '], comma')],  [firstName] ]",
+                    "ARRAY[ARRAY[firstName], COALESCE(tags, [QuotedName]), [lastName]]")) {
+                final String expected = expression.replace("firstName", "first_name").replace("lastName", "last_name");
+                assertEquals(expected, SqlExpression.of(expression).toSql(NamingPolicy.SNAKE_CASE), expression);
+            }
+
+            assertEquals("SELECT ARRAY[[acc.first_name], ARRAY[acc.last_name]] AS names FROM account acc",
+                    PSC.select("ARRAY[[firstName], ARRAY[lastName]] AS names").from(Account.class).build().query());
+        }
+
+        @Test
+        void testParenthesizedArraysMapIndexesWithoutChangingBracketedAliases() {
+            assertEquals("SELECT (ARRAY[[acc.first_name], [acc.last_name]])[acc.id][col_index] AS chosen FROM account acc",
+                    PSC.select("(ARRAY[[firstName], [lastName]])[id][colIndex] AS chosen").from(Account.class).build().query());
+            for (final String expression : List.of("(ARRAY[firstName]::text[])[rowIndex]", "CAST(ARRAY[firstName] AS text[])[rowIndex]",
+                    "ARRAY[[t.myTags[rowIndex]], [\"T\".myTags[firstName:lastName]]]", "CAST(firstName AS [CustomType])[ResultAlias]",
+                    "SUM(firstName)[ResultAlias]", "(ARRAY[firstName]) [ResultAlias]")) {
+                final String expected = expression.replace("firstName", "first_name").replace("lastName", "last_name")
+                        .replace("myTags", "my_tags").replace("rowIndex", "row_index");
+                assertEquals(expected, SqlExpression.of(expression).toSql(NamingPolicy.SNAKE_CASE), expression);
+            }
+        }
+
+        @Test
+        void testArrayDollarQuotedBracketsPreserveTextAndTrailingComments() {
+            for (final String literal : List.of("$$a]  as  b$$", "$txt$a]  as  b$txt$", "$$x]]\u3000 lastName$$")) {
+                final String expression = "ARRAY[[" + literal + ", firstName], [" + literal + ", lastName]]";
+                assertEquals("SELECT ARRAY[[" + literal + ", acc.first_name], [" + literal + ", acc.last_name]] AS names FROM account acc",
+                        PSC.select(expression + " AS names").from(Account.class).build().query(), expression);
+            }
+            assertEquals("ARRAY[[first_name, $$a[$$], [last_name, $$b[$$]]",
+                    SqlExpression.of("ARRAY[[firstName, $$a[$$], [lastName, $$b[$$]]").toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("first_name || $$x$$ || my_tags[$$']$$] -- tail",
+                    SqlExpression.of("firstName || $$x$$ || myTags[$$']$$] -- tail").toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("UPDATE t SET labels = ARRAY[$tag$']$tag$] -- tail\n WHERE id = ?",
+                    PSC.update("t").set("labels", Filters.expr("ARRAY[$tag$']$tag$] -- tail")).where(Filters.eq("id", 1)).build().query());
+        }
+
+        @Test
+        void testArrayConstructorConvertsNestedRowsWithoutChangingQuotedNames() {
+            for (final String expression : List.of("ARRAY[[firstName, lastName], [lastName, firstName]]", "aRrAy[[[firstName]], [[lastName]]][rowIdx]",
+                    "ARRAY[ [firstName, 'a]  as  b'],  [lastName, '#'] ]", "ARRAY[[COALESCE(firstName, :defaultName), lastName]]")) {
+                final String expected = expression.replace("firstName", "first_name").replace("lastName", "last_name").replace("rowIdx", "row_idx");
+                assertEquals(expected, renderRaw(expression, false, new int[1]), expression);
+            }
+
+            final String item = "ARRAY[[firstName, lastName], [lastName, firstName]] AS names";
+            assertEquals("SELECT ARRAY[[acc.first_name, acc.last_name], [acc.last_name, acc.first_name]] AS names FROM account acc",
+                    PSC.select(item).from(Account.class).build().query());
+            assertEquals("my_array[[firstName]] + [lastName]", renderRaw("myArray[[firstName]] + [lastName]", false, new int[1]));
+            final String deep = "ARRAY" + "[".repeat(1000) + "firstName" + "]".repeat(1000);
+            assertEquals(deep, renderRaw(deep, false, new int[1]));
+        }
+
+        @Test
+        void testArrayConstructorWithCommentsPreservesEveryRow() {
+            for (final String expression : List.of("ARRAY[[firstName], /* row */ [lastName]]", "ARRAY[[firstName], [lastName /* note */]]",
+                    "ARRAY[[firstName], [lastName, #id]]", "ARRAY[[firstName], [lastName -- note\n]]")) {
+                assertEquals(expression + "[row_idx]", renderRaw(expression + "[rowIdx]", false, new int[1]), expression);
+            }
+        }
+
         @Test
         void testChainedSubscriptsKeepQuotedBracketsAndSpaces() {
             final Dsl postgres = Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of("PostgreSQL")).build());

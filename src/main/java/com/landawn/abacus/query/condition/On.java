@@ -17,6 +17,7 @@ package com.landawn.abacus.query.condition;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.UnaryOperator;
 
 import com.landawn.abacus.query.cs;
 import com.landawn.abacus.util.N;
@@ -153,6 +154,22 @@ public class On extends Cell {
         super(Operator.ON, validatedCondition);
     }
 
+    // Read customized operands once. The ordinary constructor would apply dialect-neutral
+    // comment rules to a predicate already checked under the target dialect.
+    final On snapshotForRendering(final UnaryOperator<String> prepare) {
+        final Operator op = operator();
+        if (op != Operator.ON) {
+            throw new IllegalArgumentException("ON condition must have operator ON: " + op);
+        }
+
+        final Condition current = condition();
+        if (current == null) {
+            throw new IllegalArgumentException("ON condition must not be null");
+        }
+        final Condition checked = snapshotPredicate(current, "ON", prepare);
+        return getClass() == On.class && checked == current ? this : new On(checked, true);
+    }
+
     /**
      * Validates an ON predicate.
      *
@@ -165,8 +182,7 @@ public class On extends Cell {
         N.checkArgNotNull(cond, cs.condition);
 
         if (containsNonPredicateComponent(cond)) {
-            throw new IllegalArgumentException("ON condition type " + cond.getClass().getName()
-                    + " is not allowed: use a predicate without clause, quantified, ON, or USING operators (a blank expression is not a predicate)");
+            throw invalidPredicate(cond, "ON");
         }
 
         return cond;

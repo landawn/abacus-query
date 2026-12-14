@@ -236,6 +236,21 @@ public class BinaryTest extends TestBase {
         }
 
         @Test
+        void testQuantifiedOperandsCheckTheExposedSubQuery() {
+            for (final Condition child : List.of(new Equal("x", 1), new SubQuery(), new SubQuery("t", List.of("x", "y"), null))) {
+                final All quantified = new All(new SubQuery("SELECT 1")) {
+                    @Override
+                    public Condition condition() {
+                        return child;
+                    }
+                };
+
+                assertThrows(IllegalArgumentException.class, () -> new GreaterThan("x", quantified));
+                assertThrows(IllegalArgumentException.class, () -> SqlExpression.greaterThan("x", quantified));
+            }
+        }
+
+        @Test
         void testQuantifiedOperandsRequireDirectCompatibleComparisonRhs() {
             final SubQuery subQuery = Filters.subQuery("SELECT score FROM results");
             final Any any = new Any(subQuery);
@@ -1134,6 +1149,28 @@ public class BinaryTest extends TestBase {
         }
 
         @Test
+        void testInArraySnapshotAllowsCustomDateToCloneAsBaseType() {
+            final class EventDate extends Date {
+                private static final long serialVersionUID = 1L;
+
+                EventDate(final long millis) {
+                    super(millis);
+                }
+
+                @Override
+                public Date clone() {
+                    return new Date(getTime());
+                }
+            }
+
+            final EventDate[] dates = { new EventDate(1234) };
+            final Binary in = new Binary("createdAt", Operator.IN, dates);
+            dates[0].setTime(5678);
+            assertEquals(List.of(new Date(1234)), in.parameters());
+            assertEquals(List.of(new Date(1234)), in.propValue());
+        }
+
+        @Test
         void testInCollectionSnapshotsMutableElementsAndDefensivelyExposesThem() {
             final byte[] member = { 1, 2 };
             final Binary in = Filters.binary("payload", Operator.IN, Arrays.asList(member));
@@ -1176,6 +1213,7 @@ public class BinaryTest extends TestBase {
 
                 assertSame(exposed, condition.propValue());
                 assertSame(exposed, condition.propValueAs(List.class));
+                assertSame(exposed, condition.parameters());
                 assertEquals(List.of(1, 2, 3), exposed);
                 assertThrows(UnsupportedOperationException.class, exposed::clear);
                 assertEquals(List.of(1, 2, 3), condition.parameters());
@@ -1552,6 +1590,27 @@ public class BinaryTest extends TestBase {
         }
 
         @Test
+        void testSubclassReportingScalarOperatorKeepsOwnedMembershipListsReadOnly() {
+            final Binary scalar = new Binary("payload", Operator.NOT_IN, new int[] { 1, 2 }) {
+                @Override
+                public Operator operator() {
+                    return Operator.EQUAL;
+                }
+            };
+
+            final List<Object> appended = new ArrayList<>();
+            scalar.appendParametersTo(appended);
+            final Object bound = PSC.select("id").from("records").where(scalar).build().parameters().get(0);
+            for (final Object view : List.of(scalar.propValue(), scalar.propValueAs(List.class), scalar.parameters().get(0), appended.get(0),
+                    new And(scalar).parameters().get(0), bound)) {
+                final List<?> values = (List<?>) view;
+                assertEquals(List.of(1, 2), values);
+                // A fixed-size Arrays.asList backing accepts set(), even though clear() would throw.
+                assertThrows(UnsupportedOperationException.class, () -> values.set(0, null));
+            }
+        }
+
+        @Test
         void testSubclassReportingScalarOperatorProtectsOwnedMembershipElements() {
             final Binary scalar = new Binary("payload", Operator.IN, List.of(new byte[] { 1 })) {
                 @Override
@@ -1631,9 +1690,9 @@ public class BinaryTest extends TestBase {
         final Binary allExprsIn = new Binary("status", Operator.IN, List.of(SqlExpression.of("DEFAULT"), SqlExpression.of("UPPER(otherCol)")));
         final Binary allExprsNotIn = new Binary("status", Operator.NOT_IN, new Object[] { SqlExpression.of("DEFAULT") });
 
-        assertEquals("status IN (default, UPPER(other_col))", allExprsIn.toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("status IN (DEFAULT, UPPER(other_col))", allExprsIn.toSql(NamingPolicy.SNAKE_CASE));
         assertEquals("status IN (DEFAULT, UPPER(otherCol))", allExprsIn.toSql(NamingPolicy.NO_CHANGE));
-        assertEquals("status NOT IN (default)", allExprsNotIn.toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("status NOT IN (DEFAULT)", allExprsNotIn.toSql(NamingPolicy.SNAKE_CASE));
         assertEquals("status NOT IN (DEFAULT)", allExprsNotIn.toSql(NamingPolicy.NO_CHANGE));
         assertSame(ImmutableList.empty(), allExprsIn.parameters());
         assertSame(ImmutableList.empty(), allExprsNotIn.parameters());

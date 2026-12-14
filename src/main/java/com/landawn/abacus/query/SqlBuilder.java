@@ -20,12 +20,12 @@ import static com.landawn.abacus.util.SK._PARENTHESIS_L;
 import static com.landawn.abacus.util.SK._PARENTHESIS_R;
 import static com.landawn.abacus.util.SK._SPACE;
 
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 
 import com.landawn.abacus.query.SqlDialect.SqlPolicy;
 import com.landawn.abacus.query.condition.AbstractBetween;
+import com.landawn.abacus.query.condition.AbstractCondition;
 import com.landawn.abacus.query.condition.AbstractIn;
 import com.landawn.abacus.query.condition.AbstractInSubQuery;
 import com.landawn.abacus.query.condition.Between;
@@ -211,7 +211,7 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
             // normalized List. Render it as a real IN clause -- "col IN (?, ?, ...)" -- to match In/NotIn and
             // Binary.toString(), instead of binding the whole collection as a single parameter.
             if ((op == Operator.IN || op == Operator.NOT_IN) && propValue instanceof final List<?> inValues) {
-                appendInClause(propName, op, inValues);
+                appendInClause(binary, propName, op, inValues);
                 return;
             }
 
@@ -245,7 +245,7 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
             if (anyIn.usesRowValueConstructor() || inPropNames.size() > 1) {
                 appendMultiColumnInClause(inPropNames, anyIn.operator(), anyIn.values());
             } else {
-                appendInClause(inPropNames.get(0), anyIn.operator(), anyIn.values());
+                appendInClause(anyIn, inPropNames.get(0), anyIn.operator(), anyIn.values());
             }
         } else if (cond instanceof final AbstractInSubQuery anyInSubQuery) {
             // Handles both InSubQuery and NotInSubQuery; the IN / NOT IN operator is carried by anyInSubQuery.operator().
@@ -317,7 +317,7 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
                     // Testing the bindings is enough: the public SubQuery(String) constructor rejects unbound
                     // placeholders, so a raw sub-query without parameters holds no "?" to preserve.
                     _hasGeneratedParameterPlaceholder = true;
-                    _parameters.addAll(rawParameters);
+                    QueryUtil.appendBindings(_parameters, rawParameters);
                 }
             } else {
                 final SqlBuilder subBuilder = newSubQueryBuilder(subQuery);
@@ -343,9 +343,7 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
 
                     appendSqlFragment(subSP.query());
 
-                    if (N.notEmpty(subSP.parameters())) {
-                        _parameters.addAll(subSP.parameters());
-                    }
+                    QueryUtil.appendBindings(_parameters, subSP.parameters());
                 } catch (final Throwable e) { // NOSONAR - also a checked exception thrown sneakily by a named-parameter handler,
                     // which would otherwise skip the release and leak the pooled buffer and the active-builder count.
                     releaseFailedSubQueryBuilder(subBuilder, e);
@@ -476,6 +474,7 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
      * Under the named and iBATIS SQL policies each value is bound with an indexed parameter name
      * ({@code col1}, {@code col2}, ...).
      *
+     * @param membership the source of the membership values
      * @param propName the property/column name
      * @param operator the operator ({@link Operator#IN} or {@link Operator#NOT_IN})
      * @param values the membership values; a {@code null} list renders as an empty value list
@@ -486,7 +485,7 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
      * @throws UnsupportedOperationException if nested entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if a configured named-parameter handler or a raw value's custom string conversion throws an unchecked exception
      */
-    private void appendInClause(final String propName, final Operator operator, final List<?> values) {
+    private void appendInClause(final Condition membership, final String propName, final Operator operator, final List<?> values) {
         N.checkArgNotNull(operator, cs.operator);
         appendPredicateColumn(propName);
 
@@ -494,7 +493,7 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
         _sb.append(operator.toString());
         _sb.append(SK.SPACE_PARENTHESIS_L);
 
-        if (values != null && !appendPositionalInValues(propName, values)) {
+        if (values != null && !appendPositionalInValues(membership, propName, values)) {
             final boolean indexedParamName = _sqlPolicy == SqlPolicy.NAMED_SQL || _sqlPolicy == SqlPolicy.IBATIS_SQL;
             String baseParamName = null;
 
@@ -522,9 +521,10 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
     /**
      * Bulk-binds a {@code PARAMETERIZED_SQL} IN list of more than 16 values. Each run of plain values is
      * copied directly into the parameter list, leaving condition elements at their original positions.
-     * Returns {@code false} without rendering anything for 16 or fewer values, another SQL policy, or a subclass,
-     * so subclasses retain individual setter calls and their hooks still run.
+     * Returns {@code false} without rendering anything for 16 or fewer values, another SQL policy, or a
+     * custom builder or condition, preserving individual setter calls and access to live values.
      *
+     * @param membership the source of the membership values
      * @param propName the property/column name the values are bound for
      * @param values the membership values, possibly containing {@link Condition} elements
      * @return {@code true} if the value list was rendered and bound here, {@code false} if nothing was rendered
@@ -532,11 +532,24 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
      * @throws IllegalStateException if rendering a condition in {@code values} encounters an incomplete or out-of-order structured subquery
      * @throws UnsupportedOperationException if a structured subquery's entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      */
-    private boolean appendPositionalInValues(final String propName, final List<?> values) {
+    private boolean appendPositionalInValues(final Condition membership, final String propName, final List<?> values) {
         final int size = values.size();
         if (size <= 16 || _sqlPolicy != SqlPolicy.PARAMETERIZED_SQL || getClass() != SqlBuilder.class) {
             return false;
         }
+
+        if (AbstractCondition.hasPlainMembershipValues(membership)) {
+            appendBindingRun(values, 0, size);
+            return true;
+        }
+
+        // Looking ahead for the next expression is safe only on owned snapshots. A custom
+        // values() or propValue() can return a live list whose second read differs from the first.
+        final Class<?> type = membership.getClass();
+        if (type != In.class && type != NotIn.class && type != Binary.class) {
+            return false;
+        }
+
         int start = 0;
         while (start < size) {
             if (start > 0) {
@@ -546,29 +559,28 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
             if (value instanceof Condition) {
                 setParameter(propName, value);
                 start++;
-                continue;
+            } else {
+                int end = start + 1;
+                while (end < size && !(values.get(end) instanceof Condition)) {
+                    end++;
+                }
+                appendBindingRun(values, start, end);
+                start = end;
             }
-            int end = start + 1;
-            while (end < size && !(values.get(end) instanceof Condition)) {
-                end++;
-            }
-            final int runLength = end - start;
-            _sb.ensureCapacity(QueryUtil.checkPlaceholderLength(runLength, _sb.length() + (end == size ? 1L : 0L)));
-            QueryUtil.appendPlaceholders(_sb, runLength);
-            // ArrayList.addAll materializes a second array for the entire IN list. Reserve space
-            // for this run and copy directly, including when every element is an ordinary value.
-            final long requiredCapacity = (long) _parameters.size() + runLength;
-            if (_parameters instanceof ArrayList<?> parameterList && requiredCapacity <= Integer.MAX_VALUE) {
-                parameterList.ensureCapacity((int) requiredCapacity);
-            }
-            _parameters.add(value);
-            for (int i = start + 1; i < end; i++) {
-                _parameters.add(values.get(i));
-            }
-            _hasGeneratedParameterPlaceholder = true;
-            start = end;
         }
         return true;
+    }
+
+    private void appendBindingRun(final List<?> values, final int start, final int end) {
+        final int count = end - start;
+        _sb.ensureCapacity(QueryUtil.checkPlaceholderLength(count, _sb.length() + 1L));
+        QueryUtil.appendPlaceholders(_sb, count);
+        // ArrayList.addAll would materialize a second array for the entire run.
+        QueryUtil.ensureParameterCapacity(_parameters, count);
+        for (int i = start; i < end; i++) {
+            _parameters.add(values.get(i));
+        }
+        _hasGeneratedParameterPlaceholder = true;
     }
 
     /**

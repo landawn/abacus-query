@@ -73,6 +73,16 @@ final class SubQuerySnapshot extends SubQuery {
      */
     transient SqlDialect validatedDialect;
 
+    // Kryo restores the captured SQL, bindings and naming state after constructing this shell.
+    private SubQuerySnapshot() {
+        sqlPolicy = SqlPolicy.PARAMETERIZED_SQL;
+        hasGeneratedParameterPlaceholder = false;
+        requiresSetOperationIsolation = false;
+        namedParameterNameOccurrences = Map.of();
+        generatedNamedParameterNames = Set.of();
+        renderedNamedParameterTokens = Map.of();
+    }
+
     /**
      * Creates a builder-backed snapshot. The supplied placeholder metadata collections become owned
      * by this instance and must not be mutated afterward; they are intentionally not defensively copied.

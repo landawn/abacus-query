@@ -47,8 +47,8 @@ public abstract class ComposableCell extends ComposableCondition {
 
     /**
      * The wrapped condition. This field is immutable once set in the constructor.
-     * The bundled subclasses read it through {@link #condition()} (e.g. {@link All#subQuery()} returns
-     * {@code (SubQuery) condition()}).
+     * The bundled subclasses read it through {@link #condition()}. Typed accessors such as
+     * {@link All#subQuery()} check the returned operand before casting it.
      */
     private final Condition condition;
 

@@ -41,11 +41,13 @@ import com.landawn.abacus.util.Strings;
  */
 public abstract class AbstractInSubQuery extends ComposableCondition {
 
-    // For Kryo
     /**
      * The property/column names checked against the subquery result; empty for an uninitialized instance.
      */
-    final ImmutableList<String> propNames;
+    private final List<String> propNames;
+
+    // Kryo can reconstruct the owned JDK list, but not an ImmutableList wrapper.
+    private transient ImmutableList<String> cachedPropNames;
 
     /** The subquery whose result set the property value(s) are tested against; {@code null} for an uninitialized instance. */
     private final SubQuery subQuery;
@@ -56,7 +58,7 @@ public abstract class AbstractInSubQuery extends ComposableCondition {
      * directly in application code. It exists solely for serialization/deserialization purposes.
      */
     AbstractInSubQuery() {
-        propNames = ImmutableList.empty();
+        propNames = Collections.emptyList();
         subQuery = null;
     }
 
@@ -81,7 +83,7 @@ public abstract class AbstractInSubQuery extends ComposableCondition {
         checkPropName(propName);
         validateSubQuerySelectArity(1, subQuery);
 
-        this.propNames = ImmutableList.wrap(Collections.singletonList(propName));
+        this.propNames = Collections.singletonList(propName);
         this.subQuery = subQuery;
     }
 
@@ -104,7 +106,7 @@ public abstract class AbstractInSubQuery extends ComposableCondition {
     protected AbstractInSubQuery(final Collection<String> propNames, final Operator operator, final SubQuery subQuery) {
         super(validateMembershipOperator(operator));
 
-        final ImmutableList<String> validatedPropNames = copyAndValidateMembershipPropNames(propNames);
+        final List<String> validatedPropNames = copyAndValidateMembershipPropNames(propNames);
         validateSubQuerySelectArity(validatedPropNames.size(), subQuery);
 
         this.propNames = validatedPropNames;
@@ -141,7 +143,12 @@ public abstract class AbstractInSubQuery extends ComposableCondition {
      * @return an immutable list of property names (never {@code null}; empty for an uninitialized instance)
      */
     public ImmutableList<String> propNames() {
-        return propNames;
+        ImmutableList<String> view = cachedPropNames;
+        if (view == null) {
+            view = ImmutableList.wrap(propNames);
+            cachedPropNames = view;
+        }
+        return view;
     }
 
     /**

@@ -69,6 +69,13 @@
 		</dependency>
 
 		<dependency>
+			<groupId>com.esotericsoftware</groupId>
+			<artifactId>kryo</artifactId>
+			<version>5.7.1</version>
+			<scope>test</scope>
+		</dependency>
+
+		<dependency>
 			<groupId>org.junit.jupiter</groupId>
 			<artifactId>junit-jupiter-engine</artifactId>
 			<version>${junit.jupiter.version}</version>
@@ -129,7 +136,6 @@
 				<configuration>
 					<doctitle>abacus-query</doctitle>
 					<show>public</show>
-			        <source>25</source>
 			        <encoding>UTF-8</encoding>
 			        <doclint>all</doclint>
 					<source>${maven.compiler.source}</source>
@@ -181,6 +187,15 @@
 						<goals>
 							<goal>prepare-agent</goal>
 						</goals>
+						<configuration>
+							<!-- Kryo brings ReflectASM onto the test classpath. Its generated bean accessors
+							     have stack map frames JaCoCo cannot read. Keep all library classes instrumented. -->
+							<excludes>
+								<exclude>com.landawn.abacus.parser.ASMUtil$*Access</exclude>
+								<exclude>com.landawn.abacus.query.*Test$*MethodAccess</exclude>
+								<exclude>com.landawn.abacus.query.*Test$*FieldAccess</exclude>
+							</excludes>
+						</configuration>
 					</execution>
 					<!-- Generate a single aggregated report at the parent -->
 					<execution>

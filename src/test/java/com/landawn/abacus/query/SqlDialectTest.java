@@ -48,6 +48,19 @@ public class SqlDialectTest extends TestBase {
         }
 
         @Test
+        void testProductInfoValidatesEverySegmentBeforeComparingVersions() {
+            final ProductInfo valid = ProductInfo.of("PostgreSQL", "16." + Long.MAX_VALUE);
+            assertTrue(valid.isVersionAtLeast("16.9223372036854775806"));
+            assertTrue(valid.isVersionAtMost("16.9223372036854775807.0-final"));
+            for (final String invalid : new String[] { "1.9223372036854775808", "17.9223372036854775808", "1.2.", "17.4..2" }) {
+                assertFalse(valid.isVersionAtLeast(invalid));
+                assertFalse(valid.isVersionAtMost(invalid));
+                assertFalse(ProductInfo.of("Other", invalid).isVersionAtLeast("16"));
+                assertFalse(ProductInfo.of("Other", invalid).isVersionAtMost("16"));
+            }
+        }
+
+        @Test
         void testProductInfoVersionComparisonAndEdgeCases() {
             final ProductInfo mysql8032 = ProductInfo.of("MySQL", "8.0.32");
             assertTrue(mysql8032.isVersionAtLeast("8"));

@@ -40,6 +40,37 @@ class QueryBuilderSelectionTuningTest {
     }
 
     @Test
+    void testFromOverloadsRetainTheCollectionHookForSubclasses() {
+        class TrackingFrom extends SqlBuilder {
+            int calls;
+
+            TrackingFrom() {
+                super(Dsl.PSC.sqlDialect());
+                _op = OperationType.QUERY;
+                _propOrColumnNames = List.of("*");
+            }
+
+            @Override
+            public SqlBuilder from(final Collection<String> tables) {
+                calls++;
+                final List<String> rewritten = new ArrayList<>(tables);
+                rewritten.set(0, "renamed");
+                return super.from(rewritten);
+            }
+        }
+
+        final TrackingFrom byArray = new TrackingFrom();
+        final String[] tables = { "original", "second" };
+        assertEquals("SELECT * FROM renamed, second", byArray.from(tables).build().query());
+        assertEquals(1, byArray.calls);
+        assertArrayEquals(new String[] { "original", "second" }, tables);
+
+        final TrackingFrom byEntity = new TrackingFrom();
+        assertEquals("SELECT * FROM renamed, second", byEntity.from(WideRoot.class, List.of(tables)).build().query());
+        assertEquals(1, byEntity.calls);
+    }
+
+    @Test
     void testDirectionalArraysKeepVirtualDispatchAndAnIndependentMutableArrayList() {
         for (int variant = 0; variant < 4; variant++) {
             final String[] input = { "first", "second" };
@@ -68,11 +99,15 @@ class QueryBuilderSelectionTuningTest {
                 .select("id")
                 .from("t");
         try {
-            final String allFlags = "##t 'C:\\x' $$v$$ \"q\"\r x";
+            final String allFlags = "##t 'C:\\x' $$v$$ \"q\\\"z\"\r x";
             final Object[] base = readings(owner, allFlags, true, true);
             assertArrayEquals(new int[] { 2, 0, 18, 7, 5, 23 }, flags(base));
-            assertSame(base, readings(owner, "##other 'D:\\y' $$other$$", true, true));
+            assertSame(base, readings(owner, "##other 'D:\\' $$other$$", true, true));
             final Method failClosed = method("withFailClosedVariants", base.getClass(), String.class);
+            // Paths and escaped backslashes cannot change where a quoted token ends.
+            assertArrayEquals(new int[] { 2, 0, 18 }, flags(readings(owner, "##other 'D:\\y' $$other$$", true, true)));
+            assertArrayEquals(new int[] { 2 }, flags(readings(owner, "'C:\\\\' + \"x\"", true, true)));
+            assertSame(base, failClosed.invoke(null, base, "\"C:\\x\""));
             final Object[] expanded = (Object[]) failClosed.invoke(null, base, allFlags);
             assertArrayEquals(new int[] { 2, 0, 18, 7, 3, 5, 1, 23, 19, 10, 8, 26, 15, 11, 13, 9, 31, 27 }, flags(expanded));
             assertSame(expanded, failClosed.invoke(null, base, allFlags));
@@ -97,14 +132,14 @@ class QueryBuilderSelectionTuningTest {
     void testLexicalHelperFallbacksKeepClonedAndEmptyPlansUncached() throws Exception {
         final SqlBuilder owner = Dsl.PSC.select("id").from("t");
         try {
-            final Object[] base = readings(owner, "##t 'C:\\x' $$v$$", true, true);
+            final Object[] base = readings(owner, "##t 'C:\\' $$v$$", true, true);
             final Object[] original = base.clone();
             final Map<?, ?> cache = lexicalPlanCache(base);
             final int cacheSize = cache.size();
             assertEquals(25, cacheSize);
             final Method lfOnly = method("withLineFeedOnlyLineComments", base.getClass());
             final Method failClosed = method("withFailClosedVariants", base.getClass(), String.class);
-            final String ansi = "\"C:\\x\"";
+            final String ansi = "\"C:\\\"";
             final Object[] cachedLf = (Object[]) lfOnly.invoke(null, (Object) base);
             final Object[] cachedBoth = (Object[]) failClosed.invoke(null, base, ansi + '\r');
 
@@ -157,7 +192,7 @@ class QueryBuilderSelectionTuningTest {
             final int cacheSize = cache.size();
             final Method lfOnly = method("withLineFeedOnlyLineComments", base.getClass());
             final Method failClosed = method("withFailClosedVariants", base.getClass(), String.class);
-            final String ansi = "\"C:\\x\"";
+            final String ansi = "\"C:\\\"";
             final Object[] lf = (Object[]) lfOnly.invoke(null, (Object) base);
             final Object[] expanded = (Object[]) failClosed.invoke(null, base, ansi + '\r');
             final Object[] lfSnapshot = lf.clone();
@@ -182,6 +217,15 @@ class QueryBuilderSelectionTuningTest {
         } finally {
             owner.build();
         }
+    }
+
+    @Test
+    void testChildRenamesKeepLiteralPathsAndEvenBackslashesIntact() {
+        final String paths = "path = 'C:\\x' OR path = 'D:\\\\' OR description = ':id'";
+        final SqlBuilder child = Dsl.NSC.select("id").from("a").where(Filters.eq("id", 2)).append("AND (" + paths + ")");
+        final AbstractQueryBuilder.SP result = Dsl.NSC.select("id").from("b").where(Filters.eq("id", 1)).union(child).build();
+        assertEquals("SELECT id FROM b WHERE id = :id UNION SELECT id FROM a WHERE id = :id_2 AND (" + paths + ")", result.query());
+        assertEquals(List.of(1, 2), result.parameters());
     }
 
     @Test

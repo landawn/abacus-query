@@ -253,11 +253,6 @@ public final class cs { // NOSONAR
     public static final String mutation = "mutation";
 
     /**
-     * Parameter name for the policy used to convert property and column names.
-     */
-    public static final String namingPolicy = "namingPolicy";
-
-    /**
      * Parameter name for the number of rows to skip before returning results.
      */
     public static final String offset = "offset";

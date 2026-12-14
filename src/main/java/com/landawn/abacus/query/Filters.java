@@ -805,13 +805,7 @@ public final class Filters {
         final PropInfo[] cached = QueryUtil.selectTopLevelPropInfos(entityClass);
 
         if (cached != null) {
-            final List<Condition> conditions = new ArrayList<>(cached.length);
-
-            for (final PropInfo propInfo : cached) {
-                conditions.add(equal(propInfo.name, propInfo.getPropValue(entity)));
-            }
-
-            return conditions;
+            return equalConditions(entity, cached);
         }
 
         final List<String> propNames = selectablePropNames(entityClass);
@@ -846,11 +840,14 @@ public final class Filters {
     /** Check the names before resolving bean metadata or invoking any caller-supplied getters. */
     private static List<String> snapshotIncludedPropNames(final Collection<String> includedPropNames) {
         N.checkArgNotNull(includedPropNames, cs.includedPropNames);
+        // Use the same untyped snapshot as the entity rows. A live collection may implement
+        // toArray() as an atomic snapshot while toArray(T[]) reads through its iterator.
         final List<String> propNameSnapshot = new ArrayList<>(includedPropNames);
         N.checkArgNotEmpty(propNameSnapshot, cs.includedPropNames);
 
-        for (final String propName : propNameSnapshot) {
-            N.checkArgument(!QueryUtil.isBlankOrControlOrSpaceOnly(propName), "Property name must not be null, empty, or blank");
+        for (final Object name : propNameSnapshot) {
+            N.checkArgument(name == null || name instanceof String, "Elements in includedPropNames must be strings");
+            N.checkArgument(!QueryUtil.isBlankOrControlOrSpaceOnly((String) name), "Property name must not be null, empty, or blank");
         }
 
         return propNameSnapshot;
@@ -890,6 +887,16 @@ public final class Filters {
 
             return value;
         }
+    }
+
+    private static List<Condition> equalConditions(final Object entity, final PropInfo[] properties) {
+        final List<Condition> conditions = new ArrayList<>(properties.length);
+
+        for (final PropInfo property : properties) {
+            conditions.add(equal(property.name, property.getPropValue(entity)));
+        }
+
+        return conditions;
     }
 
     private static List<Condition> equalConditions(final Object entity, final ResolvedEntityProps resolved) {
@@ -1079,32 +1086,18 @@ public final class Filters {
         final Class<?> firstClass = rows[0].getClass();
         final PropInfo[] cachedFirst = QueryUtil.selectTopLevelPropInfos(firstClass);
         final List<String> propNames = cachedFirst == null ? selectablePropNames(firstClass) : null;
-        checkEntityRows(rows, count,
+        final boolean homogeneous = checkEntityRows(rows, count,
                 "All non-null elements must be entity objects when the first non-null element is an entity; property maps and entities cannot be mixed");
 
-        if (cachedFirst != null) {
-            boolean homogeneous = true;
-            for (int i = 1; i < count; i++) {
-                if (rows[i].getClass() != firstClass) {
-                    homogeneous = false;
-                    break;
-                }
+        if (cachedFirst != null && homogeneous) {
+            final List<Condition> condList = new ArrayList<>(count);
+            for (int i = 0; i < count; i++) {
+                condList.add(And.ofValidated(equalConditions(rows[i], cachedFirst)));
             }
-
-            if (homogeneous) {
-                final List<Condition> condList = new ArrayList<>(count);
-                for (int i = 0; i < count; i++) {
-                    final List<Condition> rowConds = new ArrayList<>(cachedFirst.length);
-                    for (final PropInfo propInfo : cachedFirst) {
-                        rowConds.add(equal(propInfo.name, propInfo.getPropValue(rows[i])));
-                    }
-                    condList.add(And.ofValidated(rowConds));
-                }
-                return Or.ofValidated(condList);
-            }
+            return Or.ofValidated(condList);
         }
 
-        return anyOfAllEqualSnapshot(rows, count, propNames != null ? propNames : selectablePropNames(firstClass));
+        return anyOfAllEqualSnapshot(rows, count, propNames != null ? propNames : selectablePropNames(firstClass), homogeneous);
     }
 
     /**
@@ -1162,10 +1155,10 @@ public final class Filters {
         N.checkArgNotEmpty(rows, cs.entities);
         final int count = compactRows(rows);
         N.checkArgument(count > 0, "All specified entities are null.");
-        checkEntityRows(rows, count,
+        final boolean homogeneous = checkEntityRows(rows, count,
                 "All non-null elements must be entity objects; maps require the map overload anyOfAllEqual(Collection), which takes no includedPropNames");
 
-        return anyOfAllEqualSnapshot(rows, count, snapshotIncludedPropNames(includedPropNames));
+        return anyOfAllEqualSnapshot(rows, count, snapshotIncludedPropNames(includedPropNames), homogeneous);
     }
 
     private static int compactRows(final Object[] rows) {
@@ -1185,45 +1178,39 @@ public final class Filters {
         return count;
     }
 
-    private static void checkEntityRows(final Object[] rows, final int count, final String errorMessage) {
+    /** Check every row before any getter runs and determine whether a single set of accessors suffices. */
+    private static boolean checkEntityRows(final Object[] rows, final int count, final String errorMessage) {
+        final Class<?> firstClass = rows[0].getClass();
+        boolean homogeneous = true;
         for (int i = 0; i < count; i++) {
             if (rows[i] instanceof Map) {
                 throw new IllegalArgumentException(errorMessage);
             }
+            homogeneous &= rows[i].getClass() == firstClass;
         }
+        return homogeneous;
     }
 
     /** Validate all row metadata before reading any values, even for heterogeneous runtime classes. */
-    private static Or anyOfAllEqualSnapshot(final Object[] rows, final int nonNullCount, final List<String> propNameSnapshot) {
-
-        // Fast-path homogeneous collections with a single cached (Class, ResolvedEntityProps),
-        // falling back to a per-class map only when rows have multiple runtime classes.
+    private static Or anyOfAllEqualSnapshot(final Object[] rows, final int nonNullCount, final List<String> propNameSnapshot, final boolean homogeneous) {
         final Class<?> firstClass = rows[0].getClass();
         final ResolvedEntityProps firstResolved = checkReadableProperties(firstClass, propNameSnapshot);
-        Map<Class<?>, ResolvedEntityProps> resolvedByClass = null;
-
-        for (int i = 1; i < nonNullCount; i++) {
-            final Class<?> entityClass = rows[i].getClass();
-
-            if (entityClass != firstClass) {
-                if (resolvedByClass == null) {
-                    resolvedByClass = new HashMap<>(4);
-                    resolvedByClass.put(firstClass, firstResolved);
-                }
-
-                if (!resolvedByClass.containsKey(entityClass)) {
-                    resolvedByClass.put(entityClass, checkReadableProperties(entityClass, propNameSnapshot));
-                }
-            }
-        }
-
         final List<Condition> condList = new ArrayList<>(nonNullCount);
 
-        if (resolvedByClass == null) {
+        if (homogeneous) {
             for (int i = 0; i < nonNullCount; i++) {
                 condList.add(And.ofValidated(equalConditions(rows[i], firstResolved)));
             }
         } else {
+            final Map<Class<?>, ResolvedEntityProps> resolvedByClass = new HashMap<>(4);
+            resolvedByClass.put(firstClass, firstResolved);
+            for (int i = 1; i < nonNullCount; i++) {
+                final Class<?> entityClass = rows[i].getClass();
+                if (!resolvedByClass.containsKey(entityClass)) {
+                    resolvedByClass.put(entityClass, checkReadableProperties(entityClass, propNameSnapshot));
+                }
+            }
+
             // An alias can resolve to differently named Java properties on different classes.
             // Keep the first row's SQL paths while reading each row through its own accessors.
             for (int i = 0; i < nonNullCount; i++) {
@@ -2813,11 +2800,15 @@ public final class Filters {
      *         which cannot be nested inside a clause
      */
     public static Where where(final String expr) {
+        return new Where(checkedClauseExpression(expr));
+    }
+
+    private static SqlExpression checkedClauseExpression(final String expr) {
         if (QueryUtil.isBlankOrControlOrSpaceOnly(expr)) {
             throw new IllegalArgumentException("'" + cs.expr + "' cannot be null or empty or blank");
         }
 
-        return new Where(expr(expr));
+        return expr(expr);
     }
 
     /**
@@ -3137,11 +3128,7 @@ public final class Filters {
      *         which cannot be nested inside a clause
      */
     public static Having having(final String expr) {
-        if (QueryUtil.isBlankOrControlOrSpaceOnly(expr)) {
-            throw new IllegalArgumentException("'" + cs.expr + "' cannot be null or empty or blank");
-        }
-
-        return new Having(expr(expr));
+        return new Having(checkedClauseExpression(expr));
     }
 
     /**
@@ -3465,11 +3452,7 @@ public final class Filters {
      *         predicate and cannot be used as a join condition
      */
     public static On on(final String expr) {
-        if (QueryUtil.isBlankOrControlOrSpaceOnly(expr)) {
-            throw new IllegalArgumentException("'" + cs.expr + "' cannot be null or empty or blank");
-        }
-
-        return new On(expr(expr));
+        return new On(checkedClauseExpression(expr));
     }
 
     /**
@@ -3933,7 +3916,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code values} is {@code null} or empty
      */
     public static In in(final String propName, final boolean[] values) {
-        return In.ofPlainScalars(propName, boxPrimitiveArray(propName, values));
+        return In.ofPrimitiveArray(propName, values);
     }
 
     /**
@@ -3951,7 +3934,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code values} is {@code null} or empty
      */
     public static In in(final String propName, final char[] values) {
-        return In.ofPlainScalars(propName, boxPrimitiveArray(propName, values));
+        return In.ofPrimitiveArray(propName, values);
     }
 
     /**
@@ -3969,7 +3952,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code values} is {@code null} or empty
      */
     public static In in(final String propName, final byte[] values) {
-        return In.ofPlainScalars(propName, boxPrimitiveArray(propName, values));
+        return In.ofPrimitiveArray(propName, values);
     }
 
     /**
@@ -3987,7 +3970,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code values} is {@code null} or empty
      */
     public static In in(final String propName, final short[] values) {
-        return In.ofPlainScalars(propName, boxPrimitiveArray(propName, values));
+        return In.ofPrimitiveArray(propName, values);
     }
 
     /**
@@ -4005,7 +3988,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code values} is {@code null} or empty
      */
     public static In in(final String propName, final int[] values) {
-        return In.ofPlainScalars(propName, boxPrimitiveArray(propName, values));
+        return In.ofPrimitiveArray(propName, values);
     }
 
     /**
@@ -4023,7 +4006,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code values} is {@code null} or empty
      */
     public static In in(final String propName, final long[] values) {
-        return In.ofPlainScalars(propName, boxPrimitiveArray(propName, values));
+        return In.ofPrimitiveArray(propName, values);
     }
 
     /**
@@ -4041,7 +4024,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code values} is {@code null} or empty
      */
     public static In in(final String propName, final float[] values) {
-        return In.ofPlainScalars(propName, boxPrimitiveArray(propName, values));
+        return In.ofPrimitiveArray(propName, values);
     }
 
     /**
@@ -4059,7 +4042,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code values} is {@code null} or empty
      */
     public static In in(final String propName, final double[] values) {
-        return In.ofPlainScalars(propName, boxPrimitiveArray(propName, values));
+        return In.ofPrimitiveArray(propName, values);
     }
 
     /**
@@ -4090,24 +4073,17 @@ public final class Filters {
         if (values != null && values.length == 1) {
             final Object single = values[0];
 
-            if (single instanceof final boolean[] arr) {
-                return in(propName, arr);
-            } else if (single instanceof final char[] arr) {
-                return in(propName, arr);
-            } else if (single instanceof final short[] arr) {
-                return in(propName, arr);
-            } else if (single instanceof final int[] arr) {
-                return in(propName, arr);
-            } else if (single instanceof final long[] arr) {
-                return in(propName, arr);
-            } else if (single instanceof final float[] arr) {
-                return in(propName, arr);
-            } else if (single instanceof final double[] arr) {
-                return in(propName, arr);
+            if (expandPrimitiveArray(single)) {
+                return In.ofPrimitiveArray(propName, single);
             }
         }
 
         return in(propName, values == null ? (Collection<?>) null : toInValues(values));
+    }
+
+    // In a varargs call a lone byte[] is a binary scalar. The typed byte[] overload takes a sequence of bytes.
+    private static boolean expandPrimitiveArray(final Object value) {
+        return value != null && value.getClass().isArray() && value.getClass().getComponentType().isPrimitive() && !(value instanceof byte[]);
     }
 
     /**
@@ -4132,104 +4108,6 @@ public final class Filters {
         }
 
         return Arrays.asList(values);
-    }
-
-    // Validate propName before failing on null/empty values (preserving signature-order errors without double-validating on the non-empty path,
-    // where In.ofPlainScalars / NotIn.ofPlainScalars validates propName once).
-    private static List<Object> boxPrimitiveArray(final String propName, final boolean[] values) {
-        if (values == null || values.length == 0) {
-            AbstractCondition.checkPropName(propName);
-            N.checkArgNotEmpty(values, cs.values);
-        }
-        final List<Object> list = new ArrayList<>(values.length);
-        for (final boolean v : values) {
-            list.add(v);
-        }
-        return list;
-    }
-
-    private static List<Object> boxPrimitiveArray(final String propName, final char[] values) {
-        if (values == null || values.length == 0) {
-            AbstractCondition.checkPropName(propName);
-            N.checkArgNotEmpty(values, cs.values);
-        }
-        final List<Object> list = new ArrayList<>(values.length);
-        for (final char v : values) {
-            list.add(v);
-        }
-        return list;
-    }
-
-    private static List<Object> boxPrimitiveArray(final String propName, final byte[] values) {
-        if (values == null || values.length == 0) {
-            AbstractCondition.checkPropName(propName);
-            N.checkArgNotEmpty(values, cs.values);
-        }
-        final List<Object> list = new ArrayList<>(values.length);
-        for (final byte v : values) {
-            list.add(v);
-        }
-        return list;
-    }
-
-    private static List<Object> boxPrimitiveArray(final String propName, final short[] values) {
-        if (values == null || values.length == 0) {
-            AbstractCondition.checkPropName(propName);
-            N.checkArgNotEmpty(values, cs.values);
-        }
-        final List<Object> list = new ArrayList<>(values.length);
-        for (final short v : values) {
-            list.add(v);
-        }
-        return list;
-    }
-
-    private static List<Object> boxPrimitiveArray(final String propName, final int[] values) {
-        if (values == null || values.length == 0) {
-            AbstractCondition.checkPropName(propName);
-            N.checkArgNotEmpty(values, cs.values);
-        }
-        final List<Object> list = new ArrayList<>(values.length);
-        for (final int v : values) {
-            list.add(v);
-        }
-        return list;
-    }
-
-    private static List<Object> boxPrimitiveArray(final String propName, final long[] values) {
-        if (values == null || values.length == 0) {
-            AbstractCondition.checkPropName(propName);
-            N.checkArgNotEmpty(values, cs.values);
-        }
-        final List<Object> list = new ArrayList<>(values.length);
-        for (final long v : values) {
-            list.add(v);
-        }
-        return list;
-    }
-
-    private static List<Object> boxPrimitiveArray(final String propName, final float[] values) {
-        if (values == null || values.length == 0) {
-            AbstractCondition.checkPropName(propName);
-            N.checkArgNotEmpty(values, cs.values);
-        }
-        final List<Object> list = new ArrayList<>(values.length);
-        for (final float v : values) {
-            list.add(v);
-        }
-        return list;
-    }
-
-    private static List<Object> boxPrimitiveArray(final String propName, final double[] values) {
-        if (values == null || values.length == 0) {
-            AbstractCondition.checkPropName(propName);
-            N.checkArgNotEmpty(values, cs.values);
-        }
-        final List<Object> list = new ArrayList<>(values.length);
-        for (final double v : values) {
-            list.add(v);
-        }
-        return list;
     }
 
     /**
@@ -4359,7 +4237,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code values} is {@code null} or empty
      */
     public static NotIn notIn(final String propName, final boolean[] values) {
-        return NotIn.ofPlainScalars(propName, boxPrimitiveArray(propName, values));
+        return NotIn.ofPrimitiveArray(propName, values);
     }
 
     /**
@@ -4377,7 +4255,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code values} is {@code null} or empty
      */
     public static NotIn notIn(final String propName, final char[] values) {
-        return NotIn.ofPlainScalars(propName, boxPrimitiveArray(propName, values));
+        return NotIn.ofPrimitiveArray(propName, values);
     }
 
     /**
@@ -4395,7 +4273,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code values} is {@code null} or empty
      */
     public static NotIn notIn(final String propName, final byte[] values) {
-        return NotIn.ofPlainScalars(propName, boxPrimitiveArray(propName, values));
+        return NotIn.ofPrimitiveArray(propName, values);
     }
 
     /**
@@ -4413,7 +4291,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code values} is {@code null} or empty
      */
     public static NotIn notIn(final String propName, final short[] values) {
-        return NotIn.ofPlainScalars(propName, boxPrimitiveArray(propName, values));
+        return NotIn.ofPrimitiveArray(propName, values);
     }
 
     /**
@@ -4431,7 +4309,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code values} is {@code null} or empty
      */
     public static NotIn notIn(final String propName, final int[] values) {
-        return NotIn.ofPlainScalars(propName, boxPrimitiveArray(propName, values));
+        return NotIn.ofPrimitiveArray(propName, values);
     }
 
     /**
@@ -4449,7 +4327,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code values} is {@code null} or empty
      */
     public static NotIn notIn(final String propName, final long[] values) {
-        return NotIn.ofPlainScalars(propName, boxPrimitiveArray(propName, values));
+        return NotIn.ofPrimitiveArray(propName, values);
     }
 
     /**
@@ -4467,7 +4345,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code values} is {@code null} or empty
      */
     public static NotIn notIn(final String propName, final float[] values) {
-        return NotIn.ofPlainScalars(propName, boxPrimitiveArray(propName, values));
+        return NotIn.ofPrimitiveArray(propName, values);
     }
 
     /**
@@ -4485,7 +4363,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code values} is {@code null} or empty
      */
     public static NotIn notIn(final String propName, final double[] values) {
-        return NotIn.ofPlainScalars(propName, boxPrimitiveArray(propName, values));
+        return NotIn.ofPrimitiveArray(propName, values);
     }
 
     /**
@@ -4516,20 +4394,8 @@ public final class Filters {
         if (values != null && values.length == 1) {
             final Object single = values[0];
 
-            if (single instanceof final boolean[] arr) {
-                return notIn(propName, arr);
-            } else if (single instanceof final char[] arr) {
-                return notIn(propName, arr);
-            } else if (single instanceof final short[] arr) {
-                return notIn(propName, arr);
-            } else if (single instanceof final int[] arr) {
-                return notIn(propName, arr);
-            } else if (single instanceof final long[] arr) {
-                return notIn(propName, arr);
-            } else if (single instanceof final float[] arr) {
-                return notIn(propName, arr);
-            } else if (single instanceof final double[] arr) {
-                return notIn(propName, arr);
+            if (expandPrimitiveArray(single)) {
+                return NotIn.ofPrimitiveArray(propName, single);
             }
         }
 

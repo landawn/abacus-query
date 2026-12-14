@@ -98,8 +98,8 @@ public class Using extends Cell {
     /**
      * The validated, unqualified column names this USING clause joins on. Stored separately from the
      * wrapped {@link SqlExpression} so the original column list is recoverable via {@link #columnNames()}.
-     * May be {@code null} for uninitialized instances produced by the package-private default constructor
-     * (e.g., during Kryo deserialization). Not part of {@link #equals(Object)}/{@link #hashCode()}, which
+     * May be {@code null} during deserialization or in a rendering snapshot of a custom
+     * {@link #condition()} operand. Not part of {@link #equals(Object)}/{@link #hashCode()}, which
      * already account for these columns through the wrapped condition.
      */
     private final List<String> columnNames;
@@ -215,6 +215,12 @@ public class Using extends Cell {
         super(Operator.USING, prepared.condition);
 
         this.columnNames = prepared.columnNames;
+    }
+
+    // A subclass can expose an operand unrelated to the columns passed to its constructor.
+    // Preserve the checked operand for the renderer's expression path, without reading it again.
+    static Using captured(final Condition operand) {
+        return new Using(new Prepared(null, operand));
     }
 
     /**

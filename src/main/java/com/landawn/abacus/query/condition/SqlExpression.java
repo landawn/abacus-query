@@ -92,13 +92,14 @@ import com.landawn.abacus.util.Strings;
  * target dialect; for example, SQL Server spells {@code CEIL}, {@code SUBSTR}, {@code LN} and {@code LENGTH} as
  * {@code CEILING}, {@code SUBSTRING}, {@code LOG} and {@code LEN}.</p>
  *
- * <p>Arithmetic and bitwise helpers concatenate their operands without adding grouping parentheses.
+ * <p>Arithmetic and bitwise helpers group predicate objects used as Boolean operands.
  * When an operand is a compound {@code SqlExpression}, include any parentheses needed to preserve its
  * meaning; for example, {@code multiply(of("(price + tax)"), 2)} produces {@code (price + tax) * 2}.
  * A plain Java string is a quoted value in these helpers, so wrap SQL fragments with {@link #of(String)}.</p>
  *
  * <p>When used as a predicate or a value in another condition, an expression must contain a SQL token
- * and no unterminated block comment. The same rules apply to operands of the static helpers.</p>
+ * and no unterminated block comment. Leading clauses and join connectors such as {@code WHERE} or
+ * {@code ON} are rejected in these positions. The same rules apply to operands of the static helpers.</p>
  *
  * <p>When a helper appends generated SQL after a raw operand, it terminates any trailing line comment
  * with a newline so the comment cannot consume an operator, separator, or closing parenthesis. The final
@@ -1288,91 +1289,52 @@ public class SqlExpression extends ComposableCondition {
     }
 
     /**
-     * Rejects invalid value operands passed to the static expression helpers: a {@link NamedProperty},
-     * a blank/comment-only/unterminated {@link SqlExpression}, an uninitialized or non-scalar {@link SubQuery},
-     * a structural clause/{@link Criteria}/join connector, or a quantified subquery operand ({@link All}, {@link Any},
-     * {@link Some}) outside a supported comparison operator.
+     * Validates and renders an operand once. A custom expression can return different literals on
+     * successive calls, so a separate rendering pass could insert SQL that was never checked.
      *
      * @param operand the operand to validate; any other value (including {@code null}) is accepted
      * @param argumentName the argument name used in the exception message
      * @param allowQuantified whether {@link All}, {@link Any}, and {@link Some} operands are allowed in this position
-     * @throws IllegalArgumentException if {@code operand} is not a valid expression operand for this position
+     * @return the rendered SQL with any trailing line comment terminated
+     * @throws IllegalArgumentException if the operand is invalid for this position
      */
-    private static void checkOperand(final Object operand, final String argumentName, final boolean allowQuantified) {
+    private static String renderOperand(final Object operand, final String argumentName, final boolean allowQuantified) {
         if (operand instanceof final NamedProperty namedProperty) {
             throw new IllegalArgumentException(
                     argumentName + " must not be a NamedProperty; for a column reference use Filters.expr(\"" + namedProperty.propName() + "\")");
         }
 
         if (operand instanceof final SqlExpression expr) {
-            final Operator exprOp = expr.operator();
-
-            if (exprOp == null) {
-                throw new IllegalArgumentException(argumentName + " must not be an uninitialized Condition with a null operator: " + describeForMessage(expr));
-            }
-
-            if (isQuantifiedSubQueryOperator(exprOp)) {
-                if (!allowQuantified) {
-                    throw new IllegalArgumentException(
-                            argumentName + " must not be a quantified subquery operand in this expression: " + describeForMessage(expr));
-                }
-
-                throw new IllegalArgumentException(argumentName + " must wrap an initialized scalar SubQuery: " + describeForMessage(expr));
-            }
-
-            if (exprOp != Operator.EMPTY && (isClause(expr) || isOnOrUsing(expr))) {
-                throw new IllegalArgumentException(argumentName + " must not be a SQL clause, Criteria, or join connector: " + describeForMessage(expr));
-            }
-
-            final String exprLiteral = expr.literal();
-
-            if (isEmptyLiteral(exprLiteral)) {
-                throw new IllegalArgumentException(argumentName + " must not be a blank or comment-only SqlExpression");
-            }
-
-            if (QueryUtil.hasUnterminatedBlockComment(exprLiteral)) {
-                throw new IllegalArgumentException(argumentName + " must not contain an unterminated block comment: " + exprLiteral);
-            }
-
-            // Reject clause/connector-shaped raw SQL expressions (e.g. "ORDER BY x", "WHERE 1=1", "ON 1=1").
-            if (isClause(expr) || isOnOrUsing(expr)) {
-                throw new IllegalArgumentException(argumentName + " must not be a SQL clause, Criteria, or join connector: " + describeForMessage(expr));
-            }
-
-            return;
+            return QueryUtil.terminateLineComment(validateScalarExpression(expr, argumentName));
         }
 
         if (operand instanceof final SubQuery subQuery) {
             validateSubQuerySelectArity(1, subQuery);
-            return;
-        }
-
-        if (operand instanceof final Condition cond) {
-            // Reject any uninitialized Condition (including All/Any/Some/Join/On/Using with null operator) before checking specific types.
-            if (cond.operator() == null) {
+        } else if (operand instanceof final Condition cond) {
+            final Operator op = cond.operator();
+            if (op == null) {
                 throw new IllegalArgumentException(argumentName + " must not be an uninitialized Condition with a null operator: " + describeForMessage(cond));
             }
 
-            if (isQuantifiedSubQueryOperand(cond) || cond instanceof All || cond instanceof Any || cond instanceof Some
-                    || isQuantifiedSubQueryOperator(cond.operator())) {
+            if (cond instanceof All || cond instanceof Any || cond instanceof Some || isQuantifiedSubQueryOperator(op)) {
                 if (!allowQuantified) {
                     throw new IllegalArgumentException(
                             argumentName + " must not be a quantified subquery operand in this expression: " + describeForMessage(cond));
                 }
 
-                if (!(cond instanceof final ComposableCell cell) || !(cell.condition() instanceof final SubQuery subQuery)) {
-                    throw new IllegalArgumentException(argumentName + " must wrap an initialized scalar SubQuery: " + describeForMessage(cond));
-                }
-
-                validateSubQuerySelectArity(1, subQuery);
-                return;
-            }
-
-            if (cond instanceof Clause || cond instanceof Join || cond instanceof On || cond instanceof Using || cond instanceof Criteria || isClause(cond)
-                    || isOnOrUsing(cond)) {
+                validateQuantifiedOperand(cond, argumentName);
+            } else if (cond instanceof Clause || cond instanceof Join || cond instanceof On || cond instanceof Using || cond instanceof Criteria || isClause(op)
+                    || isOnOrUsing(op)) {
                 throw new IllegalArgumentException(argumentName + " must not be a SQL clause, Criteria, or join connector: " + describeForMessage(cond));
+            } else if (cond instanceof ComposableCondition) {
+                // A Boolean predicate is a legal scalar in some dialects. Group it to preserve
+                // precedence and avoid producing a chained comparison such as "x = y = 1".
+                return SK.PARENTHESIS_L + QueryUtil.terminateLineComment(String.valueOf(renderValue(cond))) + SK.PARENTHESIS_R;
             }
         }
+
+        // String.valueOf retains the documented literal "null" for a custom renderer that returns null.
+        return QueryUtil.terminateLineComment(String.valueOf(renderValue(operand)));
     }
 
     private static boolean isQuantifiedComparisonOperator(final Operator operator) {
@@ -1422,14 +1384,8 @@ public class SqlExpression extends ComposableCondition {
             throw new IllegalArgumentException("value must not be null for " + operator + "; use an IS NULL/IS NOT NULL condition instead");
         }
 
-        checkOperand(value, cs.value, isQuantifiedComparisonOperator(operator));
-
-        // The rendered value is terminated like every operand of link(String, Object...): callers extend the returned
-        // String (equal("a", of("b -- c")) + " AND tenant_id = 1"), and text appended after a value that ends inside a
-        // "--"/"#" line comment would be swallowed silently, widening the predicate. String.valueOf keeps the literal
-        // "null" for a custom condition renderer that returns null.
         return QueryUtil.terminateLineComment(literal) + SK._SPACE + operator.sqlToken() + SK._SPACE
-                + QueryUtil.terminateLineComment(String.valueOf(renderValue(value)));
+                + renderOperand(value, cs.value, isQuantifiedComparisonOperator(operator));
     }
 
     /**
@@ -1460,14 +1416,10 @@ public class SqlExpression extends ComposableCondition {
         N.checkArgNotNull(operator, cs.operator);
         checkExpr(literal);
         N.checkArgNotNull(min, cs.minValue);
-        checkOperand(min, cs.minValue, false);
         N.checkArgNotNull(max, cs.maxValue);
-        checkOperand(max, cs.maxValue, false);
 
-        // String.valueOf keeps the literal "null" for a custom condition renderer that returns null.
-        return QueryUtil.terminateLineComment(literal) + SK._SPACE + operator.sqlToken() + SK._SPACE
-                + QueryUtil.terminateLineComment(String.valueOf(renderValue(min))) + SK._SPACE + SK.AND + SK._SPACE
-                + QueryUtil.terminateLineComment(String.valueOf(renderValue(max)));
+        return QueryUtil.terminateLineComment(literal) + SK._SPACE + operator.sqlToken() + SK._SPACE + renderOperand(min, cs.minValue, false)
+                + SK._SPACE + SK.AND + SK._SPACE + renderOperand(max, cs.maxValue, false);
     }
 
     /**
@@ -1556,18 +1508,8 @@ public class SqlExpression extends ComposableCondition {
             return Strings.EMPTY;
         }
 
-        for (int i = 0; i < objects.length; i++) {
-            // checkOperand only inspects Condition and NamedProperty operands; build the per-index label only for those.
-            if (objects[i] instanceof Condition || objects[i] instanceof NamedProperty) {
-                checkOperand(objects[i], "operands[" + i + "]", false);
-            }
-        }
-
-        // Every operand, including the last (and a lone one), gets a trailing line comment terminated: the
-        // returned String is public API that callers extend (e.g. link(...) + " > 10"), and anything appended
-        // after an unterminated "--"/"#" comment would be swallowed silently, widening the predicate.
         if (objects.length == 1) {
-            return QueryUtil.terminateLineComment(String.valueOf(renderValue(objects[0])));
+            return renderOperand(objects[0], "operands[0]", false);
         }
 
         final StringBuilder sb = new StringBuilder(objects.length * (16 + linkedSymbol.length()));
@@ -1577,7 +1519,10 @@ public class SqlExpression extends ComposableCondition {
                 sb.append(SK._SPACE).append(linkedSymbol).append(SK._SPACE);
             }
 
-            sb.append(QueryUtil.terminateLineComment(String.valueOf(renderValue(objects[i]))));
+            final Object operand = objects[i];
+            // Only condition and property validation uses the indexed argument label.
+            final String label = operand instanceof Condition || operand instanceof NamedProperty ? "operands[" + i + "]" : cs.value;
+            sb.append(renderOperand(operand, label, false));
         }
 
         return sb.toString();

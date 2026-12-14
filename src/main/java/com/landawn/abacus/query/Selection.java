@@ -13,12 +13,15 @@
  */
 package com.landawn.abacus.query;
 
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.Objects;
 import java.util.Set;
 import java.util.SortedSet;
+import java.util.TreeSet;
 
 import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.ImmutableSet;
@@ -87,6 +90,8 @@ public final class Selection {
     private final boolean includeSubEntityProperties;
     /** The non-empty property names to exclude, or {@code null} for no exclusions. */
     private final ImmutableSet<String> excludedPropNames;
+    /** The derived projection when exclusions require filtering the class-wide property list. */
+    private volatile ImmutableList<String> filteredPropNames;
 
     /**
      * Creates an immutable {@code Selection} from the given builder,
@@ -100,18 +105,34 @@ public final class Selection {
         // Non-empty blank strings (e.g. " ") are intentionally preserved so Dsl validation rejects them at render time.
         tableAlias = Strings.isEmpty(builder.tableAlias) ? null : builder.tableAlias;
         classAlias = Strings.isEmpty(builder.classAlias) ? null : builder.classAlias;
-        // Snapshot before checking emptiness so a concurrent/live collection cannot become empty between isEmpty() and copyOf().
-        // An empty collection means exactly what null means (derive the projection / exclude nothing), so both are stored
-        // as null: selections that render the same SQL then compare equal, whatever kind of empty collection was supplied.
-        final ImmutableList<String> includedCopy = builder.includedPropNames == null ? null : ImmutableList.copyOf(builder.includedPropNames);
-        includedPropNames = includedCopy == null || includedCopy.isEmpty() ? null : includedCopy;
+        // Decide whether to derive a projection from the actual snapshot. A live collection may
+        // report size zero even though its iterator already contains explicitly requested columns.
+        final String[] included = QueryUtil.snapshotStrings(builder.includedPropNames, cs.includedPropNames);
+        includedPropNames = included == null || included.length == 0 ? null : ImmutableList.wrap(Arrays.asList(included));
         includeSubEntityProperties = builder.includeSubEntityProperties;
-        // A SortedSet keeps its comparator (e.g. String.CASE_INSENSITIVE_ORDER), so exclusions match exactly as when the
-        // same set is passed to select(Class, Set); ImmutableSet.copyOf would re-hash it into exact String.equals matching.
-        final ImmutableSet<String> excludedCopy = builder.excludedPropNames == null ? null
-                : builder.excludedPropNames instanceof SortedSet ? ImmutableSortedSet.copyOf(builder.excludedPropNames)
-                        : ImmutableSet.copyOf(builder.excludedPropNames);
-        excludedPropNames = excludedCopy == null || excludedCopy.isEmpty() ? null : excludedCopy;
+        excludedPropNames = snapshotExcludedPropNames(builder.excludedPropNames);
+    }
+
+    private static ImmutableSet<String> snapshotExcludedPropNames(final Set<String> names) {
+        if (names == null) {
+            return null;
+        }
+
+        // SortedSet bulk copies can trust a stale size. Inspect just one iterator and
+        // retain the comparator used for property matching.
+        final Iterator<?> elements = names.iterator();
+        if (!elements.hasNext()) {
+            return null;
+        }
+
+        final Set<String> copy = names instanceof final SortedSet<String> sorted ? new TreeSet<>(sorted.comparator()) : new LinkedHashSet<>();
+        do {
+            final Object name = elements.next();
+            N.checkArgument(name == null || name instanceof String, "Elements in excludedPropNames must be strings");
+            copy.add((String) name);
+        } while (elements.hasNext());
+
+        return copy instanceof final SortedSet<String> sorted ? ImmutableSortedSet.wrap(sorted) : ImmutableSet.wrap(copy);
     }
 
     /**
@@ -165,7 +186,21 @@ public final class Selection {
 
     /** Resolves the same projection for SELECT rendering, INSERT targets and sub-entity table discovery. */
     Collection<String> selectedPropNames() {
-        return includedPropNames != null ? includedPropNames : QueryUtil.selectPropNames(entityClass, includeSubEntityProperties, excludedPropNames);
+        if (includedPropNames != null) {
+            return includedPropNames;
+        }
+        if (excludedPropNames == null) {
+            return QueryUtil.selectPropNames(entityClass, includeSubEntityProperties, null);
+        }
+
+        // Validation, table discovery and rendering all consult this immutable descriptor. Avoid
+        // rebuilding the same filtered list for each pass. Concurrent first callers may compute it twice.
+        ImmutableList<String> names = filteredPropNames;
+        if (names == null) {
+            names = QueryUtil.selectPropNames(entityClass, includeSubEntityProperties, excludedPropNames);
+            filteredPropNames = names;
+        }
+        return names;
     }
 
     /**
@@ -441,6 +476,7 @@ public final class Selection {
          * supplied collections do not affect the built selection.
          *
          * @return the new selection
+         * @throws IllegalArgumentException if either collection contains an element of a type other than String
          */
         public Selection build() {
             return new Selection(this);

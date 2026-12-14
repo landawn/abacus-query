@@ -19,8 +19,6 @@ import java.util.List;
 import java.util.Map;
 
 import com.landawn.abacus.annotation.Internal;
-import com.landawn.abacus.util.N;
-import com.landawn.abacus.util.cs;
 
 /**
  * Represents an IN condition in SQL queries.
@@ -118,24 +116,33 @@ public class In extends AbstractIn {
         super(propName, Operator.IN, values);
     }
 
-    private In(final String validatedPropName, final List<Object> validatedPlainScalars) {
-        super(validatedPropName, Operator.IN, validatedPlainScalars, true);
+    private In(final String propName, final Object primitiveValues) {
+        super(propName, Operator.IN, primitiveValues);
     }
 
     /**
-     * Internal factory for pre-validated single-column plain scalar lists (such as boxed primitive arrays from
-     * {@link com.landawn.abacus.query.Filters}), avoiding anonymous list wrappers and per-element re-validation.
+     * Boxes the elements of a primitive array for the corresponding {@link com.landawn.abacus.query.Filters} overload.
      *
-     * @param propName the property/column name to validate
-     * @param validatedPlainScalars a non-empty list of non-null plain scalar values (no arrays, dates, calendars, or conditions);
-     *                              defensively copied so later caller mutations do not affect the returned condition
-     * @return a new {@link In} condition
-     * @throws IllegalArgumentException if {@code propName} is invalid or {@code validatedPlainScalars} is {@code null} or empty
+     * @param propName the property or column name
+     * @param values a nonempty primitive array, including a {@code byte[]} interpreted as individual bytes
+     * @return a new {@link In} condition with the boxed values in encounter order
+     * @throws IllegalArgumentException if the name is invalid or {@code values} is not a nonempty primitive array
+     */
+    @Internal
+    public static In ofPrimitiveArray(final String propName, final Object values) {
+        return new In(propName, values);
+    }
+
+    /**
+     * Creates a single-column condition from an existing list of scalar values.
+     *
+     * @param propName the property or column name
+     * @param validatedPlainScalars a nonempty list of scalar values
+     * @return a new {@link In} condition holding a defensive snapshot of the values
+     * @throws IllegalArgumentException if the property name or value list is invalid
      */
     @Internal
     public static In ofPlainScalars(final String propName, final List<Object> validatedPlainScalars) {
-        checkPropName(propName);
-        N.checkArgNotEmpty(validatedPlainScalars, cs.values);
         return new In(propName, validatedPlainScalars);
     }
 

@@ -975,6 +975,8 @@ public class InTest extends TestBase {
         assertEquals(equivalent, in);
         assertEquals(equivalent.hashCode(), in.hashCode());
 
+        assertThrows(IllegalArgumentException.class, () -> In.ofPlainScalars("userId", Arrays.asList(1, null)));
+        assertThrows(IllegalArgumentException.class, () -> In.ofPlainScalars("userId", List.of(Filters.eq("x", 1))));
         assertThrows(IllegalArgumentException.class, () -> In.ofPlainScalars("userId", null));
         assertThrows(IllegalArgumentException.class, () -> In.ofPlainScalars("userId", List.of()));
         assertThrows(IllegalArgumentException.class, () -> In.ofPlainScalars("userId", Collections.emptyList()));

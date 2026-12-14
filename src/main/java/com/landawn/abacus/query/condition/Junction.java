@@ -18,6 +18,7 @@ import static com.landawn.abacus.util.SK._PARENTHESIS_L;
 import static com.landawn.abacus.util.SK._PARENTHESIS_R;
 import static com.landawn.abacus.util.SK._SPACE;
 
+import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -27,6 +28,7 @@ import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
+import java.util.RandomAccess;
 import java.util.Set;
 
 import com.landawn.abacus.query.QueryUtil;
@@ -151,10 +153,78 @@ public class Junction extends ComposableCondition {
             validateComposableOperand(previous, method);
         }
         validateComposableOperand(extra, method);
-        conditions = new ArrayList<>(previous.conditions.size() + 1);
-        conditions.addAll(previous.conditions);
-        conditions.add(extra);
+        conditions = previous.conditions.isEmpty() ? List.of(extra) : new AppendedOperands(previous.conditions, extra);
         operandsValidated = previous.hasValidatedOperands() && hasStablePredicateShape(extra);
+    }
+
+    /**
+     * Appending to an immutable AND or OR cannot change its earlier versions. Copying the entire
+     * list on each append costs quadratic space over the life of a chain. Share each prefix until
+     * the first indexed read, then flatten it iteratively and release the superseded links.
+     */
+    private static final class AppendedOperands extends AbstractList<Condition> implements RandomAccess {
+        private final Condition last;
+        private final int size;
+        private volatile List<Condition> prefix;
+
+        // Collection serializers such as Kryo rebuild lists by calling a no-arg constructor
+        // and adding the elements in order. Only those instances have no separate last element.
+        private AppendedOperands() {
+            prefix = new ArrayList<>();
+            last = null;
+            size = 0;
+        }
+
+        AppendedOperands(final List<Condition> prefix, final Condition last) {
+            this.prefix = prefix;
+            this.last = last;
+            size = prefix.size() + 1;
+        }
+
+        @Override
+        public int size() {
+            return last == null ? prefix.size() : size;
+        }
+
+        @Override
+        public void add(final int index, final Condition element) {
+            if (last != null) {
+                throw new UnsupportedOperationException();
+            }
+            prefix.add(index, Objects.requireNonNull(element));
+            modCount++;
+        }
+
+        @Override
+        public Condition get(final int index) {
+            if (last == null) {
+                return prefix.get(index);
+            }
+            Objects.checkIndex(index, size);
+            if (index == size - 1) {
+                return last;
+            }
+
+            List<Condition> current = prefix;
+            if (current instanceof final AppendedOperands parent && parent.last != null) {
+                final Condition[] flat = new Condition[size - 1];
+                int end = flat.length;
+                while (current instanceof final AppendedOperands link && link.last != null) {
+                    flat[--end] = link.last;
+                    current = link.prefix;
+                }
+
+                int i = 0;
+                for (final Condition condition : current) {
+                    flat[i++] = condition;
+                }
+
+                // Concurrent readers can compute equivalent snapshots. Publish only complete arrays.
+                current = Arrays.asList(flat);
+                prefix = current;
+            }
+            return current.get(index);
+        }
     }
 
     /**
@@ -200,8 +270,8 @@ public class Junction extends ComposableCondition {
     public Junction(final Operator operator, final Condition... conditions) {
         super(operator);
         validateJunctionOperator(operator);
-        this.conditions = validateAndCopy(conditions);
-        markOperandsValidated();
+        this.conditions = N.isEmpty(conditions) ? Collections.emptyList() : Arrays.asList(conditions.clone());
+        operandsValidated = validateConstructorOperands();
     }
 
     /**
@@ -242,13 +312,30 @@ public class Junction extends ComposableCondition {
     public Junction(final Operator operator, final Collection<? extends Condition> conditions) {
         super(operator);
         validateJunctionOperator(operator);
-        this.conditions = validateAndCopy(conditions);
-        markOperandsValidated();
+        this.conditions = conditions == null ? Collections.emptyList() : new ArrayList<>(conditions);
+        operandsValidated = validateConstructorOperands();
     }
 
     private static boolean isStandardJunction(final Condition condition) {
         final Class<?> type = condition.getClass();
         return type == And.class || type == Or.class || type == Junction.class;
+    }
+
+    // A subclass overriding only operator() still owns the immutable list and keeps its
+    // rendering hooks. Only an overridden conditions() can replace that list between reads.
+    private static final ClassValue<Boolean> CUSTOM_OPERANDS = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(final Class<?> type) {
+            try {
+                return type.getMethod("conditions").getDeclaringClass() != Junction.class;
+            } catch (final NoSuchMethodException | SecurityException | LinkageError e) {
+                return true; // Capture the operands if the subclass cannot be inspected.
+            }
+        }
+    };
+
+    final boolean hasCustomOperands() {
+        return !isStandardJunction(this) && CUSTOM_OPERANDS.get(getClass());
     }
 
     // Trusted construction and deserialization skip the initial check. Validate those lists once
@@ -320,58 +407,6 @@ public class Junction extends ComposableCondition {
     }
 
     /**
-     * Validates each element via {@code validateConstructorOperand} (in index order) and returns a
-     * freshly allocated snapshot list for the {@link #conditions} field. A {@code null} or empty input
-     * yields {@link Collections#emptyList()}.
-     *
-     * @param conditions the conditions to validate and copy; may be {@code null} or empty
-     * @return a list holding the validated conditions
-     * @throws IllegalArgumentException if any element is {@code null}, or is or contains a non-predicate
-     *         component (a {@link Criteria}, a clause, an {@code ON}/{@code USING} connector, an
-     *         {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery},
-     *         or a {@link SqlExpression} with no SQL tokens or an unterminated block comment)
-     */
-    private static List<Condition> validateAndCopy(final Condition... conditions) {
-        if (N.isEmpty(conditions)) {
-            return Collections.emptyList();
-        }
-
-        final List<Condition> snapshot = new ArrayList<>(conditions.length);
-
-        for (int i = 0; i < conditions.length; i++) {
-            snapshot.add(validateConstructorOperand(conditions[i]));
-        }
-
-        return snapshot;
-    }
-
-    /**
-     * Validates each element via {@code validateConstructorOperand} (in iteration order) and returns a
-     * freshly allocated snapshot list for the {@link #conditions} field. A {@code null} or empty input
-     * yields {@link Collections#emptyList()}.
-     *
-     * @param conditions the conditions to validate and copy; may be {@code null} or empty
-     * @return a list holding the validated conditions
-     * @throws IllegalArgumentException if any element is {@code null}, or is or contains a non-predicate
-     *         component (a {@link Criteria}, a clause, an {@code ON}/{@code USING} connector, an
-     *         {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery},
-     *         or a {@link SqlExpression} with no SQL tokens or an unterminated block comment)
-     */
-    private static List<Condition> validateAndCopy(final Collection<? extends Condition> conditions) {
-        if (N.isEmpty(conditions)) {
-            return Collections.emptyList();
-        }
-
-        final List<Condition> snapshot = new ArrayList<>(conditions.size());
-
-        for (final Condition condition : conditions) {
-            snapshot.add(validateConstructorOperand(condition));
-        }
-
-        return snapshot.isEmpty() ? Collections.emptyList() : snapshot;
-    }
-
-    /**
      * Validates that the given operator is a junction operator.
      *
      * @param operator the operator to validate
@@ -383,25 +418,18 @@ public class Junction extends ComposableCondition {
         }
     }
 
-    /**
-     * Validates a single constructor operand: it must be non-{@code null} and must not be or contain a
-     * non-predicate component (a {@link Criteria}, a clause, an {@code ON}/{@code USING} connector, a
-     * quantified {@code ALL}/{@code ANY}/{@code SOME} operand, a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens
-     * or an unterminated block comment). Empty junctions are complete predicates through their Boolean identities.
-     *
-     * @param condition the condition to validate
-     * @return {@code condition}, unchanged
-     * @throws IllegalArgumentException if {@code condition} is {@code null}, or if it is or contains a
-     *         non-predicate component
-     */
-    private static Condition validateConstructorOperand(final Condition condition) {
-        N.checkArgNotNull(condition, cs.condition);
-
-        if (containsNonPredicateComponent(condition)) {
-            throw new IllegalArgumentException("Condition " + describeForMessage(condition) + " cannot be used in a junction constructor");
+    // The constructors snapshot the entire sequence before any callback. Even an operator()
+    // implementation can modify the caller's list or array while validating the first operand.
+    private boolean validateConstructorOperands() {
+        boolean stable = isStandardJunction(this);
+        for (final Condition condition : conditions) {
+            N.checkArgNotNull(condition, cs.condition);
+            if (containsNonPredicateComponent(condition)) {
+                throw new IllegalArgumentException("Condition " + describeForMessage(condition) + " cannot be used in a junction constructor");
+            }
+            stable = stable && hasStablePredicateShape(condition);
         }
-
-        return condition;
+        return stable;
     }
 
     /**

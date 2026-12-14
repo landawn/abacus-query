@@ -15,6 +15,7 @@
 package com.landawn.abacus.query.condition;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.EnumSet;
 import java.util.List;
@@ -118,7 +119,7 @@ public class Binary extends ComposableCondition {
      * The value on the right-hand side of this binary condition; may be {@code null} only for
      * the {@code =}, {@code !=}, {@code <>}, {@code IS} and {@code IS NOT} operators (rendering as
      * {@code IS NULL} / {@code IS NOT NULL}), a literal, an explicit scalar expression,
-     * or an unmodifiable membership list for {@code IN}/{@code NOT IN}.
+     * or an owned membership list for {@code IN}/{@code NOT IN}.
      */
     private final Object propValue;
 
@@ -221,8 +222,9 @@ public class Binary extends ComposableCondition {
      *                                  {@code null} for an operator other than {@code =}, {@code !=}, {@code <>}, {@code IS},
      *                                  or {@code IS NOT}, or an {@code IN}/{@code NOT IN} element is {@code null}; if
      *                                  {@code IS}/{@code IS NOT} receives a value other than {@code null}, a Boolean, or a
-     *                                  {@link SqlExpression}; if a condition-valued operand is an ordinary predicate or query clause or a {@link SqlExpression} with no SQL tokens
-     *                                  or an unterminated block comment; or if an {@link All}/{@link Any}/{@link Some} operand is used
+     *                                  {@link SqlExpression}. A predicate or query clause cannot serve as a value. A {@link SqlExpression}
+     *                                  cannot start with a clause or connector, lack SQL tokens or include an unterminated block
+     *                                  comment. An {@link All}/{@link Any}/{@link Some} operand cannot be used
      *                                  anywhere other than the direct RHS of a compatible scalar comparison; if a
      *                                  scalar {@link SubQuery} has a known, non-wildcard projection with a column count other than one;
      *                                  or if {@code propValue}, or an element of an {@code IN}/{@code NOT IN} membership
@@ -233,13 +235,23 @@ public class Binary extends ComposableCondition {
 
         checkPropName(propName);
 
-        final NormalizedValue normalized = normalizePropValue(operator, propValue);
-
         this.propName = propName;
-        this.propValue = normalized.value;
-        this.copyValuesOnRead = normalized.copyValuesOnRead;
-        this.hasExpression = normalized.hasExpression;
-        this.rebuildParametersPerCall = normalized.rebuildParametersPerCall;
+        final boolean membership = isCollectionOperator(operator);
+        if (membership && !(propValue instanceof Condition)) {
+            final NormalizedMembership normalized = normalizeMembershipList(operator, propValue);
+            this.copyValuesOnRead = normalized.copyValuesOnRead();
+            this.hasExpression = normalized.hasExpression();
+            this.rebuildParametersPerCall = normalized.rebuildParametersPerCall();
+
+            // Kryo can restore JDK lists. Only a list exposed independently of parameters()
+            // needs its own immutable snapshot. Otherwise keep the one owned backing array.
+            this.propValue = copyValuesOnRead || sharesMembershipParameters() ? Arrays.asList(normalized.values()) : List.of(normalized.values());
+        } else {
+            this.propValue = membership ? validateNonQuantifiedValueOperand(propValue, cs.propValue) : validateScalarValueOperand(operator, propValue);
+            this.copyValuesOnRead = isSnapshotMutableValue(this.propValue);
+            this.hasExpression = false;
+            this.rebuildParametersPerCall = copyValuesOnRead || this.propValue instanceof Condition && this.propValue.getClass() != SqlExpression.class;
+        }
     }
 
     /**
@@ -422,7 +434,7 @@ public class Binary extends ComposableCondition {
 
         if (isCollectionOperator(op) && propValue instanceof final Collection<?> values) {
             if (isCollectionOperator(operator) && !rebuildParametersPerCall && !hasExpression) {
-                out.addAll(values);
+                QueryUtil.appendBindings(out, values);
                 return;
             }
 
@@ -440,7 +452,8 @@ public class Binary extends ComposableCondition {
         if (propValue instanceof Condition) {
             appendParametersOf((Condition) propValue, out);
         } else {
-            out.add(copyValuesOnRead ? copyPropValueForExposure(propValue) : propValue);
+            // An overridden operator() may turn an owned IN list into a single scalar binding.
+            out.add(copyValuesOnRead || isCollectionOperator(operator) ? copyPropValueForExposure(propValue) : propValue);
         }
     }
 
@@ -574,15 +587,8 @@ public class Binary extends ComposableCondition {
         return op == Operator.IN || op == Operator.NOT_IN;
     }
 
-    private record NormalizedValue(Object value, boolean copyValuesOnRead, boolean hasExpression, boolean rebuildParametersPerCall) {
-    }
-
     /**
-     * Validates {@code propValue} against {@code op} and normalizes it for storage. For {@code IN}/
-     * {@code NOT IN}, a {@link Collection} or array value is defensively copied into an unmodifiable list
-     * (which must be non-empty and contain no nulls), and an explicit scalar SQL expression is accepted
-     * as-is; for every other operator the value is validated as a scalar operand. Ordinary predicates
-     * and query clauses are never scalar operands.
+     * Validates and snapshots the members of a collection or array supplied to {@code IN}/{@code NOT IN}.
      *
      * @param op the comparison operator; not {@code null}
      * @param propValue the raw right-hand-side value; may be {@code null}
@@ -590,158 +596,22 @@ public class Binary extends ComposableCondition {
      * @throws IllegalArgumentException if the value is not valid for {@code op}, as documented for
      *         {@link #Binary(String, Operator, Object)}
      */
-    private static NormalizedValue normalizePropValue(final Operator op, final Object propValue) {
-        if (!isCollectionOperator(op)) {
-            final Object validated = validateScalarValueOperand(op, propValue);
-            final boolean copyOnRead = isSnapshotMutableValue(validated);
-            final boolean rebuild = copyOnRead || (validated instanceof Condition && validated.getClass() != SqlExpression.class);
-            return new NormalizedValue(validated, copyOnRead, false, rebuild);
-        }
-
-        if (propValue instanceof Condition) {
-            final Object validated = validateNonQuantifiedValueOperand(propValue, cs.propValue);
-            final boolean rebuild = validated.getClass() != SqlExpression.class;
-            return new NormalizedValue(validated, false, false, rebuild);
-        }
-
-        // The copies are wrapped unmodifiable so propValue() cannot leak a mutable view of the
-        // internal membership list (mutation would silently desync the memoized parameters).
+    private static NormalizedMembership normalizeMembershipList(final Operator op, final Object propValue) {
         if (propValue instanceof final Collection<?> values) {
-            final List<Object> valuesCopy = new ArrayList<>(values.size());
-            boolean hasMutable = false;
-            boolean hasPlainExpression = false;
-            boolean hasDynamicCondition = false;
+            return normalizeMembershipValues(values.toArray(), op, cs.propValue);
+        }
 
-            int index = 0;
-            for (final Object value : values) {
-                if (value == null) {
-                    throw new IllegalArgumentException("propValue[" + index + "] must not be null for " + op);
-                }
-
-                validateNonQuantifiedValueOperand(value, cs.propValue, index++);
-
-                if (isSnapshotMutableValue(value)) {
-                    hasMutable = true;
-                    valuesCopy.add(snapshotMutableValue(value));
-                } else {
-                    if (value.getClass() == SqlExpression.class) {
-                        hasPlainExpression = true;
-                    } else if (value instanceof Condition) {
-                        hasDynamicCondition = true;
-                    }
-
-                    valuesCopy.add(value);
-                }
-            }
-
-            N.checkArgNotEmpty(valuesCopy, cs.propValue);
-            return new NormalizedValue(ImmutableList.wrap(valuesCopy), hasMutable, hasPlainExpression, hasMutable || hasDynamicCondition);
+        if (propValue instanceof final Object[] elements) {
+            // A custom Date or Calendar clone can return a base-class instance. A covariant
+            // array clone would retain the narrower component type and reject that snapshot.
+            return normalizeMembershipValues(Arrays.copyOf(elements, elements.length, Object[].class), op, cs.propValue);
         }
 
         if (propValue != null && propValue.getClass().isArray()) {
-            return normalizeMembershipArray(op, propValue);
+            return new NormalizedMembership(ConditionValues.boxPrimitiveArray(propValue, cs.propValue), false, false, false);
         }
 
         throw new IllegalArgumentException("IN/NOT IN operator requires a non-empty collection, array, SqlExpression, or SubQuery value");
-    }
-
-    /** Copies a non-empty object or primitive array for {@code IN}/{@code NOT IN} without reflective {@code Array.get}. */
-    private static NormalizedValue normalizeMembershipArray(final Operator op, final Object array) {
-        if (array instanceof final Object[] elements) {
-            N.checkArgNotEmpty(elements, cs.propValue);
-            final List<Object> values = new ArrayList<>(elements.length);
-            boolean hasMutable = false;
-            boolean hasPlainExpression = false;
-            boolean hasDynamicCondition = false;
-
-            for (int i = 0; i < elements.length; i++) {
-                final Object value = elements[i];
-
-                if (value == null) {
-                    throw new IllegalArgumentException("propValue[" + i + "] must not be null for " + op);
-                }
-
-                validateNonQuantifiedValueOperand(value, cs.propValue, i);
-
-                if (isSnapshotMutableValue(value)) {
-                    hasMutable = true;
-                    values.add(snapshotMutableValue(value));
-                } else {
-                    if (value.getClass() == SqlExpression.class) {
-                        hasPlainExpression = true;
-                    } else if (value instanceof Condition) {
-                        hasDynamicCondition = true;
-                    }
-
-                    values.add(value);
-                }
-            }
-
-            return new NormalizedValue(ImmutableList.wrap(values), hasMutable, hasPlainExpression, hasMutable || hasDynamicCondition);
-        }
-
-        final List<Object> values = switch (array) {
-            case final boolean[] a -> {
-                final List<Object> list = new ArrayList<>(a.length);
-                for (final boolean v : a) {
-                    list.add(v);
-                }
-                yield list;
-            }
-            case final char[] a -> {
-                final List<Object> list = new ArrayList<>(a.length);
-                for (final char v : a) {
-                    list.add(v);
-                }
-                yield list;
-            }
-            case final byte[] a -> {
-                final List<Object> list = new ArrayList<>(a.length);
-                for (final byte v : a) {
-                    list.add(v);
-                }
-                yield list;
-            }
-            case final short[] a -> {
-                final List<Object> list = new ArrayList<>(a.length);
-                for (final short v : a) {
-                    list.add(v);
-                }
-                yield list;
-            }
-            case final int[] a -> {
-                final List<Object> list = new ArrayList<>(a.length);
-                for (final int v : a) {
-                    list.add(v);
-                }
-                yield list;
-            }
-            case final long[] a -> {
-                final List<Object> list = new ArrayList<>(a.length);
-                for (final long v : a) {
-                    list.add(v);
-                }
-                yield list;
-            }
-            case final float[] a -> {
-                final List<Object> list = new ArrayList<>(a.length);
-                for (final float v : a) {
-                    list.add(v);
-                }
-                yield list;
-            }
-            case final double[] a -> {
-                final List<Object> list = new ArrayList<>(a.length);
-                for (final double v : a) {
-                    list.add(v);
-                }
-                yield list;
-            }
-            default -> throw new AssertionError("Unexpected array type: " + array.getClass().getName());
-        };
-
-        N.checkArgNotEmpty(values, cs.propValue);
-        return new NormalizedValue(ImmutableList.wrap(values), false, false, false);
     }
 
     /**
@@ -785,18 +655,13 @@ public class Binary extends ComposableCondition {
             throw new IllegalArgumentException(op + " requires null, a Boolean, or an explicit SqlExpression right-hand value");
         }
 
-        if (propValue instanceof Condition && isQuantifiedSubQueryOperand((Condition) propValue)) {
-            if (!QUANTIFIED_COMPARISON_OPERATORS.contains(op)) {
-                throw new IllegalArgumentException(op + " does not support an ALL/ANY/SOME right-hand operand");
-            }
-
-            return validateValueOperand(propValue, cs.propValue);
+        final boolean acceptsQuantified = QUANTIFIED_COMPARISON_OPERATORS.contains(op);
+        if (!acceptsQuantified && propValue instanceof final Condition condition && isQuantifiedSubQueryOperand(condition)) {
+            throw new IllegalArgumentException(op + " does not support an ALL/ANY/SOME right-hand operand");
         }
 
-        // Quantified operands returned above, so both validators accept the same values here; the choice only decides
-        // whether the rejection message offers ALL/ANY/SOME, which is right only for an operator that accepts them.
-        return snapshotMutableValue(QUANTIFIED_COMPARISON_OPERATORS.contains(op) ? validateValueOperand(propValue, cs.propValue)
-                : validateNonQuantifiedValueOperand(propValue, cs.propValue));
+        return snapshotMutableValue(
+                acceptsQuantified ? validateValueOperand(propValue, cs.propValue) : validateNonQuantifiedValueOperand(propValue, cs.propValue));
     }
 
     /** Returns a safe public view while preserving identity for immutable and application-defined values. */
@@ -807,7 +672,7 @@ public class Binary extends ComposableCondition {
             // Reuse only membership lists owned by the constructor with no snapshot-mutable elements.
             // A subclass can override operator() to report IN for a scalar collection that still belongs to the caller.
             if (isCollectionOperator(operator) && !copyValuesOnRead) {
-                return value;
+                return sharesMembershipParameters() ? parameters() : value;
             }
 
             final List<Object> copy = new ArrayList<>(values.size());
@@ -820,6 +685,16 @@ public class Binary extends ComposableCondition {
         }
 
         return snapshotMutableValue(value);
+    }
+
+    final boolean hasPlainMembershipList() {
+        return isCollectionOperator(operator) && propValue instanceof List<?> && sharesMembershipParameters();
+    }
+
+    // Subclasses can override operator() or parameters(). A plain built-in membership is
+    // guaranteed to expose the same sequence in both places and needs only one cached view.
+    private boolean sharesMembershipParameters() {
+        return getClass() == Binary.class && !rebuildParametersPerCall && !hasExpression;
     }
 
     /**

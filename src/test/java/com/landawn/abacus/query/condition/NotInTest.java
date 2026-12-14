@@ -577,6 +577,8 @@ public class NotInTest extends TestBase {
         assertEquals(equivalent, notIn);
         assertEquals(equivalent.hashCode(), notIn.hashCode());
 
+        assertThrows(IllegalArgumentException.class, () -> NotIn.ofPlainScalars("userId", Arrays.asList(1, null)));
+        assertThrows(IllegalArgumentException.class, () -> NotIn.ofPlainScalars("userId", List.of(Filters.eq("x", 1))));
         assertThrows(IllegalArgumentException.class, () -> NotIn.ofPlainScalars("userId", null));
         assertThrows(IllegalArgumentException.class, () -> NotIn.ofPlainScalars("userId", List.of()));
         assertThrows(IllegalArgumentException.class, () -> NotIn.ofPlainScalars("userId", Collections.emptyList()));

@@ -20,7 +20,9 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.function.UnaryOperator;
 
+import com.landawn.abacus.annotation.Internal;
 import com.landawn.abacus.query.QueryUtil;
 import com.landawn.abacus.query.SqlParser;
 import com.landawn.abacus.query.cs;
@@ -198,7 +200,8 @@ public class Join extends AbstractCondition {
         // Validate the entity before the condition policy so that a null/blank entity is reported as such
         // rather than as a missing (or unexpected) join predicate.
         checkJoinFragment(joinEntity, "joinEntity");
-        final Condition validatedJoinCondition = validateJoinConditionPolicy(operator, joinCondition);
+        validateJoinConditionPolicy(operator, joinCondition);
+        final Condition validatedJoinCondition = validateJoinCondition(joinCondition);
         checkNoTopLevelJoinConnector(joinEntity, "joinEntity");
 
         this.joinEntities = Collections.singletonList(joinEntity);
@@ -286,6 +289,10 @@ public class Join extends AbstractCondition {
      *                                  a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     protected Join(final Operator operator, final Collection<String> joinEntities, final Condition joinCondition) {
+        this(operator, joinEntities, joinCondition, Join::validateJoinCondition);
+    }
+
+    private Join(final Operator operator, final Collection<String> joinEntities, final Condition joinCondition, final UnaryOperator<Condition> checkCondition) {
         super(operator);
 
         validateJoinOperator(operator);
@@ -293,7 +300,8 @@ public class Join extends AbstractCondition {
         // Validate the entities before the condition policy so that a null/blank entity is reported as such
         // rather than as a missing (or unexpected) join predicate.
         final List<String> validatedJoinEntities = copyAndValidateJoinEntities(joinEntities);
-        final Condition validatedJoinCondition = validateJoinConditionPolicy(operator, joinCondition);
+        validateJoinConditionPolicy(operator, joinCondition);
+        final Condition validatedJoinCondition = joinCondition == null ? null : checkCondition.apply(joinCondition);
 
         for (final String validatedJoinEntity : validatedJoinEntities) {
             checkNoTopLevelJoinConnector(validatedJoinEntity, "joinEntity in joinEntities");
@@ -512,7 +520,7 @@ public class Join extends AbstractCondition {
                 if (depth > 0) {
                     depth--;
                 }
-            } else if (depth == 0 && arrayBracketDepth == 0 && (i == 0 || !isJoinKeywordCodePoint(sql.codePointBefore(i)))) {
+            } else if (depth == 0 && arrayBracketDepth == 0 && (i == 0 || sql.charAt(i - 1) != '@' && !isJoinKeywordCodePoint(sql.codePointBefore(i)))) {
                 if (matchesAsciiWordAt(sql, i, "ON") || matchesAsciiWordAt(sql, i, "USING")) {
                     if (!allowArraySubscripts || !sawArraySubscript) {
                         return true;
@@ -562,7 +570,8 @@ public class Join extends AbstractCondition {
     }
 
     private static boolean isJoinKeywordCodePoint(final int cp) {
-        return cp == '_' || cp == '$' || cp == '#' || Character.isLetterOrDigit(cp);
+        // Combining marks and letter numbers can continue an identifier on either side of ON or USING.
+        return cp == '$' || cp == '#' || Character.isUnicodeIdentifierPart(cp) && !Character.isISOControl(cp);
     }
 
     private static boolean matchesAsciiWordAt(final String sql, final int start, final String upperWord) {
@@ -596,8 +605,8 @@ public class Join extends AbstractCondition {
                 if (depth > 0) {
                     depth--;
                 }
-            } else if (depth == 0 && isOnOrUsing(keywordPart(token))) {
-                // The tokenizer keeps ON"alias" or ON[column] together as one token.
+            } else if (depth == 0 && isOnOrUsing(keywordPart(token)) && !"@".equals(tokens.get(i - 1))) {
+                // The tokenizer keeps ON"alias" together but separates the @ prefix of a SQL Server table variable.
                 throw new IllegalArgumentException(argName + " must not contain a top-level ON or USING connector; pass the join predicate as the join"
                         + " condition (a nested join must be parenthesized): " + joinEntity);
             }
@@ -611,16 +620,67 @@ public class Join extends AbstractCondition {
         }
     }
 
-    private static Condition validateJoinConditionPolicy(final Operator operator, final Condition joinCondition) {
-        if ((operator == Operator.CROSS_JOIN || operator == Operator.NATURAL_JOIN) && joinCondition != null) {
-            throw new IllegalArgumentException(operator + " derives its row combinations without an explicit join condition");
-        }
-
-        if (operator != Operator.CROSS_JOIN && operator != Operator.NATURAL_JOIN && joinCondition == null) {
+    private static void validateJoinConditionPolicy(final Operator operator, final Condition joinCondition) {
+        if (operator == Operator.CROSS_JOIN || operator == Operator.NATURAL_JOIN) {
+            if (joinCondition != null) {
+                throw new IllegalArgumentException(operator + " derives its row combinations without an explicit join condition");
+            }
+        } else if (joinCondition == null) {
             throw new IllegalArgumentException(operator + " requires a non-null ON/USING predicate; use CROSS JOIN for an unconditional join");
         }
+    }
 
-        return validateJoinCondition(joinCondition);
+    /**
+     * Checks an ON or USING connector or a raw predicate before rendering a join.
+     *
+     * @param condition the supplied connector or predicate
+     * @param prepare prepares operators and comments for validation, or {@code null} for the default rules
+     * @return the connector or predicate with its validated expressions captured
+     * @throws IllegalArgumentException if the connector or predicate is invalid
+     */
+    @Internal
+    public static Condition snapshotJoinCondition(final Condition condition, final UnaryOperator<String> prepare) {
+        if (condition instanceof final On on) {
+            return on.snapshotForRendering(prepare);
+        }
+        if (condition instanceof final Using using) {
+            final Operator op = using.operator();
+            if (op != Operator.USING) {
+                throw new IllegalArgumentException("USING condition must have operator USING: " + op);
+            }
+            // Exact Using instances own a checked, immutable list. A custom accessor can
+            // change between validation and rendering, including inside its expression.
+            return using.getClass() == Using.class ? using : Using.captured(snapshotPredicate(using.condition(), "USING", prepare));
+        }
+        return snapshotPredicate(condition, "ON", prepare);
+    }
+
+    /**
+     * Captures the operands of a customized join before a builder starts rendering the criteria.
+     * Built-in joins with a fixed predicate shape only need the target dialect's lexical checks.
+     *
+     * @param prepare prepares operators and comments for validation, or {@code null} for the default rules
+     * @return this join when its shape is fixed, otherwise a validated copy
+     */
+    @Internal
+    public final Join snapshotForRendering(final UnaryOperator<String> prepare) {
+        final Class<?> type = getClass();
+        if (type == Join.class || type == InnerJoin.class || type == LeftJoin.class || type == RightJoin.class || type == FullJoin.class
+                || type == CrossJoin.class || type == NaturalJoin.class) {
+            if (condition == null || condition.getClass() == Using.class) {
+                return this;
+            }
+            final Condition predicate = condition.getClass() == On.class ? ((On) condition).condition() : condition;
+            if (predicate != null && hasStablePredicateShape(predicate)) {
+                if (prepare != null) {
+                    snapshotPredicate(predicate, "ON", prepare);
+                }
+                return this;
+            }
+        }
+
+        // Both connectors already capture and validate their operands under the target dialect.
+        return new Join(operator(), joinEntities(), condition(), connector -> snapshotJoinCondition(connector, prepare));
     }
 
     /**

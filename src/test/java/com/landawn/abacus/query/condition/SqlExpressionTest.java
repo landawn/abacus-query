@@ -429,6 +429,37 @@ public class SqlExpressionTest extends TestBase {
             assertEquals("expr must not be null or blank", assertThrows(IllegalArgumentException.class, () -> SqlExpression.isNotNull(" ")).getMessage());
         }
 
+        @Test
+        void testLinkGroupsPredicateObjectsUsedAsBooleanValues() {
+            final Equal predicate = Filters.eq("approved", true);
+            assertEquals("flag = (approved = true)", SqlExpression.equal("flag", predicate));
+            assertEquals("(approved = true) + 1", SqlExpression.plus(predicate, 1));
+            assertEquals("flag = (1 = 1)", SqlExpression.equal("flag", new And(List.of())));
+            assertEquals("approved = true", SqlExpression.renderValue(predicate));
+        }
+
+        @Test
+        void testLinkUsesTheValidatedLiteralWithoutReReadingCustomOperands() {
+            final class ChangingExpression extends SqlExpression {
+                private int reads;
+
+                ChangingExpression() {
+                    super("price");
+                }
+
+                @Override
+                public String literal() {
+                    return ++reads == 1 ? super.literal() : "ORDER BY id";
+                }
+            }
+
+            assertEquals("x = price", SqlExpression.equal("x", new ChangingExpression()));
+            assertEquals("x BETWEEN price AND price", SqlExpression.between("x", new ChangingExpression(), new ChangingExpression()));
+            assertEquals("price + 1", SqlExpression.plus(new ChangingExpression(), 1));
+            assertEquals("price", SqlExpression.plus(new ChangingExpression()));
+            assertEquals("SELECT price", new SubQuery("SELECT ?", List.of(new ChangingExpression())).rawSql());
+        }
+
         // Regression: the String helpers accepted a comment-only expr and a blank or comment-only SqlExpression operand,
         // rendering truncated SQL ("a = ", " + 1", "COUNT(-- c\n)") that the equivalent condition constructors reject.
         @Test
@@ -2504,6 +2535,15 @@ public class SqlExpressionTest extends TestBase {
         final IllegalArgumentException customNonCompEx = assertThrows(IllegalArgumentException.class,
                 () -> SqlExpression.plus(SqlExpression.of("score"), customQuantified));
         assertTrue(customNonCompEx.getMessage().contains("must not be a quantified subquery operand in this expression"), customNonCompEx.getMessage());
+
+        final All wrongOperator = new All(scalarSub) {
+            @Override
+            public Operator operator() {
+                return Operator.WHERE;
+            }
+        };
+        assertThrows(IllegalArgumentException.class, () -> SqlExpression.equal("score", wrongOperator));
+        assertThrows(IllegalArgumentException.class, () -> new Equal("score", wrongOperator));
 
         // Quantified subclass whose condition() returns a non-SubQuery or multi-column SubQuery is rejected in comparisons.
         final All nonSubQueryAll = new All(scalarSub) {

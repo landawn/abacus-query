@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import com.landawn.abacus.TestBase;
+import com.landawn.abacus.query.Dsl;
 import com.landawn.abacus.query.Filters;
 import com.landawn.abacus.query.SortDirection;
 import com.landawn.abacus.query.condition.Criteria.Builder;
@@ -95,6 +96,61 @@ public class CriteriaTest extends TestBase {
 
     @Nested
     class AccessorsAndEquality {
+        @Test
+        void testClauseAccessorsAcrossAllClauseCombinations() {
+            final SubQuery sub = new SubQuery("SELECT id FROM t");
+            final List<List<Condition>> groups = List.of(List.of(new CrossJoin("a"), new NaturalJoin("b")), List.of(new Where(Filters.eq("id", 1))),
+                    List.of(new GroupBy("owner")), List.of(new Having(Filters.gt("COUNT(*)", 2))), List.of(new Union(sub), new Intersect(sub)),
+                    List.of(new OrderBy("id")), List.of(new Limit(20)));
+
+            for (int mask = 0; mask < 1 << groups.size(); mask++) {
+                final List<Condition> expected = new ArrayList<>();
+                final List<Condition> input = new ArrayList<>();
+                for (int i = 0; i < groups.size(); i++) {
+                    if ((mask & (1 << i)) != 0) {
+                        expected.addAll(groups.get(i));
+                        input.addAll(0, groups.get(i));
+                    }
+                }
+
+                final Criteria criteria = new Criteria(null, input);
+                final List<Condition> actual = new ArrayList<>(criteria.joins());
+                for (final Condition clause : Arrays.asList(criteria.where(), criteria.groupBy(), criteria.having())) {
+                    if (clause != null) {
+                        actual.add(clause);
+                    }
+                }
+                actual.addAll(criteria.setOperations());
+                if (criteria.orderBy() != null) {
+                    actual.add(criteria.orderBy());
+                }
+                if (criteria.limit() != null) {
+                    actual.add(criteria.limit());
+                }
+                assertEquals(expected, actual, "clause combination " + mask);
+                for (final Condition clause : expected) {
+                    assertEquals(List.of(clause), criteria.findConditions(clause.operator()));
+                }
+            }
+        }
+
+        @Test
+        void testClauseSortingUsesTheValidatedOperatorOnce() {
+            final Where where = new Where(Filters.eq("id", 1)) {
+                private int reads;
+
+                @Override
+                public Operator operator() {
+                    return reads++ == 0 ? Operator.WHERE : Operator.LIMIT;
+                }
+            };
+            final OrderBy order = new OrderBy("id");
+            final Criteria criteria = new Criteria(null, List.of(order, where));
+            assertSame(where, criteria.where());
+            assertSame(order, criteria.orderBy());
+            assertEquals(List.of(where, order), criteria.conditions());
+        }
+
         @Test
         void testConditions() {
             Criteria criteria = Criteria.builder().build();
@@ -621,6 +677,40 @@ public class CriteriaTest extends TestBase {
         }
 
         @Test
+        void testBuildRevalidatesSingleAndPreviouslyCombinedCustomOperands() {
+            final String[] text = { "status = 1" };
+            final SqlExpression custom = new SqlExpression(text[0]) {
+                @Override
+                public String literal() {
+                    return text[0];
+                }
+            };
+
+            final List<Builder> builders = List.of(Criteria.builder().where(custom), Criteria.builder().having(custom), Criteria.builder().groupBy(custom),
+                    Criteria.builder().orderBy(custom), Criteria.builder().add(custom).add(Filters.eq("tenant", 42)));
+            for (final Builder builder : builders) {
+                final Criteria valid = builder.build();
+                text[0] = "ORDER BY id";
+                assertThrows(IllegalArgumentException.class, builder::build);
+                assertThrows(IllegalArgumentException.class, builder::build);
+                text[0] = "status = 1";
+                assertEquals(valid, builder.build());
+            }
+
+            final Condition[] exposed = { Filters.eq("x", 1) };
+            final Builder replacing = Criteria.builder().where(new Where(exposed[0]) {
+                @Override
+                public Condition condition() {
+                    return exposed[0];
+                }
+            });
+            assertEquals(List.of(1), replacing.build().parameters());
+            exposed[0] = SqlExpression.of("ON a.id = b.id");
+            assertThrows(IllegalArgumentException.class, replacing::build);
+            assertEquals(List.of(2), replacing.where(Filters.eq("x", 2)).build().parameters());
+        }
+
+        @Test
         void testCheckCondition_RejectsClauseOperatorWithoutClauseType() {
             IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                     () -> invokeCheckCondition(Criteria.builder(), new FakeClauseCondition(Operator.WHERE)));
@@ -1055,6 +1145,30 @@ public class CriteriaTest extends TestBase {
         }
 
         @Test
+        void testKeywordNamedSortExpressionsAllowDirectionsAndRejectNestedClauses() {
+            assertEquals("ORDER BY offset NULLS LAST", Filters.orderBy(Filters.expr("offset NULLS LAST")).toString());
+            for (final String key : List.of("offset", "offset DESC", "limit ASC", "minus, total", "offset + 1", "offset + 1 DESC", "offset * 2",
+                    "offset::int", "offset.val DESC", "offset AT TIME ZONE 'UTC'", "limit(a, b) DESC", "minus(a, b)", "limit(a, b), id",
+                    "limit(a, b), offset DESC", "offset + 1, rows DESC")) {
+                final SqlExpression expression = Filters.expr(key);
+                assertEquals("ORDER BY " + key, Filters.orderBy(expression).toString());
+                assertEquals("GROUP BY " + key, Filters.groupBy(expression).toString());
+                assertEquals(" GROUP BY " + key + " ORDER BY " + key, Criteria.builder().groupBy(expression).orderBy(expression).build().toString());
+            }
+
+            for (final String clause : List.of("OFFSET 2", "OFFSET ? ROWS", "OFFSET (5) ROWS", "OFFSET +5 LIMIT 10", "LIMIT (5) OFFSET 1",
+                    "MINUS ((SELECT id, b FROM t))", "LIMIT 3", "ORDER BY id", "GROUP BY id", "JOIN t", "ON a.id = b.id")) {
+                final SqlExpression expression = Filters.expr(clause);
+                assertThrows(IllegalArgumentException.class, () -> Filters.orderBy(expression), clause);
+                assertThrows(IllegalArgumentException.class, () -> Filters.groupBy(expression), clause);
+                assertThrows(IllegalArgumentException.class, () -> Criteria.builder().orderBy(expression), clause);
+                assertThrows(IllegalArgumentException.class, () -> Criteria.builder().groupBy(expression), clause);
+            }
+            assertThrows(IllegalArgumentException.class, () -> Filters.where(Filters.expr("offset DESC")));
+            assertThrows(IllegalArgumentException.class, () -> Filters.eq("id", Filters.expr("offset DESC")));
+        }
+
+        @Test
         void testMultipleGroupBy() {
             Criteria criteria = Criteria.builder().groupBy("dept", SortDirection.ASC, "team", SortDirection.DESC, "member", SortDirection.ASC).build();
 
@@ -1451,6 +1565,22 @@ public class CriteriaTest extends TestBase {
         }
 
         @Test
+        void testJoinCollectionSnapshotsBeforeCheckingOperators() {
+            final List<Join> joins = new ArrayList<>();
+            final Join second = new CrossJoin("b");
+            joins.add(new CrossJoin("a") {
+                @Override
+                public Operator operator() {
+                    joins.remove(second);
+                    return super.operator();
+                }
+            });
+            joins.add(second);
+
+            assertEquals(" CROSS JOIN a CROSS JOIN b", Criteria.builder().join(joins).build().toString());
+        }
+
+        @Test
         void testJoinEntity() {
             Criteria criteria = Criteria.builder().join("orders", Filters.on("users.id", "orders.user_id")).build();
             assertNotNull(criteria);
@@ -1687,6 +1817,80 @@ public class CriteriaTest extends TestBase {
             Criteria criteria = Criteria.builder().minus(subQuery).build();
             assertNotNull(criteria);
             assertTrue(criteria.setOperations().size() > 0);
+        }
+
+        @Test
+        void testSetOperationBuilderChecksEachCustomAccessorRead() {
+            final SubQuery query = new SubQuery("SELECT id FROM t");
+            final Union union = new Union(query) {
+                private int reads;
+
+                @Override
+                public Condition condition() {
+                    return reads++ % 2 == 0 ? query : Filters.eq("id", 1);
+                }
+            };
+            assertSame(query, union.subQuery());
+            assertThrows(IllegalArgumentException.class, union::subQuery);
+            assertThrows(IllegalArgumentException.class, () -> Criteria.builder().add(union));
+        }
+
+        @Test
+        void testSetOperationBuilderRejectsConflictingSqlOrBindingsButAcceptsEqualSubQueries() {
+            final String sql = "SELECT id FROM archive WHERE tenant_id = ?";
+            final SubQuery wrapped = new SubQuery(sql, List.of(44));
+            final SubQuery[] exposed = { new SubQuery(sql, List.of(53)) };
+            final Union operation = new Union(wrapped) {
+                @Override
+                public SubQuery subQuery() {
+                    return exposed[0];
+                }
+            };
+
+            final Builder builder = Criteria.builder().where(Filters.eq("tenantId", 1));
+            final IllegalArgumentException wrongBindings = assertThrows(IllegalArgumentException.class, () -> builder.add(operation));
+            assertTrue(wrongBindings.getMessage().contains("condition() and subQuery()"));
+            assertTrue(builder.build().setOperations().isEmpty());
+
+            exposed[0] = new SubQuery(sql, List.of(44));
+            builder.add(operation);
+            exposed[0] = new SubQuery("SELECT id FROM other WHERE tenant_id = ?", List.of(44));
+            assertThrows(IllegalArgumentException.class, builder::build);
+
+            exposed[0] = new SubQuery(sql, List.of(44));
+            final var result = Dsl.PSC.select("id").from("users").append(builder.build()).build();
+            assertEquals("SELECT id FROM users WHERE tenant_id = ? UNION " + sql, result.query());
+            assertEquals(List.of(1, 44), result.parameters());
+        }
+
+        @Test
+        void testSetOperationBuilderRevalidatesCustomOperandsBeforePublishing() {
+            final SubQuery query = new SubQuery("SELECT id FROM t");
+            final Condition[] operand = { query };
+            final Union union = new Union(query) {
+                @Override
+                public Condition condition() {
+                    return operand[0];
+                }
+            };
+            final Builder builder = Criteria.builder().add(union);
+            for (final Condition invalid : Arrays.asList(null, Filters.eq("id", 1), new SubQuery())) {
+                operand[0] = invalid;
+                assertThrows(IllegalArgumentException.class, builder::build);
+                assertThrows(IllegalArgumentException.class, () -> Criteria.builder().add(union));
+            }
+            operand[0] = query;
+            assertEquals(" UNION SELECT id FROM t", builder.build().toString());
+
+            final SubQuery[] exposed = { query };
+            final Builder other = Criteria.builder().add(new Except(query) {
+                @Override
+                public SubQuery subQuery() {
+                    return exposed[0];
+                }
+            });
+            exposed[0] = null;
+            assertThrows(IllegalArgumentException.class, other::build);
         }
 
         @Test

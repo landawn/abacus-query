@@ -1,6 +1,7 @@
 package com.landawn.abacus.query;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -80,6 +81,17 @@ public class SqlParserTest extends TestBase {
         }
 
         @Test
+        void testIsFunctionNameAcrossRetainedLineComments() {
+            for (final String newline : List.of("\n", "\r", "\r\n")) {
+                final List<String> tokens = SqlParser.tokenizeForParameters("SELECT COUNT--note" + newline + "(*) FROM t");
+                assertTrue(SqlParser.isFunctionName(tokens, tokens.indexOf("COUNT")));
+                assertFalse(SqlParser.isFunctionName(tokens, tokens.indexOf("--note" + newline)));
+                assertTrue(SqlParser.isFunctionName(List.of("COUNT", "/* gap */", "# note" + newline, "--more" + newline, "("), 0));
+            }
+            assertFalse(SqlParser.isFunctionName(List.of("COUNT", "--note", "("), 0));
+        }
+
+        @Test
         void testIsFunctionNameNotFunction() {
             List<String> tokens = SqlParser.tokenize("SELECT name FROM users");
             int nameIndex = -1;
@@ -115,6 +127,33 @@ public class SqlParserTest extends TestBase {
 
     @Nested
     class ClassificationScanning {
+
+        @Test
+        void testAsciiKeywordMatchChecksBoundsBeforeReading() {
+            assertTrue(SqlParser.matchesAsciiKeyword(" SeLeCt ", 1, 7, "SELECT"));
+            assertFalse(SqlParser.matchesAsciiKeyword(" \u017Felect ", 1, 7, "SELECT"));
+            assertFalse(SqlParser.matchesAsciiKeyword("SELECT", -1, 5, "SELECT"));
+            assertFalse(SqlParser.matchesAsciiKeyword("SELECT", 1, 7, "SELECT"));
+        }
+
+        @Test
+        void testBackslashRunsOnlyVaryTheAffectedQuoteConvention() throws Exception {
+            final var axes = SqlParser.class.getDeclaredMethod("backslashQuoteAxes", String.class);
+            axes.setAccessible(true);
+            final String prefix = "SELECT e'C:\\dir\\file', b'bytes', \"name\", `col`";
+            assertEquals(0, axes.invoke(null, prefix));
+            assertEquals(0, axes.invoke(null, prefix + "\\\\'\\\\\"\\"));
+            assertEquals(1, axes.invoke(null, prefix + "\\'"));
+            assertEquals(2, axes.invoke(null, prefix + "\\\\\\\""));
+            assertEquals(4, axes.invoke(null, prefix + "\\`"));
+            assertEquals(7, axes.invoke(null, prefix + "\\\"\\'\\`"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery(prefix));
+            assertFalse(SqlParser.hasBackslashEscapedQuote(prefix));
+            assertFalse(SqlParser.hasBackslashEscapedQuote(prefix + "\\\\'\\\\\""));
+            assertFalse(SqlParser.hasBackslashEscapedQuote(prefix + "\\`"));
+            assertTrue(SqlParser.hasBackslashEscapedQuote(prefix + "\\'"));
+            assertTrue(SqlParser.hasBackslashEscapedQuote(prefix + "\\\\\\\""));
+        }
 
         @Test
         void testBracketPrefixesConvergingOnParenthesesStayLinear() {
@@ -3925,6 +3964,32 @@ public class SqlParserTest extends TestBase {
         }
 
         @Test
+        void testHashTablesAfterUnicodeIdentifiers() {
+            for (final String source : List.of("cafe\u0301", "dbo.fn\u0301(1, 2) a", "t AS cafe\u0301", "dbo.\uD801\uDC00", "dbo.x\uD801\uDC00 AS a")) {
+                final String sql = "SELECT * FROM " + source + ", #temp WHERE id = :id";
+                assertTrue(SqlParser.tokenize(sql).contains("#temp"), sql);
+                assertEquals(sql.indexOf("#temp"), SqlParser.indexOfToken(sql, "#temp"), sql);
+                assertEquals("#temp", SqlParser.nextToken(sql, sql.indexOf("#temp")), sql);
+                assertEquals(sql.replace(":id", "?"), ParsedSql.parse(sql).parameterizedSql(), sql);
+            }
+
+            for (final String name : List.of("#\uD801\uDC00", "##\uD801\uDC00", "#@temp", "##@temp")) {
+                final String sql = "SELECT '?' FROM " + name + " WHERE id = ?";
+                // '@' remains a separate operator token even inside a table name.
+                final String token = name.contains("@") ? name.substring(0, name.indexOf('@')) : name;
+                assertTrue(SqlParser.tokenize(sql).contains(token), sql);
+                assertEquals(sql.indexOf(name), SqlParser.indexOfToken(sql, token), sql);
+                assertEquals(token, SqlParser.nextToken(sql, sql.indexOf(name)), sql);
+                final ParsedSql parsed = ParsedSql.parse(sql);
+                assertEquals(sql, parsed.parameterizedSql(), sql);
+                assertArrayEquals(new int[] { sql.lastIndexOf('?') }, parsed.positionalParameterOffsets(), sql);
+                if (!name.startsWith("##")) {
+                    assertEquals(0, ParsedSql.parse("SELECT 1 " + name + " :ignored\nFROM t").parameterCount(), name);
+                }
+            }
+        }
+
+        @Test
         void testHashTablesWithOmittedLeadingQualifiers() {
             for (final String sql : List.of("SELECT * FROM ..#t WHERE id = :id", "SELECT * FROM .dbo.#t WHERE id = :id",
                     "SELECT * FROM src JOIN .#t ON src.id = :id", "SELECT * FROM src, . /* gap */ [dbo].#t WHERE id = :id", "UPDATE TOP (1) ..#t SET k = :id",
@@ -6026,6 +6091,7 @@ public class SqlParserTest extends TestBase {
                 assertEquals(start, tokenizer.indexOfToken(sql, quotedToken));
                 assertEquals(quotedToken, tokenizer.nextToken(sql, start));
                 assertEquals(start + quotedToken.length(), tokenizer.nextTokenEndIndex(sql, start));
+                assertEquals(List.of("name", " ", quotedToken), tokenizer.tokenize("name/* gap */" + quotedToken));
             }
 
             for (final String[] testCase : new String[][] { { "N'", "N'a b'" }, { "N\"", "N\"a b\"" }, { "N`", "N`a b`" }, { "N[", "N[a b]" } }) {
@@ -7278,6 +7344,22 @@ public class SqlParserTest extends TestBase {
                     assertEquals(token, cursor.token(), sql);
                 }
                 assertFalse(cursor.next(), sql);
+            }
+        }
+
+        @Test
+        void testSubscriptTokenBoundsIgnoreDollarQuotedBrackets() {
+            final String next = "['x]y', :id]";
+            for (final String expression : List.of("ARRAY[[$$a]  b$$, firstName], [$$c]d$$, lastName]]",
+                    "ARRAY[[$test$a]  b$test$, firstName], [$test$c]d$test$, lastName]]", "ARRAY[[$$a[b$$, firstName], [$$c[d$$, lastName]]",
+                    "arr[$$a [b$$]", "arr[$tag$] -- ' /* [ FROM $tag$]", "arr[unquoted$$]", "arr[$missing$]")) {
+                final String sql = "SELECT " + expression + next + " FROM t";
+                assertEquals(List.of("SELECT", " ", expression, next, " ", "FROM", " ", "t"), SqlParser.tokenize(sql), sql);
+                assertEquals(expression, SqlParser.nextToken(sql, 7), sql);
+                assertEquals(7 + expression.length(), SqlParser.nextTokenEndIndex(sql, 7), sql);
+                assertEquals(sql.lastIndexOf("FROM"), SqlParser.indexOfToken(sql, "FROM"), sql);
+                assertEquals(sql.indexOf(next), SqlParser.indexOfToken(sql, next), sql);
+                assertNextTokenConsistency(sql);
             }
         }
 

@@ -437,6 +437,25 @@ public class DynamicQueryTest extends TestBase {
         }
 
         @Test
+        void testPlaceholderFramesAfterBalancedCommentsKeepAllMarkers() {
+            // A dialect may see an unmatched quote in a bracketed name, either within WHERE or
+            // carried in from SELECT. A balanced block still cannot hide any of these markers.
+            for (final boolean inWhere : List.of(false, true)) {
+                final Builder builder = DynamicQuery.builder();
+                final String name = "[Customer's Name] /* first */ /* second */";
+                builder.select().append(inWhere ? "*" : name);
+                builder.from().append("users");
+                final DynamicQuery.WhereClause where = builder.where().append(inWhere ? name : "id");
+                where.appendPlaceholders(1, " = ", "");
+                for (int i = 0; i < 5000; i++) {
+                    where.appendPlaceholders(1, " OR id = ", "");
+                }
+                final String expected = "SELECT " + (inWhere ? "*" : name) + " FROM users WHERE " + (inWhere ? name : "id") + " = ?";
+                assertEquals(expected + " OR id = ?".repeat(5000), builder.build());
+            }
+        }
+
+        @Test
         void testPlaceholderFramesCannotHideMarkersInsideBlockComments() {
             final Builder builder = DynamicQuery.builder();
             final DynamicQuery.WhereClause where = builder.where().append("score /");
@@ -2705,6 +2724,28 @@ public class DynamicQueryTest extends TestBase {
             assertEquals("Element in columns must not be null, empty, or blank",
                     assertThrows(IllegalArgumentException.class, () -> builder.select().append(Arrays.asList("name", "  "))).getMessage());
             assertEquals("SELECT id", builder.build());
+        }
+
+        @Test
+        void testSelectAppendCollectionUsesActualSnapshotWhenSizeUnderestimatesIt() {
+            final Collection<String> columns = new AbstractCollection<>() {
+                @Override
+                public java.util.Iterator<String> iterator() {
+                    return List.of("id").iterator();
+                }
+
+                @Override
+                public int size() {
+                    return 0;
+                }
+            };
+
+            final Builder builder = DynamicQuery.builder();
+            builder.select().append(columns);
+            builder.from().append(columns);
+            builder.groupBy().append(columns);
+            builder.orderBy().append(columns);
+            assertEquals("SELECT id FROM id GROUP BY id ORDER BY id", builder.build());
         }
 
         @Test

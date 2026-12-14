@@ -1019,12 +1019,16 @@ public class JoinTest extends TestBase {
             assertEquals("JOIN " + derived + " ON a.id = b.id", join.toSql(NamingPolicy.NO_CHANGE));
         }
 
-        // Supplementary Unicode letter code points (U+10400) adjacent to "on" or "using" are part of the identifier, not a keyword boundary.
-        for (final String unicodeEntity : List.of("orders \uD801\uDC00on", "orders on\uD801\uDC00", "orders \uD801\uDC00using", "orders using\uD801\uDC00")) {
+        // Supplementary letters, combining marks and SQL Server variable prefixes are part of the identifier.
+        for (final String unicodeEntity : List.of("orders \uD801\uDC00on", "orders on\uD801\uDC00", "orders \uD801\uDC00using", "orders using\uD801\uDC00",
+                "orders e\u0301on", "orders on\u0301", "orders x\u2160using", "orders using\u2160", "@on", "@using")) {
             final Join join = assertDoesNotThrow(() -> new Join(unicodeEntity, ON_AB), unicodeEntity);
             assertEquals(List.of(unicodeEntity), join.joinEntities());
             assertEquals("JOIN " + unicodeEntity + " ON a.id = b.id", join.toSql(NamingPolicy.NO_CHANGE));
         }
+        assertThrows(IllegalArgumentException.class, () -> new Join("@on ON a.x = b.x", ON_AB));
+        assertThrows(IllegalArgumentException.class, () -> new Join("@using USING (id)", ON_AB));
+
         // SQL Server bracket-quoted aliases after ')' or '"' (e.g. "(SELECT id FROM orders) [ON]") must not be
         // misclassified as PostgreSQL array subscripts exposing ON/USING as top-level join connectors.
         for (final String bracketAliasEntity : List.of("(SELECT id FROM orders) [ON]", "(SELECT id FROM orders) [USING]", "(SELECT id FROM orders) AS [ON]",

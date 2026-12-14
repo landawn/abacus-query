@@ -60,10 +60,14 @@ import com.landawn.abacus.query.SqlDialect.IdentifierQuote;
 import com.landawn.abacus.query.condition.Clause;
 import com.landawn.abacus.query.condition.Condition;
 import com.landawn.abacus.query.condition.Criteria;
+import com.landawn.abacus.query.condition.GroupBy;
 import com.landawn.abacus.query.condition.Join;
+import com.landawn.abacus.query.condition.Junction;
 import com.landawn.abacus.query.condition.Limit;
+import com.landawn.abacus.query.condition.Not;
 import com.landawn.abacus.query.condition.On;
 import com.landawn.abacus.query.condition.Operator;
+import com.landawn.abacus.query.condition.OrderBy;
 import com.landawn.abacus.query.condition.SqlExpression;
 import com.landawn.abacus.query.condition.SubQuery;
 import com.landawn.abacus.query.condition.Union;
@@ -1560,6 +1564,41 @@ public class AbstractQueryBuilderTest extends TestBase {
         }
 
         @Test
+        void testRawJoinConnectorsAfterCommentsUseTheTargetDialect() {
+            for (final String connector : List.of("/*+ hint */ ON p.id = o.person_id", "-- note\n USING (id)", "/* ON */ /* USING */ on(p.id = o.person_id)")) {
+                final SqlBuilder builder = PSC.select("*").from("people p").join("orders o").append(connector);
+                assertThrows(IllegalStateException.class, () -> builder.using("id"), connector);
+                assertSql("SELECT * FROM people p JOIN orders o " + connector + " WHERE p.id = ?", List.of(7), builder.where(Filters.eq("p.id", 7)).build());
+            }
+
+            for (final String fragment : List.of("/* ON x = y */", "-- USING (id)", "/* hint */ only", "/* hint */ ON.x", "-- note\r ON x = y")) {
+                assertThrows(IllegalStateException.class, () -> PSC.select("*").from("p").join("o").append(fragment).build(), fragment);
+            }
+
+            final Dsl mySql = CoreSqlScanning.dialect("MySQL");
+            assertSql("SELECT * FROM p JOIN o # hint\n USING (id)", List.of(), mySql.select("*").from("p").join("o").append("# hint\n USING (id)").build());
+            assertThrows(IllegalStateException.class, () -> mySql.select("*").from("p").join("o").append("# note\r USING (id)").build());
+        }
+
+        @Test
+        void testRawJoinConnectorTracksSubsequentJoinsAndAsciiBoundaries() {
+            for (final String lookalike : List.of("U\u017FING (id)", "US\u0131NG (id)")) {
+                final SqlBuilder builder = PSC.select("*").from("p").join("o").append(lookalike);
+                assertThrows(IllegalStateException.class, builder::build);
+                builder.releaseResources();
+            }
+
+            final SqlBuilder pending = PSC.select("*").from("p").join("o").append("ON p.id = o.id JOIN q");
+            assertThrows(IllegalStateException.class, pending::build);
+            assertSql("SELECT * FROM p JOIN o ON p.id = o.id JOIN q ON o.id = q.id", List.of(), pending.on("o.id = q.id").build());
+
+            for (final String complete : List.of("ON p.id = o.id /* JOIN q */", "USING (id) CROSS JOIN q", "ON p.id = o.id JOIN q USING (id)",
+                    "ON o.kind = 'JOIN q'", "ON p.id IN (SELECT id FROM r JOIN q USING (id))")) {
+                assertSql("SELECT * FROM p JOIN o " + complete, List.of(), PSC.select("*").from("p").join("o").append(complete).build());
+            }
+        }
+
+        @Test
         void testRawJoinWithInlineConnectorClosesConnectorSlot() {
             final SqlBuilder inlineOn = PSC.select("*").from("users u").join("orders o ON u.id = o.user_id");
             assertThrows(IllegalStateException.class, () -> inlineOn.on("o.active = 1"));
@@ -2186,6 +2225,27 @@ public class AbstractQueryBuilderTest extends TestBase {
         }
 
         @Test
+        void testSetAndInsertRejectClauseExpressionsWithoutConsumingBindings() {
+            for (final String clause : List.of("WHERE id = 1", "ORDER BY name", "ON x = y")) {
+                final SqlExpression invalid = Filters.expr(clause);
+                final SqlBuilder update = NSC.update("people").set("age", 10);
+                assertThrows(IllegalArgumentException.class, () -> update.set("name", invalid), clause);
+                final Map<String, Object> values = new LinkedHashMap<>();
+                values.put("age", 11);
+                values.put("name", invalid);
+                assertThrows(IllegalArgumentException.class, () -> update.set(values), clause);
+                assertSql("UPDATE people SET age = :age, name = :name WHERE id = :id", List.of(10, "Anne", 7),
+                        update.set("name", "Anne").where(Filters.eq("id", 7)).build());
+
+                assertThrows(IllegalArgumentException.class, () -> PSC.insert(values).into("people").build(), clause);
+                assertThrows(IllegalArgumentException.class, () -> PSC.batchInsert(List.of(Map.of("age", 5, "name", "Bo"), values)).into("people").build(), clause);
+            }
+
+            assertSql("UPDATE people SET age = age + 1, changed = CURRENT_TIMESTAMP", List.of(),
+                    PSC.update("people").set("age", Filters.expr("age + 1")).set("changed", Filters.expr("CURRENT_TIMESTAMP")).build());
+        }
+
+        @Test
         void testSetApisRejectNonUpdateBuildersWithoutCorruptingThem() {
             final SqlBuilder query = PSC.select("id").from("users");
             assertThrows(IllegalStateException.class, () -> query.set("name"));
@@ -2331,6 +2391,15 @@ public class AbstractQueryBuilderTest extends TestBase {
                     PSC.select("x").from("t").innerJoin(BlankAliasChildOwner.class, " ").on("t.id = blank_alias_parent.id").build().query());
             assertEquals("SELECT x FROM t INNER JOIN blank_alias_parent q ON t.id = q.id",
                     PSC.select("x").from("t").innerJoin(BlankAliasChildOwner.class, "q").on("t.id = q.id").build().query());
+        }
+
+        @Test
+        void testCompoundSortCanReuseNestedLabelsAcrossSortKeys() {
+            final SP sp = PSC.select("id", "child").from(BlankAliasChildOwner.class).unionSelect(List.of("x", "y", "z")).from("other")
+                    .orderByDesc("child", "id", "child").build();
+            assertSql("SELECT p.id AS \"id\", blank_alias_child.id AS \"child.id\", blank_alias_child.street_name AS \"child.streetName\""
+                    + " FROM blank_alias_parent p UNION SELECT x, y, z FROM other ORDER BY \"child.id\" DESC, \"child.streetName\" DESC, \"id\" DESC,"
+                    + " \"child.id\" DESC, \"child.streetName\" DESC", List.of(), sp);
         }
 
         @Test
@@ -2983,6 +3052,14 @@ public class AbstractQueryBuilderTest extends TestBase {
             // A column genuinely named like a keyword, in lower case, must still be converted: the registry is
             // deliberately upper-case only.
             assertEquals("SELECT id FROM t WHERE x = currentUser", Dsl.PLC.select("id").from("t").where(Filters.expr("x = current_user")).build().query());
+        }
+
+        @Test
+        void testUnicodeIdentifiersAreNotReservedAliasKeywords() {
+            for (final String alias : List.of("\u0130S", "W\u0131TH", "\u017FELECT")) {
+                assertSql("SELECT " + alias + ".id AS \"id\" FROM review_parent " + alias + " WHERE " + alias + ".id = ?", List.of(7),
+                        PSC.select("id").from("review_parent " + alias, ExcludedChildParent.class).where(Filters.eq("id", 7)).build());
+            }
         }
 
         @Test
@@ -3691,6 +3768,23 @@ public class AbstractQueryBuilderTest extends TestBase {
         }
 
         @Test
+        void testGeneratedUnicodeNamesSurviveCompositionAndParsing() {
+            for (final String name : List.of("\uD801\uDC00Name", "e\u0301tat", "a\u200Cb", "a\u200Db", "\u2160code", "a\uFF3Fb")) {
+                assertEquals(name, AbstractQueryBuilder.sanitizeNamedParameterName(name));
+                final SP result = NSB.select("id").from("a").where(Filters.eq(name, 1))
+                        .union(NSB.select("id").from("b").where(Filters.eq(name, 2))).build();
+                assertEquals(List.of(name, name + "_2"), ParsedSql.parse(result.query()).namedParameters(), result.query());
+                assertEquals(List.of(1, 2), result.parameters());
+                final SP ibatis = MSC.select("id").from("a").where(Filters.eq(name, 3)).build();
+                assertEquals(List.of(name), ParsedSql.parse(ibatis.query()).namedParameters(), ibatis.query());
+            }
+            assertEquals("p\uD835\uDFCEid", AbstractQueryBuilder.sanitizeNamedParameterName("\uD835\uDFCEid"));
+            assertEquals("a_b", AbstractQueryBuilder.sanitizeNamedParameterName("a\u200Bb"));
+            assertEquals("a_b", AbstractQueryBuilder.sanitizeNamedParameterName("a\u00ADb"));
+            assertEquals("abc", AbstractQueryBuilder.sanitizeNamedParameterName("\u0301abc"));
+        }
+
+        @Test
         void testParameterNameSanitizationPreservesCornerCases() {
             // Returning valid names directly must retain the old normalization of every other shape.
             final String[][] cases = { { "firstName", "firstName" }, { " u.id ", "id" }, { "COUNT(*)", "COUNT" }, { "___", "param" },
@@ -4153,6 +4247,52 @@ public class AbstractQueryBuilderTest extends TestBase {
         }
 
         @Test
+        void testClauseArraysAreSnapshottedBeforeRenderingCallbacks() {
+            final String[] join = { "a.userId = b.userId", "a.id = b.id" };
+            final String[] group = { "userId", "id" };
+            final String[] order = { "id", "userId" };
+            final SqlBuilder builder = new SqlBuilder(PSC.sqlDialect()) {
+                @Override
+                protected void appendStringExpr(final String expr, final boolean fromColumn) {
+                    if (expr.equals(join[0])) {
+                        join[1] = "1 = 2";
+                    }
+                    super.appendStringExpr(expr, fromColumn);
+                }
+
+                @Override
+                protected void appendColumnName(final String name) {
+                    if ("userId".equals(name)) {
+                        group[1] = "changed";
+                    } else if ("id".equals(name) && calledOpSet.contains("ORDER BY")) {
+                        order[1] = "changed";
+                    }
+                    super.appendColumnName(name);
+                }
+            };
+            builder._op = com.landawn.abacus.util.OperationType.QUERY;
+            builder._propOrColumnNames = List.of("*");
+            assertSql("SELECT * FROM people a JOIN users b ON (a.user_id = b.user_id) AND (a.id = b.id) GROUP BY user_id, id ORDER BY id, user_id",
+                    List.of(), builder.from("people a").join("users b").on(join).groupBy(group).orderBy(order).build());
+            assertEquals("1 = 2", join[1]);
+            assertEquals("changed", group[1]);
+            assertEquals("changed", order[1]);
+        }
+
+        @Test
+        void testOrderByArrayIsStableWhileRenderingLazyUpdate() {
+            final String[] order = { "fullName", "id" };
+            final Dsl named = Dsl.forDialect(NSB.sqlDialect().toBuilder().namedParameterHandler((sql, name) -> {
+                order[1] = "changed";
+                sql.append(':').append(name);
+            }).build());
+
+            final SP expected = NSB.update(DivergentColumnProfile.class).orderBy("fullName", "id").build();
+            assertEquals(expected, named.update(DivergentColumnProfile.class).orderBy(order).build());
+            assertEquals("changed", order[1]);
+        }
+
+        @Test
         void testCollectionGroupingAndOrderingKeepColumnOrder() {
             assertSql("SELECT first_name AS \"firstName\", last_name AS \"lastName\" FROM people GROUP BY last_name, first_name ORDER BY first_name, last_name",
                     List.of(),
@@ -4379,6 +4519,28 @@ public class AbstractQueryBuilderTest extends TestBase {
 
             assertEquals("SELECT * FROM t GROUP BY a ASC ORDER BY b DESC",
                     PSC.select("*").from("t").groupBy("a", SortDirection.ASC).orderBy("b", SortDirection.DESC).build().query());
+        }
+
+        @Test
+        @SuppressWarnings({ "rawtypes", "unchecked" })
+        void testMixedTypeColumnCollectionsFailBeforeClaimingClauseSlots() {
+            final List invalid = List.of("id", 7);
+            final Map invalidSort = Map.of("id", "DESC");
+            final SqlBuilder builder = PSC.select("*");
+            assertThrows(IllegalArgumentException.class, () -> builder.from(invalid));
+            builder.from("people").join("orders");
+            assertThrows(IllegalArgumentException.class, () -> builder.using(invalid));
+            builder.using("id");
+            assertThrows(IllegalArgumentException.class, () -> builder.groupBy(invalid));
+            assertThrows(IllegalArgumentException.class, () -> builder.groupBy(invalidSort));
+            builder.groupBy("id");
+            assertThrows(IllegalArgumentException.class, () -> builder.orderBy(invalid, SortDirection.ASC));
+            assertThrows(IllegalArgumentException.class, () -> builder.orderBy(invalidSort));
+            assertSql("SELECT * FROM people JOIN orders USING (id) GROUP BY id ORDER BY id DESC", List.of(), builder.orderByDesc("id").build());
+
+            final SqlBuilder update = PSC.update("people");
+            assertThrows(IllegalArgumentException.class, () -> update.set(invalid));
+            assertSql("UPDATE people SET age = ?", List.of(20), update.set("age", 20).build());
         }
 
         @Test
@@ -4715,6 +4877,124 @@ public class AbstractQueryBuilderTest extends TestBase {
     @Nested
     class RenderingContracts {
         @Test
+        void testEachPredicateRendersTheLiteralThatWasChecked() {
+            class ChangingExpression extends SqlExpression {
+                int reads;
+
+                ChangingExpression() {
+                    super("id = 1");
+                }
+
+                @Override
+                public String literal() {
+                    return ++reads == 1 ? "id = 1" : "WHERE id = 2";
+                }
+            }
+
+            final ChangingExpression predicate = new ChangingExpression();
+            assertEquals("SELECT * FROM t WHERE id = 1", PSC.select("*").from("t").where(predicate).build().query());
+            assertEquals(1, predicate.reads);
+            assertEquals("SELECT * FROM t GROUP BY id HAVING id = 1", PSC.select("*").from("t").groupBy("id").having(new ChangingExpression()).build().query());
+            assertEquals("SELECT * FROM t JOIN u ON id = 1", PSC.select("*").from("t").join("u").on(new ChangingExpression()).build().query());
+
+            final ChangingExpression custom = new ChangingExpression();
+            final On on = new On(custom);
+            custom.reads = 0;
+            assertEquals("SELECT * FROM t JOIN u ON (id = 1)", lexDialect(PSC, "H2").select("*").from("t").join("u").on(on).build().query());
+            assertEquals(1, custom.reads);
+        }
+
+        @Test
+        void testChangedOperandsAreRecheckedAndRejectedAtomically() {
+            final String[] literal = { "id" };
+            final SqlExpression key = new SqlExpression("id") {
+                @Override
+                public String literal() {
+                    return literal[0];
+                }
+            };
+            final Clause order = new OrderBy(key);
+            final Clause group = new GroupBy(key);
+            final Criteria sorting = Criteria.builder().add(group).add(order).build();
+            final On on = new On(key);
+            final Criteria joining = Criteria.builder().join(new Join("u", on)).build();
+
+            literal[0] = "WHERE id = 1";
+            for (final Condition condition : List.of(group, order, sorting, joining)) {
+                final SqlBuilder builder = PSC.select("id").from("t");
+                assertThrows(IllegalArgumentException.class, () -> builder.append(condition));
+                assertSql("SELECT id FROM t WHERE id = ? ORDER BY id", List.of(2), builder.where(Filters.eq("id", 2)).orderBy("id").build());
+            }
+
+            final SqlBuilder builder = PSC.select("*").from("t").join("u");
+            assertThrows(IllegalArgumentException.class, () -> builder.on(on));
+            assertEquals("SELECT * FROM t JOIN u ON t.id = u.id", builder.on("t.id = u.id").build().query());
+
+            literal[0] = "firstName";
+            assertEquals("SELECT first_name AS \"firstName\" FROM t GROUP BY first_name ORDER BY first_name",
+                    PSC.select("firstName").from("t").append(sorting).build().query());
+        }
+
+        @Test
+        void testCriteriaRendersTheJoinEntitiesAndPredicateItValidated() {
+            final Join join = new Join("u", Filters.eq("u.id", 3)) {
+                private int entityReads;
+                private int predicateReads;
+
+                @Override
+                public ImmutableList<String> joinEntities() {
+                    return ++entityReads == 1 ? ImmutableList.of("u") : ImmutableList.of("v ON t.id = v.id");
+                }
+
+                @Override
+                public Condition condition() {
+                    return ++predicateReads == 1 ? super.condition() : Filters.where(Filters.eq("id", 4));
+                }
+            };
+            final Criteria criteria = Criteria.builder().join(join).build();
+            assertSql("SELECT * FROM t JOIN u ON u.id = ?", List.of(3), PSC.select("*").from("t").append(criteria).build());
+        }
+
+        @Test
+        void testCriteriaCopiesLiveTableNamesBeforeAnotherJoinCanChangeThem() {
+            final List<String> names = new ArrayList<>(List.of("u"));
+            final Join first = new Join("u", Filters.eq("u.id", 1)) {
+                @Override
+                public ImmutableList<String> joinEntities() {
+                    return ImmutableList.wrap(names);
+                }
+            };
+            final Join second = new Join("v", Filters.eq("v.id", 2)) {
+                @Override
+                public Condition condition() {
+                    names.set(0, "other");
+                    return super.condition();
+                }
+            };
+            final Criteria criteria = Criteria.builder().join(first).join(second).build();
+            names.set(0, "u");
+            assertSql("SELECT * FROM t JOIN u ON u.id = ? JOIN v ON v.id = ?", List.of(1, 2), PSC.select("*").from("t").append(criteria).build());
+            assertEquals(List.of("other"), names);
+        }
+
+        @Test
+        void testCriteriaRechecksCustomJoinConnectorBeforeCommittingTheQuery() {
+            final boolean[] present = { true };
+            final Join join = new Join("u", Filters.eq("u.id", 1)) {
+                @Override
+                public Condition condition() {
+                    return present[0] ? super.condition() : null;
+                }
+            };
+            final Criteria criteria = Criteria.builder().join(join).build();
+            final SqlBuilder builder = PSC.select("*").from("t");
+            present[0] = false;
+            assertThrows(IllegalArgumentException.class, () -> builder.append(criteria));
+            present[0] = true;
+            assertSql("SELECT * FROM t JOIN u ON u.id = ?", List.of(1), builder.append(criteria).build());
+        }
+
+        @Test
         void testAppendCriteriaPreflightsRelativeClauseOrderWithoutMutation() {
             assertCriteriaRejectedWithoutMutation(IllegalStateException.class, PSC.select("department").from("users").groupBy("department"),
                     Criteria.builder().where(Filters.eq("active", true)).build(), "SELECT department FROM users GROUP BY department");
@@ -5037,6 +5317,198 @@ public class AbstractQueryBuilderTest extends TestBase {
 
             final SqlBuilder snapshot = PSC.select("id").from("users").append("WHERE value = 'a\\';");
             assertThrows(IllegalArgumentException.class, snapshot::toSubQuery);
+        }
+
+        @Test
+        void testCriteriaCapturesOverriddenPredicateOperands() {
+            final int[] reads = new int[2];
+            final boolean[] rendering = { false };
+            final Not not = new Not(Filters.eq("id", 0)) {
+                @Override
+                public Condition condition() {
+                    return rendering[0] && ++reads[0] > 1 ? Filters.expr("WHERE id = 2") : Filters.expr("id = 1");
+                }
+            };
+            final Junction junction = new Junction(Operator.AND) {
+                @Override
+                public ImmutableList<Condition> conditions() {
+                    return rendering[0] && ++reads[1] > 1 ? ImmutableList.of(Filters.expr("WHERE id = 3")) : ImmutableList.of(not, Filters.eq("b", 2));
+                }
+            };
+
+            final Criteria criteria = Criteria.builder().where(junction).build();
+            final Criteria shared = Criteria.builder().where(Filters.or(junction, junction)).build();
+            rendering[0] = true;
+            for (final Dsl dsl : List.of(PSC, lexDialect(PSC, "H2"))) {
+                reads[0] = reads[1] = 0;
+                assertSql("SELECT * FROM t WHERE (NOT (id = 1)) AND (b = ?)", List.of(2), dsl.select("*").from("t").append(criteria).build());
+                assertEquals(1, reads[0]);
+                assertEquals(1, reads[1]);
+                assertThrows(IllegalArgumentException.class, () -> dsl.select("*").from("t").append(criteria));
+
+                reads[0] = reads[1] = 0;
+                final String branch = "((NOT (id = 1)) AND (b = ?))";
+                assertSql("SELECT * FROM t WHERE " + branch + " OR " + branch, List.of(2, 2), dsl.select("*").from("t").append(shared).build());
+                assertEquals(1, reads[0]);
+                assertEquals(1, reads[1]);
+            }
+
+            final Junction empty = new Junction(Operator.OR) {
+                private int calls;
+
+                @Override
+                public ImmutableList<Condition> conditions() {
+                    return ++calls == 1 ? ImmutableList.empty() : ImmutableList.of(Filters.eq("id", 4));
+                }
+            };
+            assertSql("SELECT * FROM t WHERE 1 = 0", List.of(), PSC.select("*").from("t").where(empty).build());
+        }
+
+        @Test
+        void testCriteriaSnapshotsNestedPredicatesForEachRender() {
+            class ChangingExpression extends SqlExpression {
+                int reads;
+                boolean rendering;
+
+                ChangingExpression() {
+                    super("id = 1");
+                }
+
+                @Override
+                public String literal() {
+                    return rendering && ++reads > 1 ? "WHERE id = 2" : "id = 1";
+                }
+            }
+
+            final ChangingExpression expression = new ChangingExpression();
+            final Condition predicate = Filters.and(expression, Filters.eq("b", 2));
+            final Criteria where = Criteria.builder().where(predicate).build();
+            final Criteria shared = Criteria.builder().where(Filters.or(predicate, expression)).build();
+            final Criteria having = Criteria.builder().having(Filters.not(Filters.or(predicate, Filters.eq("c", 3)))).build();
+            final Criteria joining = Criteria.builder().join("u", new On(predicate)).build();
+            final Clause group = new GroupBy(predicate);
+            final Clause order = new OrderBy(predicate);
+            final Criteria grouping = Criteria.builder().add(group).build();
+            final Criteria ordering = Criteria.builder().add(order).build();
+            expression.rendering = true;
+
+            for (final Dsl dsl : List.of(PSC, lexDialect(PSC, "H2"), lexDialect(PSC, "MySQL"))) {
+                expression.reads = 0;
+                assertSql("SELECT * FROM t WHERE (id = 1) AND (b = ?)", List.of(2), dsl.select("*").from("t").append(where).build());
+                assertEquals(1, expression.reads);
+                final SqlBuilder retry = dsl.select("*").from("t");
+                assertThrows(IllegalArgumentException.class, () -> retry.append(where));
+                expression.reads = 0;
+                assertSql("SELECT * FROM t WHERE (id = 1) AND (b = ?)", List.of(2), retry.where(predicate).build());
+                assertEquals(1, expression.reads);
+
+                expression.reads = 0;
+                assertSql("SELECT * FROM t WHERE ((id = 1) AND (b = ?)) OR (id = 1)", List.of(2), dsl.select("*").from("t").append(shared).build());
+                assertEquals(1, expression.reads);
+                expression.reads = 0;
+                assertSql("SELECT * FROM t GROUP BY id HAVING NOT (((id = 1) AND (b = ?)) OR (c = ?))", List.of(2, 3),
+                        dsl.select("*").from("t").groupBy("id").append(having).build());
+                assertEquals(1, expression.reads);
+                expression.reads = 0;
+                assertSql("SELECT * FROM t JOIN u ON ((id = 1) AND (b = ?))", List.of(2), dsl.select("*").from("t").append(joining).build());
+                assertEquals(1, expression.reads);
+                for (final Condition sort : List.of(group, grouping, order, ordering)) {
+                    final String keyword = sort == group || sort == grouping ? "GROUP BY" : "ORDER BY";
+                    expression.reads = 0;
+                    assertSql("SELECT * FROM t " + keyword + " (id = 1) AND (b = ?)", List.of(2), dsl.select("*").from("t").append(sort).build());
+                    assertEquals(1, expression.reads);
+                    assertThrows(IllegalArgumentException.class, () -> dsl.select("*").from("t").append(sort));
+                }
+            }
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = { "MySQL", "H2" })
+        void testCustomOnRetainsDialectCheckedPredicate(final String product) {
+            final Dsl dsl = lexDialect(PSC, product);
+            final class CustomOn extends On {
+                String text = "1 = 1";
+                int reads;
+
+                CustomOn() {
+                    super(Filters.expr("1 = 1"));
+                }
+
+                @Override
+                public Condition condition() {
+                    reads++;
+                    return Filters.expr(text);
+                }
+            }
+
+            final CustomOn on = new CustomOn();
+            final Criteria criteria = Criteria.builder().join("u", on).build();
+            final SqlExpression dynamic = new SqlExpression("1 = 1") {
+                @Override
+                public String literal() {
+                    return on.text;
+                }
+            };
+            final Criteria raw = Criteria.builder().join("u", dynamic).build();
+            final Criteria nested = Criteria.builder().join("u", Filters.and(dynamic, Filters.eq("u.id", 3))).build();
+            on.text = product.equals("MySQL") ? "--1 = 1" : "1 = 1 // /*";
+            final String rendered = product.equals("MySQL") ? "- -1 = 1" : "1 = 1 // /*\n";
+            on.reads = 0;
+            assertSql("SELECT * FROM t JOIN u ON (" + rendered + ")", List.of(), dsl.select("*").from("t").join("u").on(on).build());
+            assertEquals(1, on.reads);
+            on.reads = 0;
+            assertSql("SELECT * FROM t JOIN u ON (" + rendered + ")", List.of(), dsl.select("*").from("t").append(criteria).build());
+            assertEquals(1, on.reads);
+            assertSql("SELECT * FROM t JOIN u ON " + rendered, List.of(), dsl.select("*").from("t").append(raw).build());
+            assertSql("SELECT * FROM t JOIN u ON (" + rendered + ") AND (u.id = ?)", List.of(3), dsl.select("*").from("t").append(nested).build());
+
+            final SqlBuilder builder = dsl.select("*").from("t");
+            on.text = product.equals("MySQL") ? "# ignored\nWHERE id = 1" : "// ignored\nWHERE id = 1";
+            assertThrows(IllegalArgumentException.class, () -> builder.append(raw));
+            assertThrows(IllegalArgumentException.class, () -> builder.append(nested));
+            builder.join("u");
+            assertThrows(IllegalArgumentException.class, () -> builder.on(on));
+            assertSql("SELECT * FROM t JOIN u ON t.id = u.id", List.of(), builder.on("t.id = u.id").build());
+        }
+
+        @Test
+        void testCustomSortExpressionRetainsCheckedLiteralWithNonEmptyOperator() {
+            final int[] reads = { 0 };
+            final SqlExpression key = new SqlExpression("offset DESC") {
+                @Override
+                public Operator operator() {
+                    return Operator.EQUAL;
+                }
+
+                @Override
+                public String literal() {
+                    return ++reads[0] == 1 ? "offset DESC" : "WHERE id = 2";
+                }
+            };
+            final Clause order = new OrderBy(key);
+            reads[0] = 0;
+            assertEquals("SELECT * FROM t ORDER BY offset DESC", PSC.select("*").from("t").append(order).build().query());
+            assertEquals(1, reads[0]);
+        }
+
+        @Test
+        void testCustomUsingCapturesTheValidatedOperandForEachRender() {
+            final int[] reads = { 0 };
+            final Using using = new Using("original") {
+                @Override
+                public Condition condition() {
+                    return Filters.expr(++reads[0] == 1 ? "(id)" : "(other)");
+                }
+            };
+            final Criteria criteria = Criteria.builder().join("u", using).build();
+            reads[0] = 0;
+            assertSql("SELECT * FROM t JOIN u USING (id)", List.of(), PSC.select("*").from("t").append(criteria).build());
+            assertEquals(1, reads[0]);
+            assertSql("SELECT * FROM t JOIN u USING (other)", List.of(), PSC.select("*").from("t").append(criteria).build());
+            assertEquals(2, reads[0]);
+            reads[0] = 0;
+            assertSql("SELECT * FROM t JOIN u USING (id)", List.of(), PSC.select("*").from("t").join("u").on(using).build());
+            assertEquals(1, reads[0]);
         }
 
         // Regression: the builder's scanners did not know dollar-quoted strings, so the quote in $$'$$ (text on PostgreSQL and
@@ -6580,6 +7052,76 @@ public class AbstractQueryBuilderTest extends TestBase {
         }
 
         @Test
+        void testLargeChildBindingsKeepTheirPositionWhenReused() {
+            final List<Integer> ids = IntStream.range(1, 2_049).boxed().toList();
+            final SubQuery snapshot = PSC.select("id").from("original").where(Filters.in("id", ids)).toSubQuery();
+            final List<Object> expected = new ArrayList<>();
+            expected.add(0);
+            expected.addAll(ids);
+            expected.addAll(ids);
+            expected.add(2_049);
+            final SP nested = PSC.select("id").from("current")
+                    .where(Filters.and(Filters.eq("a", 0), Filters.in("id", snapshot), Filters.in("otherId", snapshot), Filters.eq("b", 2_049))).build();
+            assertEquals(expected, nested.parameters());
+            assertEquals(expected.size(), ParsedSql.parse(nested.query()).parameterCount());
+            assertEquals(ids, snapshot.parameters());
+
+            final SqlBuilder second = PSC.select("id").from("entries").where(Filters.in("id", ids));
+            final SP union = PSC.select("id").from("drafts").where(Filters.eq("type", 0)).union(second).build();
+            assertEquals(expected.subList(0, ids.size() + 1), union.parameters());
+        }
+
+        @Test
+        void testSetOperationOperandsAreValidatedAndCapturedBeforeRendering() {
+            final class MutableUnion extends Union {
+                Condition current;
+
+                MutableUnion(final SubQuery query) {
+                    super(query);
+                    current = query;
+                }
+
+                @Override
+                public Condition condition() {
+                    return current;
+                }
+            }
+
+            final SubQuery operand = Filters.subQuery("SELECT id FROM archive");
+            final MutableUnion union = new MutableUnion(operand);
+            final Criteria criteria = Criteria.builder().where(Filters.eq("id", 7)).add(union).build();
+            for (final Condition clause : List.of(union, criteria)) {
+                final SqlBuilder parent = PSC.select("id").from("users");
+                union.current = null;
+                assertThrows(IllegalArgumentException.class, () -> parent.append(clause));
+                union.current = Filters.eq("id", 4);
+                assertThrows(IllegalArgumentException.class, () -> parent.append(clause));
+                assertSql("SELECT id FROM users WHERE id = ?", List.of(8), parent.where(Filters.eq("id", 8)).build());
+            }
+
+            union.current = operand;
+            final Dsl custom = Dsl.forDialect(NSC.sqlDialect().toBuilder().namedParameterHandler((sql, name) -> {
+                union.current = Filters.eq("id", 99);
+                sql.append('@').append(name);
+            }).build());
+            assertSql("SELECT id FROM users WHERE id = @id UNION SELECT id FROM archive", List.of(7),
+                    custom.select("id").from("users").append(criteria).build());
+        }
+
+        @Test
+        void testCustomSetOperandIsCheckedAsRendered() {
+            final SubQuery query = new SubQuery("SELECT id FROM archive") {
+                @Override
+                public String rawSql() {
+                    return "ORDER BY id";
+                }
+            };
+            final SqlBuilder parent = PSC.select("id").from("users");
+            assertThrows(IllegalArgumentException.class, () -> parent.append(new Union(query)));
+            assertSql("SELECT id FROM users UNION SELECT id FROM archive", List.of(), parent.union("SELECT id FROM archive").build());
+        }
+
+        @Test
         void testAppendStandaloneSetOperationClauseValidatesLikeSetOperationMethods() {
             // The operand must be a complete read-only SELECT sub-query, exactly as on the
             // union(String)/union(builder)/Criteria set-operation routes.
@@ -7137,6 +7679,21 @@ public class AbstractQueryBuilderTest extends TestBase {
         }
 
         @Test
+        void testCompoundOrderingUsesFirstEntityAndEachOperandResolvesItsOwnColumns() {
+            assertSql("SELECT a.f_name FROM profile a UNION SELECT b.archived_name FROM profile_archive b WHERE b.archived_name = ? ORDER BY f_name DESC",
+                    List.of("Bo"), PSB.select("fullName").from(DivergentColumnProfile.class, "a").unionSelect(List.of("fullName"))
+                            .from(ArchivedProfile.class, "b").where(Filters.eq("fullName", "Bo")).orderByDesc("fullName").build());
+            assertSql("SELECT fullName FROM raw_profile INTERSECT SELECT b.archived_name FROM profile_archive b ORDER BY fullName", List.of(),
+                    PSB.select("fullName").from("raw_profile").intersectSelect(List.of("fullName")).from(ArchivedProfile.class, "b").orderBy("fullName").build());
+            assertSql("SELECT a.f_name FROM profile a UNION ALL SELECT fullName FROM raw_profile WHERE fullName = ? UNION SELECT archived_name FROM profile_archive ORDER BY f_name",
+                    List.of("Bo"), PSB.select("fullName").from(DivergentColumnProfile.class, "a").unionAllSelect(List.of("fullName"))
+                            .from("raw_profile").where(Filters.eq("fullName", "Bo")).unionSelect(List.of("fullName")).from(ArchivedProfile.class).orderBy("fullName").build());
+            assertSql("SELECT a.f_name AS \"fullName\" FROM profile a UNION SELECT b.archived_name AS \"fullName\" FROM profile_archive b ORDER BY \"fullName\"",
+                    List.of(), PSC.select("fullName").from(DivergentColumnProfile.class, "a").unionSelect(List.of("fullName")).from(ArchivedProfile.class, "b")
+                            .orderBy("fullName").build());
+        }
+
+        @Test
         void testOrderByAfterUnionSelectFromEntityAliasIsUnqualified() {
             String sql = PSB.select("firstName")
                     .from(Account.class, "acc")
@@ -7336,6 +7893,44 @@ public class AbstractQueryBuilderTest extends TestBase {
                             .where(Filters.in("id", Filters.subQuery("SELECT id FROM u WHERE arr[1:?] = x", Arrays.asList(3))))
                             .build()
                             .query());
+        }
+
+        @Test
+        void testChildParameterRenamingDistinguishesJsonKeysSliceBoundsAndTypeCasts() {
+            final SqlBuilder child = NSC.select("JSON_OBJECT('k':id)", "arr[f(x):id]").from("b").where(Filters.eq("id", 2));
+            final SP result = NSC.select("x", "y").from("a").where(Filters.eq("id", 1)).union(child).build();
+            assertSql("SELECT x, y FROM a WHERE id = :id UNION SELECT JSON_OBJECT('k':id), arr[f(x):id] FROM b WHERE id = :id_2", List.of(1, 2), result);
+            assertEquals(2, ParsedSql.parse(result.query()).parameterCount());
+
+            final Dsl custom = Dsl.forDialect(NSC.sqlDialect().toBuilder()
+                    .namedParameterHandler((sql, name) -> sql.append(':').append(name.toUpperCase(java.util.Locale.ROOT))).build());
+            final SP cast = NSC.select("x").from("a").where(Filters.eq("text", 1))
+                    .union(custom.select("c::TEXT").from("b").where(Filters.eq("text", 2))).build();
+            assertSql("SELECT x FROM a WHERE text = :text UNION SELECT c::TEXT FROM b WHERE text = :text_2", List.of(1, 2), cast);
+            assertEquals(2, ParsedSql.parse(cast.query()).parameterCount());
+        }
+
+        @Test
+        void testChildParameterRenamingPreservesSqlServerBracketAliases() {
+            final Dsl server = lexDialect(NSC, "Microsoft SQL Server");
+            final SqlBuilder child = server.select("col[:id]").from("b").where(Filters.eq("id", 2));
+            assertSql("SELECT x FROM a WHERE id = :id UNION SELECT col[:id] FROM b WHERE id = :id_2", List.of(1, 2),
+                    server.select("x").from("a").where(Filters.eq("id", 1)).union(child).build());
+        }
+
+        @Test
+        void testComposedCustomTokensKeepArraySliceBoundsSeparateFromCasts() {
+            final Dsl at = Dsl.forDialect(NSC.sqlDialect().toBuilder().namedParameterHandler((sql, name) -> sql.append('@').append(name)).build());
+            final SubQuery slice = Filters.subQuery("SELECT id FROM u WHERE x = ANY(arr[1:?]) AND y = ?::int", List.of(3, 4));
+            final String childSql = "SELECT id FROM b WHERE id IN (SELECT id FROM u WHERE x = ANY(arr[1: :param]) AND y = :param_2::int)";
+            final SP union = NSC.select("id").from("a").union(at.select("id").from("b").where(Filters.in("id", slice))).build();
+            assertSql("SELECT id FROM a UNION " + childSql, List.of(3, 4), union);
+            assertEquals(2, ParsedSql.parse(union.query()).parameterCount());
+
+            final SubQuery snapshot = at.select("id").from("b").where(Filters.in("id", slice)).toSubQuery();
+            final SP nested = NSC.select("id").from("a").where(Filters.in("id", snapshot)).build();
+            assertSql("SELECT id FROM a WHERE id IN (" + childSql + ")", List.of(3, 4), nested);
+            assertEquals(2, ParsedSql.parse(nested.query()).parameterCount());
         }
 
         @Test
@@ -8587,27 +9182,68 @@ public class AbstractQueryBuilderTest extends TestBase {
                 builder.build();
             }
 
+            @Test
+            void testFromTemporalTableBoundsAreNotAliasesBeforeHints() {
+                for (final Dsl dsl : List.of(PSC, lexDialect(PSC, "Microsoft SQL Server"))) {
+                    for (final String period : List.of("ALL", "BETWEEN @a AND @b", "FROM @a TO @b", "AS OF @start", "CONTAINED IN (@a, @b)",
+                            "between '2025-01-01' and /* end */ '2026-01-01'")) {
+                        final String table = "account FOR SYSTEM_TIME " + period;
+                        for (final String alias : List.of("", " a", " AS a")) {
+                            final String from = table + alias + " WITH (NOLOCK)";
+                            final String column = alias.isEmpty() ? "first_name" : "a.first_name";
+                            assertSql("SELECT " + column + " AS \"firstName\" FROM " + from + " WHERE " + column + " = ?", List.of("A"),
+                                    dsl.select("firstName").from(from, Account.class).where(Filters.eq("firstName", "A")).build());
+                        }
+                    }
+                }
+            }
+
+            @Test
+            void testHintsPreserveEntityMappingsAndAliasBoundaries() {
+                for (final String hint : List.of("WITH (NOLOCK)", "WITH (INDEX (ix))", "USE INDEX (i)", "IGNORE KEY FOR ORDER BY (i)", "FORCE INDEX FOR GROUP BY (i)",
+                        "USE INDEX (a1) IGNORE INDEX (i)", "USE INDEX FOR JOIN (i) USE INDEX FOR GROUP BY (a) IGNORE KEY FOR ORDER BY (b)")) {
+                    assertSql("SELECT a.archived_name AS \"fullName\" FROM profile_archive AS a " + hint + " WHERE a.id = ?", List.of(3),
+                            PSC.select("fullName").from(ArchivedProfile.class, "AS a " + hint).where(Filters.eq("id", 3)).build());
+                    assertSql("SELECT id FROM people JOIN profile_archive a " + hint + " ON a.archived_name = ? WHERE a.id = ?", List.of("Bo", 3),
+                            PSC.select("id").from("people").join(ArchivedProfile.class, "a " + hint).on(Filters.eq("a.fullName", "Bo"))
+                                    .where(Filters.eq("a.id", 3)).build());
+                }
+
+                assertSql("SELECT \"a b\".archived_name AS \"fullName\" FROM profile_archive AS \"a b\" WITH (INDEX (ix)) /* hint */", List.of(),
+                        PSC.select("fullName").from("profile_archive AS \"a b\" WITH (INDEX (ix)) /* hint */", ArchivedProfile.class).build());
+                assertSql("SELECT archived_name AS \"fullName\" FROM profile_archive USE INDEX (i)", List.of(),
+                        PSC.select("fullName").from("profile_archive USE INDEX (i)", ArchivedProfile.class).build());
+                final String hints = "USE INDEX FOR JOIN (i) /* next */ IGNORE KEY FOR ORDER BY (`idx)`)";
+                assertSql("SELECT a.archived_name AS \"fullName\" FROM profile_archive a " + hints + " JOIN other o ON a.id = o.id", List.of(),
+                        PSC.select("fullName").from("profile_archive a " + hints, ArchivedProfile.class).join("other o").on("a.id = o.id").build());
+                for (final String bad : List.of("USE INDEX (i) IGNORE KEY (", "USE KEY (i) WITH (NOLOCK)", "WITH (NOLOCK) USE INDEX (i)",
+                        "USE INDEX (i) IGNORE INDEX (j) WHERE id = 1")) {
+                    assertThrows(IllegalArgumentException.class, () -> PSC.select("id").from(ArchivedProfile.class, "a " + bad), bad);
+                }
+                assertThrows(IllegalArgumentException.class, () -> PSC.selectFrom(AliasedOrder.class, "c WITH (NOLOCK)", true));
+            }
+
             // Regression: the JOIN of a MySQL index hint "{USE|IGNORE|FORCE} {INDEX|KEY} FOR JOIN (index_list)" was read as a
             // JOIN separator, so FOR became the primary alias and every entity column was qualified with "FOR.".
             @Test
             void testFromIndexHintForJoinIsNotJoinSeparator() {
                 final Dsl mySql = dialect("MySQL");
                 SqlBuilder builder = mySql.select("*").from("account a FORCE INDEX FOR JOIN (idx_name)");
-                assertEquals("account a FORCE INDEX FOR JOIN (idx_name)", builder._tableName);
-                assertNull(builder._tableAlias);
+                assertEquals("account", builder._tableName);
+                assertEquals("a", builder._tableAlias);
                 builder.build();
 
-                assertSql("SELECT firstName FROM account a USE KEY FOR JOIN (i) WHERE id = ?", List.of(1),
+                assertSql("SELECT a.firstName FROM account a USE KEY FOR JOIN (i) WHERE a.id = ?", List.of(1),
                         mySql.select("firstName").from("account a USE KEY FOR JOIN (i)", Account.class).where(Filters.eq("id", 1)).build());
-                assertSql("SELECT firstName FROM account a IGNORE INDEX FOR JOIN (i) WHERE id = ?", List.of(1),
+                assertSql("SELECT a.firstName FROM account a IGNORE INDEX FOR JOIN (i) WHERE a.id = ?", List.of(1),
                         mySql.select("firstName").from(Account.class, "a IGNORE INDEX FOR JOIN (i)").where(Filters.eq("id", 1)).build());
 
                 // A real JOIN after the hint still separates the table references, in from(String...) too.
                 builder = PSB.select("*").from("account a USE INDEX FOR JOIN (i) JOIN device d ON d.account_id = a.id");
-                assertEquals("account a USE INDEX FOR JOIN (i)", builder._tableName);
+                assertEquals("account", builder._tableName);
                 builder.build();
                 builder = mySql.select("*").from("account a FORCE INDEX FOR JOIN (i)", "device d");
-                assertEquals("account a FORCE INDEX FOR JOIN (i)", builder._tableName);
+                assertEquals("account", builder._tableName);
                 builder.build();
 
                 // FOR inside a comment, or not part of an index hint, does not hide the JOIN.
@@ -8632,17 +9268,18 @@ public class AbstractQueryBuilderTest extends TestBase {
                         "account a USE INDEX FOR JOIN /*c*/ (i)", "account a USE INDEX/*c*/FOR/*d*/JOIN/*e*/(i)", "account a FORCE KEY -- c\n FOR JOIN (i)",
                         "account a IGNORE INDEX # c\n FOR JOIN (i)")) {
                     final SqlBuilder builder = mySql.select("firstName").from(from, Account.class);
-                    assertEquals(from, builder._tableName, from);
-                    assertNull(builder._tableAlias, from);
-                    assertSql("SELECT firstName FROM " + from + " WHERE id = ?", List.of(1), builder.where(Filters.eq("id", 1)).build());
+                    assertEquals("account", builder._tableName, from);
+                    assertEquals("a", builder._tableAlias, from);
+                    assertSql("SELECT a.firstName FROM " + from + " WHERE a.id = ?", List.of(1), builder.where(Filters.eq("id", 1)).build());
                 }
 
                 // Under the dialect-agnostic default too, and a real JOIN after a commented hint still separates the references.
                 final SqlBuilder defaultDialect = PSB.select("*").from("account a USE INDEX /*c*/ FOR JOIN (i)");
-                assertNull(defaultDialect._tableAlias);
+                assertEquals("a", defaultDialect._tableAlias);
                 defaultDialect.build();
                 final SqlBuilder joined = PSB.select("*").from("account a USE INDEX /*c*/ FOR JOIN (i) JOIN device d ON d.account_id = a.id");
-                assertEquals("account a USE INDEX /*c*/ FOR JOIN (i)", joined._tableName);
+                assertEquals("account", joined._tableName);
+                assertEquals("a", joined._tableAlias);
                 joined.build();
             }
         }
@@ -10622,25 +11259,99 @@ public class AbstractQueryBuilderTest extends TestBase {
         }
 
         @Test
-        void testMutationCheckpointRestoresFirstSelectKeywordEndIdx() throws Exception {
-            final java.lang.reflect.Field field = AbstractQueryBuilder.class.getDeclaredField("_firstSelectKeywordEndIdx");
-            field.setAccessible(true);
+        void testMutationCheckpointRestoresFirstOperandAndProjectionBoundary() throws Exception {
+            final java.lang.reflect.Field operand = AbstractQueryBuilder.class.getDeclaredField("_firstOperand");
+            final java.lang.reflect.Field end = AbstractQueryBuilder.class.getDeclaredField("_firstProjectionEnd");
+            operand.setAccessible(true);
+            end.setAccessible(true);
 
-            final SqlBuilder builder = PSC.select("id").from("t");
-            assertEquals(-1, field.getInt(builder));
+            final SqlBuilder builder = PSC.select("firstName").from("t");
+            final int boundary = builder._sb.indexOf(" FROM t") + 5;
+            assertNull(operand.get(builder));
+            assertEquals(boundary, end.getInt(builder));
 
             assertThrows(IllegalStateException.class, () -> builder.mutateAtomically(() -> {
-                builder.union("SELECT id FROM u");
+                builder.distinct().union("SELECT id FROM u");
                 try {
-                    assertTrue(field.getInt(builder) > 0);
+                    assertNotNull(operand.get(builder));
+                    assertEquals(boundary + " DISTINCT".length(), end.getInt(builder));
                 } catch (final IllegalAccessException e) {
                     throw new AssertionError(e);
                 }
                 throw new IllegalStateException("rollback");
             }));
 
-            assertEquals(-1, field.getInt(builder));
-            assertEquals("SELECT id FROM t UNION SELECT id FROM v ORDER BY id", builder.union("SELECT id FROM v").orderBy("id").build().query());
+            assertNull(operand.get(builder));
+            assertEquals(boundary, end.getInt(builder));
+            assertSql("SELECT first_name AS \"firstName\" FROM t UNION SELECT id FROM v ORDER BY \"firstName\"", List.of(),
+                    builder.union("SELECT id FROM v").orderBy("firstName").build());
+        }
+
+        @Test
+        void testPostgresJsonKeyExpressionsOnClauseNamedColumns() {
+            final Dsl postgres = lexDialect(PSC, "PostgreSQL");
+            for (final String key : List.of("tag_key", "lower(tag_key)", "$tag$key$tag$", "'key'", "('key' || id)", "CAST(tag_key AS text)",
+                    "first", "last", "next", "rows")) {
+                final String expression = "minus ? " + key;
+                assertSql("SELECT * FROM t WHERE has_tag = " + expression, List.of(),
+                        postgres.select("*").from("t").where(Filters.eq("hasTag", Filters.expr(expression))).build());
+                assertSql("UPDATE t SET x = " + expression, List.of(), postgres.update("t").set("x", Filters.expr(expression)).build());
+            }
+        }
+
+        @Test
+        void testPostgresLogicalExpressionsOnClauseNamedColumns() {
+            final Dsl postgres = lexDialect(PSC, "PostgreSQL");
+            for (final String expression : List.of("minus AND enabled", "minus OR enabled", "minus isnull", "minus notnull")) {
+                assertSql("UPDATE t SET x = " + expression, List.of(), postgres.update("t").set("x", Filters.expr(expression)).build());
+            }
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = { "MySQL", "H2" })
+        void testScalarAssignmentsUseDialectLexicalRules(final String product) {
+            final Dsl dsl = lexDialect(PSC, product);
+            final String literal = product.equals("MySQL") ? "--1" : "price // /* price is final\n+ 5";
+            final String rendered = product.equals("MySQL") ? "- -1" : literal;
+            assertSql("UPDATE items SET price = " + rendered, List.of(), dsl.update("items").set("price", Filters.expr(literal)).build());
+            assertSql("INSERT INTO items (price) VALUES (" + rendered + ")", List.of(), dsl.insert(Map.of("price", Filters.expr(literal))).into("items").build());
+
+            final String comment = product.equals("MySQL") ? "# ignored" : "// ignored";
+            for (final String invalid : List.of(comment, comment + "\nWHERE id = 2", "1 " + comment + "\n /* open", "OFFSET (5) ROWS",
+                    "OFFSET (5) LIMIT 10", "OFFSET +5 LIMIT 10", "LIMIT (5) FOR UPDATE")) {
+                assertThrows(IllegalArgumentException.class, () -> dsl.update("items").set("price", Filters.expr(invalid)).build(), invalid);
+                assertThrows(IllegalArgumentException.class, () -> dsl.insert(Map.of("price", Filters.expr(invalid))).into("items").build(), invalid);
+            }
+        }
+
+        @Test
+        void testScalarParameterUsesTheValidatedLiteralEvenForDynamicExpressions() {
+            final class ChangingExpression extends SqlExpression {
+                private int reads;
+
+                ChangingExpression() {
+                    super("unitPrice");
+                }
+
+                @Override
+                public String literal() {
+                    return ++reads == 1 ? "unitPrice" : "ORDER BY id";
+                }
+            }
+
+            for (final Dsl dsl : List.of(PSC, NSC, MSC, SCSB)) {
+                final ChangingExpression price = new ChangingExpression();
+                assertSql("UPDATE items SET cost = unit_price", List.of(), dsl.update("items").set("cost", price).build());
+                assertEquals(1, price.reads);
+                assertSql("INSERT INTO items (cost) VALUES (unit_price)", List.of(), dsl.insert(Map.of("cost", new ChangingExpression())).into("items").build());
+
+                // Predicate construction and rendering are separate operations. Reject a later change to a clause
+                // and roll back any partially rendered predicate before the builder is reused.
+                final Condition condition = Filters.eq("cost", new ChangingExpression());
+                final SqlBuilder select = dsl.select("id").from("items");
+                assertThrows(IllegalArgumentException.class, () -> select.where(condition));
+                assertSql("SELECT id FROM items WHERE cost = unit_price", List.of(), select.where(Filters.eq("cost", Filters.expr("unitPrice"))).build());
+            }
         }
 
         @Test
@@ -10682,6 +11393,20 @@ public class AbstractQueryBuilderTest extends TestBase {
             custom.set("firstName", "Ada").set("lastName", "Lovelace", "status", "ACTIVE").set("a", 1, "b", 2, "c", 3);
             assertEquals(3, custom.setMapCalls);
             assertEquals("UPDATE users SET first_name = ?, last_name = ?, status = ?, a = ?, b = ?, c = ?", custom.build().query());
+        }
+
+        @Test
+        void testReleaseDropsDerivedFromAndEntityMetadataWhilePreservingBindings() {
+            final SqlBuilder child = NSC.select("id").from("people").where(Filters.eq("name", "Bo"));
+            final SqlBuilder parent = NSC.select("*").from(child, "p").join(ArchivedProfile.class, "a").on("a.id = p.id").distinct();
+            assertTrue(parent._tableName.contains("SELECT"));
+            assertNotNull(parent._aliasPropColumnNameMap);
+            assertSql("SELECT DISTINCT * FROM (SELECT id FROM people WHERE name = :name) p JOIN profile_archive a ON a.id = p.id", List.of("Bo"), parent.build());
+            assertNull(parent._tableName);
+            assertNull(parent._tableAlias);
+            assertNull(parent._selectModifier);
+            assertNull(parent._aliasPropColumnNameMap);
+            assertEquals(List.of("Bo"), parent._parameters);
         }
 
         @Test
@@ -11284,7 +12009,7 @@ public class AbstractQueryBuilderTest extends TestBase {
 
         @Test
         void testTrailingIndexHintWithQuotedCloseParenAndSelectFromSubEntityInvalidAlias() {
-            assertEquals("SELECT first_name AS \"firstName\" FROM account a USE INDEX (`idx)1`)",
+            assertEquals("SELECT a.first_name AS \"firstName\" FROM account a USE INDEX (`idx)1`)",
                     PSC.select("firstName").from(Account.class, "a USE INDEX (`idx)1`)").build().query());
             assertEquals("SELECT * FROM account a FORCE KEY FOR JOIN (\"idx)1\")",
                     PSC.select("*").from(Account.class, "a FORCE KEY FOR JOIN (\"idx)1\")").build().query());
