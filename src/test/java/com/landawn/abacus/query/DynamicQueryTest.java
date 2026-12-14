@@ -97,6 +97,20 @@ public class DynamicQueryTest extends TestBase {
         }
 
         @Test
+        void testEscapeStringBeforeAlternativeQuotedFragmentKeepsFollowingPredicateVisible() {
+            // A later q'...' activates a reading where the earlier E prefix did not enable escapes.
+            final Builder builder = DynamicQuery.builder();
+            builder.where().append("x = E'\\''").and("y = q'[a -- note]'").and("id = ?");
+            assertEquals("WHERE x = E'\\'' AND y = q'[a -- note]'\n AND id = ?", builder.build());
+
+            final Builder merged = DynamicQuery.builder();
+            merged.select().append("E'\\''");
+            merged.from().append("t");
+            merged.where().append("y = q'[a -- note]'").and("id = ?");
+            assertEquals("SELECT E'\\'' FROM t WHERE y = q'[a -- note]'\n AND id = ?", merged.build());
+        }
+
+        @Test
         void testEscapedBracketDoesNotDisturbRepeatedQuotedPredicates() {
             final Builder builder = DynamicQuery.builder();
             final DynamicQuery.WhereClause where = builder.where().append("[a]]b] IS NULL");
@@ -137,6 +151,16 @@ public class DynamicQueryTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> from.append(List.of("v = 'x -- y'", "'b", "z = 'q /*'")));
             builder.where().append("' || ?");
             assertEquals("SELECT 'a FROM t WHERE ' || ?", builder.build());
+
+            // The escaped bracket requests a merge check. A rejected group must also restore
+            // that flag and the last kind of quoted marker, which was a compact dash pair.
+            final Builder escaped = DynamicQuery.builder();
+            final DynamicQuery.FromClause tables = escaped.from().append("users [a]]'b]").append("v='--X'");
+            final long before = tables.fragmentState.snapshot();
+            assertThrows(IllegalArgumentException.class, () -> tables.append(List.of("v='-- X'", "'b", "z = 'q /*'")));
+            assertEquals(before, tables.fragmentState.snapshot());
+            tables.append("v='--Y'").append("v='-- X'");
+            assertEquals("FROM users [a]]'b], v='--X'\n, v='--Y', v='-- X'\n", escaped.build());
         }
 
         @Test
@@ -156,8 +180,9 @@ public class DynamicQueryTest extends TestBase {
         }
 
         @Test
-        void testGrowingEntryViewAndEmptyMapLeaveNoPartialAliases() {
-            for (final int reportedSize : List.of(0, 1)) {
+        void testGrowingOrShrinkingEntryViewAndEmptyMapLeaveNoPartialAliases() {
+            // A pair array allocated from the largest stale size would exceed the VM array limit.
+            for (final int reportedSize : List.of(0, 1, Integer.MAX_VALUE / 2)) {
                 final Map<String, String> live = new AbstractMap<>() {
                     @Override
                     public Set<Entry<String, String>> entrySet() {
@@ -181,6 +206,28 @@ public class DynamicQueryTest extends TestBase {
         }
 
         @Test
+        void testMixedDollarQuotesExposeH2LineCommentWithoutSlashes() {
+            final String fragment = "x = $name$ || $$'$$ -- note '$name$";
+            final Builder builder = DynamicQuery.builder();
+            builder.where().append(fragment).and("id = ?");
+            assertEquals("WHERE " + fragment + "\n AND id = ?", builder.build());
+
+            final Builder quoted = DynamicQuery.builder();
+            quoted.where().append("x = $$'--'$$").and("id = ?");
+            assertEquals("WHERE x = $$'--'$$ AND id = ?", quoted.build());
+        }
+
+        @Test
+        void testOrdinaryQuoteScanHandlesDoubledAndMixedDelimiters() {
+            for (final String text : List.of("name = 'O''Brien'", "\"a\"\"b\" = '\"'", "\"can't\" = 'ok'", "name = '' AND \"key\" = ?")) {
+                assertFalse(DynamicQuery.mayEndInsideOpenRegion(text), text);
+            }
+            for (final String text : List.of("name = 'O''Brien", "\"a\"\"b", "\"a'", "x = '\"' AND \"key")) {
+                assertTrue(DynamicQuery.mayEndInsideOpenRegion(text), text);
+            }
+        }
+
+        @Test
         @SuppressWarnings({ "rawtypes", "unchecked" })
         void testRawFragmentsAreRejectedBeforeAppendingAnyText() {
             final Builder builder = DynamicQuery.builder();
@@ -192,6 +239,60 @@ public class DynamicQueryTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> select.append(invalidKey));
             assertThrows(IllegalArgumentException.class, () -> select.append(invalidAlias));
             assertEquals("SELECT id", builder.build());
+        }
+
+        private static Builder withAmbiguousPrefix(final String initial, final boolean merge) {
+            final Builder builder = DynamicQuery.builder();
+            if (merge) {
+                builder.select().append(initial);
+                builder.from().append("t");
+            } else {
+                builder.where().append(initial);
+            }
+            return builder;
+        }
+
+        @Test
+        void testRepeatedQuotedDashesAndHashesAfterMixedDollarQuotes() {
+            // PostgreSQL closes the tagged literal. H2 still sees an open $$ string, so the
+            // clause remains ambiguous even across thousands of otherwise ordinary predicates.
+            final String initial = "x = $a$ $$ $a$";
+            final String predicates = "v='--X'" + " OR v='--X'".repeat(2_999) + " OR v='# X'".repeat(3_000);
+            org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), () -> {
+                for (final boolean merge : List.of(false, true)) {
+                    final Builder builder = withAmbiguousPrefix(initial, merge);
+                    final DynamicQuery.WhereClause where = builder.where();
+                    for (final String predicate : List.of("v='--X'", "v='# X'")) {
+                        for (int i = 0; i < 3_000; i++) {
+                            where.or(predicate);
+                        }
+                    }
+                    where.and("$$ // tail").and("id = ?");
+                    final String prefix = merge ? "SELECT " + initial + " FROM t WHERE " : "WHERE " + initial + " OR ";
+                    assertEquals(prefix + predicates + " AND $$ // tail\n AND id = ?", builder.build());
+                }
+            });
+        }
+
+        @Test
+        void testChangingQuotedMarkerOrOracleDelimiterChecksThePrefixAgain() {
+            for (final boolean merge : List.of(false, true)) {
+                // Compact dashes leave MySQL's quote open. A subsequent spaced pair or hash
+                // exposes a second comment even though other readings consumed the first one.
+                for (final String marker : List.of("--", "#")) {
+                    final String initial = "name LIKE 'x' ESCAPE '\\'";
+                    final Builder builder = withAmbiguousPrefix(initial, merge);
+                    builder.where().and("v='--X'").and("v='--Y'").and("v='" + marker + " X'").and("v='" + marker + " Y'").and("id = ?");
+                    final String prefix = merge ? "SELECT " + initial + " FROM t WHERE " : "WHERE " + initial + " AND ";
+                    assertEquals(prefix + "v='--X'\n AND v='--Y' AND v='" + marker + " X'\n AND v='" + marker + " Y' AND id = ?", builder.build());
+                }
+
+                // Only the apostrophe directly after '=' can close the alternative literal.
+                final Builder oracle = withAmbiguousPrefix("x = q'=abc", merge);
+                oracle.where().and("v = '--X'").and("v = '--X'").and("v='--X'").and("v='--X'").and("id = ?");
+                final String prefix = merge ? "SELECT x = q'=abc FROM t WHERE " : "WHERE x = q'=abc AND ";
+                assertEquals(prefix + "v = '--X'\n AND v = '--X' AND v='--X'\n AND v='--X' AND id = ?", oracle.build());
+            }
         }
 
         @Test
@@ -2838,6 +2939,32 @@ public class DynamicQueryTest extends TestBase {
             assertTrue(sql.contains("SELECT"));
             assertTrue(sql.contains("user_id AS uid"));
             assertTrue(sql.contains("user_name AS uname"));
+        }
+
+        @Test
+        void testNegativeMapSizeHintDoesNotOverrideObservedEntries() {
+            final Map<String, String> map = new AbstractMap<>() {
+                @Override
+                public Set<Entry<String, String>> entrySet() {
+                    return new java.util.AbstractSet<>() {
+                        @Override
+                        public Iterator<Entry<String, String>> iterator() {
+                            return List.of(Map.entry("id", "uid"), Map.entry("name", "label")).iterator();
+                        }
+
+                        @Override
+                        public int size() {
+                            return -1;
+                        }
+                    };
+                }
+            };
+
+            final Builder builder = DynamicQuery.builder();
+            builder.select().append(map);
+            assertEquals("SELECT id AS uid, name AS label", builder.build());
+            assertEquals(List.of("uid", "label"), Filters.allEqual(map).parameters());
+            assertEquals("SELECT id AS \"uid\", name AS \"label\" FROM t", Dsl.PSC.select(map).from("t").build().query());
         }
 
         @Test

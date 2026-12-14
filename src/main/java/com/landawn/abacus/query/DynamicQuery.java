@@ -182,8 +182,8 @@ public final class DynamicQuery {
         // Snapshot through entrySet() once so AbstractMap subclasses that inherit size() from entrySet()
         // are not queried twice, and so a live view whose reported size is stale (0 -> non-empty) is still rendered.
         final Set<Map.Entry<String, String>> entries = values.entrySet();
-        final int expectedSize = entries.size();
-        String[] pairs = expectedSize == 0 ? N.EMPTY_STRING_ARRAY : new String[Math.max(2, expectedSize * 2)];
+        final int expectedSize = QueryUtil.mapSnapshotSizeHint(entries);
+        String[] pairs = expectedSize == 0 ? N.EMPTY_STRING_ARRAY : new String[expectedSize * 2];
         int count = 0;
 
         for (final Map.Entry<?, ?> entry : entries) {
@@ -251,9 +251,10 @@ public final class DynamicQuery {
      * <p>An earlier fragment can leave a quote or block comment open that a later one closes, exposing a comment token
      * the later fragment seemed to quote ({@code "x = 'a"} then {@code "' -- trailing"}). {@code state} records whether
      * that is possible, so the whole buffer is rescanned only while it is: otherwise each fragment is checked with just
-     * the character before it (which can complete a {@code --} or {@code //}), and a wide clause builds in linear time. A fragment that
-     * directly abuts earlier text (a placeholder prefix) can also continue that text's last token or quoted region, so
-     * it is checked against the whole buffer as well.</p>
+     * the character before it (which can complete a {@code --} or {@code //}). Even when readings disagree about
+     * an open quote, repeated simple literals can share a prefix check as described by
+     * {@link #quotedCommentMarker(CharSequence, int, int)}. A fragment that directly abuts earlier text
+     * (a placeholder prefix) can continue its last token or quoted region and may need a new check.</p>
      *
      * @param sb the buffer to append to
      * @param state the lexical state of {@code sb}, updated here
@@ -283,12 +284,12 @@ public final class DynamicQuery {
                 || joined != null && mayEndInsideLineComment(joined);
         // A fragment can expose a comment hidden by an earlier opener only if it can also close the region.
         final boolean mayExposeComment = !endsInLineComment && canOpenComment && holdsRegionTerminator(fragment);
-        final boolean quotedSlashes = state.mayEndInsideOpenRegion && mayExposeComment && before == ' ' && hasOnlyQuotedSlashes(fragment, 0, fragment.length());
+        final byte quotedMarker = state.mayEndInsideOpenRegion && mayExposeComment && before == ' ' ? quotedCommentMarker(fragment, 0, fragment.length()) : 0;
 
         if (state.mayEndInsideOpenRegion) {
             String text = null;
 
-            if (mayExposeComment && !(quotedSlashes && state.afterQuotedSlashes)) {
+            if (mayExposeComment && (quotedMarker == 0 || quotedMarker != state.previousQuotedMarker)) {
                 text = sb.toString();
                 endsInLineComment = mayEndInsideLineComment(text);
             }
@@ -332,7 +333,7 @@ public final class DynamicQuery {
             }
         }
 
-        state.afterQuotedSlashes = quotedSlashes;
+        state.previousQuotedMarker = quotedMarker;
         if (state.mayEndInsideOpenRegion) {
             state.spansFragments = true;
         }
@@ -436,46 +437,75 @@ public final class DynamicQuery {
         return mayOpenLineComment(text) && AbstractQueryBuilder.endsInsideLineCommentUnderAnyReading(text);
     }
 
+    private static final byte QUOTED_SLASHES = 1;
+    private static final byte QUOTED_DASHES = 2;
+    private static final byte QUOTED_COMPACT_DASHES = 3;
+    private static final byte QUOTED_HASH = 4;
+    private static final byte QUOTE_AFTER_EQUALS = 8;
+
     /**
-     * Recognizes a single ordinary literal containing {@code //}, for example {@code url = 'https://example'}.
-     * Only H2 can read the slashes as a comment. The first such fragment gets the full check. If H2 had
-     * an open single quote, the first apostrophe closes it and the line feed ends the exposed comment.
-     * Otherwise the slashes stay quoted. Other open regions cannot close on this restricted alphabet.
-     * The next such fragment therefore needs no prefix scan, even if another dialect still has an open
-     * quote. A different fragment or a glued boundary ends the run.
+     * Identifies consecutive fragments containing one ordinary literal with the same kind of comment marker.
+     * The first fragment gets a full check. In a reading with an open single quote the first apostrophe closes
+     * it. If the marker opens a comment, the appended newline ends it. Otherwise the marker is inert in that
+     * reading on every repetition. This avoids copying the entire prefix for each predicate even if, for
+     * example, H2 still sees an unclosed dollar string. Zero requires a fresh scan.
+     *
+     * <p>Only an Oracle alternative quote can also close on this alphabet. Its closing delimiter must precede
+     * an apostrophe, so require the same character before the first apostrophe throughout the run. Closing at
+     * the second one cannot expose the marker. Only H2 recognizes {@code //}, so URLs need no such restriction.</p>
      */
-    private static boolean hasOnlyQuotedSlashes(final CharSequence text, final int start, final int end) {
+    private static byte quotedCommentMarker(final CharSequence text, final int start, final int end) {
         int quotes = 0;
-        boolean slashes = false;
+        char beforeQuote = ' ';
+        byte marker = 0;
         for (int i = start; i < end; i++) {
             final char ch = text.charAt(i);
             if (ch == '\'') {
                 if (++quotes > 2) {
-                    return false;
+                    return 0;
                 }
                 // A q' or b' anywhere in the input can activate another dialect's reading of the prefix.
                 if (i > start) {
                     final char before = text.charAt(i - 1);
                     if (before == 'q' || before == 'Q' || before == 'b' || before == 'B') {
-                        return false;
+                        return 0;
+                    }
+                    if (quotes == 1) {
+                        beforeQuote = before;
                     }
                 }
-            } else if (ch == '/') {
-                if (quotes != 1) {
-                    return false;
+            } else if (quotes == 1 && (ch == '/' || ch == '-' || ch == '#')) {
+                final byte kind;
+                if (ch == '#') {
+                    // Exclude temporary tables, operators, and bindings whose reading depends on context.
+                    if (i + 1 >= end || text.charAt(i + 1) != ' ' || text.charAt(i - 1) == '?') {
+                        return 0;
+                    }
+                    kind = QUOTED_HASH;
+                } else if (i + 1 >= end || text.charAt(i + 1) != ch) {
+                    continue;
+                } else if (ch == '/') {
+                    kind = QUOTED_SLASHES;
+                } else {
+                    // MySQL treats --x as arithmetic and -- x as a comment. Other whitespace is excluded below.
+                    kind = i + 2 < end && text.charAt(i + 2) == ' ' ? QUOTED_DASHES : QUOTED_COMPACT_DASHES;
                 }
-                slashes |= i + 1 < end && text.charAt(i + 1) == '/';
-            } else if (quotes == 1 && (ch == '-' || ch == '&' || ch == '%' || ch == '+')) {
-                // Keep hostnames and encoded query strings on the same path as simple URLs. A pair
-                // of dashes could also expose a comment in a reading other than H2's.
-                if (ch == '-' && i + 1 < end && text.charAt(i + 1) == '-') {
-                    return false;
+                if (marker != 0 && marker != kind) {
+                    return 0;
                 }
-            } else if (!(isNameChar(ch) || ch == ' ' || ch == '=' || ch == ':' || ch == '.' || ch == '?' || ch == ',' || ch == '(' || ch == ')')) {
-                return false;
+                marker = kind;
+            } else if (!(isNameChar(ch) || ch == ' ' || ch == '=' || ch == ':' || ch == '.' || ch == '?' || ch == ',' || ch == '(' || ch == ')'
+                    || quotes == 1 && (ch == '&' || ch == '%' || ch == '+'))) {
+                return 0;
             }
         }
-        return quotes == 2 && slashes;
+        if (quotes != 2 || marker == 0) {
+            return 0;
+        }
+        if (marker == QUOTED_SLASHES || beforeQuote == ' ') {
+            return marker;
+        }
+        return beforeQuote == '=' ? (byte) (marker | QUOTE_AFTER_EQUALS) : 0;
     }
 
     /** Only a complete buffer can establish that all dialects start the next fragment outside a quote or comment. */
@@ -502,7 +532,8 @@ public final class DynamicQuery {
      * {@code false} means it ends outside all of them under every reading. The answer fails closed: text holding a
      * dollar-quote opener ({@code $$} or {@code $tag$}) that {@link #mayEndInsideDollarQuote(String, boolean)} cannot show to be
      * closed, or a doubled {@code ]]}, counts as possibly open, and a
-     * {@code true} only costs further checks. For each quote character it holds, {@code text + "\n" + quote + " --"}
+     * {@code true} only costs further checks. Ordinary quoted text needs just one scan. When dialects can disagree,
+     * for each quote character it holds, {@code text + "\n" + quote + " --"}
      * ends inside a line comment under a reading exactly when {@code text} left that quote open there: the probe's
      * quote then closes the region instead of opening one that hides the {@code --}. A line comment {@code text} ends
      * in is closed by the probe's line feed, as by the line feed
@@ -514,25 +545,33 @@ public final class DynamicQuery {
 
     private static boolean mayEndInsideOpenRegion(final String text, final boolean checkEscapedBrackets) {
         // H2 sees only the untagged form. A tagged span can hide an open H2 dollar string.
-        if (text.indexOf('$') >= 0 && (SqlParser.containsDollarQuoteOpener(text, false) && mayEndInsideDollarQuote(text, false)
+        final boolean hasDollar = text.indexOf('$') >= 0;
+        if (hasDollar && (SqlParser.containsDollarQuoteOpener(text, false) && mayEndInsideDollarQuote(text, false)
                 || SqlParser.containsDollarQuoteOpener(text, true) && mayEndInsideDollarQuote(text, true))) {
             return true;
         }
 
-        if (text.indexOf('[') >= 0) {
-            if (!checkEscapedBrackets && text.contains("]]") || mayEndInsideBracket(text)) {
+        final boolean hasBracket = text.indexOf('[') >= 0;
+        if (hasBracket && (!checkEscapedBrackets && text.contains("]]") || mayEndInsideBracket(text))) {
+            return true;
+        }
+
+        final boolean hasBlock = text.contains("/*");
+        if (hasBlock && QueryUtil.hasUnterminatedBlockComment(text)) {
+            return true;
+        }
+
+        if (text.indexOf('\'') >= 0 || text.indexOf('"') >= 0) {
+            // A lone apostrophe cannot close an Oracle alternative quote or a triple-quoted literal.
+            if (QueryUtil.endsInDialectQuote(text)) {
                 return true;
             }
-        }
 
-        if (text.contains("/*") && QueryUtil.hasUnterminatedBlockComment(text)) {
-            return true;
-        }
-
-        // A lone apostrophe cannot close an Oracle alternative quote or a triple-quoted literal,
-        // so the ordinary quote probes below cannot detect every unfinished literal.
-        if ((text.indexOf('\'') >= 0 || text.indexOf('"') >= 0) && QueryUtil.endsInDialectQuote(text)) {
-            return true;
+            // After the special literals above, ordinary single and double quotes follow the
+            // same rules in every remaining reading here. Avoid copying the fragment for probes.
+            if (!hasDollar && !hasBracket && !hasBlock && text.indexOf('\\') < 0 && text.indexOf('`') < 0 && !mayOpenLineComment(text)) {
+                return QueryUtil.endsInPostgresQuote(text);
+            }
         }
 
         for (final char quote : QUOTE_CHARS) {
@@ -556,7 +595,7 @@ public final class DynamicQuery {
      */
     private static boolean mayEndInsideBracket(final String text) {
         final boolean skipQuotedText = text.indexOf('\\') < 0 && text.indexOf('$') < 0 && text.indexOf('`') < 0 && !text.contains("/*")
-                && !hasLoneCarriageReturn(text) && !AbstractQueryBuilder.mayOpenHashComment(text);
+                && !QueryUtil.hasLoneCarriageReturn(text, text.length()) && !AbstractQueryBuilder.mayOpenHashComment(text);
         // SQL Server and SQLite bracket identifiers never nest: '[' inside '[...]' is literal text.
         boolean inBracket = false;
 
@@ -616,17 +655,6 @@ public final class DynamicQuery {
         }
 
         return inBracket;
-    }
-
-    /** Whether {@code text} holds a {@code '\r'} that is not followed by {@code '\n'}. */
-    private static boolean hasLoneCarriageReturn(final String text) {
-        for (int i = text.indexOf('\r'); i >= 0; i = text.indexOf('\r', i + 1)) {
-            if (i + 1 >= text.length() || text.charAt(i + 1) != '\n') {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     /**
@@ -803,7 +831,7 @@ public final class DynamicQuery {
         private boolean trackBoundaries;
         private boolean mayHaveOpenBlock;
         private boolean spansFragments;
-        private boolean afterQuotedSlashes;
+        private byte previousQuotedMarker;
         // An escaped bracket can be resolved for this buffer alone. Another clause may
         // have been assembled independently while a different dialect reading was active.
         private boolean recheckAtMerge;
@@ -827,6 +855,7 @@ public final class DynamicQuery {
         // A negative entry marks the boundary immediately before a generated marker. A
         // later postfix can close the comment and make the final SQL look balanced.
         void recordPlaceholders(final int offset) {
+            previousQuotedMarker = 0;
             if (trackBoundaries) {
                 recordBoundary(~offset);
             }
@@ -834,8 +863,8 @@ public final class DynamicQuery {
 
         /** Captures the mutable lexical flags into a primitive bit-packed snapshot for zero-allocation rollback. */
         long snapshot() {
-            final int flags = (mayEndInsideOpenRegion ? 1 : 0) | (mayHaveOpenBlock ? 2 : 0) | (spansFragments ? 4 : 0) | (afterQuotedSlashes ? 8 : 0)
-                    | (recheckAtMerge ? 16 : 0);
+            final int flags = (mayEndInsideOpenRegion ? 1 : 0) | (mayHaveOpenBlock ? 2 : 0) | (spansFragments ? 4 : 0) | (recheckAtMerge ? 8 : 0)
+                    | (previousQuotedMarker << 4);
             return (((long) flags) << 32) | (nextOpenRegionRescan & 0xFFFFFFFFL);
         }
 
@@ -844,8 +873,8 @@ public final class DynamicQuery {
             mayEndInsideOpenRegion = (flags & 1) != 0;
             mayHaveOpenBlock = (flags & 2) != 0;
             spansFragments = (flags & 4) != 0;
-            afterQuotedSlashes = (flags & 8) != 0;
-            recheckAtMerge = (flags & 16) != 0;
+            recheckAtMerge = (flags & 8) != 0;
+            previousQuotedMarker = (byte) (flags >>> 4);
             nextOpenRegionRescan = (int) snapshot;
             while (boundaryCount > 0 && (boundaries[boundaryCount - 1] < 0 ? ~boundaries[boundaryCount - 1] : boundaries[boundaryCount - 1]) > mark) {
                 boundaryCount--;
@@ -927,10 +956,10 @@ public final class DynamicQuery {
          * Set operations rendered before the final ORDER BY and pagination clauses: alternating operator keywords
          * ({@code " UNION "}, ...) and their verbatim queries, in invocation order.
          */
-        private List<String> setOperations = null;
+        private List<String> setOperations;
 
         /** Raw trailing fragments ({@link #append(String)} and its variants), in invocation order. */
-        private List<String> moreParts = null;
+        private List<String> moreParts;
 
         /** Mutually exclusive SQL pagination families supported by the typed methods. */
         private enum PaginationSyntax {
@@ -1655,13 +1684,14 @@ public final class DynamicQuery {
             // Checking just the final character of the clause is too late if several fragments follow.
             int start = 0;
             int nextRescan = 0;
-            boolean afterQuotedSlashes = false;
+            byte previousQuotedMarker = 0;
             int checkBlocks = -1; // lazily resolved only if this clause records placeholder boundaries
             for (int i = 0; i < state.boundaryCount; i++) {
                 final boolean placeholders = state.boundaries[i] < 0;
                 final int end = placeholders ? ~state.boundaries[i] : state.boundaries[i];
                 merged.append(clause.sb, start, end);
                 if (placeholders) {
+                    previousQuotedMarker = 0;
                     if (checkBlocks < 0) {
                         checkBlocks = state.mayHaveOpenBlock || !QueryUtil.hasIndependentBlockClosers(merged, merged.indexOf("/*")) ? 1 : 0;
                     }
@@ -1672,9 +1702,9 @@ public final class DynamicQuery {
                     continue;
                 }
 
-                final boolean quotedSlashes = (start == 0 || clause.sb.charAt(start) == ' ') && hasOnlyQuotedSlashes(clause.sb, start, end);
-                final boolean skipCommentScan = quotedSlashes && afterQuotedSlashes;
-                afterQuotedSlashes = quotedSlashes;
+                final byte quotedMarker = start == 0 || clause.sb.charAt(start) == ' ' ? quotedCommentMarker(clause.sb, start, end) : 0;
+                final boolean skipCommentScan = quotedMarker != 0 && quotedMarker == previousQuotedMarker;
+                previousQuotedMarker = quotedMarker;
                 final String prefix = skipCommentScan ? null : merged.toString();
                 final boolean needsLineFeed = !skipCommentScan && mayEndInsideLineComment(prefix);
                 if (needsLineFeed) {
@@ -1967,8 +1997,7 @@ public final class DynamicQuery {
     /**
      * Base class for the typed clause builders ({@link SelectClause}, {@link FromClause},
      * {@link WhereClause}, {@link GroupByClause}, {@link HavingClause}, and {@link OrderByClause}).
-     * Holds the shared clause buffer and the closed-state tracking used to release the buffer
-     * once the owning {@link Builder#build()} completes.
+     * Holds the shared clause buffer until the owning {@link Builder#build()} completes.
      */
     static abstract class ClauseBuilder {
         /** The buffer holding this clause's SQL fragments; released (cleared to {@code null}) by {@link #close()}. */
@@ -1976,9 +2005,6 @@ public final class DynamicQuery {
 
         /** Lexical state of {@link #sb} across appended fragments. */
         final FragmentState fragmentState = new FragmentState();
-
-        /** Closed-state marker; set by {@link #close()} when the owning {@link Builder#build()} releases this clause's buffer. */
-        private boolean isClosed;
 
         /**
          * Creates a new clause builder wrapping the given buffer.
@@ -1997,7 +2023,7 @@ public final class DynamicQuery {
          *         {@link Builder#build()} (via {@link #close()})
          */
         final void assertNotClosed() {
-            if (isClosed) {
+            if (sb == null) {
                 throw new IllegalStateException("Clause builder has already been closed by build()");
             }
         }
@@ -2010,7 +2036,8 @@ public final class DynamicQuery {
             return snapshot;
         }
 
-        final void appendPlaceholderSequence(final int placeholderCount) {
+        final void appendPlaceholderSequence(final String clauseName, final int placeholderCount) {
+            checkPlaceholderRequest(clauseName, placeholderCount);
             if (placeholderCount > 0) {
                 if (fragmentState.mayEndInsideOpenRegion && fragmentState.mayHaveOpenBlock) {
                     checkNoUnterminatedBlockComment(sb.toString(), "SQL before placeholders");
@@ -2022,9 +2049,7 @@ public final class DynamicQuery {
         }
 
         final void appendFramedPlaceholders(final String clauseName, final int placeholderCount, final String prefix, final String postfix) {
-            assertNotClosed();
-            requireInitializedForPlaceholders(clauseName);
-            N.checkArgNotNegative(placeholderCount, cs.placeholderCount);
+            checkPlaceholderRequest(clauseName, placeholderCount);
             N.checkArgNotNull(prefix, cs.prefix);
             N.checkArgNotNull(postfix, cs.postfix);
 
@@ -2063,19 +2088,21 @@ public final class DynamicQuery {
         }
 
         /**
-         * Verifies this clause already holds a first fragment before {@code ?} placeholders are
-         * appended, throwing otherwise. Shared by the {@code appendPlaceholders(...)} overloads of the
-         * clause builders that support placeholders; {@code clauseName} customizes the error message.
+         * Checks the clause state before validating the requested number of placeholders.
          *
          * @param clauseName the clause keyword used in the error message (e.g. {@code "WHERE"} or {@code "HAVING"})
-         * @throws IllegalStateException if this clause has not been initialized by a prior call that
+         * @param placeholderCount the number of placeholders requested
+         * @throws IllegalArgumentException if {@code placeholderCount} is negative
+         * @throws IllegalStateException if this clause is closed or has not been initialized by a prior call that
          *         actually appended a condition (e.g. {@code append(...)}, {@code and(...)}, or {@code or(...)})
          */
-        final void requireInitializedForPlaceholders(final String clauseName) {
+        private void checkPlaceholderRequest(final String clauseName, final int placeholderCount) {
+            assertNotClosed();
             if (sb.isEmpty()) {
                 throw new IllegalStateException(
                         clauseName + " clause must be initialized by append(...), and(...), or or(...) before placeholders can be appended");
             }
+            N.checkArgNotNegative(placeholderCount, cs.placeholderCount);
         }
 
         /**
@@ -2084,11 +2111,6 @@ public final class DynamicQuery {
          * throws {@link IllegalStateException}.
          */
         final void close() {
-            if (isClosed) {
-                return;
-            }
-
-            isClosed = true;
             // Retained clause handles must not pin the buffer or the offsets of a large projection after build().
             sb = null;
             fragmentState.boundaries = null;
@@ -2928,11 +2950,7 @@ public final class DynamicQuery {
          *         exceed the conservative limit of {@code Integer.MAX_VALUE - 8} characters
          */
         public WhereClause appendPlaceholders(final int placeholderCount) {
-            assertNotClosed();
-            requireInitializedForPlaceholders("WHERE");
-            N.checkArgNotNegative(placeholderCount, cs.placeholderCount);
-
-            appendPlaceholderSequence(placeholderCount);
+            appendPlaceholderSequence("WHERE", placeholderCount);
 
             return this;
         }
@@ -3326,11 +3344,7 @@ public final class DynamicQuery {
          *         exceed the conservative limit of {@code Integer.MAX_VALUE - 8} characters
          */
         public HavingClause appendPlaceholders(final int placeholderCount) {
-            assertNotClosed();
-            requireInitializedForPlaceholders("HAVING");
-            N.checkArgNotNegative(placeholderCount, cs.placeholderCount);
-
-            appendPlaceholderSequence(placeholderCount);
+            appendPlaceholderSequence("HAVING", placeholderCount);
 
             return this;
         }

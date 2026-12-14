@@ -113,6 +113,21 @@ public class CellTest extends TestBase {
     }
 
     @Test
+    void testSortClauseReadsTheSourceLiteralOncePerRender() {
+        for (final Operator op : Arrays.asList(Operator.ORDER_BY, Operator.GROUP_BY)) {
+            final SqlExpression key = new SqlExpression("firstName") {
+                private int reads;
+
+                @Override
+                public String literal() {
+                    return ++reads == 1 ? super.literal() : null;
+                }
+            };
+            assertEquals(op + " first_name", new TestCell(op, key).toSql(NamingPolicy.SNAKE_CASE));
+        }
+    }
+
+    @Test
     void testToString() {
         final TestCell cell = new TestCell(Operator.WHERE, Filters.eq("userName", "ACTIVE"));
 

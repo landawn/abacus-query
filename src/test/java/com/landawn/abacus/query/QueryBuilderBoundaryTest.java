@@ -8,6 +8,10 @@ import static org.junit.jupiter.api.Assertions.assertTimeout;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
+import java.util.AbstractCollection;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 
@@ -19,13 +23,35 @@ import com.landawn.abacus.query.condition.Binary;
 import com.landawn.abacus.query.condition.Condition;
 import com.landawn.abacus.query.condition.Criteria;
 import com.landawn.abacus.query.condition.GroupBy;
+import com.landawn.abacus.query.condition.In;
 import com.landawn.abacus.query.condition.Limit;
 import com.landawn.abacus.query.condition.Operator;
 import com.landawn.abacus.query.condition.OrderBy;
+import com.landawn.abacus.query.condition.Using;
 import com.landawn.abacus.query.entity.Account;
+import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.OperationType;
 
 class QueryBuilderBoundaryTest {
+    @Test
+    void testAliasedWildcardsAndDuplicateAliasesRejectBeforeConsumingChild() {
+        for (final SqlBuilder parent : List.of(PSC.select("* AS result"), PSC.select("p.* AS result"), PSC.select(Map.of("p.*", "result")),
+                PSC.select(Map.of("COUNT(*) AS n", "total")))) {
+            final SqlBuilder child = PSC.select("id").from("people").where(Filters.eq("status", 1));
+            try {
+                assertThrows(IllegalArgumentException.class, () -> parent.from(child, "p"));
+                assertEquals(0, parent._sb.length());
+                QueryTestSupport.assertSql("SELECT id FROM people WHERE status = ?", List.of(1), child.build());
+            } finally {
+                parent.releaseResources();
+                child.releaseResources();
+            }
+        }
+        QueryTestSupport.assertSql("SELECT p.*, COUNT(*) AS total FROM people p", List.of(), PSC.select("p.*", "COUNT(*) AS total").from("people p").build());
+        QueryTestSupport.assertSql("SELECT CAST(id AS varchar) AS \"label\" FROM people", List.of(),
+                PSC.select(Map.of("CAST(id AS varchar)", "label")).from("people").build());
+    }
+
     @Test
     void testCompoundOrderByPrefersAResultLabelOverAnEntityExpansion() {
         // The subclass path decides whether to expand a sub-entity before calling the single-column sort hook.
@@ -35,6 +61,28 @@ class QueryBuilderBoundaryTest {
         builder._propOrColumnNames = List.of("id AS devices");
         QueryTestSupport.assertSql("SELECT acc.id AS devices FROM account acc UNION SELECT 1 ORDER BY devices DESC", List.of(),
                 builder.from(Account.class).union("SELECT 1").orderBy("devices", SortDirection.DESC).build());
+    }
+
+    @Test
+    void testCriteriaUsesTheValidatedPaginationThroughoutRendering() {
+        final Limit page = new Limit("LIMIT 9999999999 OFFSET 3") {
+            private int expressionReads;
+            private int offsetReads;
+
+            @Override
+            public String expression() {
+                return ++expressionReads == 1 ? super.expression() : null;
+            }
+
+            @Override
+            public String offsetLiteral() {
+                return ++offsetReads == 1 ? super.offsetLiteral() : null;
+            }
+        };
+        final Criteria criteria = Criteria.builder().where(Filters.eq("id", 7)).orderBy("name").limit(page).build();
+
+        QueryTestSupport.assertSql("SELECT id FROM t WHERE id = ? ORDER BY name LIMIT 9999999999 OFFSET 3", List.of(7),
+                PSC.select("id").from("t").append(criteria).build());
     }
 
     @Test
@@ -104,6 +152,76 @@ class QueryBuilderBoundaryTest {
     }
 
     @Test
+    void testMultiColumnInBindsOrdinaryTuplesInOrderAcrossPolicies() {
+        final List<List<Integer>> rows = new ArrayList<>();
+        final List<Integer> expected = new ArrayList<>();
+        expected.add(7);
+        for (int i = 0; i < 40; i++) {
+            final List<Integer> row = List.of(i, 100 - i);
+            rows.add(row);
+            expected.addAll(row);
+        }
+        final List<String> keys = List.of("userId", "itemId");
+        final String tuples = "(?, ?), ".repeat(rows.size() - 1) + "(?, ?)";
+        for (final boolean negate : List.of(false, true)) {
+            final Condition membership = negate ? Filters.notIn(keys, rows) : Filters.in(keys, rows);
+            final String operator = negate ? "NOT IN" : "IN";
+            final SqlBuilder query = PSC.select("id").from("orders").where(Filters.and(Filters.eq("region", 7), membership));
+            QueryTestSupport.assertSql("SELECT id FROM orders WHERE (region = ?) AND ((user_id, item_id) " + operator + " (" + tuples + "))", expected,
+                    query.build());
+            final SqlBuilder child = PSC.select("id").from("orders").where(membership);
+            final SqlBuilder parent = Dsl.NSC.select("id");
+            assertThrows(IllegalArgumentException.class, () -> parent.from(child, "c"));
+            QueryTestSupport.assertSql("SELECT id FROM orders WHERE (user_id, item_id) " + operator + " (" + tuples + ")", expected.subList(1, expected.size()),
+                    child.build());
+            QueryTestSupport.assertSql("SELECT id FROM people", List.of(), parent.from("people").build());
+        }
+    }
+
+    @Test
+    void testMultiColumnInPreservesExpressionsAndCustomRowAccess() {
+        final Condition mixed = Filters.in(List.of("userId", "itemId"), List.of(List.of(1, Filters.expr("otherId")), List.of(Filters.QME, 4)));
+        QueryTestSupport.assertSql("SELECT id FROM orders WHERE (user_id, item_id) IN ((?, other_id), (?, ?))", List.of(1, 4),
+                PSC.select("id").from("orders").where(mixed).build());
+
+        final Collection<Integer> row = new AbstractCollection<>() {
+            private int sizeReads;
+
+            @Override
+            public int size() {
+                assertEquals(1, ++sizeReads, "A custom row's size must be captured once");
+                return 2;
+            }
+
+            @Override
+            public Iterator<Integer> iterator() {
+                return List.of(10, 11).iterator();
+            }
+        };
+        final In custom = new In(List.of("a", "b"), List.of(List.of(1, 2))) {
+            @Override
+            public ImmutableList<?> values() {
+                return ImmutableList.wrap(List.of(row));
+            }
+        };
+        QueryTestSupport.assertSql("SELECT id FROM t WHERE (a, b) IN ((?, ?))", List.of(10, 11), PSC.select("id").from("t").where(custom).build());
+    }
+
+    @Test
+    void testMultiColumnInRejectsMismatchedCustomRowWithoutRetainingEarlierParameters() {
+        final In invalid = new In(List.of("a", "b"), List.of(List.of(1, 2))) {
+            @Override
+            public ImmutableList<?> values() {
+                return ImmutableList.wrap(List.of(List.of(1, 2), List.of(3)));
+            }
+        };
+        final SqlBuilder builder = PSC.select("id").from("t");
+        final IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> builder.where(invalid));
+        assertEquals("Each IN value row must have 2 elements, but found 1", error.getMessage());
+        QueryTestSupport.assertSql("SELECT id FROM t WHERE a = ?", List.of(4), builder.where(Filters.eq("a", 4)).build());
+    }
+
+    @Test
     void testMultiColumnMyBatisBindingsFollowRowOrder() {
         final Condition rows = Filters.in(List.of("userId", "itemId"), List.of(List.of(1, 2), List.of(3, 4)));
         QueryTestSupport.assertSql("SELECT id FROM t WHERE (user_id, item_id) IN ((#{userId1}, #{itemId1}), (#{userId2}, #{itemId2}))", List.of(1, 2, 3, 4),
@@ -146,6 +264,29 @@ class QueryBuilderBoundaryTest {
     }
 
     @Test
+    void testSingleSetColumnSharesCollectionRenderingAndKeepsSubclassHook() {
+        for (final Dsl dsl : List.of(PSC, Dsl.NSC, Dsl.MSC)) {
+            final List<String> columns = List.of("userId", "\"a=b\"", "amount = amount + 1");
+            final var expected = dsl.update("orders").set(columns).where(Filters.eq("id", 4)).build();
+            final SqlBuilder builder = dsl.update("orders").set(columns.get(0));
+            assertThrows(IllegalArgumentException.class, () -> builder.set("bad--name"));
+            QueryTestSupport.assertSql(expected.query(), expected.parameters(),
+                    builder.set((Object) columns.get(1)).set(columns.get(2)).where(Filters.eq("id", 4)).build());
+        }
+
+        final SqlBuilder custom = new SqlBuilder(PSC.sqlDialect()) {
+            @Override
+            public SqlBuilder set(final Collection<String> columns) {
+                assertEquals(List.of("displayName"), columns);
+                return super.set(List.of("overrideName"));
+            }
+        };
+        custom._op = OperationType.UPDATE;
+        custom._tableName = "people";
+        QueryTestSupport.assertSql("UPDATE people SET override_name = ?", List.of(), custom.set("displayName").build());
+    }
+
+    @Test
     void testStagedDeleteRevalidatesTheTargetWhenRendered() {
         // A subclass can supply the target directly, bypassing the DSL's factory checks.
         final SqlBuilder builder = new SqlBuilder(PSC.sqlDialect()) {
@@ -157,14 +298,26 @@ class QueryBuilderBoundaryTest {
     }
 
     @Test
+    void testUsingParenthesizedListIsWrappedOnlyOnceAcrossOverloads() {
+        final String columns = " (id, firstName, \"region, (old)\") ";
+        for (final SqlBuilder builder : List.of(PSC.select("*").from(Account.class, "a").join("people p").using(columns),
+                PSC.select("*").from(Account.class, "a").join("people p").using(new String[] { columns }),
+                PSC.select("*").from(Account.class, "a").join("people p").using(List.of(columns)))) {
+            QueryTestSupport.assertSql("SELECT * FROM account a JOIN people p USING (id, first_name, \"region, (old)\") WHERE a.id = ?", List.of(42),
+                    builder.where(Filters.eq("id", 42)).build());
+        }
+    }
+
+    @Test
     void testUsingRechecksColumnsRenderedBySubclassBeforeCommitting() {
         final SqlBuilder builder = new SqlBuilder(PSC.sqlDialect()) {
             @Override
             protected void appendColumnName(final String name) {
-                if ("legacyId".equals(name)) {
-                    _sb.append("legacy_id /* old */");
-                } else {
-                    super.appendColumnName(name);
+                switch (name) {
+                    case "legacyId" -> _sb.append("legacy_id /* old */");
+                    case "deleted" -> _sb.append("");
+                    case "broken" -> _sb.append("a,,b");
+                    default -> super.appendColumnName(name);
                 }
             }
         };
@@ -173,7 +326,38 @@ class QueryBuilderBoundaryTest {
         builder.from("orders").join("items");
         final IllegalArgumentException failure = assertThrows(IllegalArgumentException.class, () -> builder.using("id", "legacyId"));
         assertTrue(failure.getMessage().contains("SQL comment token"), failure.getMessage());
+        for (final String column : List.of("deleted", "broken")) {
+            assertThrows(IllegalArgumentException.class, () -> builder.using("id", column));
+            assertThrows(IllegalArgumentException.class, () -> builder.on(Filters.using("id", column)));
+        }
         QueryTestSupport.assertSql("SELECT id FROM orders JOIN items USING (id, user_id)", List.of(), builder.using("id", "userId").build());
+    }
+
+    @Test
+    void testUsingRejectsMissingColumnsAndUnmatchedGroupsBeforeRetry() {
+        final SqlBuilder builder = PSC.select("id").from("orders").join("items");
+        for (final String malformed : List.of(",id", "id,", "id,,userId", "id,\u0001,userId", "(id,  ,userId)", "(id", "id)", "(id), (userId)")) {
+            assertThrows(IllegalArgumentException.class, () -> builder.using(malformed), malformed);
+            assertThrows(IllegalArgumentException.class, () -> builder.using(List.of(malformed)), malformed);
+            assertThrows(IllegalArgumentException.class, () -> builder.using("region", malformed), malformed);
+        }
+        QueryTestSupport.assertSql("SELECT id FROM orders JOIN items USING (id, \"a,,b\", [x)])", List.of(), builder.using("id", "\"a,,b\"", "[x)]").build());
+    }
+
+    @Test
+    void testUsingRequiresParenthesesFromCustomConditionsAndHonorsDialectQuotes() {
+        final Using bare = new Using("id") {
+            @Override
+            public Condition condition() {
+                return Filters.expr("id");
+            }
+        };
+        final Dsl sqlite = Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of("SQLite")).build());
+        final SqlBuilder builder = sqlite.select("*").from("orders").join("items");
+        assertThrows(IllegalArgumentException.class, () -> builder.on(bare));
+        // SQL Server permits ]] in a bracketed name. SQLite closes the name at the first ].
+        assertThrows(IllegalArgumentException.class, () -> builder.using("id, [x]]'quoted]"));
+        QueryTestSupport.assertSql("SELECT * FROM orders JOIN items USING (id, [a,b])", List.of(), builder.using("id, [a,b]").build());
     }
 
     @Test
@@ -182,6 +366,18 @@ class QueryBuilderBoundaryTest {
         assertThrows(IllegalArgumentException.class, () -> builder.using("( ( )  )"));
         assertThrows(IllegalArgumentException.class, () -> builder.using("id", " "));
         QueryTestSupport.assertSql("SELECT id FROM orders JOIN items USING (id, user_id)", List.of(), builder.using("id", "userId").build());
+    }
+
+    @Test
+    void testSetAssignmentSeparatesSubscriptsFromRightHandArrays() {
+        final SqlBuilder builder = PSC.update("t");
+        for (final String marker : List.of(":\uD800", "?\uDC00")) {
+            assertThrows(IllegalArgumentException.class, () -> builder.set("items = [" + marker + "]"));
+        }
+        QueryTestSupport.assertSql("UPDATE t SET items = ARRAY[1,2,3], payload['='][event_count = 1] = ?, note = '[a=b]'", List.of(),
+                builder.set(List.of("items = ARRAY[1,2,3]", "payload['='][eventCount = 1]", "note = '[a=b]'")).build());
+        QueryTestSupport.assertSql("UPDATE t SET payload['='][event_count = 1] = value WHERE id = ?", List.of(7),
+                PSC.update("t").set("payload['='][eventCount = 1] = value").where(Filters.eq("id", 7)).build());
     }
 
     @Test

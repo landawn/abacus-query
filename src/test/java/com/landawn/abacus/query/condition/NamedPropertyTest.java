@@ -837,6 +837,24 @@ public class NamedPropertyTest extends TestBase {
         }
 
         @Test
+        void testEqualsAnyPreservesOperandValidationAndBindingOrder() {
+            final NamedProperty key = NamedProperty.of("id");
+            final SubQuery active = Filters.subQuery("users", List.of("id"), Filters.eq("active", true));
+            final Object[] mixed = { 1, null, SqlExpression.of("other_id"), active, 3 };
+
+            for (final Or condition : List.of(key.equalsAny(mixed), key.equalsAny(Arrays.asList(mixed)))) {
+                assertEquals(List.of(1, true, 3), condition.parameters());
+                assertEquals("((id = 1) OR (id IS NULL) OR (id = other_id) OR (id = (SELECT id FROM users WHERE active = true)) OR (id = 3))",
+                        condition.toString());
+            }
+
+            for (final Object invalid : List.of(NamedProperty.of("other"), Filters.eq("x", 1), SqlExpression.of("WHERE x = 1"))) {
+                assertThrows(IllegalArgumentException.class, () -> key.equalsAny(1, invalid));
+                assertThrows(IllegalArgumentException.class, () -> key.equalsAny(List.of(invalid, 2)));
+            }
+        }
+
+        @Test
         void testEqualsAnyRejectsCollectionThatBecomesEmptyDuringIteration() {
             Collection<Object> unstableValues = new AbstractCollection<>() {
                 @Override

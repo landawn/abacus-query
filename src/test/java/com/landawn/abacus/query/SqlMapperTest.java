@@ -953,6 +953,24 @@ public class SqlMapperTest extends TestBase {
         }
 
         @Test
+        void testLoadSingleAttributeBeforeOrAfterId() {
+            final String xml = "<sqlMapper><sql batchSize=\"20\" id=\"a\">SELECT 1</sql><sql id=\"b\" timeout=\"5\">SELECT 2</sql></sqlMapper>";
+            final SqlMapper mapper = SqlMapper.loadFrom(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
+            assertEquals(Map.of("batchSize", "20"), mapper.attributes("a"));
+            assertEquals(Map.of("timeout", "5"), mapper.attributes("b"));
+            assertNull(mapper.attributes("a").get(null));
+            assertThrows(UnsupportedOperationException.class, () -> mapper.attributes("b").put("timeout", "10"));
+            final ByteArrayOutputStream output = new ByteArrayOutputStream();
+            mapper.saveTo(output);
+            assertEquals(mapper, SqlMapper.loadFrom(new ByteArrayInputStream(output.toByteArray())));
+
+            final String missingId = "<sqlMapper><sql batchSize=\"20\" timeout=\"5\">SELECT 1</sql></sqlMapper>";
+            final IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                    () -> SqlMapper.loadFrom(new ByteArrayInputStream(missingId.getBytes(StandardCharsets.UTF_8))));
+            assertTrue(error.getMessage().startsWith("Invalid <sql> definition #1 in input stream"));
+        }
+
+        @Test
         void testLoadUsesValidatedFilesEvenWhenReadingAnEarlierFileChangesTheArray() throws IOException {
             final File[] files = new File[2];
             final File first = new File(tempDir, "first.xml");
@@ -1360,6 +1378,7 @@ public class SqlMapperTest extends TestBase {
             ImmutableSet<String> snapshot = mapper.ids();
             assertEquals(1, snapshot.size());
             assertTrue(snapshot.contains("query1"));
+            assertFalse(snapshot.contains(null));
 
             // Mutating the mapper after taking the snapshot must NOT affect the snapshot.
             mapper.add("query2", ParsedSql.parse("SELECT 2"));

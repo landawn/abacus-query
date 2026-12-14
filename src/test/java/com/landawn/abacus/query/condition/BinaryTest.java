@@ -635,6 +635,53 @@ public class BinaryTest extends TestBase {
         }
 
         @Test
+        void testParametersRespectChangesBetweenScalarAndMembershipOperators() {
+            final List<Integer> values = List.of(10, 20);
+            for (final Operator initial : List.of(Operator.EQUAL, Operator.IN)) {
+                final Operator[] reported = { initial };
+                final Binary condition = new Binary("id", initial, values) {
+                    @Override
+                    public Operator operator() {
+                        return reported[0];
+                    }
+                };
+
+                final List<?> scalar = List.of(values);
+                assertEquals(initial == Operator.EQUAL ? scalar : values, condition.parameters());
+
+                reported[0] = Operator.NOT_IN;
+                assertEquals("id NOT IN (10, 20)", condition.toString());
+                assertEquals(values, condition.parameters());
+                assertEquals(values, new And(condition).parameters());
+
+                reported[0] = Operator.EQUAL;
+                assertEquals(scalar, condition.parameters());
+                assertEquals(scalar, new And(condition).parameters());
+
+                reported[0] = null;
+                assertTrue(condition.parameters().isEmpty());
+                reported[0] = Operator.IN;
+                assertEquals(values, condition.parameters());
+            }
+        }
+
+        @Test
+        void testParametersUseOneOperatorSnapshotPerCall() {
+            final AtomicInteger calls = new AtomicInteger();
+            final Binary condition = new Binary("id", Operator.EQUAL, List.of(1, 2)) {
+                @Override
+                public Operator operator() {
+                    return calls.getAndIncrement() == 0 ? Operator.EQUAL : Operator.IN;
+                }
+            };
+
+            assertEquals(List.of(List.of(1, 2)), condition.parameters());
+            assertEquals(1, calls.get());
+            assertEquals(List.of(1, 2), condition.parameters());
+            assertEquals(2, calls.get());
+        }
+
+        @Test
         void testParametersWithConditionValue() {
             SubQuery subQuery = Filters.subQuery("SELECT MAX(price) FROM products");
             Binary binary = Filters.binary("price", Operator.EQUAL, subQuery);
@@ -1351,8 +1398,7 @@ public class BinaryTest extends TestBase {
                 assertThrows(UnsupportedOperationException.class, exposed::clear);
                 assertThrows(UnsupportedOperationException.class, typedExposure::clear);
                 assertEquals(List.of(1, 2, 3), source);
-                // parameters() must not alias the caller-owned list either: the reuse fast path in computeParameters
-                // is guarded by the final operator field (EQUAL here), not by the overridable operator()
+                // Only the constructor's operator can establish ownership of a membership list.
                 final List<Object> params = condition.parameters();
                 assertEquals(List.of(1, 2, 3), params);
                 source.set(0, 9);
@@ -1390,6 +1436,7 @@ public class BinaryTest extends TestBase {
             assertSame(value, condition.propValue());
             assertSame(value, condition.propValueAs(java.util.Set.class));
             assertSame(value, condition.parameters().get(0));
+            assertSame(condition.parameters(), condition.parameters());
             assertSame(value, PSC.select("id").from("records").where(condition).build().parameters().get(0));
 
             final ArrayList<Integer> listValue = new ArrayList<>(Arrays.asList(1, 2));
@@ -1804,9 +1851,8 @@ public class BinaryTest extends TestBase {
         assertEquals(count, large.parameters().size());
         assertSame(large.parameters(), large.parameters());
 
-        // Exercise formatCollectionCondition's capacity-overflow fallback (size == Integer.MAX_VALUE)
-        // and negative-size clamp (size == -1) via a Binary subclass that reports IN/NOT_IN without
-        // copying the scalar collection during construction.
+        // A subclass can report IN for an unexamined scalar collection. Its reported size does
+        // not determine how many elements the iterator will actually supply.
         final class ReportingMembershipBinary extends Binary {
             private final Operator reportedOperator;
 
@@ -1849,7 +1895,14 @@ public class BinaryTest extends TestBase {
             }
         };
 
-        assertEquals("user_id IN (10, 20)", new ReportingMembershipBinary(Operator.IN, hugeReportedSize).toSql(NamingPolicy.SNAKE_CASE));
-        assertEquals("user_id NOT IN (30, 40)", new ReportingMembershipBinary(Operator.NOT_IN, negativeReportedSize).toSql(NamingPolicy.SNAKE_CASE));
+        final Binary in = new ReportingMembershipBinary(Operator.IN, hugeReportedSize);
+        final Binary notIn = new ReportingMembershipBinary(Operator.NOT_IN, negativeReportedSize);
+        assertEquals("user_id IN (10, 20)", in.toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("user_id NOT IN (30, 40)", notIn.toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals(List.of(30, 40), notIn.parameters());
+        assertEquals(List.of(30, 40), notIn.propValue());
+        assertEquals(List.of(10, 20), in.parameters());
+        assertEquals(List.of(10, 20), in.propValueAs(List.class));
+        assertEquals(List.of(10, 20), PSC.select("id").from("users").where(in).build().parameters());
     }
 }

@@ -249,6 +249,47 @@ public class SubQueryTest extends TestBase {
         }
 
         @Test
+        void testConstructorReadsRawFilterTextOnceWhenChoosingWhere() {
+            final SqlExpression predicate = new SqlExpression("active = 1") {
+                private int reads;
+
+                @Override
+                public String literal() {
+                    return ++reads == 1 ? super.literal() : "";
+                }
+            };
+            final SubQuery query = new SubQuery("users", "id", predicate);
+            assertEquals("SELECT id FROM users WHERE active = 1", query.toString());
+        }
+
+        @Test
+        void testConstructorRejectsCommentOnlyClauseEvenWithAnExplicitClauseOperator() {
+            final SqlExpression comment = new SqlExpression("/* WHERE active = 1 */") {
+                @Override
+                public Operator operator() {
+                    return Operator.WHERE;
+                }
+            };
+            assertThrows(IllegalArgumentException.class, () -> new SubQuery("users", "id", comment));
+        }
+
+        @Test
+        void testConstructorRejectsConnectorOrQuantifierEvenWhenFilterLooksLikeAClause() {
+            for (final Operator op : List.of(Operator.ON, Operator.USING, Operator.ALL, Operator.ANY, Operator.SOME)) {
+                for (final String text : List.of("WHERE active = 1", " ")) {
+                    final SqlExpression invalid = new SqlExpression(text) {
+                        @Override
+                        public Operator operator() {
+                            return op;
+                        }
+                    };
+                    assertThrows(IllegalArgumentException.class, () -> new SubQuery("users", "id", invalid), op.name());
+                }
+            }
+            assertEquals("SELECT id FROM users WHERE active = 1", new SubQuery("users", "id", Filters.expr("WHERE active = 1")).toString());
+        }
+
+        @Test
         void testConstructorRejectsCriteriaConditionWithSelectModifier() {
             Criteria criteria = Criteria.builder().distinct().where(Filters.eq("active", true)).build();
 
@@ -261,6 +302,17 @@ public class SubQueryTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> Filters.subQuery("users", Arrays.asList("id", ""), (Condition) null));
             assertThrows(IllegalArgumentException.class, () -> Filters.subQuery(TestEntity.class, Arrays.asList("id", null), (Condition) null));
             assertThrows(IllegalArgumentException.class, () -> Filters.subQuery(TestEntity.class, Arrays.asList("id", ""), (Condition) null));
+        }
+
+        @Test
+        void testConstructorRejectsMisreportedClauseAsAPredicate() {
+            final Where disguisedClause = new Where(Filters.eq("active", true)) {
+                @Override
+                public Operator operator() {
+                    return Operator.EQUAL;
+                }
+            };
+            assertThrows(IllegalArgumentException.class, () -> new SubQuery("users", "id", disguisedClause));
         }
 
         @Test

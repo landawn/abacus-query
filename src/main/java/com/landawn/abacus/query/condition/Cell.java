@@ -201,11 +201,13 @@ public abstract class Cell extends AbstractCondition {
             return opStr;
         }
         final String rendered = cond.toSql(effectiveNamingPolicy);
-        if ((op == Operator.GROUP_BY || op == Operator.ORDER_BY) && cond instanceof SqlExpression sort && sort.literal() != null
-                && sort.literal().indexOf('#') >= 0 && !sort.literal().equals(rendered)) {
-            // Construction accepts #temp for SQL Server. Only the renderer knows whether a hash
-            // actually began a comment and removed a whole key under the chosen interpretation.
-            QueryUtil.checkRenderedSortItems(sort.literal(), rendered);
+        if ((op == Operator.GROUP_BY || op == Operator.ORDER_BY) && cond instanceof final SqlExpression sort) {
+            final String literal = sort.literal();
+            if (literal != null && literal.indexOf('#') >= 0 && !literal.equals(rendered)) {
+                // Construction accepts #temp for SQL Server. Only the renderer knows whether a hash
+                // actually began a comment and removed a whole key under the chosen interpretation.
+                QueryUtil.checkRenderedSortItems(literal, rendered);
+            }
         }
         return opStr + SK._SPACE + rendered;
     }

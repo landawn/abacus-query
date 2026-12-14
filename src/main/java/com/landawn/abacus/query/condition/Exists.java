@@ -25,7 +25,7 @@ package com.landawn.abacus.query.condition;
  * <p>Key characteristics:</p>
  * <ul>
  *   <li>Returns {@code true} if subquery returns any rows, {@code false} if no rows</li>
- *   <li>The selected values do not affect EXISTS semantics; only row existence matters</li>
+ *   <li>A returned row counts even if every selected value in it is {@code NULL}</li>
  *   <li>Commonly used with correlated subqueries</li>
  *   <li>Can be negated with NOT EXISTS</li>
  * </ul>
@@ -51,8 +51,9 @@ package com.landawn.abacus.query.condition;
  * Exists hasEmployees = new Exists(employeeExists);
  * }</pre>
  * 
- * <p>The SELECT list does not affect EXISTS truth semantics, but it may still affect parsing,
- * permissions, or optimizer choices on a particular database.</p>
+ * <p>Use {@code SELECT 1} when checking for matching rows. An aggregate can change how many
+ * rows the subquery returns. For example, {@code SELECT COUNT(*) FROM orders} yields one
+ * row even when the count is zero, so wrapping it in {@code EXISTS} always gives true.</p>
  * 
  * @see NotExists
  * @see SubQuery

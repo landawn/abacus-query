@@ -219,7 +219,8 @@ public class On extends Cell {
      *            ({@code new On("a.id", "#temp.id").toString()} returns {@code "ON a.id = "}), and the other
      *            query builders reject it. On the left side, {@code toString()} keeps the reference as written.
      * @throws IllegalArgumentException if {@code leftPropName} or {@code rightPropName} is {@code null}, empty, or blank,
-     *                                  consists only of SQL comments, or contains an unterminated block comment
+     *                                  consists only of SQL comments, or contains an unterminated block comment,
+     *                                  or if {@code rightPropName} starts with a SQL clause or join connector
      */
     public On(final String leftPropName, final String rightPropName) {
         this(createOnCondition(leftPropName, rightPropName), true);
@@ -263,7 +264,8 @@ public class On extends Cell {
      *            table. The entries are validated and snapshotted in one iteration. Order is preserved if a
      *            {@code LinkedHashMap} is used.
      * @throws IllegalArgumentException if {@code propNamePairs} is {@code null}, empty, or contains a null entry,
-     *                                  {@code null}, empty, or blank keys or values, or a key or value consisting only of SQL comments or containing an unterminated block comment
+     *                                  {@code null}, empty, or blank keys or values, or a key or value consisting only of SQL comments or containing an unterminated block comment,
+     *                                  or if a value starts with a SQL clause or join connector
      */
     public On(final Map<String, String> propNamePairs) {
         this(createOnCondition(propNamePairs), true);
@@ -286,13 +288,18 @@ public class On extends Cell {
      *            column reference rather than a quoted literal)
      * @return an {@link Equal} condition comparing the two columns
      * @throws IllegalArgumentException if {@code leftPropName} or {@code rightPropName} is {@code null}, empty, or blank,
-     *                                  consists only of SQL comments, or contains an unterminated block comment
+     *                                  consists only of SQL comments, or contains an unterminated block comment,
+     *                                  or if {@code rightPropName} starts with a SQL clause or join connector
      */
     static Condition createOnCondition(final String leftPropName, final String rightPropName) {
         Join.checkJoinFragment(leftPropName, "leftPropName");
         Join.checkJoinFragment(rightPropName, "rightPropName");
 
-        return new Equal(leftPropName, SqlExpression.of(rightPropName), true);
+        // The trusted Equal constructor skips scalar checks. Apply the same rules here as for
+        // an explicit Equal(leftPropName, SqlExpression.of(rightPropName)) and the query builder.
+        final SqlExpression right = SqlExpression.of(rightPropName);
+        validateScalarExpression(right, "rightPropName");
+        return new Equal(leftPropName, right, true);
     }
 
     /**
@@ -316,7 +323,8 @@ public class On extends Cell {
      *            iteration, so the returned condition is internally consistent even for a live map
      * @return a single Equal condition or an And condition combining multiple equalities
      * @throws IllegalArgumentException if {@code propNamePairs} is {@code null}, empty, or contains a null entry,
-     *                                  {@code null}, empty, or blank keys or values, or a key or value consisting only of SQL comments or containing an unterminated block comment
+     *                                  {@code null}, empty, or blank keys or values, or a key or value consisting only of SQL comments or containing an unterminated block comment,
+     *                                  or if a value starts with a SQL clause or join connector
      */
     static Condition createOnCondition(final Map<String, String> propNamePairs) {
         if (propNamePairs == null) {
@@ -326,9 +334,8 @@ public class On extends Cell {
         Condition first = null;
         List<Condition> conds = null;
 
-        // Do not branch on Map.size(): a live/concurrent map can change between the size read and
-        // entry iteration. Reading one entry in the reported-singleton case would then silently
-        // discard additional join columns (or throw NoSuchElementException if the map became empty).
+        // Even a capacity hint from AbstractMap.size() can acquire a second entry view.
+        // Allocate the list only once the iterator has supplied two pairs.
         for (final Map.Entry<String, String> entry : propNamePairs.entrySet()) {
             if (entry == null) {
                 throw new IllegalArgumentException("propNamePairs must not contain a null entry");
@@ -336,11 +343,11 @@ public class On extends Cell {
 
             final Condition next = createOnCondition(entry.getKey(), entry.getValue());
 
-            if (first == null && conds == null) {
+            if (first == null) {
                 first = next;
             } else {
                 if (conds == null) {
-                    conds = new ArrayList<>(Math.max(propNamePairs.size(), 2));
+                    conds = new ArrayList<>(2);
                     conds.add(first);
                 }
                 conds.add(next);

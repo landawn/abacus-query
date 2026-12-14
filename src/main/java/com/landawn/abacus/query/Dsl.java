@@ -228,19 +228,42 @@ public final class Dsl {
         return sqlDialect;
     }
 
-    /**
-     * Returns a fresh {@link SqlBuilder} bound to this DSL's {@link SqlDialect}.
-     *
-     * @return a new, unconfigured {@code SqlBuilder} instance
-     */
-    private SqlBuilder createSqlBuilderInstance() {
-        return new SqlBuilder(sqlDialect);
+    private SqlBuilder createBuilder(final OperationType operation) {
+        final SqlBuilder builder = new SqlBuilder(sqlDialect);
+        builder._op = operation;
+        return builder;
+    }
+
+    /** Resolve metadata before handing the builder to the caller. A failed lookup must release its pooled buffer. */
+    private SqlBuilder createEntityBuilder(final OperationType operation, final Class<?> entityClass) {
+        final SqlBuilder builder = createBuilder(operation);
+        try {
+            builder.setEntityClass(entityClass);
+            return builder;
+        } catch (final Throwable e) { // NOSONAR - a sneakily thrown checked exception must release the builder too
+            releaseFailedBuilder(builder, e);
+            throw e;
+        }
+    }
+
+    /** Only mapped table names are forbidden to end in a line comment. Explicit table fragments may carry their own comments. */
+    private SqlBuilder createMappedDmlBuilder(final OperationType operation, final Class<?> entityClass) {
+        final String target = checkedDmlTarget(SqlBuilder.getTableName(entityClass, namingPolicy));
+        final SqlBuilder builder = createBuilder(operation);
+        try {
+            builder.checkEntityTableNameDoesNotEndInLineComment(target);
+            builder.setEntityClass(entityClass);
+            builder._tableName = target;
+            return builder;
+        } catch (final Throwable e) { // NOSONAR - a sneakily thrown checked exception must release the builder too
+            releaseFailedBuilder(builder, e);
+            throw e;
+        }
     }
 
     /** Uses a private snapshot or a shared immutable projection, such as the one for COUNT(*). */
     private SqlBuilder createColumnBuilder(final OperationType operation, final List<String> columns) {
-        final SqlBuilder instance = createSqlBuilderInstance();
-        instance._op = operation;
+        final SqlBuilder instance = createBuilder(operation);
         instance._propOrColumnNames = columns;
         return instance;
     }
@@ -357,18 +380,9 @@ public final class Dsl {
      *         for a {@code LocalDate} or {@code LocalTime} property
      */
     private SqlBuilder createSelectBuilder(final List<Selection> selectionSnapshots) {
-        final SqlBuilder instance = createSqlBuilderInstance();
-
-        try {
-            instance._op = OperationType.QUERY;
-            instance.setEntityClass(selectionSnapshots.get(0).entityClass());
-            instance._multiSelects = selectionSnapshots;
-
-            return instance;
-        } catch (final Throwable e) { // NOSONAR - a sneakily thrown checked exception must release the builder too
-            releaseFailedBuilder(instance, e);
-            throw e;
-        }
+        final SqlBuilder instance = createEntityBuilder(OperationType.QUERY, selectionSnapshots.get(0).entityClass());
+        instance._multiSelects = selectionSnapshots;
+        return instance;
     }
 
     /**
@@ -464,9 +478,7 @@ public final class Dsl {
         N.checkArgNotEmpty(propsSnapshot, SqlBuilder.INSERTION_PART_MSG);
         AbstractQueryBuilder.checkSqlFragmentKeysNotBlank(propsSnapshot, cs.props);
 
-        final SqlBuilder instance = createSqlBuilderInstance();
-
-        instance._op = OperationType.ADD;
+        final SqlBuilder instance = createBuilder(OperationType.ADD);
         instance._props = propsSnapshot;
 
         return instance;
@@ -558,40 +570,23 @@ public final class Dsl {
     public SqlBuilder insert(final Object entity, final Set<String> excludedPropNames) {
         N.checkArgNotNull(entity, SqlBuilder.INSERTION_PART_MSG);
 
-        final Map<String, Object> props;
-
-        // Validate and snapshot every form before allocating a builder backed by a pooled SQL buffer.
-        // Otherwise a rejected input abandons a builder the caller never receives and therefore
-        // cannot release that buffer via build().
+        // Snapshot values before borrowing a pooled SQL buffer. Only beans supply table and column metadata.
         if (entity instanceof final String name) {
             AbstractQueryBuilder.checkSqlFragmentNotBlank(name, cs.entity);
-            props = null;
-        } else if (entity instanceof final Map<?, ?> values) {
-            props = AbstractQueryBuilder.insertMapValues(values, excludedPropNames);
-        } else {
-            props = AbstractQueryBuilder.insertBeanValues(entity, excludedPropNames);
+            return createColumnBuilder(OperationType.ADD, Collections.singletonList(name));
         }
 
-        final SqlBuilder instance = createSqlBuilderInstance();
-
-        try {
-            instance._op = OperationType.ADD;
-
-            if (props == null) {
-                instance._propOrColumnNames = Collections.singletonList((String) entity);
-            } else {
-                // Only bean entities carry table/column metadata; avoid installing String.class or a Map implementation as _entityClass.
-                if (!(entity instanceof Map<?, ?>)) {
-                    instance.setEntityClass(entity.getClass());
-                }
-                instance._props = props;
-            }
-
-            return instance;
-        } catch (final Throwable e) { // NOSONAR - a sneakily thrown checked exception must release the builder too
-            releaseFailedBuilder(instance, e);
-            throw e;
+        if (entity instanceof final Map<?, ?> values) {
+            final Map<String, Object> props = AbstractQueryBuilder.insertMapValues(values, excludedPropNames);
+            final SqlBuilder builder = createBuilder(OperationType.ADD);
+            builder._props = props;
+            return builder;
         }
+
+        final Map<String, Object> props = AbstractQueryBuilder.insertBeanValues(entity, excludedPropNames);
+        final SqlBuilder builder = createEntityBuilder(OperationType.ADD, entity.getClass());
+        builder._props = props;
+        return builder;
     }
 
     /**
@@ -645,18 +640,9 @@ public final class Dsl {
         final Collection<String> propOrColumnNames = QueryUtil.insertPropNames(entityClass, excludedPropNames);
         N.checkArgNotEmpty(propOrColumnNames, "No insertable properties remain after exclusions are applied");
 
-        final SqlBuilder instance = createSqlBuilderInstance();
-
-        try {
-            instance._op = OperationType.ADD;
-            instance.setEntityClass(entityClass);
-            instance._propOrColumnNames = propOrColumnNames;
-
-            return instance;
-        } catch (final Throwable e) { // NOSONAR - a sneakily thrown checked exception must release the builder too
-            releaseFailedBuilder(instance, e);
-            throw e;
-        }
+        final SqlBuilder instance = createEntityBuilder(OperationType.ADD, entityClass);
+        instance._propOrColumnNames = propOrColumnNames;
+        return instance;
     }
 
     /**
@@ -720,10 +706,9 @@ public final class Dsl {
         checkNoUnterminatedBlockComment(tableName);
         checkTableReference(tableName);
 
-        final SqlBuilder builder = createSqlBuilderInstance();
+        final SqlBuilder builder = createBuilder(OperationType.ADD);
 
         try {
-            builder._op = OperationType.ADD;
             builder._propOrColumnNames = propOrColumnNames;
 
             return builder.into(entityClass);
@@ -784,22 +769,10 @@ public final class Dsl {
 
         final Optional<?> first = N.firstNonNull(entitySnapshot);
         final List<Map<String, Object>> propsList = SqlBuilder.toInsertPropsList(entitySnapshot, first, true);
-        final SqlBuilder instance = createSqlBuilderInstance();
-
-        try {
-            instance._op = OperationType.ADD;
-
-            if (!(first.get() instanceof Map<?, ?>)) {
-                instance.setEntityClass(first.get().getClass());
-            }
-
-            instance._propsList = propsList;
-
-            return instance;
-        } catch (final Throwable e) { // NOSONAR - a sneakily thrown checked exception must release the builder too
-            releaseFailedBuilder(instance, e);
-            throw e;
-        }
+        final Object row = first.get();
+        final SqlBuilder instance = row instanceof Map<?, ?> ? createBuilder(OperationType.ADD) : createEntityBuilder(OperationType.ADD, row.getClass());
+        instance._propsList = propsList;
+        return instance;
     }
 
     /**
@@ -827,12 +800,8 @@ public final class Dsl {
      */
     public SqlBuilder update(final String tableName) {
         final String target = checkedDmlTarget(tableName);
-
-        final SqlBuilder instance = createSqlBuilderInstance();
-
-        instance._op = OperationType.UPDATE;
+        final SqlBuilder instance = createBuilder(OperationType.UPDATE);
         instance._tableName = target;
-
         return instance;
     }
 
@@ -868,18 +837,9 @@ public final class Dsl {
         N.checkArgNotNull(entityClass, SqlBuilder.UPDATE_PART_MSG);
         Beans.checkBeanClass(entityClass);
 
-        final SqlBuilder instance = createSqlBuilderInstance();
-
-        try {
-            instance._op = OperationType.UPDATE;
-            instance._tableName = target;
-            instance.setEntityClass(entityClass);
-
-            return instance;
-        } catch (final Throwable e) { // NOSONAR - a sneakily thrown checked exception must release the builder too
-            releaseFailedBuilder(instance, e);
-            throw e;
-        }
+        final SqlBuilder instance = createEntityBuilder(OperationType.UPDATE, entityClass);
+        instance._tableName = target;
+        return instance;
     }
 
     /**
@@ -944,22 +904,10 @@ public final class Dsl {
         N.checkArgNotNull(entityClass, SqlBuilder.UPDATE_PART_MSG);
         final Collection<String> propOrColumnNames = QueryUtil.updatePropNames(entityClass, excludedPropNames);
         N.checkArgNotEmpty(propOrColumnNames, "No updatable properties remain after exclusions are applied");
-        final String target = checkedDmlTarget(SqlBuilder.getTableName(entityClass, namingPolicy));
 
-        final SqlBuilder instance = createSqlBuilderInstance();
-
-        try {
-            instance.checkEntityTableNameDoesNotEndInLineComment(target);
-            instance._op = OperationType.UPDATE;
-            instance.setEntityClass(entityClass);
-            instance._tableName = target;
-            instance._propOrColumnNames = propOrColumnNames;
-
-            return instance;
-        } catch (final Throwable e) { // NOSONAR - a sneakily thrown checked exception must release the builder too
-            releaseFailedBuilder(instance, e);
-            throw e;
-        }
+        final SqlBuilder instance = createMappedDmlBuilder(OperationType.UPDATE, entityClass);
+        instance._propOrColumnNames = propOrColumnNames;
+        return instance;
     }
 
     /**
@@ -985,12 +933,8 @@ public final class Dsl {
      */
     public SqlBuilder deleteFrom(final String tableName) {
         final String target = checkedDmlTarget(tableName);
-
-        final SqlBuilder instance = createSqlBuilderInstance();
-
-        instance._op = OperationType.DELETE;
+        final SqlBuilder instance = createBuilder(OperationType.DELETE);
         instance._tableName = target;
-
         return instance;
     }
 
@@ -1023,18 +967,9 @@ public final class Dsl {
         N.checkArgNotNull(entityClass, SqlBuilder.DELETION_PART_MSG);
         Beans.checkBeanClass(entityClass);
 
-        final SqlBuilder instance = createSqlBuilderInstance();
-
-        try {
-            instance._op = OperationType.DELETE;
-            instance._tableName = target;
-            instance.setEntityClass(entityClass);
-
-            return instance;
-        } catch (final Throwable e) { // NOSONAR - a sneakily thrown checked exception must release the builder too
-            releaseFailedBuilder(instance, e);
-            throw e;
-        }
+        final SqlBuilder instance = createEntityBuilder(OperationType.DELETE, entityClass);
+        instance._tableName = target;
+        return instance;
     }
 
     /**
@@ -1062,22 +997,7 @@ public final class Dsl {
      */
     public SqlBuilder deleteFrom(final Class<?> entityClass) {
         N.checkArgNotNull(entityClass, SqlBuilder.DELETION_PART_MSG);
-        // Resolve and check the table name before allocating the pooled builder, as update(Class) does.
-        final String target = checkedDmlTarget(SqlBuilder.getTableName(entityClass, namingPolicy));
-
-        final SqlBuilder instance = createSqlBuilderInstance();
-
-        try {
-            instance.checkEntityTableNameDoesNotEndInLineComment(target);
-            instance._op = OperationType.DELETE;
-            instance.setEntityClass(entityClass);
-            instance._tableName = target;
-
-            return instance;
-        } catch (final Throwable e) { // NOSONAR - a sneakily thrown checked exception must release the builder too
-            releaseFailedBuilder(instance, e);
-            throw e;
-        }
+        return createMappedDmlBuilder(OperationType.DELETE, entityClass);
     }
 
     /**
@@ -1098,7 +1018,10 @@ public final class Dsl {
      * {@link #select(String...)} or {@link #select(Collection)} for several columns. When {@code into(...)}
      * derives INSERT target columns from a comma list, it renders the corresponding source items separately.
      * In that case, each explicit {@code AS} requires a single alias. A mapped property path such as
-     * {@code p . fullName} resolves like {@code p.fullName}, including inside an expression.</p>
+     * {@code p . fullName} resolves like {@code p.fullName}, including inside an expression.
+     * A wildcard such as {@code *} or {@code p.*} cannot have a result alias. The builder rejects
+     * {@code p.* AS result} when {@code from(...)} renders the projection. An expression such as
+     * {@code COUNT(*) AS total} has one result and can be aliased.</p>
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -1176,9 +1099,10 @@ public final class Dsl {
     /**
      * Creates a SELECT statement with column aliases.
      *
-     * <p>This method allows specifying custom aliases for selected columns. The map keys are
-     * property names rendered according to this DSL's naming policy and values are their desired aliases in the
-     * result set.</p>
+     * <p>Each key is a property name or expression, rendered according to this DSL's naming policy.
+     * Each value supplies the result alias. When {@code from(...)} renders the projection, it rejects
+     * wildcard keys and keys that already have a top-level {@code AS} alias. An {@code AS} inside
+     * an expression such as {@code CAST(id AS varchar)} is valid.</p>
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -1206,9 +1130,7 @@ public final class Dsl {
         AbstractQueryBuilder.checkSqlFragmentKeysNotBlank(propOrColumnNameAliasSnapshot, cs.propOrColumnNameAliases);
         validateColumnAliases(propOrColumnNameAliasSnapshot);
 
-        final SqlBuilder instance = createSqlBuilderInstance();
-
-        instance._op = OperationType.QUERY;
+        final SqlBuilder instance = createBuilder(OperationType.QUERY);
         instance._propOrColumnNameAliases = propOrColumnNameAliasSnapshot;
 
         return instance;
@@ -1333,18 +1255,9 @@ public final class Dsl {
         final Collection<String> propOrColumnNames = QueryUtil.selectPropNames(entityClass, includeSubEntityProperties, excludedPropNames);
         N.checkArgNotEmpty(propOrColumnNames, "No selectable properties remain after exclusions are applied");
 
-        final SqlBuilder instance = createSqlBuilderInstance();
-
-        try {
-            instance._op = OperationType.QUERY;
-            instance.setEntityClass(entityClass);
-            instance._propOrColumnNames = propOrColumnNames;
-
-            return instance;
-        } catch (final Throwable e) { // NOSONAR - a sneakily thrown checked exception must release the builder too
-            releaseFailedBuilder(instance, e);
-            throw e;
-        }
+        final SqlBuilder instance = createEntityBuilder(OperationType.QUERY, entityClass);
+        instance._propOrColumnNames = propOrColumnNames;
+        return instance;
     }
 
     /**
@@ -1658,13 +1571,9 @@ public final class Dsl {
         // No defensive copy of excludedPropNames: select(...) consumes it immediately (QueryUtil.selectPropNames neither
         // retains nor caches it), and both the select list and the FROM table references are built from the resulting
         // builder._propOrColumnNames, so a later caller mutation cannot desync them.
-        final SqlBuilder builder = select(entityClass, includeSubEntityProperties, N.isEmpty(excludedPropNames) ? null : excludedPropNames);
+        final SqlBuilder builder = select(entityClass, includeSubEntityProperties, excludedPropNames);
 
         try {
-            // The sub-entity path does not go through from(Class, String), so check the alias here for both paths; that
-            // path falls back to the entity's @Table alias when tableAlias is null, empty, or blank, so check the alias it renders.
-            builder.checkEntityTableAlias(entityClass, includesSubEntityTables ? SqlBuilder.tableAlias(tableAlias, entityClass) : tableAlias);
-
             if (includesSubEntityTables) {
                 final List<String> selectTableNames = builder.buildValidatedSubEntityFromTableRefs(entityClass, tableAlias, builder._propOrColumnNames);
                 return builder.from(entityClass, selectTableNames);
@@ -2243,11 +2152,9 @@ public final class Dsl {
             Beans.checkBeanClass(entityClass);
         }
 
-        final SqlBuilder instance = createSqlBuilderInstance();
+        final SqlBuilder instance = entityClass == null ? createBuilder(OperationType.QUERY) : createEntityBuilder(OperationType.QUERY, entityClass);
 
         try {
-            instance.setEntityClass(entityClass);
-            instance._op = OperationType.QUERY;
             instance._isForConditionOnly = true;
             instance.append(condition);
 

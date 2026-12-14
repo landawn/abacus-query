@@ -15,6 +15,7 @@ package com.landawn.abacus.query;
 
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
@@ -70,7 +71,8 @@ import com.landawn.abacus.util.Strings;
  *
  * <p>The entity class is required when the builder is created, so every built instance is complete.
  * Property collections are defensively copied during construction and exposed as immutable collections.
- * Instances are therefore safe to share between threads.</p>
+ * Instances can be shared between threads. A custom comparator on a sorted exclusion set is retained
+ * by reference and must provide stable, thread-safe comparisons.</p>
  *
  * @see Dsl#select(java.util.List)
  * @see Dsl#selectFrom(java.util.List)
@@ -105,12 +107,27 @@ public final class Selection {
         // Non-empty blank strings (e.g. " ") are intentionally preserved so Dsl validation rejects them at render time.
         tableAlias = Strings.isEmpty(builder.tableAlias) ? null : builder.tableAlias;
         classAlias = Strings.isEmpty(builder.classAlias) ? null : builder.classAlias;
-        // Decide whether to derive a projection from the actual snapshot. A live collection may
-        // report size zero even though its iterator already contains explicitly requested columns.
-        final String[] included = QueryUtil.snapshotStrings(builder.includedPropNames, cs.includedPropNames);
-        includedPropNames = included == null || included.length == 0 ? null : ImmutableList.wrap(Arrays.asList(included));
         includeSubEntityProperties = builder.includeSubEntityProperties;
-        excludedPropNames = snapshotExcludedPropNames(builder.excludedPropNames);
+
+        // Alias resolution uses toBuilder(). Only reuse our own snapshots by identity. An arbitrary
+        // ImmutableList or ImmutableSet supplied by a caller may wrap a mutable backing collection.
+        final Selection source = builder.source;
+        if (source != null && builder.includedPropNames == source.includedPropNames) {
+            includedPropNames = source.includedPropNames;
+        } else {
+            // A live collection can report size zero even when its snapshot contains columns.
+            final String[] included = QueryUtil.snapshotStrings(builder.includedPropNames, cs.includedPropNames);
+            includedPropNames = included == null || included.length == 0 ? null : ImmutableList.wrap(Arrays.asList(included));
+        }
+
+        if (source != null && builder.excludedPropNames == source.excludedPropNames) {
+            excludedPropNames = source.excludedPropNames;
+            if (includedPropNames == null && includeSubEntityProperties == source.includeSubEntityProperties) {
+                filteredPropNames = source.filteredPropNames;
+            }
+        } else {
+            excludedPropNames = snapshotExcludedPropNames(builder.excludedPropNames);
+        }
     }
 
     private static ImmutableSet<String> snapshotExcludedPropNames(final Set<String> names) {
@@ -125,14 +142,27 @@ public final class Selection {
             return null;
         }
 
-        final Set<String> copy = names instanceof final SortedSet<String> sorted ? new TreeSet<>(sorted.comparator()) : new LinkedHashSet<>();
-        do {
-            final Object name = elements.next();
-            N.checkArgument(name == null || name instanceof String, "Elements in excludedPropNames must be strings");
-            copy.add((String) name);
-        } while (elements.hasNext());
+        final String first = checkedExcludedName(elements.next());
+        final Set<String> copy;
+        if (names instanceof final SortedSet<String> sorted) {
+            copy = new TreeSet<>(sorted.comparator());
+        } else if (!elements.hasNext()) {
+            return ImmutableSet.wrap(Collections.singleton(first));
+        } else {
+            copy = new LinkedHashSet<>();
+        }
+
+        copy.add(first);
+        while (elements.hasNext()) {
+            copy.add(checkedExcludedName(elements.next()));
+        }
 
         return copy instanceof final SortedSet<String> sorted ? ImmutableSortedSet.wrap(sorted) : ImmutableSet.wrap(copy);
+    }
+
+    private static String checkedExcludedName(final Object name) {
+        N.checkArgument(name == null || name instanceof String, "Elements in excludedPropNames must be strings");
+        return (String) name;
     }
 
     /**
@@ -232,7 +262,7 @@ public final class Selection {
     public static SelectionBuilder builder(final Class<?> entityClass) {
         N.checkArgNotNull(entityClass, cs.entityClass);
 
-        return new SelectionBuilder(entityClass);
+        return new SelectionBuilder(entityClass, null);
     }
 
     /**
@@ -249,7 +279,7 @@ public final class Selection {
      * @return a new builder holding this selection's attributes
      */
     public SelectionBuilder toBuilder() {
-        return new SelectionBuilder(entityClass).tableAlias(tableAlias)
+        return new SelectionBuilder(entityClass, this).tableAlias(tableAlias)
                 .classAlias(classAlias)
                 .includedPropNames(includedPropNames)
                 .includeSubEntityProperties(includeSubEntityProperties)
@@ -348,6 +378,8 @@ public final class Selection {
      * Builder for immutable {@link Selection} instances.
      */
     public static final class SelectionBuilder {
+        /** Source of owned snapshots when this builder was created by {@link Selection#toBuilder()}. */
+        private final Selection source;
         /** The entity class to select; never {@code null}. */
         private final Class<?> entityClass;
         /** The table alias, or {@code null} if none was specified. */
@@ -365,9 +397,11 @@ public final class Selection {
          * Creates a builder for the given entity class.
          *
          * @param entityClass the entity class to select
+         * @param source the original selection for a copy, otherwise {@code null}
          */
-        private SelectionBuilder(final Class<?> entityClass) {
+        private SelectionBuilder(final Class<?> entityClass, final Selection source) {
             this.entityClass = entityClass;
+            this.source = source;
         }
 
         /**
@@ -375,8 +409,9 @@ public final class Selection {
          * {@code "a"} and {@code "AS a"} qualify a column as {@code a.id}. A {@code null} or empty
          * string means no alias. A non-empty alias is validated when the selection is rendered and
          * must name one identifier after a single optional {@code AS}. Additional identifiers, column
-         * lists and table references cannot be used as column qualifiers. Blank aliases, quote characters,
-         * line breaks and SQL comment tokens are rejected.
+         * lists and table references cannot be used as column qualifiers. A bracketed identifier such as
+         * {@code AS [acct]} is allowed. Blank aliases, single quotes, double quotes, backticks, embedded
+         * line breaks and SQL comment tokens are rejected. CR, LF and NEL are rejected even in padding.
          *
          * <p><b>Usage Example</b></p>
          * <pre>{@code
@@ -477,7 +512,7 @@ public final class Selection {
          * supplied collections do not affect the built selection.
          *
          * @return the new selection
-         * @throws IllegalArgumentException if either collection contains an element of a type other than String
+         * @throws IllegalArgumentException if either collection contains a non-null element other than a {@link String}
          */
         public Selection build() {
             return new Selection(this);

@@ -133,6 +133,21 @@ public class ComposableCellTest extends TestBase {
     }
 
     @Test
+    void testQuantifiedConstructorsReadTheSubQueryOperatorOnce() {
+        final SubQuery query = new SubQuery("SELECT id FROM users") {
+            private int reads;
+
+            @Override
+            public Operator operator() {
+                return ++reads <= 3 ? super.operator() : null;
+            }
+        };
+        assertEquals(query, new All(query).subQuery());
+        assertEquals(query, new Any(query).subQuery());
+        assertEquals(query, new Some(query).subQuery());
+    }
+
+    @Test
     void testQuantifiedOperatorRequiresSubQuery() {
         // A quantified operator (ANY/ALL/SOME) must wrap a SubQuery; any other condition is rejected.
         assertThrows(IllegalArgumentException.class, () -> new TestComposableCell(Operator.ANY, Filters.eq("a", 1)));

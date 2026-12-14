@@ -7447,6 +7447,26 @@ public class SqlBuilderTest extends TestBase {
     }
 
     @Test
+    void testEmptyRestoredTuplesFailBeforeAppendingSqlOrMarkingParameters() throws ReflectiveOperationException {
+        // Reproduce a deserializer bypassing the public constructor's non-empty row check.
+        final java.lang.reflect.Field values = com.landawn.abacus.query.condition.AbstractIn.class.getDeclaredField("values");
+        values.setAccessible(true);
+        final List<String> columns = List.of("a", "b");
+        final List<List<Integer>> rows = List.of(List.of(1, 2));
+        for (final Condition condition : List.of(new com.landawn.abacus.query.condition.In(columns, rows),
+                new com.landawn.abacus.query.condition.NotIn(columns, rows))) {
+            values.set(condition, List.of());
+            for (final Dsl dsl : List.of(PSC, NSC)) {
+                final SqlBuilder builder = dsl.select("*").from("t");
+                assertThrows(IllegalArgumentException.class, () -> builder.where(condition));
+                assertFalse(builder._hasGeneratedParameterPlaceholder);
+                assertTrue(builder._parameters.isEmpty());
+                assertSql("SELECT * FROM t WHERE a = 1", List.of(), builder.where("a = 1").build());
+            }
+        }
+    }
+
+    @Test
     void testAppendMultiColumnInClauseRejectsMalformedAndLiveRowsWithRollback() {
         final com.landawn.abacus.query.condition.In nonCollectionRowIn = new com.landawn.abacus.query.condition.In(List.of("a", "b"), List.of(List.of(1, 2))) {
             @Override

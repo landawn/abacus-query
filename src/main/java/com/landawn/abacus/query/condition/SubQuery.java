@@ -230,15 +230,14 @@ public class SubQuery extends AbstractCondition {
     }
 
     /**
-     * Creates a raw subquery with positional JDBC bindings. The SQL is retained verbatim and the binding
-     * list is copied in placeholder encounter order, so later changes to the supplied collection have no
-     * effect. The individual binding values are snapshotted the same way condition values are: arrays are
-     * deep-copied and {@code Date}/{@code Calendar} values cloned at construction, while every other binding
-     * is kept by reference. A later mutation of the caller's array or date therefore never changes this
-     * subquery: {@link #parameters()} exposes defensive copies, and {@link #equals(Object)}/{@link #hashCode()}
-     * compare array bindings by content at every depth
-     * and every other binding through its own {@code equals}/{@code hashCode}. Bindings retained by reference
-     * must not be mutated while the subquery is in use, particularly when it is stored in a {@code HashSet}. Markers inside
+     * Creates a raw subquery with positional JDBC bindings. The SQL text is preserved except for
+     * explicit SQL operands, which are substituted as described below. Bindings are copied in
+     * placeholder order, so later changes to the supplied collection have no effect. Arrays are
+     * deep-copied and {@code Date}/{@code Calendar} values cloned at construction. Other ordinary
+     * bindings are kept by reference. {@link #parameters()} exposes defensive copies of arrays,
+     * dates and calendars. {@link #equals(Object)} and {@link #hashCode()} compare arrays by content
+     * at every depth and other bindings using their own equality and hash codes. Keep values held by
+     * reference stable throughout the subquery's lifetime, particularly in a {@code HashSet}. Markers inside
      * quoted text and comments, and PostgreSQL JSON {@code ?} operators, are not counted as placeholders.
      * Quoted text includes PostgreSQL dollar-quoted strings and Oracle alternative literals. For example,
      * {@code SELECT $$ = ? $$, ?} and {@code SELECT q'[isn't this ?]', ? FROM dual} each require one binding for the final marker.
@@ -441,7 +440,7 @@ public class SubQuery extends AbstractCondition {
      *         if {@code condition} uses an {@link Operator#ON ON}/{@link Operator#USING USING} operator, is not a
      *         complete predicate (for example a standalone {@link SubQuery} or quantified operand), or is a
      *         {@link Criteria} that carries a SELECT modifier (e.g. {@code DISTINCT}), or if a raw clause
-     *         expression contains an unterminated block comment
+     *         expression consists only of comments or contains an unterminated block comment
      */
     public SubQuery(final String entityName, final String propName, final Condition condition) {
         this(entityName, Collections.singletonList(propName), condition);
@@ -483,7 +482,7 @@ public class SubQuery extends AbstractCondition {
      *             operator, is not a complete predicate
      *             (for example a standalone {@link SubQuery} or quantified operand), or is a {@link Criteria} that
      *             carries a SELECT modifier (e.g. {@code DISTINCT}), or if a raw clause
-     *         expression contains an unterminated block comment
+     *             expression consists only of comments or contains an unterminated block comment
      */
     public SubQuery(final String entityName, final Collection<String> propNames, final Condition condition) {
         super(Operator.EMPTY);
@@ -522,7 +521,7 @@ public class SubQuery extends AbstractCondition {
      *         {@link Operator#ON ON}/{@link Operator#USING USING} operator, is not a complete predicate
      *         (for example a standalone {@link SubQuery} or quantified operand), or is a {@link Criteria} that
      *         carries a SELECT modifier (e.g. {@code DISTINCT}), or if a raw clause
-     *         expression contains an unterminated block comment
+     *         expression consists only of comments or contains an unterminated block comment
      */
     public SubQuery(final Class<?> entityClass, final String propName, final Condition condition) {
         this(entityClass, Collections.singletonList(propName), condition);
@@ -571,7 +570,7 @@ public class SubQuery extends AbstractCondition {
      *             {@link Operator#ON ON}/{@link Operator#USING USING} operator, is not a complete predicate
      *             (for example a standalone {@link SubQuery} or quantified operand), or is a {@link Criteria} that
      *             carries a SELECT modifier (e.g. {@code DISTINCT}), or if a raw clause
-     *         expression contains an unterminated block comment
+     *             expression consists only of comments or contains an unterminated block comment
      */
     public SubQuery(final Class<?> entityClass, final Collection<String> propNames, final Condition condition) {
         super(Operator.EMPTY);
@@ -1825,30 +1824,30 @@ public class SubQuery extends AbstractCondition {
      *
      * @param cond the optional trailing condition
      * @return the clause or normalized predicate, or null for an absent filter
-     * @throws IllegalArgumentException if a Criteria carries a SELECT modifier, a raw clause contains an unterminated
-     *         block comment, or any condition has a null operator, or a non-clause filter contains an
-     *         ON/USING connector, quantified operand, standalone SubQuery,
-     *         nested Criteria, or another non-predicate component
+     * @throws IllegalArgumentException if a Criteria carries a SELECT modifier, a raw clause contains only comments
+     *         or has an unterminated block comment, the filter has a null operator or is a join connector, a quantified
+     *         operand or a standalone SubQuery, or a predicate contains a nested clause, Criteria or another non-predicate component
      */
     private static Condition normalizeCondition(final Condition cond) {
         if (cond == null) {
             return null;
         }
 
-        if (cond.operator() == null) {
-            throw new IllegalArgumentException("A subquery filter must not have a null operator: " + describeForMessage(cond));
+        final Operator op = cond.operator();
+        if (op == null) {
+            throw new IllegalArgumentException("A subquery filter must not have a null operator: " + typeName(cond));
         }
 
-        if (isClause(cond)) {
-            if (cond instanceof final SqlExpression expr && QueryUtil.hasUnterminatedBlockComment(expr.literal())) {
-                throw new IllegalArgumentException("Subquery clause must not contain an unterminated block comment: " + expr.literal());
-            }
-            return cond;
+        // Check the role before interpreting raw text. A clause keyword or an empty literal
+        // cannot turn a join connector or a quantified operand into a valid filter.
+        if (isOnOrUsing(op) || cond instanceof On || cond instanceof Using) {
+            throw new IllegalArgumentException("ON/USING conditions are not valid subquery filters");
+        }
+        if (isQuantifiedSubQueryOperator(op) || cond instanceof All || cond instanceof Any || cond instanceof Some || cond instanceof SubQuery) {
+            throw invalidFilter(typeName(cond));
         }
 
-        if (cond instanceof Criteria) {
-            final Criteria criteria = (Criteria) cond;
-
+        if (cond instanceof final Criteria criteria) {
             if (!Strings.isBlank(criteria.selectModifier())) {
                 throw new IllegalArgumentException("Subquery criteria cannot include a SELECT modifier");
             }
@@ -1856,21 +1855,37 @@ public class SubQuery extends AbstractCondition {
             return criteria.conditions().isEmpty() ? null : criteria;
         }
 
-        // Blank raw text (non-ASCII spaces and control characters included) carries no predicate. Empty junctions are
-        // different: they have explicit Boolean identities and must survive as WHERE 1 = 1 / WHERE 1 = 0.
-        if (cond instanceof SqlExpression && isBlankOrControlOrSpace(((SqlExpression) cond).literal())) {
-            return null;
-        }
+        if (cond instanceof final SqlExpression expr) {
+            // Classify the literal once. Re-reading an override could drop a predicate that was nonblank when checked.
+            final String literal = expr.literal();
+            if (isBlankOrControlOrSpace(literal)) {
+                return null;
+            }
 
-        if (isOnOrUsing(cond)) {
-            throw new IllegalArgumentException("ON/USING conditions are not valid subquery filters");
-        }
-
-        if (containsNonPredicateComponent(cond)) {
-            throw new IllegalArgumentException("A subquery filter must be a complete predicate, a clause, or a Criteria: " + describeForMessage(cond));
+            final int kind = classifyPredicateLiteral(literal);
+            if (kind == SQL_EXPR_ON_OR_USING) {
+                throw new IllegalArgumentException("ON/USING conditions are not valid subquery filters");
+            }
+            if (kind == SQL_EXPR_CLAUSE || kind != SQL_EXPR_EMPTY && isClause(op)) {
+                if (QueryUtil.hasUnterminatedBlockComment(literal)) {
+                    throw new IllegalArgumentException("Subquery clause must not contain an unterminated block comment: " + literal);
+                }
+                return cond;
+            }
+            if (kind != SQL_EXPR_VALID) {
+                throw invalidFilter(typeName(cond) + " \"" + literal + "\"");
+            }
+        } else if (isClause(op)) {
+            return cond;
+        } else if (containsNonPredicateComponent(cond)) {
+            throw invalidFilter(describeForMessage(cond));
         }
 
         return new Where(cond, true);
+    }
+
+    private static IllegalArgumentException invalidFilter(final String description) {
+        return new IllegalArgumentException("A subquery filter must be a complete predicate, a clause, or a Criteria: " + description);
     }
 
     /**

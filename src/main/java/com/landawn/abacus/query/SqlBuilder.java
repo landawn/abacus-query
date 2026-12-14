@@ -243,7 +243,7 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
             N.checkArgNotEmpty(inPropNames, cs.propNames);
 
             if (anyIn.usesRowValueConstructor() || inPropNames.size() > 1) {
-                appendMultiColumnInClause(inPropNames, anyIn.operator(), anyIn.values());
+                appendMultiColumnInClause(anyIn, inPropNames);
             } else {
                 appendInClause(anyIn, inPropNames.get(0), anyIn.operator(), anyIn.values());
             }
@@ -256,21 +256,9 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
             // qualified name there), and the unqualified-name check. Render validated Using columns individually
             // (matching AbstractQueryBuilder.using(Collection)) so dialect-specific syntax in one column
             // (such as "[:a--b]") cannot swallow subsequent columns inside a joined SqlExpression.
-            if (using.getClass() == Using.class && !using.columnNames().isEmpty()) {
-                appendUsingClause(() -> {
-                    final List<String> cols = using.columnNames();
-                    _sb.append(SK._PARENTHESIS_L);
-
-                    for (int i = 0, len = cols.size(); i < len; i++) {
-                        if (i > 0) {
-                            _sb.append(_COMMA_SPACE);
-                        }
-
-                        appendColumnName(cols.get(i));
-                    }
-
-                    _sb.append(SK._PARENTHESIS_R);
-                });
+            final List<String> columns = using.getClass() == Using.class ? using.columnNames() : null;
+            if (columns != null && !columns.isEmpty()) {
+                appendUsingColumns(columns);
             } else {
                 appendUsingClause(() -> appendCondition(using.condition()));
             }
@@ -588,25 +576,31 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
      * {@code (p1, p2) IN ((?, ?), (?, ?))} — or {@code (p1) IN ((?), (?))} for a single property.
      * Each element of {@code values} is a tuple whose size matches {@code propNames.size()}.
      *
+     * @param membership the condition holding the operator and row tuples
      * @param propNames the property/column names (one or more)
-     * @param operator the operator ({@link Operator#IN} or {@link Operator#NOT_IN})
-     * @param values the value tuples; each element is a {@link Collection} of the row's values
      * @throws IllegalStateException if this builder is closed, a nested structured subquery has incomplete or out-of-order clauses,
      *         or a named-parameter handler emits an empty token under {@code NAMED_SQL}
-     * @throws IllegalArgumentException if a rendered column is blank or contains a SQL comment token, or a nested condition, subquery,
-     *         or raw numeric literal is rejected as described by {@link #appendCondition(Condition)}
+     * @throws IllegalArgumentException if the tuple list is null or empty, a rendered column is blank or contains a SQL comment token,
+     *         or a nested condition, subquery or raw numeric literal is rejected as described by {@link #appendCondition(Condition)}
      * @throws UnsupportedOperationException if nested entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if a configured named-parameter handler or a raw value's custom string conversion throws an unchecked exception
      */
-    private void appendMultiColumnInClause(final List<String> propNames, final Operator operator, final List<?> values) {
+    private void appendMultiColumnInClause(final AbstractIn membership, final List<String> propNames) {
+        final Operator operator = membership.operator();
+        final List<?> values = membership.values();
         N.checkArgNotNull(operator, cs.operator);
+        // Restored or customized conditions may bypass the constructor. Reject empty tuples
+        // before either rendering path writes IN () or records a nonexistent placeholder.
+        N.checkArgNotEmpty(values, cs.valueRows);
         final int columnCount = propNames.size();
         appendRowColumns(propNames);
         _sb.append(_SPACE);
         _sb.append(operator.toString());
         _sb.append(SK.SPACE_PARENTHESIS_L);
 
-        if (values != null) {
+        if (_sqlPolicy == SqlPolicy.PARAMETERIZED_SQL && getClass() == SqlBuilder.class && AbstractCondition.hasPlainMembershipValues(membership)) {
+            appendPositionalTuples(values, columnCount);
+        } else {
             final boolean indexedParamName = _sqlPolicy == SqlPolicy.NAMED_SQL || _sqlPolicy == SqlPolicy.IBATIS_SQL;
             String[] baseParamNames = null;
 
@@ -625,11 +619,14 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
                 }
 
                 final Object rawRow = values.get(i);
-                N.checkArgument(rawRow instanceof Collection<?>, "Each IN value row must be a Collection, but found %s",
-                        rawRow == null ? "null" : rawRow.getClass().getName());
-                final Collection<?> row = (Collection<?>) rawRow;
-                N.checkArgument(row.size() == columnCount, "Each IN value row must have %s elements, but found %s", Integer.valueOf(columnCount),
-                        Integer.valueOf(row.size()));
+                if (!(rawRow instanceof final Collection<?> row)) {
+                    throw new IllegalArgumentException(
+                            "Each IN value row must be a Collection, but found " + (rawRow == null ? "null" : rawRow.getClass().getName()));
+                }
+                final int width = row.size();
+                if (width != columnCount) {
+                    throw rowWidthMismatch(columnCount, width);
+                }
 
                 _sb.append(SK._PARENTHESIS_L);
 
@@ -637,7 +634,9 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
                 // iterator yields more or fewer elements than size() reported (avoiding AIOOBE or malformed tuples).
                 int c = 0;
                 for (final Object value : row) {
-                    N.checkArgument(c < columnCount, "Each IN value row must have %s elements, but found more", Integer.valueOf(columnCount));
+                    if (c == columnCount) {
+                        throw new IllegalArgumentException("Each IN value row must have " + columnCount + " elements, but found more");
+                    }
 
                     if (c > 0) {
                         _sb.append(_COMMA_SPACE);
@@ -652,13 +651,46 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
                     c++;
                 }
 
-                N.checkArgument(c == columnCount, "Each IN value row must have %s elements, but found %s", Integer.valueOf(columnCount), Integer.valueOf(c));
+                if (c != columnCount) {
+                    throw rowWidthMismatch(columnCount, c);
+                }
 
                 _sb.append(SK._PARENTHESIS_R);
             }
         }
 
         _sb.append(SK._PARENTHESIS_R);
+    }
+
+    private static IllegalArgumentException rowWidthMismatch(final int expected, final int actual) {
+        return new IllegalArgumentException("Each IN value row must have " + expected + " elements, but found " + actual);
+    }
+
+    /** The built-in IN and NOT IN constructors have already checked the width and copied each tuple to a list. */
+    private void appendPositionalTuples(final List<?> rows, final int width) {
+        final int rowCount = rows.size();
+        final long markers = (long) rowCount * width;
+        if (markers > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("Too many placeholders for a row-value IN clause: " + markers);
+        }
+        // In addition to a flat marker list, each tuple needs parentheses and the entire IN needs its closing ')'.
+        _sb.ensureCapacity(QueryUtil.checkPlaceholderLength((int) markers, _sb.length() + 2L * rowCount + 1));
+        QueryUtil.ensureParameterCapacity(_parameters, markers);
+
+        for (int i = 0; i < rowCount; i++) {
+            if (i > 0) {
+                _sb.append(_COMMA_SPACE);
+            }
+            _sb.append(SK._PARENTHESIS_L);
+            QueryUtil.appendPlaceholders(_sb, width);
+            _sb.append(SK._PARENTHESIS_R);
+
+            final List<?> row = (List<?>) rows.get(i);
+            for (int c = 0; c < width; c++) {
+                _parameters.add(row.get(c));
+            }
+        }
+        _hasGeneratedParameterPlaceholder = true;
     }
 
     /**

@@ -109,17 +109,13 @@ public abstract class ComposableCell extends ComposableCondition {
      *         or its known, non-wildcard projection contains a number of columns other than one
      */
     private static Condition validateWrappedCondition(final Operator operator, final Condition condition) {
-        N.checkArgNotNull(condition, cs.condition);
-
         if (isQuantifiedSubQueryOperator(operator)) {
-            if (!(condition instanceof SubQuery) || condition.operator() == null) {
-                throw new IllegalArgumentException(operator + " must wrap an initialized SubQuery");
-            }
-
-            validateSubQuerySelectArity(1, (SubQuery) condition);
+            // The arity check also verifies initialization. Read a custom subquery's operator once.
+            validateSubQuerySelectArity(1, asSubQuery(condition, operator));
+            return condition;
         }
 
-        return condition;
+        return N.checkArgNotNull(condition, cs.condition);
     }
 
     /**

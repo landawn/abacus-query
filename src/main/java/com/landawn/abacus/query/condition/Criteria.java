@@ -31,9 +31,10 @@ import com.landawn.abacus.util.SK;
 import com.landawn.abacus.util.Strings;
 
 /**
- * A container representing a complete SQL query structure composed of multiple clauses
- * ({@link Join}, {@link Where}, {@link GroupBy}, {@link Having}, {@link OrderBy}, {@link Limit},
- * and set operations like {@link Union}/{@link UnionAll}/{@link Intersect}/{@link Except}/{@link Minus}).
+ * Collects the clauses that follow a query's FROM table, including {@link Join}, {@link Where},
+ * {@link GroupBy}, {@link Having}, {@link OrderBy}, {@link Limit}, and set operations such as
+ * {@link Union} and {@link Intersect}. An optional {@linkplain #selectModifier() SELECT modifier}
+ * is applied separately when the criteria are appended to a query builder.
  *
  * <p>Instances are structurally immutable once built: the constituent-condition list is defensively
  * copied at construction time and never mutated post-construction, and all collection accessors ({@link #conditions()},
@@ -686,23 +687,6 @@ public class Criteria extends AbstractCondition {
     }
 
     /**
-     * Returns the first condition in the given list whose operator equals the given operator.
-     *
-     * @param conds the conditions to search (must not be {@code null})
-     * @param operator the operator to look up
-     * @return the first matching condition, or {@code null} if none is present
-     */
-    private static Condition findConditionByOperator(final List<Condition> conds, final Operator operator) {
-        for (final Condition cond : conds) {
-            if (cond.operator() == operator) {
-                return cond;
-            }
-        }
-
-        return null;
-    }
-
-    /**
      * Validates that the given condition is acceptable as a clause of a {@code Criteria}: it must
      * not be {@code null}, must report a clause-level operator (a join, WHERE, GROUP BY, HAVING,
      * set operation, ORDER BY, or LIMIT), and must be an instance of the condition type required
@@ -812,18 +796,6 @@ public class Criteria extends AbstractCondition {
             case LIMIT -> MASK_LIMIT;
             default -> 0;
         };
-    }
-
-    /**
-     * Returns whether the given operator identifies a singleton clause — one that may occur at
-     * most once in a {@code Criteria}: WHERE, GROUP BY, HAVING, ORDER BY, or LIMIT. JOINs and
-     * set operations are not singleton clauses and may accumulate.
-     *
-     * @param operator the operator to test
-     * @return {@code true} if the operator identifies a singleton clause, {@code false} otherwise
-     */
-    private static boolean isSingletonClause(final Operator operator) {
-        return (clauseCategoryBit(operator) & SINGLETON_MASK) != 0;
     }
 
     /**
@@ -1592,7 +1564,7 @@ public class Criteria extends AbstractCondition {
             if (condition.operator() == Operator.WHERE) {
                 addValidatedCondition(condition);
             } else if (condition.getClass() == SqlExpression.class) {
-                // Exact-class check: only final SqlExpression is immutable and guaranteed non-null Operator.EMPTY after validateClauseCondition.
+                // This exact SqlExpression instance already passed the clause validation above.
                 addCondition(new Where(condition, true));
             } else {
                 addCondition(new Where(condition));
@@ -2760,8 +2732,8 @@ public class Criteria extends AbstractCondition {
                 return;
             }
 
-            final Where existing = (Where) findConditionByOperator(conditions, Operator.WHERE);
-            if (existing == null) {
+            final int whereIndex = indexOfClause(MASK_WHERE);
+            if (whereIndex < 0) {
                 addCondition(validatedSqlExpr ? new Where(predicate, true) : new Where(predicate));
                 return;
             }
@@ -2769,6 +2741,10 @@ public class Criteria extends AbstractCondition {
             // Validate before changing the builder so a failed add leaves all earlier filters intact.
             if (!validatedSqlExpr) {
                 Clause.validateClauseOperand(Operator.WHERE, predicate);
+            }
+            final Where existing = (Where) conditions.get(whereIndex);
+            if (existing.getClass() != Where.class) {
+                checkCondition(existing);
             }
             final Condition previous = existing.condition();
             if (existing.getClass() != Where.class || previous instanceof And && previous.getClass() != And.class) {
@@ -2917,6 +2893,17 @@ public class Criteria extends AbstractCondition {
             validateCriteriaCondition(cond);
         }
 
+        // The concrete clause type fixes its category. Re-reading an overridable operator() here
+        // could replace a WHERE with a LIMIT or mistake a JOIN for a WHERE. build() rechecks roles.
+        private int indexOfClause(final int category) {
+            for (int i = 0, size = conditions.size(); i < size; i++) {
+                if (validatedCategoryBit(conditions.get(i)) == category) {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
         /**
          * Adds a single condition to this builder. If the condition is a singleton clause
          * (WHERE, GROUP BY, HAVING, ORDER BY, or LIMIT), any previously added clause of the same
@@ -2925,21 +2912,17 @@ public class Criteria extends AbstractCondition {
          * @param cond the condition to add; assumed already validated by {@link #checkCondition(Condition)}
          */
         private void addCondition(final Condition cond) {
-            final Operator operator = cond.operator();
-            if (isSingletonClause(operator)) {
-                for (int i = 0, size = conditions.size(); i < size; i++) {
-                    if (conditions.get(i).operator() == operator) {
-                        conditions.set(i, cond);
-                        if (operator == Operator.WHERE) {
-                            pendingWherePredicates = null;
-                            pendingPredicateChecks = null;
-                        }
-                        return;
-                    }
+            final int category = validatedCategoryBit(cond);
+            final int index = (category & SINGLETON_MASK) == 0 ? -1 : indexOfClause(category);
+            if (index < 0) {
+                conditions.add(cond);
+            } else {
+                conditions.set(index, cond);
+                if (category == MASK_WHERE) {
+                    pendingWherePredicates = null;
+                    pendingPredicateChecks = null;
                 }
             }
-
-            conditions.add(cond);
         }
 
         /**

@@ -27,6 +27,7 @@ import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.sql.ResultSet;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -229,7 +230,8 @@ public final class SqlMapper {
 
     /**
      * Creates a SqlMapper instance by loading SQL definitions from one or more XML files.
-     * Multiple file paths can be specified separated by comma (,) or semicolon (;).
+     * Commas and semicolons separate paths. Each path is trimmed and blank segments are skipped.
+     * To use a literal file name containing a comma or semicolon, call {@link #loadFrom(File...)}.
      * 
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -567,6 +569,10 @@ public final class SqlMapper {
 
                     if (ID.equals(attrName)) {
                         id = attrValue;
+                    } else if (attrCount == 2) {
+                        // A valid definition with two attributes has exactly one besides id.
+                        // Missing ids are rejected below before any attributes are published.
+                        attrMap = Collections.singletonMap(attrName, attrValue);
                     } else {
                         if (attrMap == null) {
                             attrMap = LinkedHashMap.newLinkedHashMap(attrCount - 1); // "id" is stored separately
@@ -638,10 +644,11 @@ public final class SqlMapper {
         if (sqlMap.isEmpty()) {
             return ImmutableSet.empty();
         }
+        if (sqlMap.size() == 1) {
+            return ImmutableSet.wrap(Collections.singleton(sqlMap.keySet().iterator().next()));
+        }
 
-        // Snapshot the keys into a private LinkedHashSet, which keeps the documented insertion
-        // order, and wrap it: nothing else references the copy, so wrap(...) is safe and makes
-        // exactly one copy.
+        // Only this snapshot owns the copy, so wrapping it preserves insertion order without a second copy.
         return ImmutableSet.wrap(new LinkedHashSet<>(sqlMap.keySet()));
     }
 
@@ -766,8 +773,9 @@ public final class SqlMapper {
     }
 
     /**
-     * Adds a parsed SQL with the specified identifier and attributes.
-     * This method validates the ID and throws an exception if an SQL with the same ID already exists.
+     * Registers parsed SQL under a unique identifier with a snapshot of the supplied attributes.
+     * Attribute names are checked here. XML 1.0 character checks on the identifier, SQL text and
+     * attribute values take place when saving the mapper.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -781,12 +789,12 @@ public final class SqlMapper {
      * @param id the SQL identifier (must not be {@code null} or empty, must not contain whitespace, and must not exceed {@link #MAX_ID_LENGTH} UTF-16 code units)
      * @param sql the parsed SQL to associate with the identifier (must not be {@code null})
      * @param attributes additional XML attributes for the SQL (e.g., batchSize, fetchSize, resultSetType, timeout);
-     *              may be null or empty. Keys must be distinct by string value and valid non-namespace XML attribute names. Values must be non-null.
+     *              may be null or empty. Keys must be distinct by string value and valid non-namespace XML attribute names. Values must be non-null strings.
      *              The key {@code "id"} ({@link #ID}) is reserved for the identifier and must not be supplied
      * @throws IllegalArgumentException if {@code id} is {@code null}/empty, contains whitespace, exceeds
      *                                  {@link #MAX_ID_LENGTH} UTF-16 code units, or already exists; if {@code sql} is {@code null};
      *                                  or if {@code attributes} contains a {@code null}/empty/invalid or namespace-qualified
-     *                                  XML attribute name, a duplicate name, the reserved name {@code "id"}, or a {@code null} value
+     *                                  XML attribute name, a duplicate name, the reserved name {@code "id"}, or a null or non-string value
      * @throws UncheckedException if {@code attributes} contains a name requiring DOM fallback validation and the XML
      *         parser cannot be configured
      */
@@ -820,8 +828,9 @@ public final class SqlMapper {
     }
 
     /**
-     * Adds a SQL string with the specified identifier and attributes.
-     * The SQL string will be parsed using {@link ParsedSql#parse(String)} before storing.
+     * Parses the SQL using {@link ParsedSql#parse(String)} and registers it under a unique identifier
+     * with a snapshot of the supplied attributes. Attribute names are checked here. XML 1.0 character
+     * checks on the identifier, SQL text and attribute values take place when saving the mapper.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -835,14 +844,14 @@ public final class SqlMapper {
      * @param id the SQL identifier (must not be {@code null} or empty, must not contain whitespace, and must not exceed {@link #MAX_ID_LENGTH} UTF-16 code units)
      * @param sql the SQL string to parse and store (must not be {@code null} or blank)
      * @param attributes additional XML attributes for the SQL (e.g., batchSize, fetchSize, resultSetType, timeout);
-     *              may be null or empty. Keys must be distinct by string value and valid non-namespace XML attribute names. Values must be non-null.
+     *              may be null or empty. Keys must be distinct by string value and valid non-namespace XML attribute names. Values must be non-null strings.
      *              The key {@code "id"} ({@link #ID}) is reserved for the identifier and must not be supplied
      * @throws IllegalArgumentException if {@code id} is {@code null}/empty, contains whitespace, exceeds
      *                                  {@link #MAX_ID_LENGTH} UTF-16 code units, or already exists; if {@code sql} is {@code null}
      *                                  or is rejected by {@link ParsedSql#parse(String)} (blank SQL, mixed parameter styles,
      *                                  or malformed parameters); or if {@code attributes} contains a {@code null}/empty/invalid
      *                                  or namespace-qualified XML attribute name, a duplicate name, the reserved name {@code "id"}, or a
-     *                                  {@code null} value
+     *                                  null or non-string value
      * @throws UncheckedException if {@code attributes} contains a name requiring DOM fallback validation and the XML
      *         parser cannot be configured
      */
@@ -939,11 +948,12 @@ public final class SqlMapper {
                 throw new IllegalArgumentException("'" + ID + "' is reserved and cannot be supplied as an attribute");
             }
 
-            if (entry.getValue() == null) {
+            final Object value = entry.getValue();
+            if (value == null) {
                 throw new IllegalArgumentException("XML attribute value for '" + name + "' must not be null");
             }
 
-            if (!(entry.getValue() instanceof String)) {
+            if (!(value instanceof String)) {
                 throw new IllegalArgumentException("XML attribute value for '" + name + "' must be a string");
             }
 

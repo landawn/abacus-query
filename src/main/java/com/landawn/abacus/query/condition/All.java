@@ -24,8 +24,8 @@ package com.landawn.abacus.query.condition;
  *
  * <p>Common usage patterns:</p>
  * <ul>
- *   <li>salary &gt; ALL (subquery) - true if salary is greater than every value (greater than maximum)</li>
- *   <li>price &lt; ALL (subquery) - true if price is less than every value (less than minimum)</li>
+ *   <li>salary &gt; ALL (subquery) - true if salary is greater than every value</li>
+ *   <li>price &lt; ALL (subquery) - true if price is less than every value</li>
  *   <li>score &gt;= ALL (subquery) - true if score is greater than or equal to all values</li>
  * </ul>
  *
@@ -48,11 +48,11 @@ package com.landawn.abacus.query.condition;
  * // SQL: salary > ALL (SELECT salary FROM employees WHERE is_manager = true)
  * }</pre>
  *
- * <p>Behavior with different operators:</p>
+ * <p>For a nonempty subquery and non-null operands, the comparisons have these meanings.</p>
  * <ul>
  *   <li>&gt; ALL: true if greater than the maximum value in subquery</li>
  *   <li>&lt; ALL: true if less than the minimum value in subquery</li>
- *   <li>= ALL: true if equal to every value (only possible if all returned values are identical, or if the subquery returns no rows)</li>
+ *   <li>= ALL: true if equal to every returned value</li>
  *   <li>!= ALL: true if different from every value (exactly equivalent to NOT IN, including its NULL behavior)</li>
  *   <li>&gt;= ALL: true if greater than or equal to the maximum value</li>
  *   <li>&lt;= ALL: true if less than or equal to the minimum value</li>
@@ -116,14 +116,13 @@ public class All extends ComposableCell {
      * // throws IllegalArgumentException
      * }</pre>
      *
-     * @param subQuery the subquery that returns values to compare against (must not be {@code null});
-     *                 a structured subquery with an explicit, non-wildcard projection must select
-     *                 exactly one property
+     * @param subQuery the non-null subquery that returns values to compare against.
+     *                 A structured subquery with a known projection must select exactly one column.
      * @throws IllegalArgumentException if {@code subQuery} is {@code null}, reports a {@code null} operator, or is a structured
      *                                  subquery with a known, non-wildcard projection arity other than one
      */
     public All(final SubQuery subQuery) {
-        super(Operator.ALL, checkSubQuery(subQuery));
+        super(Operator.ALL, subQuery);
     }
 
     /**

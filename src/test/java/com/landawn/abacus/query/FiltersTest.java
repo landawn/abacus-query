@@ -11,6 +11,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.AbstractCollection;
 import java.util.AbstractMap;
+import java.util.AbstractSet;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
@@ -1864,6 +1866,75 @@ public class FiltersTest extends TestBase {
         }
 
         @Test
+        void testEqualityFactoriesCaptureValuesBeforeValidatingExpressions() {
+            for (int factory = 0; factory < 3; factory++) {
+                final Map<String, Object> props = new LinkedHashMap<>();
+                props.put("created", new SqlExpression("CURRENT_DATE") {
+                    @Override
+                    public String literal() {
+                        props.put("tenantId", 99);
+                        return super.literal();
+                    }
+                });
+                props.put("tenantId", 42);
+
+                final Condition condition = switch (factory) {
+                    case 0 -> Filters.allEqual(props);
+                    case 1 -> Filters.anyEqual(props);
+                    default -> Filters.anyOfAllEqual(List.of(props));
+                };
+                assertEquals(99, props.get("tenantId"));
+                assertEquals(List.of(42), condition.parameters());
+                final String join = factory == 1 ? " OR " : " AND ";
+                assertSql("SELECT * FROM t WHERE (created = CURRENT_DATE)" + join + "(tenant_id = ?)", List.of(42),
+                        Dsl.PSC.select("*").from("t").where(condition).build());
+            }
+        }
+
+        @Test
+        void testEqualityFactoriesTreatTheEntryCountAsAHint() {
+            final Map<String, Object> props = new AbstractMap<>() {
+                @Override
+                public Set<Entry<String, Object>> entrySet() {
+                    return new AbstractSet<>() {
+                        @Override
+                        public Iterator<Entry<String, Object>> iterator() {
+                            return Map.<String, Object> of("id", 3).entrySet().iterator();
+                        }
+
+                        @Override
+                        public int size() {
+                            return Integer.MAX_VALUE;
+                        }
+                    };
+                }
+            };
+
+            assertEquals(List.of(3), Filters.allEqual(props).parameters());
+            assertEquals(List.of(3), Filters.anyEqual(props).parameters());
+            assertEquals(List.of(3), Filters.anyOfAllEqual(List.of(props)).parameters());
+        }
+
+        @Test
+        void testEqualityFactoriesCopyDatesInTheFirstMiddleAndFinalEntry() {
+            for (int index = 0; index < 3; index++) {
+                final Map<String, Object> props = new LinkedHashMap<>();
+                final java.util.Date created = new java.util.Date(123);
+                for (int i = 0; i < 3; i++) {
+                    props.put("field" + i, i == index ? created : i);
+                }
+
+                final List<Object> expected = new ArrayList<>(props.values());
+                expected.set(index, new java.util.Date(123));
+                final List<Condition> conditions = List.of(Filters.allEqual(props), Filters.anyEqual(props), Filters.anyOfAllEqual(List.of(props)));
+                created.setTime(456);
+                for (final Condition condition : conditions) {
+                    assertEquals(expected, condition.parameters());
+                }
+            }
+        }
+
+        @Test
         void testEqualityFactoriesUseTheFirstEntryViewEvenWhenSizeIsInherited() {
             for (int factory = 0; factory < 3; factory++) {
                 final Map<String, Object> props = new AbstractMap<>() {
@@ -1987,6 +2058,39 @@ public class FiltersTest extends TestBase {
 
             assertEquals(2, condition.conditions().size());
             assertEquals(Arrays.asList(1, 2), condition.parameters());
+        }
+
+        @Test
+        void testIdCollectionIsCapturedBeforeValidatingValues() {
+            final List<EntityId> ids = new ArrayList<>();
+            ids.add(EntityId.of("created", new SqlExpression("CURRENT_DATE") {
+                @Override
+                public String literal() {
+                    if (ids.size() == 2) {
+                        ids.removeLast();
+                    }
+                    return super.literal();
+                }
+            }));
+            ids.add(EntityId.of("id", 42));
+
+            final Or condition = Filters.idToCond(ids);
+            assertEquals(1, ids.size());
+            assertEquals(2, condition.conditions().size());
+            assertEquals(List.of(42), condition.parameters());
+            assertSql("SELECT * FROM t WHERE (created = CURRENT_DATE) OR (id = ?)", List.of(42), Dsl.PSC.select("*").from("t").where(condition).build());
+        }
+
+        @Test
+        void testIdCollectionWithOneCompositeIdKeepsBothKeysInOrder() {
+            final List<EntityId> ids = new ArrayList<>(List.of(EntityId.of("region", 7, "accountId", 2)));
+            final Or condition = Filters.idToCond(ids);
+            ids.clear();
+
+            assertEquals(1, condition.conditions().size());
+            assertEquals(List.of(2, 7), condition.parameters());
+            assertThrows(UnsupportedOperationException.class, () -> condition.conditions().clear());
+            assertSql("SELECT * FROM users WHERE (account_id = ?) AND (region = ?)", List.of(2, 7), Dsl.PSC.select("*").from("users").where(condition).build());
         }
 
         @Test

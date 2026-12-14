@@ -19,11 +19,10 @@ import java.util.Collection;
 /**
  * Represents a NATURAL JOIN clause in SQL queries.
  * 
- * <p>A NATURAL JOIN automatically joins tables based on all columns with the same names 
- * in both tables. It's a special type of equi-join where the join predicate arises 
- * implicitly by comparing all columns in both tables that have the same column names.
- * Under standard joined-table semantics, the joined table exposes one unqualified join column for
- * each common name; explicit qualified projections remain under the query author's control.</p>
+ * <p>A NATURAL JOIN compares every pair of same-named columns for equality. Under standard
+ * joined-table semantics, the result exposes one unqualified column for each common name.
+ * If the tables have no column names in common, every left row pairs with every right row,
+ * as in a {@link CrossJoin}.</p>
  * 
  * <p>Key characteristics:</p>
  * <ul>

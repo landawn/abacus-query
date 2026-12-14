@@ -56,6 +56,7 @@ import java.util.Collection;
  *         Filters.equal("p.active", true)
  *     ));
  * // SQL: RIGHT JOIN products p ON ((order_items.product_id = p.id) AND (p.active = true))
+ * // Inactive products still appear, with NULL order-item columns.
  *
  * // Using SqlExpression for custom join logic
  * RightJoin exprJoin = new RightJoin("departments",
@@ -100,8 +101,8 @@ public class RightJoin extends Join {
      *     new On("employees.dept_id", "d.id"));
      * // SQL: RIGHT JOIN departments d ON employees.dept_id = d.id
      *
-     * // Complex join with key comparison and filtering
-     * RightJoin activeCategories = new RightJoin("categories c",
+     * // Keep every category. Only recent, active categories can match products.
+     * RightJoin allCategories = new RightJoin("categories c",
      *     new And(
      *         Filters.expr("products.category_id = c.id"),
      *         Filters.equal("c.active", true),

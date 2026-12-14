@@ -43,6 +43,7 @@ public class SqlDialectTest extends TestBase {
             }
 
             final ProductInfo nbspPadded = ProductInfo.of("PostgreSQL", "\u00A016.2\u00A0");
+            assertEquals("\u00A016.2\u00A0", nbspPadded.version());
             assertTrue(nbspPadded.isVersionAtLeast("\u00A016.0"));
             assertTrue(nbspPadded.isVersionAtMost("16.2\u00A0"));
         }
@@ -52,7 +53,7 @@ public class SqlDialectTest extends TestBase {
             final ProductInfo valid = ProductInfo.of("PostgreSQL", "16." + Long.MAX_VALUE);
             assertTrue(valid.isVersionAtLeast("16.9223372036854775806"));
             assertTrue(valid.isVersionAtMost("16.9223372036854775807.0-final"));
-            for (final String invalid : new String[] { "1.9223372036854775808", "17.9223372036854775808", "1.2.", "17.4..2" }) {
+            for (final String invalid : new String[] { "1.9223372036854775808", "17.9223372036854775808", "1.2.", "17.4..2", "\uFF11.0", "1.\u0660" }) {
                 assertFalse(valid.isVersionAtLeast(invalid));
                 assertFalse(valid.isVersionAtMost(invalid));
                 assertFalse(ProductInfo.of("Other", invalid).isVersionAtLeast("16"));

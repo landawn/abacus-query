@@ -25,8 +25,9 @@ import com.landawn.abacus.util.SK;
 /**
  * Enumeration representing SQL operation types.
  * This enum provides a list of SQL operations including DML, DDL, and TCL commands.
- * It can be used to classify a SQL statement from its leading keyword; note that {@link SqlParser} and
- * {@link ParsedSql} do not use it internally.
+ * Pass a single operation token to {@link #of(String)}. For a statement beginning with
+ * {@code WITH}, use a predicate such as {@link SqlParser#isSelectQuery(String)} to identify
+ * the operation that follows the common table expressions.
  *
  * <p>Supported operations include:</p>
  * <ul>
@@ -40,15 +41,15 @@ import com.landawn.abacus.util.SK;
  * <p><b>Usage Examples:</b></p>
  * <pre>{@code
  * // Get operation from SQL statement (of() is case-insensitive)
- * String sql = "SELECT * FROM users";
- * String firstWord = sql.trim().split("\\s+")[0];
+ * String sql = "-- user list\nSELECT * FROM users";
+ * String firstWord = SqlParser.nextToken(sql, 0);   // SELECT
  * SqlOperation op = SqlOperation.of(firstWord);
  *
  * if (op == SqlOperation.SELECT) {
  *     // Handle SELECT query
  * }
- * // Note: a first-word split can never produce the multi-word token "BEGIN TRANSACTION";
- * // pass the full token (or the constant name "BEGIN_TRANSACTION") to of() for that operation.
+ * // Multi-word operations need the complete token or the enum constant name.
+ * SqlOperation transaction = SqlOperation.of("BEGIN TRANSACTION");
  * }</pre>
  *
  * @see SqlParser

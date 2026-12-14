@@ -198,7 +198,8 @@ public abstract class AbstractIn extends ComposableCondition {
      *
      * <p>Every resolved tuple element must be non-{@code null}. Missing map keys are reported separately
      * from explicitly mapped {@code null} values so a property-name typo cannot silently change SQL
-     * three-valued-logic behavior. A bean row that does not expose a requested property is rejected.</p>
+     * three-valued-logic behavior. Keys are looked up individually to respect the map's comparison rules,
+     * so its mappings must stay stable during construction. A bean row that lacks a requested property is rejected.</p>
      *
      * @param propNames the property/column names (must not be {@code null} or empty and must not contain
      *                  {@code null}, empty, or blank names)
@@ -231,16 +232,16 @@ public abstract class AbstractIn extends ComposableCondition {
         // a bean getter) that may modify valueRows, and an ArrayList whose last element is removed while its iterator sits
         // on the element before ends the loop early without a ConcurrentModificationException, silently dropping rows.
         final Object[] rows = valueRows.toArray();
-        final List<Object> copy = new ArrayList<>(rows.length);
+        N.checkArgNotEmpty(rows, cs.valueRows);
         final Object[] tuple = new Object[arity];
         BeanRowReader cachedBeanReader = null;
         Map<Class<?>, BeanRowReader> beanReadersByClass = null;
         boolean hasMutable = false;
         boolean hasDynamicCondition = false;
         boolean hasPlainExpression = false;
-        int rowIndex = 0;
 
-        for (final Object row : rows) {
+        for (int rowIndex = 0; rowIndex < rows.length; rowIndex++) {
+            final Object row = rows[rowIndex];
             if (row == null) {
                 throw new IllegalArgumentException("valueRows[" + rowIndex + "] must not be null");
             }
@@ -290,19 +291,17 @@ public abstract class AbstractIn extends ComposableCondition {
                 }
             }
 
-            // List.of snapshots the elements, so the same work array can be reused for the next row.
-            copy.add(List.of(tuple));
-            rowIndex++;
+            // List.of copies the tuple, so reuse both the work array and the owned outer array.
+            // Replacing each source row also releases its reference as soon as the row is read.
+            rows[rowIndex] = List.of(tuple);
         }
-
-        N.checkArgNotEmpty(copy, cs.valueRows);
 
         this.propNames = validatedPropNames;
         this.rowValueConstructor = true;
         this.copyValuesOnRead = hasMutable;
         this.hasExpression = hasPlainExpression;
         this.rebuildPerCall = hasMutable || hasDynamicCondition;
-        this.values = copy;
+        this.values = Arrays.asList(rows);
     }
 
     // Each successful path must overwrite every cell of the reusable tuple.
@@ -607,8 +606,14 @@ public abstract class AbstractIn extends ComposableCondition {
         return valuesView();
     }
 
+    /** Every scalar or tuple cell supplies one binding without a nested condition or defensive copy. */
+    final boolean hasPlainValues() {
+        return !rebuildPerCall && !hasExpression;
+    }
+
+    /** Only a scalar membership list has the same layout as its flattened parameters. */
     final boolean hasPlainScalarValues() {
-        return !rowValueConstructor && !rebuildPerCall && !hasExpression;
+        return !rowValueConstructor && hasPlainValues();
     }
 
     private ImmutableList<Object> valuesView() {
@@ -773,24 +778,20 @@ public abstract class AbstractIn extends ComposableCondition {
     }
 
     private void appendValuesParameters(final List<Object> parameters) {
-        if (rowValueConstructor) {
+        if (!rowValueConstructor) {
+            appendMembershipParameters(parameters, values);
+        } else if (hasPlainValues()) {
+            // Rows are compact immutable lists. Indexed reads avoid an iterator or an addAll array for every tuple.
             for (final Object tuple : values) {
-                for (final Object value : (Collection<?>) tuple) {
-                    addParameter(parameters, value);
+                final List<?> row = (List<?>) tuple;
+                for (int i = 0, size = row.size(); i < size; i++) {
+                    parameters.add(row.get(i));
                 }
             }
         } else {
-            for (final Object value : values) {
-                addParameter(parameters, value);
+            for (final Object tuple : values) {
+                appendMembershipParameters(parameters, (Collection<?>) tuple);
             }
-        }
-    }
-
-    private static void addParameter(final List<Object> parameters, final Object value) {
-        if (value instanceof Condition) {
-            appendParametersOf((Condition) value, parameters);
-        } else {
-            parameters.add(snapshotMutableValue(value));
         }
     }
 

@@ -349,6 +349,30 @@ public class AbstractInTest extends TestBase {
         assertTrue(error.getMessage().contains("found at least 3"));
     }
 
+    @Test
+    void testMembershipValueClassificationKeepsTupleAndScalarLayoutsDistinct() {
+        final List<String> keys = List.of("tenant", "id");
+        final List<List<Integer>> rows = List.of(List.of(1, 2), List.of(3, 4));
+        for (final AbstractIn tuples : List.of(new In(keys, rows), new NotIn(keys, rows))) {
+            assertTrue(AbstractCondition.hasPlainMembershipValues(tuples));
+            assertFalse(tuples.hasPlainScalarValues());
+            assertEquals(rows, tuples.values());
+            assertEquals(List.of(1, 2, 3, 4), tuples.parameters());
+        }
+
+        for (final Object value : List.of(new byte[] { 5 }, new java.util.Date(0), SqlExpression.of("ref"), new SubQuery("SELECT 1"))) {
+            final List<?> mixed = List.of(rows.get(0), List.of(3, value));
+            assertFalse(AbstractCondition.hasPlainMembershipValues(new In(keys, mixed)));
+            assertFalse(AbstractCondition.hasPlainMembershipValues(new NotIn(keys, mixed)));
+        }
+        assertFalse(AbstractCondition.hasPlainMembershipValues(new In(keys, rows) {
+        }));
+        final In scalar = new In("id", List.of(1, 2));
+        assertTrue(scalar.hasPlainScalarValues());
+        assertTrue(AbstractCondition.hasPlainMembershipValues(scalar));
+        assertTrue(AbstractCondition.hasPlainMembershipValues(new Binary("id", Operator.IN, List.of(1, 2))));
+    }
+
     // Verifies direct values are exposed as parameters in encounter order.
     @Test
     void testParameters() {

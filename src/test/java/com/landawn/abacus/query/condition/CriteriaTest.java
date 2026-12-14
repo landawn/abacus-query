@@ -404,6 +404,26 @@ public class CriteriaTest extends TestBase {
         }
 
         @Test
+        void testAddingAPredicateDoesNotCastAnotherClauseToWhere() {
+            final Operator[] role = { Operator.CROSS_JOIN };
+            final CrossJoin changing = new CrossJoin("items") {
+                @Override
+                public Operator operator() {
+                    return role[0];
+                }
+            };
+
+            final Builder builder = Criteria.builder().join(changing);
+            role[0] = Operator.WHERE;
+            builder.add(Filters.eq("tenant", 3));
+            assertThrows(IllegalArgumentException.class, builder::build);
+            role[0] = Operator.CROSS_JOIN;
+            final Criteria result = builder.build();
+            assertEquals(" CROSS JOIN items WHERE tenant = 3", result.toString());
+            assertSame(changing, result.joins().getFirst());
+        }
+
+        @Test
         void testAddingToCustomPredicatesChecksTheirCurrentRoleBeforeChangingTheBuilder() {
             final String[] text = { "id > 0" };
             final SqlExpression custom = new SqlExpression(text[0]) {
@@ -784,6 +804,64 @@ public class CriteriaTest extends TestBase {
 
             builder.add(Filters.eq("discarded", 1)).add(new Where(Filters.eq("replacement", 3)));
             assertEquals(" WHERE replacement = 3 ORDER BY n", builder.build().toString());
+        }
+
+        @Test
+        void testAddRejectsChangedWhereOperatorWithoutReplacingEarlierPredicate() {
+            final Operator[] role = { Operator.WHERE };
+            final Where where = new Where(Filters.eq("tenant", 7)) {
+                @Override
+                public Operator operator() {
+                    return role[0];
+                }
+            };
+            final Builder builder = Criteria.builder().where(where);
+            role[0] = Operator.ORDER_BY;
+            assertThrows(IllegalArgumentException.class, () -> builder.add(Filters.eq("discarded", 1)));
+            role[0] = Operator.WHERE;
+            assertSame(where, builder.build().where());
+
+            final Criteria result = builder.add(Filters.eq("active", 2)).build();
+            assertEquals(List.of(7, 2), result.parameters());
+            assertEquals(" WHERE ((tenant = 7) AND (active = 2))", result.toString());
+        }
+
+        @Test
+        void testReplacingLimitPreservesWhereEvenIfItsOperatorChangesAfterValidation() {
+            final Limit replacement = new Limit(7) {
+                private int reads;
+
+                @Override
+                public Operator operator() {
+                    return ++reads == 2 ? Operator.WHERE : Operator.LIMIT;
+                }
+            };
+            final Builder builder = Criteria.builder().where(Filters.eq("tenant", 3));
+            builder.limit(replacement);
+            // build() rechecks the override before exposing the clauses.
+            assertThrows(IllegalArgumentException.class, builder::build);
+            final Criteria result = builder.build();
+            assertEquals(" WHERE tenant = 3 LIMIT 7", result.toString());
+            assertEquals(List.of(3), result.parameters());
+            assertSame(replacement, result.limit());
+        }
+
+        @Test
+        void testReplacingWhereDoesNotDiscardAJoinWithAChangedOperator() {
+            final Operator[] role = { Operator.CROSS_JOIN };
+            final CrossJoin changing = new CrossJoin("items") {
+                @Override
+                public Operator operator() {
+                    return role[0];
+                }
+            };
+            final Builder builder = Criteria.builder().join(changing).where(Filters.eq("tenant", 1));
+            role[0] = Operator.WHERE;
+            builder.where(Filters.eq("tenant", 2));
+            role[0] = Operator.CROSS_JOIN;
+            final Criteria result = builder.build();
+            assertEquals(" CROSS JOIN items WHERE tenant = 2", result.toString());
+            assertSame(changing, result.joins().getFirst());
         }
 
         @Test

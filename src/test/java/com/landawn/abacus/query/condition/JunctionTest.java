@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Iterator;
+import java.util.LinkedList;
 import java.util.List;
 
 import org.junit.jupiter.api.Nested;
@@ -368,6 +369,19 @@ public class JunctionTest extends TestBase {
 
         assertEquals(original.conditions(), copy.conditions());
         assertNotEquals(original.conditions(), List.of());
+    }
+
+    @Test
+    void testCustomOperatorIsReadOnceForTheWholeJunction() {
+        final Junction junction = new Junction(Operator.AND, Filters.eq("a", 1), Filters.eq("b", 2), Filters.eq("c", 3)) {
+            private int reads;
+
+            @Override
+            public Operator operator() {
+                return ++reads == 1 ? Operator.OR : Operator.AND;
+            }
+        };
+        assertEquals("((a = 1) OR (b = 2) OR (c = 3))", junction.toString());
     }
 
     @Test
@@ -771,6 +785,26 @@ public class JunctionTest extends TestBase {
      * everywhere a predicate is accepted: nested in another junction, as the receiver or operand of
      * and()/or()/xor()/not(), and inside clauses. Only the uninitialized (null-operator) junction stays rejected.
      */
+    @Test
+    void testMarkOperandsValidatedPreservesSequentialListsAndCustomChildren() {
+        final Condition first = Filters.eq("id", 1);
+        final Condition last = Filters.eq("status", 2);
+        final List<Condition> stable = List.of(first, last);
+        final List<Condition> dynamic = List.of(first, new SqlExpression("active") {
+        });
+
+        for (final List<Condition> builtIns : List.of(stable, new LinkedList<>(stable))) {
+            final And group = And.ofValidated(builtIns);
+            assertTrue(group.hasValidatedOperands());
+            assertEquals(List.of(1, 2), group.parameters());
+        }
+        for (final List<Condition> custom : List.of(dynamic, new LinkedList<>(dynamic))) {
+            final Or group = Or.ofValidated(custom);
+            assertFalse(group.hasValidatedOperands());
+            assertEquals(List.of(1), group.parameters());
+        }
+    }
+
     @Test
     void testNestedEmptyJunctionsAreAcceptedEverywhere() {
         assertEquals("((1 = 0))", Filters.and(Filters.or()).toSql(NamingPolicy.NO_CHANGE));

@@ -142,6 +142,10 @@ public class Binary extends ComposableCondition {
     /** Lazily memoized parameters (performance only; unused when {@link #rebuildParametersPerCall} is {@code true}). */
     private transient ImmutableList<Object> cachedParameters;
 
+    // Set only when the cached list always represents a single value. A stale false can at
+    // worst rebuild that list, while a cached IN list is never used for a scalar operator.
+    private transient boolean scalarParametersCached;
+
     /**
      * Default constructor for serialization frameworks like Kryo.
      * This constructor creates an uninitialized Binary instance and should not be used
@@ -360,8 +364,7 @@ public class Binary extends ComposableCondition {
      *   <li>If the value is {@code null} and the operator is {@code =}, {@code !=}, {@code <>}, {@code IS}, or
      *       {@code IS NOT}, an empty list is returned because the SQL is rendered as {@code IS NULL} /
      *       {@code IS NOT NULL} with no bind parameter.</li>
-     *   <li>If the operator is {@code null} (only possible for an uninitialized instance), an empty list
-     *       is returned.</li>
+     *   <li>If the operator is {@code null}, as on an uninitialized instance, an empty list is returned.</li>
      *   <li>If the operator is {@code IN} or {@code NOT IN} and the value is a {@link Collection}, each element is
      *       added as a parameter; any element that is itself a {@link Condition} has its own parameters spliced in.</li>
      *   <li>If the value is a {@link Condition} (e.g., a subquery), the subquery's own parameters are returned.
@@ -386,34 +389,59 @@ public class Binary extends ComposableCondition {
      * List<Object> p3 = eqSub.parameters();   // [true] (the subquery's params)
      * }</pre>
      *
-     * <p>The result is memoized only when every operand is a plain scalar (neither an array, {@code Date},
-     * {@code Calendar} nor a nested {@link Condition}) or the operand is exactly a {@link SqlExpression}, which
-     * has no parameters; otherwise a fresh list, holding fresh defensive copies of
-     * any array/{@code Date}/{@code Calendar} values (including those spliced in from a nested condition), is
-     * built on every call. Mutating one of these defensive array/date/calendar copies does not affect
-     * this condition or a later call. Other mutable scalar values, including collections used outside
-     * {@code IN}/{@code NOT IN}, are retained by reference and must not be mutated while in use.</p>
+     * <p>Plain scalar values and exact {@link SqlExpression} instances allow reuse of the result. Arrays,
+     * dates and calendars are copied on every call, including inside a membership list. Nested conditions
+     * supply their own parameters each time. A subclass can change its reported operator, so a collection
+     * it binds as a single value receives a fresh wrapper independent of any cached membership bindings.
+     * Other mutable values, including caller-owned scalar collections, are retained
+     * by reference and must not be mutated while in use.</p>
      *
      * @return an immutable list of parameter values; known mutable JDK values in the list are defensive
      *         copies, and the result is never {@code null}
      */
     @Override
     public ImmutableList<Object> parameters() {
-        // A subclass may override operator() to report IN/NOT IN for a scalar collection built under another operator. The
-        // per-call flag was computed for the constructor's operator, so apply the membership rule here, as an enclosing
-        // composite does: rebuild on every call when an element is a mutable value (a Date, an array) or a nested
-        // condition whose parameters may change, and memoize otherwise.
-        if (rebuildParametersPerCall || (isCollectionOperator(operator()) && !isCollectionOperator(operator) && hasPerCallCollectionElement(propValue))) {
-            return computeParameters();
+        final Operator op = operator();
+
+        if (omitsBinding(op)) {
+            return ImmutableList.empty();
         }
 
-        ImmutableList<Object> result = cachedParameters;
-
-        if (result == null) {
-            result = computeParameters();
-            cachedParameters = result;
+        final ImmutableList<Object> cached = cachedParameters;
+        if (cached != null && (scalarParametersCached || isCollectionOperator(op))) {
+            return cached;
         }
 
+        final ImmutableList<Object> result;
+
+        if (isCollectionOperator(op) && propValue instanceof final Collection<?> values) {
+            if (isCollectionOperator(operator) && !rebuildParametersPerCall && !hasExpression && values instanceof final List<?> list) {
+                // Only a constructor-owned list can safely back the public immutable view.
+                result = ImmutableList.wrap(list);
+            } else {
+                final List<Object> parameters = hasExpression ? new ArrayList<>() : new ArrayList<>(membershipSizeHint(values));
+                final boolean reusable = appendMembershipParameters(parameters, values);
+                result = parameters.isEmpty() ? ImmutableList.empty() : ImmutableList.wrap(parameters);
+
+                if (rebuildParametersPerCall || !reusable) {
+                    return result;
+                }
+            }
+        } else if (propValue instanceof final Condition condition) {
+            return condition.parameters();
+        } else if (isCollectionOperator(operator) || copyValuesOnRead) {
+            return ImmutableList.of(scalarParameter());
+        } else {
+            result = ImmutableList.of(propValue);
+            // A subclass may later report IN for its scalar collection. Keep its cache free
+            // for the expanded bindings so switching back never overwrites the membership list.
+            if (!hasStablePredicateShape(this) && propValue instanceof Collection<?>) {
+                return result;
+            }
+            scalarParametersCached = true;
+        }
+
+        cachedParameters = result;
         return result;
     }
 
@@ -427,82 +455,35 @@ public class Binary extends ComposableCondition {
     protected void appendParametersTo(final List<Object> out) {
         final Operator op = operator();
 
-        if (op == null || (propValue == null
-                && (op == Operator.EQUAL || op == Operator.NOT_EQUAL || op == Operator.NOT_EQUAL_ANSI || op == Operator.IS || op == Operator.IS_NOT))) {
+        if (omitsBinding(op)) {
             return;
         }
 
         if (isCollectionOperator(op) && propValue instanceof final Collection<?> values) {
             if (isCollectionOperator(operator) && !rebuildParametersPerCall && !hasExpression) {
                 QueryUtil.appendBindings(out, values);
-                return;
+            } else {
+                appendMembershipParameters(out, values);
             }
-
-            for (final Object value : values) {
-                if (value instanceof Condition) {
-                    appendParametersOf((Condition) value, out);
-                } else {
-                    out.add(snapshotMutableValue(value));
-                }
-            }
-
-            return;
-        }
-
-        if (propValue instanceof Condition) {
-            appendParametersOf((Condition) propValue, out);
+        } else if (propValue instanceof final Condition condition) {
+            appendParametersOf(condition, out);
         } else {
-            // An overridden operator() may turn an owned IN list into a single scalar binding.
-            out.add(copyValuesOnRead || isCollectionOperator(operator) ? copyPropValueForExposure(propValue) : propValue);
+            out.add(scalarParameter());
         }
     }
 
-    /**
-     * Builds the parameter list returned by {@link #parameters()}, applying the rules described there.
-     * The result is memoized unless the value is or contains a snapshot-mutable value (array, {@code Date},
-     * {@code Calendar}) or a nested {@link Condition} other than an exact {@link SqlExpression}, in which
-     * case it is rebuilt on every call so each caller receives fresh defensive copies.
-     *
-     * @return an immutable list of parameter values; never {@code null}
-     */
-    private ImmutableList<Object> computeParameters() {
-        final Operator op = operator();
+    private boolean omitsBinding(final Operator op) {
+        return op == null || (propValue == null
+                && (op == Operator.EQUAL || op == Operator.NOT_EQUAL || op == Operator.NOT_EQUAL_ANSI || op == Operator.IS || op == Operator.IS_NOT));
+    }
 
-        if (propValue == null
-                && (op == Operator.EQUAL || op == Operator.NOT_EQUAL || op == Operator.NOT_EQUAL_ANSI || op == Operator.IS || op == Operator.IS_NOT)) {
-            return ImmutableList.empty();
+    private Object scalarParameter() {
+        // An overridden operator() can turn an owned membership list into a single scalar binding.
+        if (isCollectionOperator(operator)) {
+            return copyPropValueForExposure(propValue);
         }
 
-        if (op == null) {
-            return ImmutableList.empty();
-        }
-
-        if (isCollectionOperator(op) && propValue instanceof final Collection<?> values) {
-            // Reuse only a membership list owned by the constructor (see copyPropValueForExposure): when neither
-            // rebuildParametersPerCall nor hasExpression is set, every element is a non-snapshot scalar, so the
-            // parameters are exactly the membership list and a second copy would just retain the same elements twice.
-            if (isCollectionOperator(operator) && !rebuildParametersPerCall && !hasExpression && values instanceof final List<?> list) {
-                return ImmutableList.wrap(list);
-            }
-
-            final List<Object> parameters = hasExpression ? new ArrayList<>() : new ArrayList<>(values.size());
-
-            for (final Object value : values) {
-                if (value instanceof Condition) {
-                    appendParametersOf((Condition) value, parameters);
-                } else {
-                    parameters.add(snapshotMutableValue(value));
-                }
-            }
-
-            return parameters.isEmpty() ? ImmutableList.empty() : ImmutableList.wrap(parameters);
-        }
-
-        if (propValue instanceof Condition) {
-            return ((Condition) propValue).parameters();
-        } else {
-            return ImmutableList.of(copyPropValueForExposure(propValue));
-        }
+        return copyValuesOnRead ? snapshotMutableValue(propValue) : propValue;
     }
 
     /**
@@ -679,7 +660,7 @@ public class Binary extends ComposableCondition {
                 return sharesMembershipParameters() ? parameters() : value;
             }
 
-            final List<Object> copy = new ArrayList<>(values.size());
+            final List<Object> copy = new ArrayList<>(membershipSizeHint(values));
 
             for (final Object element : values) {
                 copy.add(snapshotMutableValue(element));
@@ -691,6 +672,12 @@ public class Binary extends ComposableCondition {
         return snapshotMutableValue(value);
     }
 
+    // Only a constructor-owned list has a reliable size. A subclass may report IN for a live
+    // scalar collection whose size is expensive to obtain or stale by the time we iterate it.
+    private int membershipSizeHint(final Collection<?> values) {
+        return isCollectionOperator(operator) ? values.size() : 0;
+    }
+
     final boolean hasPlainMembershipList() {
         return isCollectionOperator(operator) && propValue instanceof List<?> && sharesMembershipParameters();
     }
@@ -699,23 +686,6 @@ public class Binary extends ComposableCondition {
     // guaranteed to expose the same sequence in both places and needs only one cached view.
     private boolean sharesMembershipParameters() {
         return getClass() == Binary.class && !rebuildParametersPerCall && !hasExpression;
-    }
-
-    /**
-     * Detects whether a collection operand holds a snapshot-mutable value (array, {@code Date}, {@code Calendar})
-     * or a nested {@link Condition} other than an exact {@link SqlExpression}. Used only for subclasses that
-     * override {@link #operator()} to report {@code IN}/{@code NOT IN} on a collection built under another operator.
-     */
-    private static boolean hasPerCallCollectionElement(final Object value) {
-        if (value instanceof final Collection<?> elements) {
-            for (final Object element : elements) {
-                if (isSnapshotMutableValue(element) || (element instanceof Condition && element.getClass() != SqlExpression.class)) {
-                    return true;
-                }
-            }
-        }
-
-        return false;
     }
 
     /**
@@ -732,9 +702,8 @@ public class Binary extends ComposableCondition {
      *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
      * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
      */
-    private static String formatCollectionCondition(final String renderedPropName, final String opStr, final Collection<?> values,
-            final NamingPolicy namingPolicy) {
-        final long estimatedCapacity = (long) renderedPropName.length() + opStr.length() + 4L + Math.max(0, values.size()) * 8L;
+    private String formatCollectionCondition(final String renderedPropName, final String opStr, final Collection<?> values, final NamingPolicy namingPolicy) {
+        final long estimatedCapacity = (long) renderedPropName.length() + opStr.length() + 4L + membershipSizeHint(values) * 8L;
         final int initialCapacity = estimatedCapacity > Integer.MAX_VALUE - 8 ? 16 : (int) estimatedCapacity;
         final StringBuilder sb = new StringBuilder(initialCapacity);
         sb.append(renderedPropName).append(SK._SPACE).append(opStr).append(SK._SPACE).append(SK._PARENTHESIS_L);

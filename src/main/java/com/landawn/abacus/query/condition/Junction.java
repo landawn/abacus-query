@@ -343,9 +343,19 @@ public class Junction extends ComposableCondition {
             return;
         }
 
-        for (final Condition child : conditions) {
-            if (!hasStablePredicateShape(child)) {
-                return;
+        // The factories supply both immutable lists and ArrayLists. Use direct access for
+        // those lists while keeping a linear walk for other caller-owned implementations.
+        if (conditions instanceof RandomAccess) {
+            for (int i = 0, size = conditions.size(); i < size; i++) {
+                if (!hasStablePredicateShape(conditions.get(i))) {
+                    return;
+                }
+            }
+        } else {
+            for (final Condition child : conditions) {
+                if (!hasStablePredicateShape(child)) {
+                    return;
+                }
             }
         }
         operandsValidated = true;
@@ -583,18 +593,19 @@ public class Junction extends ComposableCondition {
     public String toSql(final NamingPolicy namingPolicy) {
         final NamingPolicy effectiveNamingPolicy = namingPolicy == null ? NamingPolicy.NO_CHANGE : namingPolicy;
         final List<Condition> root = rootConditions();
+        // Capture the operator once so an override cannot mix AND and OR in one junction.
+        Operator currentOperator = operator();
         if (root.isEmpty()) {
-            return identitySql();
+            return identitySql(currentOperator);
         }
 
         // Use one buffer even when junctions alternate with NOT. A run of negations needs only
         // a count of closing parentheses on the enclosing junction's frame, regardless of depth.
-        record Parent(Junction junction, List<Condition> conditions, int nextIndex, int negations, Parent parent) {
+        record Parent(Operator operator, List<Condition> conditions, int nextIndex, int negations, Parent parent) {
         }
 
         final StringBuilder sb = new StringBuilder(safeCapacity(root.size(), 32, 32));
         Parent parent = null;
-        Junction current = this;
         List<Condition> currentConditions = root;
         int index = 0;
         boolean isFirst = true;
@@ -602,7 +613,7 @@ public class Junction extends ComposableCondition {
         while (true) {
             if (index == currentConditions.size()) {
                 if (isFirst) {
-                    sb.append(current.identitySql());
+                    sb.append(identitySql(currentOperator));
                 } else {
                     sb.append(_PARENTHESIS_R);
                 }
@@ -612,7 +623,7 @@ public class Junction extends ComposableCondition {
                 }
 
                 sb.repeat(_PARENTHESIS_R, parent.negations() + 1); // negations followed by the parent's operand wrapper
-                current = parent.junction();
+                currentOperator = parent.operator();
                 currentConditions = parent.conditions();
                 index = parent.nextIndex();
                 parent = parent.parent();
@@ -628,7 +639,7 @@ public class Junction extends ComposableCondition {
             if (isFirst) {
                 sb.append(_PARENTHESIS_L);
             } else {
-                sb.append(_SPACE).append(current.operator()).append(_SPACE);
+                sb.append(_SPACE).append(currentOperator).append(_SPACE);
             }
 
             sb.append(_PARENTHESIS_L);
@@ -639,9 +650,10 @@ public class Junction extends ComposableCondition {
                 negations++;
             }
             if (isStandardJunction(condition)) {
-                parent = new Parent(current, currentConditions, index, negations, parent);
-                current = (Junction) condition;
-                currentConditions = current.conditions;
+                parent = new Parent(currentOperator, currentConditions, index, negations, parent);
+                final Junction nested = (Junction) condition;
+                currentOperator = nested.operator;
+                currentConditions = nested.conditions;
                 index = 0;
                 isFirst = true;
             } else {
@@ -657,12 +669,12 @@ public class Junction extends ComposableCondition {
      * used for the empty-set identities: a conjunction over no operands is true, while a disjunction
      * over no operands is false. A null operator only occurs on an uninitialized serialization instance.
      */
-    private String identitySql() {
-        if (operator() == Operator.AND) {
+    private static String identitySql(final Operator operator) {
+        if (operator == Operator.AND) {
             return "1 = 1";
         }
 
-        if (operator() == Operator.OR) {
+        if (operator == Operator.OR) {
             return "1 = 0";
         }
 

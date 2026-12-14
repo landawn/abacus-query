@@ -491,14 +491,17 @@ public abstract class AbstractCondition implements Condition {
         return false;
     }
 
-    // Word operators expect an operand just like symbolic operators. The rows in
-    // "offset + 1 MOD rows" is a column, while the ROWS in "OFFSET +1 ROWS" is a suffix.
+    // Word operators, CASE branches and SIMILAR TO can introduce a column named rows or offset.
+    // END still completes a value, so the ROWS in "OFFSET + CASE ... END ROWS" is a suffix.
     private static boolean expectsOperandAfter(final String word) {
         return switch (word.length()) {
-            case 2 -> equalsAsciiIgnoreCase("OR", word) || equalsAsciiIgnoreCase("IS", word) || equalsAsciiIgnoreCase("IN", word);
+            case 2 -> equalsAsciiIgnoreCase("OR", word) || equalsAsciiIgnoreCase("IS", word) || equalsAsciiIgnoreCase("IN", word)
+                    || equalsAsciiIgnoreCase("TO", word);
             case 3 -> equalsAsciiIgnoreCase("AND", word) || equalsAsciiIgnoreCase("XOR", word) || equalsAsciiIgnoreCase("DIV", word)
                     || equalsAsciiIgnoreCase("MOD", word) || equalsAsciiIgnoreCase("NOT", word);
-            case 4 -> equalsAsciiIgnoreCase("LIKE", word) || equalsAsciiIgnoreCase("GLOB", word) || equalsAsciiIgnoreCase("FROM", word);
+            case 4 -> equalsAsciiIgnoreCase("LIKE", word) || equalsAsciiIgnoreCase("GLOB", word) || equalsAsciiIgnoreCase("FROM", word)
+                    || equalsAsciiIgnoreCase("CASE", word) || equalsAsciiIgnoreCase("WHEN", word) || equalsAsciiIgnoreCase("THEN", word)
+                    || equalsAsciiIgnoreCase("ELSE", word);
             case 5 -> equalsAsciiIgnoreCase("ILIKE", word) || equalsAsciiIgnoreCase("RLIKE", word) || equalsAsciiIgnoreCase("MATCH", word);
             case 6 -> equalsAsciiIgnoreCase("REGEXP", word);
             case 7 -> equalsAsciiIgnoreCase("BETWEEN", word) || equalsAsciiIgnoreCase("COLLATE", word);
@@ -889,21 +892,21 @@ public abstract class AbstractCondition implements Condition {
                 + " is not allowed: use a predicate without clause, quantified, ON, or USING operators (a blank expression is not a predicate)");
     }
 
-    // Validate in postorder so a shared, stable subtree (for example, both sides of an XOR)
-    // is checked only once. Capture overrides only for this render.
+    // Validate in postorder. A shared subtree needs only one check per traversal, even when
+    // checking dialect-specific syntax. A later traversal must still see custom accessor changes.
     // Return null for a rejected component, otherwise the original tree or its rendering snapshot.
     private static Condition checkPredicate(final Condition root, final PredicateCheck check, final UnaryOperator<String> prepare) {
         final boolean capture = check == PredicateCheck.CAPTURE;
         Condition current = root;
         PredicateFrame pending = null;
 
-        // An entry pointing to itself marks an ancestor. A completed snapshot is reused
-        // for shared operands, including wrappers repeated by an XOR expansion.
+        // The root doubles as an in-progress marker. Finished entries hold the original
+        // node or its rendering snapshot, so both branches of an XOR can reuse the result.
         IdentityHashMap<Condition, Condition> visited = null;
 
         while (true) {
             Condition checked = visited == null ? null : visited.get(current);
-            if (pending != null && (current == root || checked != null && checked == current)) {
+            if (pending != null && (current == root || checked == root)) {
                 throw new IllegalArgumentException("Cyclic condition tree");
             }
             if (checked == null) {
@@ -938,7 +941,7 @@ public abstract class AbstractCondition implements Condition {
                         if (visited == null) {
                             visited = new IdentityHashMap<>(4);
                         }
-                        visited.put(current, current);
+                        visited.put(current, root);
                     }
                     pending = new PredicateFrame(current, children, pending, capture ? operator : null);
                     if (children != null) {
@@ -974,8 +977,8 @@ public abstract class AbstractCondition implements Condition {
                 }
                 current = pending.parent;
                 checked = pending.changed ? pending.rebuild(checked) : current;
-                if (visited != null && !pending.changed) {
-                    visited.remove(current);
+                if (pending.previous != null && !pending.changed) {
+                    visited.put(current, current);
                 }
                 if (check == PredicateCheck.VALIDATE || pending.changed) {
                     if (checked instanceof final Junction junction) {
@@ -1087,6 +1090,11 @@ public abstract class AbstractCondition implements Condition {
         return classifySqlLiteral(expr.literal(), sortKey ? ExpressionPosition.SORT_KEY : ExpressionPosition.PREDICATE);
     }
 
+    // Subqueries decide whether to insert WHERE using the same literal they checked for blank text.
+    static int classifyPredicateLiteral(final String literal) {
+        return classifySqlLiteral(literal, ExpressionPosition.PREDICATE);
+    }
+
     private static int classifySqlLiteral(final String literal, final ExpressionPosition position) {
         if (Strings.isEmpty(literal)) {
             return SQL_EXPR_EMPTY;
@@ -1134,7 +1142,10 @@ public abstract class AbstractCondition implements Condition {
     }
 
     private static Operator predicateOperator(final Condition cond) {
-        if (cond == null || cond instanceof Criteria || cond instanceof SubQuery) {
+        // A subclass can report a predicate operator even though it still represents a clause,
+        // connector or standalone subquery operand. Validate the role as well as the operator.
+        if (cond == null || cond instanceof Criteria || cond instanceof SubQuery || cond instanceof Join || cond instanceof Clause || cond instanceof On
+                || cond instanceof Using || cond instanceof All || cond instanceof Any || cond instanceof Some) {
             return null;
         }
 
@@ -1349,7 +1360,7 @@ public abstract class AbstractCondition implements Condition {
     }
 
     private static void validateProjectionWidth(final int expectedArity, final Collection<String> subQuerySelectPropNames) {
-        if (subQuerySelectPropNames != null && !hasWildcardProjection(subQuerySelectPropNames)) {
+        if (subQuerySelectPropNames != null) {
             final int width = projectionWidth(subQuerySelectPropNames);
 
             if (width >= 0 && width != expectedArity) {
@@ -1362,6 +1373,12 @@ public abstract class AbstractCondition implements Condition {
     private static int projectionWidth(final Collection<String> selectPropNames) {
         int width = 0;
         for (final String property : selectPropNames) {
+            // A wildcard has an unknown width. Check it in this pass so a custom projection
+            // is inspected once and ordinary lists need only one iterator.
+            if (property != null && property.indexOf('*') >= 0 && ("*".equals(property) || containsWildcardToken(property.trim()))) {
+                return -1;
+            }
+
             final int count = scanProjectionItems(property, null);
             if (count < 0) {
                 return -1;
@@ -1496,38 +1513,12 @@ public abstract class AbstractCondition implements Condition {
     }
 
     /**
-     * Returns whether any selected property name is a wildcard ({@code *}, {@code qualifier.*},
-     * {@code DISTINCT *}, {@code * EXCEPT (...)}, ...), in which case the projection's column count
-     * cannot be determined here and arity is left unchecked.
-     *
-     * @param selectPropNames the selected property names to inspect
-     * @return {@code true} if any element projects a wildcard after SQL whitespace and comments are ignored
-     */
-    private static boolean hasWildcardProjection(final Collection<String> selectPropNames) {
-        for (final String selectPropName : selectPropNames) {
-            if (selectPropName == null || selectPropName.indexOf('*') < 0) {
-                // Null or '*'-free projection names cannot project a wildcard; skip trim() allocation.
-                continue;
-            }
-
-            final String trimmed = selectPropName.trim();
-
-            if ("*".equals(trimmed) || containsWildcardToken(trimmed)) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /**
      * Returns whether a select item contains a projection wildcard: a top-level {@code *} that starts
      * the item; follows {@code DISTINCT}, {@code DISTINCTROW}, {@code ALL}, a comma, or a qualifier dot (not the
      * decimal point of a numeric literal such as {@code 1.}); or has no right operand, so it cannot be a
-     * multiplication (it ends the item or precedes a comma, {@code EXCEPT}, {@code EXCLUDE} or a {@code REPLACE} list
-     * holding a top-level {@code AS}, as in {@code DISTINCT ON (id) *} or {@code TOP 10 *}). This covers
-     * {@code DISTINCT *} and the {@code * EXCEPT (...)}/{@code * EXCLUDE (...)}/{@code * REPLACE (expr AS col, ...)}
-     * forms, but not {@code COUNT(*)}, the multiplication in {@code a * b}, or {@code price * REPLACE(name, 'a', 'b')}.
+     * multiplication (it ends the item or precedes a comma or a column modifier such as {@code EXCEPT (col)},
+     * {@code EXCLUDE col} or {@code REPLACE (expr AS col)}). This also handles {@code DISTINCT ON (id) *}
+     * and {@code TOP 10 *}. Stars in {@code COUNT(*)} and multiplication expressions have a known width.
      *
      * @param selectItem the trimmed select item, which contains a {@code '*'} character
      * @return {@code true} if the item projects a wildcard
@@ -1581,22 +1572,34 @@ public abstract class AbstractCondition implements Condition {
     }
 
     /**
-     * Whether the {@code *} before {@code tokens[from]} has no right operand: the next token is absent, a comma, or a
-     * wildcard column modifier ({@code EXCEPT}, {@code EXCLUDE}, {@code REPLACE (expr AS col, ...)}), so it cannot be a
-     * multiplication. {@code REPLACE} counts only in its modifier form: {@code price * REPLACE(name, 'a', 'b')} multiplies
-     * by the string function.
+     * Whether the {@code *} before {@code tokens[from]} ends the item or precedes a wildcard column modifier.
+     * Check the modifier's arguments because {@code price * exclude} and {@code price * REPLACE(name, 'a', 'b')}
+     * multiply by a column and a function, respectively.
      */
     private static boolean hasNoRightOperand(final List<String> tokens, final int from) {
+        String modifier = null;
+
         for (int i = from; i < tokens.size(); i++) {
             final String token = tokens.get(i);
+            if (Strings.isBlank(token)) {
+                continue;
+            }
 
-            if (!Strings.isBlank(token)) {
-                return ",".equals(token) || equalsAsciiIgnoreCase("EXCEPT", token) || equalsAsciiIgnoreCase("EXCLUDE", token)
-                        || equalsAsciiIgnoreCase("REPLACE", token) && isReplaceColumnModifierList(tokens, i + 1);
+            if (modifier != null) {
+                // EXCEPT takes a list. EXCLUDE can also name a single column.
+                final int ch = token.codePointAt(0);
+                return ch == '(' || equalsAsciiIgnoreCase("EXCLUDE", modifier) && !equalsAsciiIgnoreCase("AS", token)
+                        && (Character.isUnicodeIdentifierStart(ch) || ch == '_' || ch == '"' || ch == '`' || ch == '[');
+            }
+
+            if (equalsAsciiIgnoreCase("EXCEPT", token) || equalsAsciiIgnoreCase("EXCLUDE", token)) {
+                modifier = token;
+            } else {
+                return ",".equals(token) || equalsAsciiIgnoreCase("REPLACE", token) && isReplaceColumnModifierList(tokens, i + 1);
             }
         }
 
-        return true;
+        return modifier == null;
     }
 
     /**
@@ -1741,13 +1744,14 @@ public abstract class AbstractCondition implements Condition {
     }
 
     /**
-     * Returns whether {@link #validateNonQuantifiedValueOperand(Object, String)} can reject the operand at all.
+     * Returns whether {@link #validateValueOperand(Object, String)} or {@link #validateNonQuantifiedValueOperand(Object, String)}
+     * can reject the operand at all.
      * Every rejection there applies to a {@link Condition} or {@link NamedProperty} operand only, so the list validators build their
      * positional {@code name[index]} message just for such elements instead of once per element of a
      * (possibly huge) IN membership list or per row-value tuple. Must be widened if either validator ever
      * gains a rejection for a non-condition value; otherwise the list validators would silently skip it.
      */
-    private static boolean isRejectableValueOperand(final Object operand) {
+    static boolean isRejectableValueOperand(final Object operand) {
         return operand instanceof Condition || operand instanceof NamedProperty;
     }
 
@@ -2076,8 +2080,8 @@ public abstract class AbstractCondition implements Condition {
      * Concatenates property names into a formatted string.
      * Handles different array sizes efficiently, adding parentheses for multiple names.
      *
-     * <p>This utility method is available to subclasses for formatting a list of property names
-     * as a single name or a parenthesized, comma-separated list.</p>
+     * <p>When several names are supplied, a newline ends any trailing line comment before
+     * the next comma or closing parenthesis. A single name is returned unchanged.</p>
      *
      * <p>Formatting rules:</p>
      * <ul>
@@ -2109,10 +2113,11 @@ public abstract class AbstractCondition implements Condition {
                 return String.valueOf(propNames[0]);
 
             case 2:
-                return SK.PARENTHESIS_L + propNames[0] + SK.COMMA_SPACE + propNames[1] + SK.PARENTHESIS_R;
+                return SK.PARENTHESIS_L + tupleElement(propNames[0]) + SK.COMMA_SPACE + tupleElement(propNames[1]) + SK.PARENTHESIS_R;
 
             case 3:
-                return SK.PARENTHESIS_L + propNames[0] + SK.COMMA_SPACE + propNames[1] + SK.COMMA_SPACE + propNames[2] + SK.PARENTHESIS_R;
+                return SK.PARENTHESIS_L + tupleElement(propNames[0]) + SK.COMMA_SPACE + tupleElement(propNames[1]) + SK.COMMA_SPACE + tupleElement(propNames[2])
+                        + SK.PARENTHESIS_R;
 
             default: {
                 final StringBuilder sb = new StringBuilder(safeCapacity(size, 16, 64));
@@ -2123,7 +2128,7 @@ public abstract class AbstractCondition implements Condition {
                         sb.append(SK.COMMA_SPACE);
                     }
 
-                    sb.append(propNames[i]);
+                    sb.append(tupleElement(propNames[i]));
                 }
 
                 sb.append(SK._PARENTHESIS_R);
@@ -2137,8 +2142,8 @@ public abstract class AbstractCondition implements Condition {
      * Concatenates property names from a collection into a formatted string.
      * Handles different collection sizes efficiently, adding parentheses for multiple names.
      *
-     * <p>This utility method is used internally for formatting multiple property names
-     * from collections, for example tuple property lists in multi-column {@code IN} expressions.</p>
+     * <p>As in {@link #concatPropNames(String...)}, a newline ends any trailing line comment
+     * before a generated comma or closing parenthesis.</p>
      *
      * <p>Formatting rules:</p>
      * <ul>
@@ -2182,13 +2187,17 @@ public abstract class AbstractCondition implements Condition {
         }
 
         final StringBuilder sb = new StringBuilder(safeCapacity(Math.max(propNames.size(), 2), 16, 64));
-        sb.append(SK._PARENTHESIS_L).append(first);
+        sb.append(SK._PARENTHESIS_L).append(tupleElement(first));
 
         do {
-            sb.append(SK.COMMA_SPACE).append(it.next());
+            sb.append(SK.COMMA_SPACE).append(tupleElement(it.next()));
         } while (it.hasNext());
 
         return sb.append(SK._PARENTHESIS_R).toString();
+    }
+
+    private static String tupleElement(final String name) {
+        return QueryUtil.terminateLineComment(String.valueOf(name));
     }
 
     /** Computes an overflow-safe {@link StringBuilder} initial capacity for {@code count * factor}. */
@@ -2353,9 +2362,8 @@ public abstract class AbstractCondition implements Condition {
      * for use in ORDER BY or GROUP BY clauses.
      * This is an internal helper method used by {@link OrderBy} and {@link GroupBy} constructors.
      *
-     * <p>This method is protected and not intended for direct use by application code.
-     * Use the public {@link OrderBy} or {@link GroupBy} constructors instead.
-     * Use a {@link java.util.LinkedHashMap} to preserve the desired column order.</p>
+     * <p>Entries are consumed once in iteration order. Use a {@link java.util.LinkedHashMap} to
+     * preserve the desired column order in a public {@link OrderBy} or {@link GroupBy} constructor.</p>
      *
      * @param orders map of property names to their sort directions (must not be {@code null} or empty; keys must not be {@code null}, empty, blank, or comment-only,
      *               nor end inside an unterminated block comment, and entries and values must not be {@code null})
@@ -2368,10 +2376,11 @@ public abstract class AbstractCondition implements Condition {
     }
 
     static String createSortSpec(final Map<String, SortDirection> orders, final String argName) {
-        N.checkArgNotEmpty(orders, argName);
+        N.checkArgNotNull(orders, argName);
 
-        final StringBuilder sb = new StringBuilder(safeCapacity(Math.max(orders.size(), 1), 24, 64));
-        int count = 0;
+        // AbstractMap can obtain a new entry view for both isEmpty() and size(). Grow from a small
+        // buffer and let the single iteration determine the actual columns and whether any exist.
+        final StringBuilder sb = new StringBuilder(32);
 
         for (final Map.Entry<String, SortDirection> entry : orders.entrySet()) {
             N.checkArgNotNull(entry, cs.entry);
@@ -2381,7 +2390,7 @@ public abstract class AbstractCondition implements Condition {
 
             checkSortEntry(propName, direction);
 
-            if (count++ > 0) {
+            if (!sb.isEmpty()) {
                 sb.append(COMMA_SPACE);
             }
 
@@ -2390,7 +2399,7 @@ public abstract class AbstractCondition implements Condition {
             sb.append(direction);
         }
 
-        if (count == 0) {
+        if (sb.isEmpty()) {
             throw new IllegalArgumentException(argName + " must not be empty");
         }
 
@@ -2524,9 +2533,7 @@ public abstract class AbstractCondition implements Condition {
      * @return a short description such as {@code Equal with operator '='}, {@code SubQuery}, or {@code SqlExpression "..."}
      */
     static String describeForMessage(final Condition cond) {
-        final String simpleName = cond.getClass().getSimpleName();
-        // Anonymous classes have an empty simple name; fall back to the binary name so the message still names a type.
-        final String type = simpleName.isEmpty() ? cond.getClass().getName() : simpleName;
+        final String type = typeName(cond);
 
         if (cond instanceof final SqlExpression expr) {
             return type + " \"" + expr.literal() + "\"";
@@ -2589,20 +2596,47 @@ public abstract class AbstractCondition implements Condition {
     }
 
     /**
-     * Checks whether every element in a membership list is known to contribute one ordinary
-     * binding. Only built-in conditions can guarantee that the getter still returns the list
-     * inspected by the constructor.
+     * Checks whether every scalar value or tuple cell contributes one ordinary binding
+     * without a nested condition or defensive copy. Only exact built-in conditions can
+     * guarantee that the values accessor exposes the data inspected at construction.
+     * Tuple rows still require flattening in row order.
      *
      * @param condition the membership condition
-     * @return {@code true} if the builder can skip scanning the values for nested conditions
+     * @return {@code true} if the builder can skip scanning individual values for nested conditions
      */
     @Internal
     public static boolean hasPlainMembershipValues(final Condition condition) {
         if (condition instanceof final AbstractIn in) {
-            return (in.getClass() == In.class || in.getClass() == NotIn.class) && in.hasPlainScalarValues();
+            return (in.getClass() == In.class || in.getClass() == NotIn.class) && in.hasPlainValues();
         }
 
         return condition instanceof final Binary binary && binary.hasPlainMembershipList();
+    }
+
+    /**
+     * Appends membership bindings in encounter order. A subclass of {@link Binary} can report a membership operator
+     * for an ordinary collection, so the constructor may never have examined the elements.
+     *
+     * @return whether these bindings can be reused across calls
+     */
+    static boolean appendMembershipParameters(final List<Object> out, final Collection<?> values) {
+        boolean reusable = true;
+
+        for (final Object value : values) {
+            if (value instanceof final Condition condition) {
+                if (condition.getClass() != SqlExpression.class) {
+                    appendParametersOf(condition, out);
+                    reusable = false;
+                }
+            } else if (isSnapshotMutableValue(value)) {
+                out.add(snapshotMutableValue(value));
+                reusable = false;
+            } else {
+                out.add(value);
+            }
+        }
+
+        return reusable;
     }
 
     /** An owned array and the results of validating its elements in a single pass. */

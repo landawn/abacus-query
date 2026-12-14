@@ -99,7 +99,9 @@ import com.landawn.abacus.util.Strings;
  *
  * <p>When used as a predicate or a value in another condition, an expression must contain a SQL token
  * and no unterminated block comment. Leading clauses and join connectors such as {@code WHERE} or
- * {@code ON} are rejected in these positions. The same rules apply to operands of the static helpers.</p>
+ * {@code ON} are rejected in these positions and for {@code SqlExpression} operands in static helpers.
+ * Raw SQL strings such as the column argument of {@link #equal(String, Object)} receive only blank
+ * and comment checks. Supply trusted SQL fragments in those positions.</p>
  *
  * <p>When a helper appends generated SQL after a raw operand, it terminates any trailing line comment
  * with a newline so the comment cannot consume an operator, separator, or closing parenthesis. The final

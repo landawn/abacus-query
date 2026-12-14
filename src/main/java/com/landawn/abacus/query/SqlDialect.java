@@ -236,8 +236,8 @@ public class SqlDialect {
      *
      * @param name the nonblank database product name, such as {@code "MySQL"} or {@code "PostgreSQL"}
      * @param version the database product version, such as {@code "9.7"} or {@code "18"}; a {@code null}
-     *        version is normalized to an empty string, so {@link #version()} never returns {@code null}.
-     *        Comparable via {@link #isVersionAtLeast(String)} / {@link #isVersionAtMost(String)}
+     *        version is normalized to an empty string. All other versions are stored verbatim, including
+     *        whitespace that is skipped during comparison.
      */
     public record ProductInfo(String name, String version) {
 
@@ -343,7 +343,7 @@ public class SqlDialect {
 
         /**
          * Returns whether this descriptor names IBM DB2. The match is an ASCII case-insensitive token test
-         * against {@link #name()} (bounded on both sides by start/end of string or a non-alphanumeric character),
+         * against {@link #name()} (neither neighbor may be a Unicode letter or digit),
          * so JDBC product names such as {@code "DB2"}, {@code "IBM DB2"}, and {@code "DB2/LINUXX8664"} match
          * without false positives on names like {@code "MariaDB2"} or {@code "DuckDB2"}.
          *
@@ -355,7 +355,7 @@ public class SqlDialect {
 
         /**
          * Returns whether this descriptor names H2 Database. The match is an ASCII case-insensitive token test
-         * against {@link #name()} (bounded on both sides by start/end of string or a non-alphanumeric character),
+         * against {@link #name()} (neither neighbor may be a Unicode letter or digit),
          * so JDBC product names such as {@code "H2"} and {@code "H2 Database"} match without false positives on
          * strings like {@code "PostgreSQL 16 (patch2)"} or {@code "branch2"}.
          *
@@ -396,10 +396,11 @@ public class SqlDialect {
         /**
          * Returns whether this product's {@link #version()} is greater than or equal to the given version.
          *
-         * <p>Versions are compared by their leading dot-separated run of integer components: for example
-         * {@code "8.0.32"} parses to {@code [8, 0, 32]} and {@code "19c"} to {@code [19]} (parsing stops at
-         * the first character that is neither a digit nor a dot). Missing trailing components are treated as
-         * {@code 0}, so {@code "8.0"} equals {@code "8.0.0"} and is less than {@code "8.1"}.</p>
+         * <p>Comparison uses the leading dot-separated run of ASCII decimal components. For example,
+         * {@code "8.0.32"} parses to {@code [8, 0, 32]} and {@code "19c"} to {@code [19]}. A suffix starting
+         * immediately after a complete component is ignored if it begins with neither a dot nor an ASCII digit.
+         * Missing trailing components count as {@code 0}, so {@code "8.0"} equals {@code "8.0.0"} and is
+         * less than {@code "8.1"}.</p>
          *
          * <p>Returns {@code false} (not comparable) when either this {@link #version()} or {@code minVersion}
          * is {@code null}, blank, does not begin with an integer component (leading space and control characters
@@ -426,8 +427,8 @@ public class SqlDialect {
         /**
          * Returns whether this product's {@link #version()} is less than or equal to the given version.
          *
-         * <p>Versions are compared by their leading dot-separated run of integer components; see
-         * {@link #isVersionAtLeast(String)} for the parsing and padding rules.</p>
+         * <p>Comparison uses the leading dot-separated run of ASCII decimal components.
+         * See {@link #isVersionAtLeast(String)} for the parsing and padding rules.</p>
          *
          * <p>Returns {@code false} (not comparable) when either this {@link #version()} or {@code maxVersion}
          * is {@code null}, blank, does not begin with an integer component (leading space and control characters

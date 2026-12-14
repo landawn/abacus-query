@@ -39,8 +39,9 @@ import com.landawn.abacus.util.Strings;
  * {@code startsWith}, {@code endsWith}, and {@code contains} add {@code %} wildcards but do not
  * escape {@code %} or {@code _} supplied by the caller; those characters retain SQL LIKE semantics.</p>
  *
- * <p>Use {@link Filters#expr(String)} to refer to another column in a comparison. Passing a
- * {@code NamedProperty} as a value is rejected. Numeric values are retained for binding, including
+ * <p>Use {@link Filters#expr(String)} to refer to another column in a comparison. A {@code NamedProperty}
+ * cannot serve as a value. A scalar {@link SqlExpression} must contain SQL tokens, have closed block
+ * comments and start without a clause or join connector. Numeric values are retained for binding, including
  * non-finite floating-point values. Rendering an unsupported numeric literal with
  * {@link Condition#toSql(com.landawn.abacus.util.NamingPolicy)} throws {@link IllegalArgumentException}.</p>
  *
@@ -236,9 +237,10 @@ public class NamedProperty {
      * {@code anyEqual} tests one value for each of several properties.</p>
      *
      * @param values array of values to check equality against. Each value will be tested with OR logic.
-     *               Must not be {@code null} or empty. A single {@link Collection} or array argument (other than
-     *               {@code byte[]}, which stays one binary value) is treated as the value list itself, as by
-     *               {@link #equalsAny(Collection)}.
+     *               Must not be {@code null} or empty. A lone {@link Collection} or array passed as
+     *               {@code Object} supplies the value list, except that {@code (Object) bytes} for a
+     *               {@code byte[]} compares a single binary value. Calling {@link #equalsAny(byte[])}
+     *               directly compares the individual bytes.
      * @return an Or condition containing multiple Equal conditions
      * @throws IllegalArgumentException if {@code values} is {@code null} or empty, or if an element is a {@link SqlExpression} with no SQL tokens or an unterminated block comment,
      *                                  a {@link Condition} (other than an {@link SqlExpression}, a scalar {@link SubQuery} or a direct
@@ -276,11 +278,18 @@ public class NamedProperty {
 
     private Or equalsAnyArray(final Object[] values) {
         N.checkArgNotEmpty(values, cs.values);
+        AbstractCondition.checkPropName(propName);
 
         final List<Condition> conditions = new ArrayList<>(values.length);
 
         for (final Object propValue : values) {
-            conditions.add(new Equal(propName, propValue));
+            // Reuse the validated name for plain literals. Other values still need the full operand
+            // checks, defensive copies and per-call parameter policy of the public constructor.
+            if (AbstractCondition.isRejectableValueOperand(propValue) || AbstractCondition.isSnapshotMutableValue(propValue)) {
+                conditions.add(new Equal(propName, propValue));
+            } else {
+                conditions.add(new Equal(propName, propValue, true));
+            }
         }
 
         return Or.ofValidated(conditions);
@@ -547,7 +556,6 @@ public class NamedProperty {
      */
     public Or equalsAny(final Collection<?> values) {
         N.checkArgNotEmpty(values, cs.values);
-        AbstractCondition.checkPropName(propName);
 
         // Read the whole list before an Equal constructor can invoke a custom value's accessors.
         return equalsAnyArray(values.toArray());
@@ -1880,7 +1888,7 @@ public class NamedProperty {
      * NamedProperty.of("user.email").toString();   // returns "user.email" (returned verbatim, no quoting)
      * }</pre>
      *
-     * @return the property name, or {@code null} only for an uninitialized instance created by a serialization framework, or {@code "null"} if uninitialized
+     * @return the property name, or the string {@code "null"} for an uninitialized instance
      */
     @Override
     public String toString() {

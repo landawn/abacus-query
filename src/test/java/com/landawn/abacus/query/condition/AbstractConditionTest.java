@@ -523,6 +523,17 @@ public class AbstractConditionTest extends TestBase {
         }
 
         @Test
+        void testConcatPropNamesTerminatesCommentsBeforeSeparatorsAndClosingParenthesis() {
+            assertEquals("a -- alone", AbstractCondition.concatPropNames("a -- alone"));
+            assertEquals("(a -- first\n, b -- last\n)", AbstractCondition.concatPropNames("a -- first", "b -- last"));
+            assertEquals("(a, b # middle\n, c)", AbstractCondition.concatPropNames("a", "b # middle", "c"));
+            final List<String> keys = List.of("a -- first", "\"b--c\"", "c # comment\n", "d -- last");
+            final String expected = "(a -- first\n, \"b--c\", c # comment\n, d -- last\n)";
+            assertEquals(expected, AbstractCondition.concatPropNames(keys.toArray(String[]::new)));
+            assertEquals(expected, AbstractCondition.concatPropNames(keys));
+        }
+
+        @Test
         void testConcatPropNamesWithSet() {
             // Test with LinkedHashSet to maintain order
             Set<String> props = new LinkedHashSet<>();
@@ -1084,6 +1095,23 @@ public class AbstractConditionTest extends TestBase {
         }
 
         @Test
+        void testSortMapReadsOnlyTheFirstEntryViewWhenSizeIsInherited() {
+            final class LiveSortMap extends AbstractMap<String, SortDirection> {
+                private int reads;
+
+                @Override
+                public Set<Entry<String, SortDirection>> entrySet() {
+                    return Set.of(Map.entry("column" + ++reads, SortDirection.ASC));
+                }
+            }
+
+            assertEquals("ORDER BY column1 ASC", Filters.orderBy(new LiveSortMap()).toString());
+            assertEquals("GROUP BY column1 ASC", Filters.groupBy(new LiveSortMap()).toString());
+            assertEquals(" GROUP BY column1 ASC ORDER BY column1 ASC",
+                    Criteria.builder().groupBy(new LiveSortMap()).orderBy(new LiveSortMap()).build().toString());
+        }
+
+        @Test
         void testSortMapRejectsAnEmptySnapshot() {
             final Map<String, SortDirection> orders = new AbstractMap<>() {
                 @Override
@@ -1305,6 +1333,21 @@ public class AbstractConditionTest extends TestBase {
 
             assertThrows(IllegalArgumentException.class, () -> new InSubQuery("accountId", multiColumn));
             assertThrows(IllegalArgumentException.class, () -> new NotInSubQuery("accountId", multiColumn));
+        }
+
+        @Test
+        void testMultiplicationByAnExcludeColumnHasKnownArity() {
+            for (final String projection : List.of("amount * exclude", "amount * EXCLUDE AS total", "amount * exclude + tax", "amount * exclude, tax")) {
+                final SubQuery twoColumns = new SubQuery("sales", List.of(projection, "id"), null);
+                assertThrows(IllegalArgumentException.class, () -> new Equal("amount", twoColumns), projection);
+                assertThrows(IllegalArgumentException.class, () -> new All(twoColumns), projection);
+            }
+            final SubQuery oneColumn = new SubQuery("sales", List.of("amount * exclude"), null);
+            assertThrows(IllegalArgumentException.class, () -> new InSubQuery(List.of("amount", "id"), oneColumn));
+            for (final String projection : List.of("TOP 10 * EXCLUDE id", "TOP 10 * EXCLUDE (id)", "TOP 10 * EXCEPT (id)")) {
+                final SubQuery wildcard = new SubQuery("sales", List.of(projection), null);
+                assertDoesNotThrow(() -> new InSubQuery(List.of("amount", "id"), wildcard), projection);
+            }
         }
 
         // Same wildcard detection for scalar and quantified (ALL/ANY/SOME) operands.
@@ -1851,6 +1894,24 @@ public class AbstractConditionTest extends TestBase {
             new TestCondition(Operator.EQUAL, "bound").appendParametersTo(parameters);
             assertEquals(List.of("existing", "bound"), parameters);
         }
+
+        @Test
+        void testSnapshotPredicateChecksSharedXorBranchesOncePerTraversal() {
+            ComposableCondition predicate = new And(SqlExpression.of("enabled = 1"));
+            for (int i = 0; i < 12; i++) {
+                predicate = predicate.xor(Filters.eq("flag", i));
+            }
+
+            // A dialect still needs to check the expression even when ordinary validation is cached.
+            final AtomicInteger checks = new AtomicInteger();
+            final Condition tree = predicate;
+            assertSame(tree, AbstractCondition.snapshotPredicate(tree, "WHERE", literal -> {
+                checks.incrementAndGet();
+                return literal;
+            }));
+            assertEquals(1, checks.get());
+            assertThrows(IllegalArgumentException.class, () -> AbstractCondition.snapshotPredicate(tree, "WHERE", literal -> "WHERE " + literal));
+        }
     }
 
     @Nested
@@ -1995,6 +2056,30 @@ public class AbstractConditionTest extends TestBase {
             final IllegalArgumentException indexedArg = assertThrows(IllegalArgumentException.class,
                     () -> AbstractCondition.validateNonQuantifiedValueOperands(Arrays.asList(1, 2, new Any(oneCol)), "myArg"));
             assertTrue(indexedArg.getMessage().startsWith("myArg[2]"), indexedArg.getMessage());
+        }
+
+        @Test
+        void testClauseLikeNamesInCaseAndSimilarToAreOperands() {
+            for (final String text : List.of("offset + CASE WHEN rows > 0 THEN 1 ELSE 0 END", "limit + CASE WHEN flag THEN offset ELSE 0 END",
+                    "offset + CASE rows WHEN 1 THEN 1 ELSE 0 END", "offset + CASE WHEN flag THEN 0 ELSE rows END",
+                    "limit + case when flag then case offset when 1 then 2 else offset end else 0 end", "offset + 1 SIMILAR TO rows",
+                    "limit + 1 similar to offset")) {
+                final SqlExpression value = Filters.expr(text);
+                assertEquals("x = " + text, SqlExpression.equal("x", value), text);
+                assertEquals("x = " + text, Filters.eq("x", value).toString(), text);
+                assertEquals("ORDER BY " + text, new OrderBy(value).toString(), text);
+                assertEquals("GROUP BY " + text, new GroupBy(value).toString(), text);
+            }
+            final SqlExpression commented = Filters.expr("limit + 1 similar to /* pattern */ offset");
+            assertEquals("x = limit + 1 similar to /* pattern */ offset", SqlExpression.equal("x", commented));
+            assertEquals("x = limit + 1 similar to offset", Filters.eq("x", commented).toString());
+
+            for (final String clause : List.of("OFFSET +1 ROWS", "OFFSET + CASE WHEN flag THEN 1 ELSE 2 END ROWS",
+                    "LIMIT + CASE WHEN flag THEN 1 ELSE 2 END OFFSET 3")) {
+                final SqlExpression value = Filters.expr(clause);
+                assertThrows(IllegalArgumentException.class, () -> SqlExpression.equal("x", value), clause);
+                assertThrows(IllegalArgumentException.class, () -> new OrderBy(value), clause);
+            }
         }
 
         @Test

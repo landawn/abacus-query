@@ -262,6 +262,24 @@ public class OnTest extends TestBase {
     }
 
     @Test
+    void testCreateOnCondition_Map_OneShotEntryView() {
+        final Map<String, String> pairs = new AbstractMap<>() {
+            private boolean read;
+
+            @Override
+            public Set<Entry<String, String>> entrySet() {
+                if (read) {
+                    throw new IllegalStateException("entrySet was read twice");
+                }
+                read = true;
+                return new LinkedHashSet<>(List.of(Map.entry("a.id", "b.id"), Map.entry("a.tenant", "b.tenant")));
+            }
+        };
+
+        assertEquals("ON ((a.id = b.id) AND (a.tenant = b.tenant))", Filters.on(pairs).toString());
+    }
+
+    @Test
     void testCreateOnCondition_Map_SingleEntry() {
         Map<String, String> map = new LinkedHashMap<>();
         map.put("a.id", "b.id");
@@ -287,6 +305,17 @@ public class OnTest extends TestBase {
     @Test
     void testCreateOnCondition_ThrowsOnEmptyRightPropName() {
         assertThrows(IllegalArgumentException.class, () -> On.createOnCondition("users.id", ""));
+    }
+
+    @Test
+    void testCreateOnConditionRejectsClausesInColumnExpressions() {
+        for (final String clause : List.of("WHERE 1 = 1", "/* alias */ GROUP BY id", "ON a = b", "USING (id)")) {
+            final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new On("a.id", clause), clause);
+            assertTrue(ex.getMessage().contains("rightPropName"), ex.getMessage());
+            assertThrows(IllegalArgumentException.class, () -> Filters.on(Map.of("a.id", clause)), clause);
+        }
+        assertEquals("ON a.id = b.offset", new On("a.id", "b.offset").toString());
+        assertEquals("ON a.id = \"WHERE\"", new On("a.id", "\"WHERE\"").toString());
     }
 
     @Test

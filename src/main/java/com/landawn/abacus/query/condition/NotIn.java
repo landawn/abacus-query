@@ -21,26 +21,18 @@ import java.util.Map;
 import com.landawn.abacus.annotation.Internal;
 
 /**
- * Represents a NOT IN condition in SQL queries.
- * This condition checks if a property value is NOT contained in a specified collection of values.
- * It's the logical opposite of the IN operator and is useful for exclusion-based filtering.
+ * Tests whether a column or tuple differs from every member of a non-empty list.
+ * For a subquery that supplies the entire list, use {@link NotInSubQuery}.
  *
- * <p>The NOT IN operator is particularly useful for:</p>
- * <ul>
- *   <li>Excluding records with specific status values</li>
- *   <li>Filtering out test or system data</li>
- *   <li>Implementing blacklist-based filtering</li>
- *   <li>Finding records that don't match any value in a list</li>
- * </ul>
+ * <p>Java {@code null} elements are rejected. An explicit {@link SqlExpression} or scalar
+ * {@link SubQuery} can still evaluate to SQL {@code NULL}. In a scalar comparison,
+ * {@code id NOT IN (1, NULL)} is false for 1 and unknown for every other value, so it selects
+ * no rows in a {@code WHERE} clause. To retain rows with a null column when excluding ordinary
+ * values, combine the predicate with {@link IsNull} using {@code OR}.</p>
  *
- * <p><b>Important considerations:</b></p>
- * <ul>
- *   <li>Membership values must be non-{@code null}. This avoids SQL's surprising behavior where a
- *       {@code NOT IN} list containing {@code NULL} excludes every otherwise nonmatching row. A null
- *       column still evaluates to unknown; express any desired null-column behavior explicitly</li>
- *   <li>Performance: for large lists, consider using NOT EXISTS or a LEFT JOIN / IS NULL pattern</li>
- *   <li>The values collection is copied during construction to prevent external modifications</li>
- * </ul>
+ * <p>Each expression must contain a SQL token, have closed block comments and start without
+ * a clause or join connector. For large lists, check the database's limits on list size and
+ * the number of bind parameters.</p>
  *
  * <p><b>Usage Examples:</b></p>
  * <pre>{@code
@@ -96,10 +88,10 @@ public class NotIn extends AbstractIn {
      * @param values the collection of values that the property should NOT match
      *               (must not be {@code null}, empty, or contain {@code null}); the collection is copied internally to prevent external modifications,
      *               and array, {@code Date} and {@code Calendar} elements are snapshotted at construction.
-     *               A condition-valued element must be a {@link SqlExpression} containing a SQL token and no unterminated block comment or a scalar {@link SubQuery}
+     *               A condition-valued element must be a valid scalar {@link SqlExpression} or a scalar {@link SubQuery}
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code values} is
      *                                  {@code null}, empty, or contains {@code null}, or if any element is a {@link NamedProperty} or a
-     *                                  {@link Condition} other than a {@link SqlExpression} containing a SQL token and no unterminated block comment or a scalar
+     *                                  {@link Condition} other than a valid scalar {@link SqlExpression} or a scalar
      *                                  {@link SubQuery} (predicates, clauses, {@link Criteria}, JOIN/ON/USING connectors
      *                                  and {@link All}/{@link Any}/{@link Some} quantified operands are all rejected),
      *                                  or if a scalar {@link SubQuery} has a known, non-wildcard projection with a column count other than one,
@@ -145,6 +137,7 @@ public class NotIn extends AbstractIn {
      * {@code valueRows} must resolve to exactly {@code propNames.size()} non-{@code null} values. A row may be supplied as a
      * {@link Collection} or other {@link Iterable}, an object array, a {@link Map} (which must contain
      * every property-name key) or a bean (read by property name).
+     * Map rows use the supplied map's key lookup rules. Keep mappings stable until construction finishes.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -166,14 +159,14 @@ public class NotIn extends AbstractIn {
      * @param valueRows the collection of value rows (must not be {@code null} or empty); each row must be
      *               non-{@code null} and resolve to exactly {@code propNames.size()} values. A row may be a
      *               {@link Collection}, {@link Iterable}, object array, {@link Map} or bean. Map rows
-     *               must contain every requested property key; a condition-valued element must be a
-     *               {@link SqlExpression} containing a SQL token and no unterminated block comment or a scalar {@link SubQuery}
+     *               must contain every requested property key; a condition-valued element must be a valid scalar
+     *               {@link SqlExpression} or a scalar {@link SubQuery}
      * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty or contains any {@code null}, empty, blank, comment-only, or unclosed-comment name,
      *                                  if {@code valueRows} is {@code null} or empty, if any row is {@code null} or of an
      *                                  unsupported type, if a positional row's width does not match {@code propNames.size()},
      *                                  if a map row is missing a requested key, if a row element is {@code null},
      *                                  if a bean row does not expose a requested property, or if any row element is a {@link NamedProperty} or a
-     *                                  {@link Condition} other than a {@link SqlExpression} containing a SQL token and no unterminated block comment or a scalar
+     *                                  {@link Condition} other than a valid scalar {@link SqlExpression} or a scalar
      *                                  {@link SubQuery} (predicates, clauses, {@link Criteria}, JOIN/ON/USING connectors
      *                                  and {@link All}/{@link Any}/{@link Some} quantified operands are all rejected),
      *                                  or if a scalar {@link SubQuery} has a known, non-wildcard projection with a column count other than one,

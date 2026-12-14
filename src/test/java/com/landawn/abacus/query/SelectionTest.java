@@ -432,6 +432,36 @@ public class SelectionTest extends TestBase {
     }
 
     @Test
+    void testToBuilderReusesOnlyUnchangedPropertySnapshots() {
+        final Set<String> sorted = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        sorted.add("FIRSTNAME");
+        final Selection original = Selection.builder(Account.class).excludedPropNames(sorted).build();
+        final Collection<String> columns = original.selectedPropNames();
+        final Selection aliased = original.toBuilder().tableAlias("a").build();
+        assertSame(original.excludedPropNames(), aliased.excludedPropNames());
+        assertSame(columns, aliased.selectedPropNames());
+        assertFalse(aliased.selectedPropNames().contains("firstName"));
+
+        // Equal contents do not imply the same matching rules. A replacement set must be copied,
+        // and an earlier projection filtered with a different comparator cannot be reused.
+        final Set<String> replacement = new LinkedHashSet<>(sorted);
+        final Selection changed = original.toBuilder().excludedPropNames(ImmutableSet.wrap(replacement)).build();
+        replacement.add("firstName");
+        assertEquals(Set.of("FIRSTNAME"), changed.excludedPropNames());
+        assertTrue(changed.selectedPropNames().contains("firstName"));
+        final Selection nested = original.toBuilder().includeSubEntityProperties(true).build();
+        assertEquals(QueryUtil.selectPropNames(Account.class, true, sorted), nested.selectedPropNames());
+
+        final List<String> names = new ArrayList<>(List.of("firstName"));
+        final Selection explicit = original.toBuilder().includedPropNames(ImmutableList.wrap(names)).build();
+        final Selection copy = explicit.toBuilder().classAlias("user").build();
+        names.clear();
+        assertSame(explicit.includedPropNames(), copy.includedPropNames());
+        assertEquals(List.of("firstName"), copy.selectedPropNames());
+        assertEquals(columns, copy.toBuilder().includedPropNames(null).build().selectedPropNames());
+    }
+
+    @Test
     void testToStringContainsFieldValues() {
         final String str = Selection.builder(Account.class).tableAlias("a").classAlias("account").build().toString();
 

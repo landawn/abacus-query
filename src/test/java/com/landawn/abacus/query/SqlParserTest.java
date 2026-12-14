@@ -366,9 +366,9 @@ public class SqlParserTest extends TestBase {
         }
 
         private boolean hasBracketedStatement(final String sql, final boolean allowInsert) throws Exception {
-            final var method = SqlParser.class.getDeclaredMethod("containsBracketedDataChangeStatement", String.class, boolean.class);
+            final var method = SqlParser.class.getDeclaredMethod("containsBracketedDataChangeStatement", String.class, boolean.class, boolean.class);
             method.setAccessible(true);
-            return (Boolean) method.invoke(null, sql, allowInsert);
+            return (Boolean) method.invoke(null, sql, allowInsert, sql.contains("--") && QueryUtil.hasLoneCarriageReturn(sql, sql.length()));
         }
 
         private String mask(final String sql, final int quoteMode, final int reading) throws Exception {
@@ -2193,6 +2193,15 @@ public class SqlParserTest extends TestBase {
         }
 
         @Test
+        void testLeadingVerbBoundariesInStatementLists() {
+            assertTrue(SqlParser.isSyntacticallyReadQuery(" SeLeCt 1; \t; select(2); /* comment */ (SELECT 3); "));
+            assertTrue(SqlParser.isReadOrInsertQuery("SELECT 1; InSeRt INTO t VALUES (2); WITH x AS (SELECT 3) SELECT * FROM x;"));
+            for (final String tail : List.of("SELECTED 1", "select$more", "SELECT\u0301 1", "INSERTION x", "SELECT x INTO copied FROM t")) {
+                assertReadGatesReject("SELECT 1; " + tail + ";");
+            }
+        }
+
+        @Test
         void testLeadingVerbFastPathDoesNotBypassReadClassification() {
             // Leading-verb predicates deliberately work on malformed tails; read/write gates still
             // require complete lexical structure and inspect every statement and modifying clause.
@@ -2928,6 +2937,34 @@ public class SqlParserTest extends TestBase {
             // CALL names its procedure separately, so the function-call rule still applies to it
             assertFalse(batches.isSyntacticallyReadQuery("SELECT 1 CALL p"));
             assertTrue(batches.isSyntacticallyReadQuery("SELECT CALL(x) FROM t"));
+        }
+
+        @Test
+        void testSemicolonlessBatches_quotedCteNamesCannotStartAStatement() {
+            for (final String name : List.of("[update]", "[delete]", "\"insert\"")) {
+                final String cte = "WITH " + name + " AS (SELECT 1 AS n) ";
+                final String select = "SELECT n FROM " + name;
+                assertTrue(BATCHES.isSyntacticallyReadQuery(cte + select));
+                assertTrue(BATCHES.isReadOrInsertQuery(cte + "INSERT INTO t " + select));
+                assertFalse(BATCHES.isReadOrInsertQuery(cte + select + " DELETE FROM t"));
+            }
+        }
+
+        @Test
+        void testSemicolonlessBatches_cteGroupsDoNotStartTheMainStatement() {
+            final SqlParser.Tokenizer custom = SqlParser
+                    .tokenizer(SqlParser.TokenizerConfig.builder().withSeparator("#!").withSemicolonlessBatches(true).build());
+            for (final String cte : List.of("WITH _123(n) AS (SELECT 1)", "WITH [source](n) AS (SELECT 1)", "WITH \"source\" (n) AS (SELECT 1)",
+                    "WITH \uD801\uDC00(n) AS (SELECT 1)", "WITH c AS (SELECT MAX(n) FROM t)", "WITH c AS ((SELECT 1))",
+                    "WITH c AS (SELECT 1), _x(n) AS (SELECT 2)")) {
+                final String insert = cte + " INSERT INTO archive VALUES (1)";
+                assertTrue(BATCHES.isReadOrInsertQuery(insert), insert);
+                assertFalse(BATCHES.isSyntacticallyReadQuery(insert), insert);
+                assertTrue(custom.isReadOrInsertQuery("SELECT a #! b FROM t; " + insert), insert);
+                assertFalse(BATCHES.isReadOrInsertQuery(insert + " DELETE FROM t"), insert);
+                assertFalse(BATCHES.isReadOrInsertQuery(cte + " (SELECT 1) DELETE FROM t"), cte);
+                assertFalse(BATCHES.isReadOrInsertQuery(cte + "\u00a0(SELECT 1) DELETE FROM t"), cte);
+            }
         }
 
         @Test
@@ -3737,6 +3774,29 @@ public class SqlParserTest extends TestBase {
         // ----------------------------------------------------------------------------------------------
 
         @Test
+        void testWithClause_cteColumnListFollowsTheWholeIdentifier() {
+            for (final String name : List.of("_", "_123", "_recursive", "\uD801\uDC00", "recursive\u0301", "recur\u017Five", "materialized", "recursive")) {
+                final String cte = "WITH " + name + "(n) AS (SELECT 1) ";
+                final String select = cte + "SELECT n FROM " + name;
+                assertTrue(SqlParser.isSelectQuery(select), select);
+                assertTrue(SqlParser.isSyntacticallyReadQuery(select), select);
+                assertTrue(SqlParser.isUpdateQuery(cte + "UPDATE t SET x = 1"), cte);
+                assertTrue(SqlParser.isReadOrInsertQuery(cte + "INSERT INTO t SELECT n FROM " + name), cte);
+
+                // The nested pass tracks its own WITH list and must resolve its main statement too.
+                assertReadGatesReject("WITH x AS (" + cte + "DELETE FROM t RETURNING id) SELECT * FROM x");
+            }
+
+            assertTrue(SqlParser.isSelectQuery("WITH RECURSIVE _1(n) AS (SELECT 1), _2(n) AS (SELECT n FROM _1) SELECT n FROM _2"));
+            assertTrue(SqlParser.isSelectQuery("WITH recursive /* name */ (n, [x]) AS (SELECT 1, 2) SELECT n FROM recursive"));
+            assertFalse(SqlParser.isSelectQuery("WITH RECURSIVE (SELECT 1) SELECT 2"));
+
+            final String replace = "WITH recursive AS (SELECT 1) REPLACE INTO t SELECT * FROM recursive";
+            assertFalse(SqlParser.isSelectQuery(replace));
+            assertReadGatesReject(replace);
+        }
+
+        @Test
         void testWithClause_cteNamedDeleteIsNotTheStatementVerb() {
             final String sql = "WITH delete AS (SELECT 1) SELECT * FROM delete";
 
@@ -4504,6 +4564,20 @@ public class SqlParserTest extends TestBase {
         }
 
         @Test
+        void testParse_hashTempTableAfterApplyIsKept() {
+            for (final String source : List.of("CROSS APPLY #t", "Outer /* gap */ apply tempdb..#t", "CROSS -- gap\n APPLY .dbo.#t",
+                    "OUTER APPLY dbo.fn(a.id) AS v, #t", "CROSS APPLY x, #t")) {
+                final String sql = "SELECT * FROM a " + source + " WHERE id = 1";
+                assertEquals(sql.indexOf("WHERE"), SqlParser.indexOfToken(sql, "WHERE"), sql);
+                assertTrue(SqlParser.tokenize(sql).contains("WHERE"), sql);
+            }
+
+            for (final String prefix : List.of("SELECT apply", "SELECT a.cross apply", "SELECT :outer apply", "SELECT a AS apply")) {
+                assertEquals("FROM", SqlParser.nextToken(prefix + " #note ignored\nFROM t", prefix.length()), prefix);
+            }
+        }
+
+        @Test
         void testParse_hashTempTableAfterBlockCommentContainingHashBeforeKeyword() {
             // A block comment containing '#' (or '--') BEFORE the FROM/JOIN keyword on the same line
             // must not derail the hash-prefixed-identifier heuristic: the '#' inside the block comment
@@ -4556,6 +4630,25 @@ public class SqlParserTest extends TestBase {
             // Pre-existing behavior pinned: UPDATE is a general context keyword, so a '#' right after
             // a locking "FOR UPDATE" clause is classified as an identifier, not a MySQL comment.
             assertTrue(SqlParser.tokenize("SELECT * FROM t WHERE id = 1 FOR UPDATE #lock").contains("#lock"));
+        }
+
+        @Test
+        void testParse_hashTempTableAfterJoinedSourcePreservesTableContext() {
+            for (final String source : List.of("JOIN b ON a.id = b.id", "LEFT JOIN [source] AS [b] ON [a].[id] = [b].[id]",
+                    "JOIN (SELECT id FROM b) d ON a.id /* lhs */ = -- rhs\n d.id", "JOIN b ON (a.id=b.id AND b.flag=1)", "JOIN b ON a.id=b.id, c")) {
+                final String sql = "SELECT * FROM a " + source + ", #stage s WHERE s.id = 1";
+                assertEquals(sql.indexOf("#stage"), SqlParser.indexOfToken(sql, "#stage"), sql);
+                assertEquals("#stage", SqlParser.nextToken(sql, sql.indexOf("#stage")), sql);
+                assertTrue(SqlParser.tokenize(sql).contains("WHERE"), sql);
+            }
+
+            for (final String prefix : List.of("SELECT a.id=b.id", "SELECT (a.id=b.id)", "SELECT * FROM a WHERE x=y",
+                    "SELECT * FROM a JOIN b ON a.id=b.id ORDER BY b.id", "SELECT * FROM a JOIN b ON a.id=b.id WHERE a.id=b.id",
+                    "SELECT * FROM a JOIN b ON a.id=b.id GROUP BY (a.id)", "SELECT t.join b ON a.id=b.id")) {
+                final String sql = prefix + ", #note ignored\nnext";
+                assertEquals(-1, SqlParser.indexOfToken(sql, "#note"), sql);
+                assertEquals("next", SqlParser.nextToken(sql, sql.indexOf("#note")), sql);
+            }
         }
 
         @Test
@@ -5988,6 +6081,25 @@ public class SqlParserTest extends TestBase {
         }
 
         @Test
+        void testTokenizerConfigNoOpSeparatorEditsReuseTheSnapshot() {
+            final SqlParser.TokenizerConfig defaults = SqlParser.defaultTokenizerConfig();
+            final SqlParser.TokenizerConfig.Builder builder = defaults.toBuilder()
+                    .withSeparator('?')
+                    .withSeparator("->")
+                    .withoutSeparator(':')
+                    .withoutSeparator("::");
+            assertSame(defaults, builder.build());
+
+            final SqlParser.TokenizerConfig custom = builder.withSeparator("::").withoutSeparator('?').build();
+            assertSame(custom, builder.withSeparator("::").withoutSeparator('?').build());
+            final SqlParser.TokenizerConfig batches = builder.withSemicolonlessBatches(true).withSeparator("::").build();
+            assertTrue(batches.semicolonlessBatches());
+            assertSame(custom.separators(), batches.separators());
+            assertFalse(custom.separators().contains("?"));
+            assertTrue(defaults.separators().contains("?"));
+        }
+
+        @Test
         @SuppressWarnings("deprecation")
         void testTokenizerConfigOwnsBuilderCreationAndSupportsDerivation() {
             final SqlParser.TokenizerConfig defaults = SqlParser.TokenizerConfig.builder().build();
@@ -6049,6 +6161,18 @@ public class SqlParserTest extends TestBase {
             assertEquals(defaults, batches.toBuilder().withSemicolonlessBatches(false).build());
             assertSame(defaults, SqlParser.tokenizerConfigBuilder().withSemicolonlessBatches(false).build());
             assertTrue(batches.toBuilder().withSeparator("::").build().semicolonlessBatches());
+        }
+
+        @Test
+        void testTokenizerConfigSemicolonlessBatchesLeaveHashTokenizationUnchanged() {
+            final String sql = "label:UPDATE #note ignored\nFROM t";
+            assertEquals(List.of("label:UPDATE", " ", "FROM", " ", "t"), SqlParser.tokenize(sql));
+            assertEquals(SqlParser.tokenize(sql), BATCHES.tokenize(sql));
+            assertEquals(-1, BATCHES.indexOfToken(sql, "#note"));
+            assertEquals("FROM", BATCHES.nextToken(sql, sql.indexOf('#')));
+
+            // Only the read predicates interpret a label followed by a second T-SQL statement.
+            assertFalse(BATCHES.isSyntacticallyReadQuery("SELECT 1 label:UPDATE #t SET x = 1"));
         }
 
         @Test

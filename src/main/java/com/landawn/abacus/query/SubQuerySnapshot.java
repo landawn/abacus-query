@@ -24,7 +24,8 @@ import com.landawn.abacus.query.condition.SubQuery;
 import com.landawn.abacus.util.N;
 
 /**
- * Internal snapshot of a complete, syntactically validated SELECT produced by a consumed {@link SqlBuilder}.
+ * Internal snapshot of a SELECT candidate accepted by a consumed {@link SqlBuilder}. The builder checks
+ * the statement's shape. It cannot guarantee that a database will accept it or that execution is read-only.
  * Besides the rendered SQL and parameter values, it retains the source builder's SQL policy and
  * generated-placeholder metadata so a parent builder can preserve binding order and rewrite named
  * parameters when collisions occur.
@@ -32,8 +33,8 @@ import com.landawn.abacus.util.N;
  * <p>The parameter list originates from the defensively copied {@link AbstractQueryBuilder.SP}
  * returned by the source builder. Arrays (including nested arrays), {@code Date}s and {@code Calendar}s
  * are additionally copied at capture and whenever bindings are exposed or composed into a parent;
- * all other values remain shared by reference. The placeholder maps and set are retained by reference rather
- * than copied or wrapped. The built-in builder transfers ownership when consumed. A subclass
+ * all other values remain shared by reference. The snapshot takes ownership of the placeholder maps and set.
+ * The built-in builder transfers them directly when consumed. A subclass
  * supplies detached copies because it may retain access to the protected collections.
  * Package code must treat that metadata as read-only after construction. Parent composition
  * creates working copies for metadata that requires collision rewriting, allowing the same
@@ -89,7 +90,7 @@ final class SubQuerySnapshot extends SubQuery {
      * by this instance and must not be mutated afterward; they are intentionally not defensively copied.
      * The source builder must supply a non-null SQL policy and non-null metadata collections.
      *
-     * @param sql the complete, syntactically validated SELECT text
+     * @param sql the SELECT text accepted by the source builder
      * @param parameters the source bindings; {@code null} means no parameters. The list is defensively copied, as are
      *        arrays (recursively), {@code Date}s and {@code Calendar}s; all other values remain shared by reference
      * @param sqlPolicy the non-null policy used to render {@code sql}

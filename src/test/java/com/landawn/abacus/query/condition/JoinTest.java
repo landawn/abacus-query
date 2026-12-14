@@ -69,6 +69,27 @@ public class JoinTest extends TestBase {
     }
 
     @Test
+    void testConstructorRejectsConnectorsWithMismatchedOperators() {
+        final On on = new On("a.id", "b.id") {
+            @Override
+            public Operator operator() {
+                return Operator.EQUAL;
+            }
+        };
+        final Using using = new Using("id") {
+            @Override
+            public Operator operator() {
+                return Operator.EMPTY;
+            }
+        };
+        for (final Condition connector : List.of(on, using)) {
+            assertThrows(IllegalArgumentException.class, () -> new Join("orders", connector));
+            assertThrows(IllegalArgumentException.class, () -> new Where(connector));
+            assertThrows(IllegalArgumentException.class, () -> new And(connector));
+        }
+    }
+
+    @Test
     void testConstructorRejectsNestedOnConnectorCondition() {
         Condition nestedOn = new Junction(Operator.AND, Arrays.asList(Filters.on("sales.product_id", "products.id"), Filters.eq("products.active", true)),
                 true);
@@ -444,6 +465,19 @@ public class JoinTest extends TestBase {
         assertEquals("JOIN #temp /* x */ ON a.id = b.id", new Join("#temp /* x */", ON_AB).toString());
         assertEquals("JOIN t /*+ INDEX(t i) */ ON a.id = b.id", new Join("t /*+ INDEX(t i) */", ON_AB).toString());
         assertEquals("JOIN t /*! STRAIGHT_JOIN */ ON a.id = b.id", new Join("t /*! STRAIGHT_JOIN */", ON_AB).toString());
+    }
+
+    @Test
+    void testJoinPrefixesPlainPredicatesWithoutRereadingTheirOperators() {
+        final SqlExpression predicate = new SqlExpression("orders.id = items.order_id") {
+            private int reads;
+
+            @Override
+            public Operator operator() {
+                return ++reads == 1 ? Operator.EMPTY : Operator.USING;
+            }
+        };
+        assertEquals("JOIN orders ON orders.id = items.order_id", new Join("orders", predicate).toString());
     }
 
     @Test

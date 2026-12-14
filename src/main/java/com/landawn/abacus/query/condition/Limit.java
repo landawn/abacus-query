@@ -418,7 +418,8 @@ public class Limit extends Clause {
     @Override
     public int hashCode() {
         int h = 17;
-        h = (h * 31) + ((operator() == null) ? 0 : operator().hashCode());
+        final Operator op = operator();
+        h = (h * 31) + ((op == null) ? 0 : op.hashCode());
 
         if (Strings.isNotEmpty(expr)) {
             return (h * 31) + expr.hashCode();
@@ -496,17 +497,9 @@ public class Limit extends Clause {
             }
 
             final String first = limitMatcher.group(1);
-
-            if (limitMatcher.group(2) != null) {
-                // MySQL "LIMIT offset, count".
-                return new String[] { limitMatcher.group(2), first };
-            } else if (limitMatcher.group(3) != null) {
-                // "LIMIT count OFFSET offset".
-                return new String[] { first, limitMatcher.group(3) };
-            } else {
-                // "LIMIT count".
-                return new String[] { first, null };
-            }
+            final String count = limitMatcher.group(2);
+            // Only MySQL's comma form puts the offset before the count.
+            return count != null ? new String[] { count, first } : new String[] { first, limitMatcher.group(3) };
         }
 
         final Matcher fetchMatcher = FETCH_FAMILY_PATTERN.matcher(expr);
@@ -581,7 +574,7 @@ public class Limit extends Clause {
     private static String collapseAndUpperCaseKeywords(final String segment) {
         final int len = segment.length();
 
-        if (len == 0) {
+        if (!needsNormalization(segment)) {
             return segment;
         }
 
@@ -617,6 +610,18 @@ public class Limit extends Clause {
         }
 
         return sb.toString();
+    }
+
+    // Canonical uppercase clauses and bare numbers can reuse the input without copying or splitting it.
+    private static boolean needsNormalization(final String segment) {
+        for (int i = 0, len = segment.length(); i < len; i++) {
+            final char ch = segment.charAt(i);
+            if (ch >= 'a' && ch <= 'z' || isAsciiWhitespace(ch) && (ch != ' ' || i > 0 && segment.charAt(i - 1) == ' ')) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** Returns {@code true} if every character of {@code segment[start, end)} is an ASCII letter. */

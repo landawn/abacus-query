@@ -351,6 +351,89 @@ class QueryBuilderDialectRegressionTest {
     }
 
     @Test
+    void testSetOperandsAllowLeadingCommentsAndFromlessSelects() {
+        for (final String operand : List.of("/* hint */ SELECT 1", "-- a note\nSELECT 2", "/* SELECT ( */ -- )\nselect abs(-3)")) {
+            assertSql("SELECT id FROM a UNION ALL " + operand, List.of(), PSC.select("id").from("a").unionAll(operand).build());
+            assertTrue(AbstractQueryBuilder.isInlineQuery(operand), operand);
+        }
+        final String cte = "(WITH unused AS (SELECT 1) SELECT 2)";
+        assertSql("SELECT id FROM a UNION " + cte, List.of(), PSC.select("id").from("a").union(cte).build());
+        final String mysqlComment = "# explanation\nSELECT 2";
+        assertSql("SELECT id FROM a UNION " + mysqlComment, List.of(), dialect(PSC, "MySQL").select("id").from("a").union(mysqlComment).build());
+        final SqlBuilder pg = dialect(PSC, "PostgreSQL").select("id").from("a");
+        assertThrows(IllegalArgumentException.class, () -> pg.union(mysqlComment));
+        assertSql("SELECT id FROM a UNION SELECT $$)$$", List.of(), pg.union("SELECT $$)$$").build());
+    }
+
+    @Test
+    void testDefaultSelectOperandsDistinguishSubscriptsFromBracketIdentifiers() {
+        final String array = "ARRAY[']', ')']";
+        final String query = "SELECT " + array + " FROM t";
+        for (final Dsl dsl : List.of(PSC, NSC, Dsl.MSC)) {
+            for (final String operand : List.of(query, "SELECT arr[']'] FROM t WHERE (id = 1)", "SELECT ARRAY[[']', ')']] FROM t",
+                    "SELECT arr[1][']'] FROM t WHERE (id = 1)", "SELECT [a)b] FROM t", "SELECT t.[a]]b)] FROM t", "SELECT ARRAY [']', ')'] FROM t",
+                    "SELECT (ARRAY[1])[']'] FROM t WHERE (id = 1)", "SELECT ARRAY[';', ')'] FROM t", "SELECT arr[1] /* c */ [']'] FROM t WHERE (id = 1)",
+                    "SELECT SUM(id)[a)b] FROM t")) {
+                assertSql("SELECT id FROM a UNION " + operand, List.of(), dsl.select("id").from("a").union(operand).build());
+            }
+            assertEquals(query, dsl.select(array).from("t").toSubQuery().rawSql());
+            assertSql("SELECT id FROM (" + query + ") d", List.of(), dsl.select("id").from(dsl.select(array).from("t"), "d").build());
+            assertSql("SELECT id FROM a UNION " + query, List.of(), dsl.select("id").from("a").append(Filters.union(new SubQuery(query))).build());
+        }
+        final SqlBuilder builder = PSC.select("id").from("a");
+        for (final String invalid : List.of("SELECT arr[(1] FROM t", "SELECT arr[1)] FROM t", query + ")", query + "; SELECT 1",
+                "SELECT arr[']'] FROM t WHERE (id = 1); SELECT 'bad'")) {
+            assertThrows(IllegalArgumentException.class, () -> builder.union(invalid), invalid);
+        }
+        assertSql("SELECT id FROM a UNION " + query, List.of(), builder.union(query).build());
+
+        final SqlBuilder outer = PSC.select("id").from("a");
+        final String clause = "WHERE arr[']'] IS NOT NULL AND (id = 1)";
+        assertThrows(IllegalArgumentException.class, () -> outer.where(Filters.exists(Filters.subQuery("t", List.of("id"), clause.replace("1", "?")))));
+        assertSql("SELECT id FROM a WHERE EXISTS (SELECT id FROM t " + clause + ")", List.of(),
+                outer.where(Filters.exists(Filters.subQuery("t", List.of("id"), clause))).build());
+    }
+
+    @Test
+    void testDefaultOperandDollarQuotesAfterTriviaAndInCtes() {
+        for (final String literal : List.of("$$)$$", "$tag$)$tag$")) {
+            for (final String operand : List.of("SELECT " + literal, "/* hint */ SELECT " + literal, "-- note\nSELECT " + literal,
+                    "/* hint */ SELECT " + literal + " FROM t", "WITH c AS (SELECT " + literal + ") SELECT * FROM c", "(SELECT " + literal + " FROM t)")) {
+                final SqlBuilder builder = PSC.select("id").from("a");
+                assertThrows(IllegalArgumentException.class, () -> builder.union(operand + ")"), operand);
+                assertSql("SELECT id FROM a UNION " + operand, List.of(), builder.union(operand).build());
+            }
+        }
+        for (final String operand : List.of("/* hint */ SELECT $$($$", "WITH c AS (SELECT 1) SELECT $tag$($tag$ FROM c")) {
+            assertSql("SELECT id FROM a UNION " + operand, List.of(), PSC.select("id").from("a").union(operand).build());
+        }
+        // A reusable operand must also pass the shared read-query check. Without dollar quoting
+        // this opening parenthesis prevents that check from locating the main verb after the CTE.
+        final String ambiguous = "WITH c AS (SELECT $tag$($tag$) SELECT * FROM c";
+        assertFalse(SqlParser.isSyntacticallyReadQuery(ambiguous));
+        final SqlBuilder builder = PSC.select("id").from("a");
+        assertThrows(IllegalArgumentException.class, () -> builder.union(ambiguous));
+        assertSql("SELECT id FROM a", List.of(), builder.build());
+    }
+
+    @Test
+    void testSetOperandsCheckParenthesesEvenWhenTheyContainFrom() {
+        final SqlBuilder query = PSC.select("id").from("a").where(Filters.eq("status", 1));
+        for (final String operand : List.of("(SELECT id FROM items", "SELECT id FROM items)", "SELECT round(id FROM items", "(SELECT id FROM items) + 2",
+                "/* note */ (SELECT id FROM items) 'suffix'", "SELECT id FROM items) UNION (SELECT 2")) {
+            assertThrows(IllegalArgumentException.class, () -> query.union(operand), operand);
+            assertThrows(IllegalArgumentException.class, () -> query.append(Filters.union(new SubQuery(operand))), operand);
+        }
+        final String valid = "((SELECT count(*) FROM items WHERE name = ')') UNION ALL SELECT 1 /* ) */)";
+        assertSql("SELECT id FROM a WHERE status = ? UNION " + valid + " ORDER BY id", List.of(1), query.union(valid).orderBy("id").build());
+
+        final String compound = "(SELECT id FROM items) INTERSECT (SELECT id FROM orders)";
+        assertSql("SELECT id FROM a UNION " + compound, List.of(), PSC.select("id").from("a").union(compound).build());
+        final String ordered = "(SELECT id FROM items) ORDER BY id";
+        assertSql("SELECT id FROM a UNION " + ordered, List.of(), PSC.select("id").from("a").union(ordered).build());
+    }
+
+    @Test
     void testSqlServerTempTableCannotMaskUnboundRawClauseParameters() {
         for (final String table : List.of("#tmp", "##tmp")) {
             final SqlBuilder parent = dialect(PSC, "SQL Server").select("id").from("t");

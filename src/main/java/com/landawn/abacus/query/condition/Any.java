@@ -118,14 +118,13 @@ public class Any extends ComposableCell {
      * // throws IllegalArgumentException
      * }</pre>
      *
-     * @param subQuery the subquery that returns values to compare against (must not be {@code null});
-     *                 a structured subquery with an explicit, non-wildcard projection must select
-     *                 exactly one property
+     * @param subQuery the non-null subquery that returns values to compare against.
+     *                 A structured subquery with a known projection must select exactly one column.
      * @throws IllegalArgumentException if {@code subQuery} is {@code null}, reports a {@code null} operator, or is a structured
      *                                  subquery with a known, non-wildcard projection arity other than one
      */
     public Any(final SubQuery subQuery) {
-        super(Operator.ANY, checkSubQuery(subQuery));
+        super(Operator.ANY, subQuery);
     }
 
     /**

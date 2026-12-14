@@ -439,6 +439,19 @@ public class SqlExpressionTest extends TestBase {
         }
 
         @Test
+        void testQuantifiedSubQueryTerminatesCustomLineCommentInsideParentheses() {
+            final SubQuery subQuery = new SubQuery("SELECT id FROM t") {
+                @Override
+                public String toSql(final NamingPolicy namingPolicy) {
+                    return super.toSql(namingPolicy) + " -- tail";
+                }
+            };
+            for (final Condition operand : List.of(new All(subQuery), new Any(subQuery), new Some(subQuery))) {
+                assertEquals("id = " + operand.operator().sqlToken() + " (SELECT id FROM t -- tail\n)", SqlExpression.equal("id", operand));
+            }
+        }
+
+        @Test
         void testLinkCapturesQuantifiedSubQueriesAndOperators() {
             final SubQuery scalar = new SubQuery("t", "a", null);
             final SubQuery multi = new SubQuery("t", List.of("a", "b"), null);

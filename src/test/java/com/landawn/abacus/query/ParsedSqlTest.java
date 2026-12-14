@@ -580,6 +580,27 @@ public class ParsedSqlTest extends TestBase {
         }
 
         @Test
+        void testParse_DollarQuotedGeometricLiteralsHonorTheFinalCast() {
+            for (final String operand : List.of("line $$(0,0),(1,0)$$", "PG_CATALOG.LSEG $seg$(0,0),(1,0)$seg$", "\"line\" $data$(0,0),(1,0)$data$")) {
+                for (final String expression : List.of("?- " + operand, "ARRAY[?| " + operand + "]")) {
+                    final String sql = "SELECT " + expression + ", ? AS id";
+                    assertOffsets(sql, sql.lastIndexOf('?'));
+                }
+                final String cast = "SELECT ?- " + operand + "::text";
+                assertOffsets(cast, cast.indexOf('?'));
+            }
+        }
+
+        @Test
+        void testParse_GeometricCastsAndConstructorsRequireAsciiTypeNames() {
+            // Java case folding equates these identifiers with line and lseg, but they name distinct SQL types.
+            for (final String operand : List.of("x::l\u0131ne", "CAST(x AS l\u017Feg)", "l\u0131ne(a, b)", "pg_catalog.l\u017Feg(a, b)")) {
+                final String sql = "SELECT ?- " + operand + ", ARRAY[?| " + operand + "]";
+                assertOffsets(sql, sql.indexOf('?'), sql.lastIndexOf('?'));
+            }
+        }
+
+        @Test
         void testParse_GeometricCastsIgnoreCommentsAndKeepTypeNamesExact() {
             for (final String cast : List.of("?:: /* type */ \"line\"", "? :: -- type\n lseg", "CAST(? AS /* schema */ pg_catalog /* dot */ . \"line\")",
                     "CAST(? AS \"pg_catalog\". /* type */ lseg)", "(? + 0):: /* type */ line", "COALESCE(?, NULL):: \"lseg\"")) {
@@ -3451,6 +3472,22 @@ public class ParsedSqlTest extends TestBase {
         }
 
         @Test
+        void testKeyColumnBeforeXorAndJsonExistenceOperator() {
+            for (final String pattern : List.of("glob", "match", "NOT glob", "NOT match")) {
+                for (final String left : List.of("key", "t.key", "enabled")) {
+                    final String sql = "SELECT JSON_OBJECT('k', " + left + " XOR " + pattern + " ? 'x') FROM t";
+                    assertEquals(0, ParsedSql.parse(sql).parameterCount(), sql);
+                    final String mixed = sql + " WHERE id = ?";
+                    assertArrayEquals(new int[] { mixed.lastIndexOf('?') }, ParsedSql.parse(mixed).positionalParameterOffsets(), mixed);
+                    assertEquals(List.of(1), new SubQuery(mixed, List.of(1)).parameters(), mixed);
+                }
+                // A separator in the same entry makes KEY a keyword, with xor as the column.
+                final String keyed = "SELECT JSON_OBJECT(KEY xor " + pattern + " ? : 1) FROM t";
+                assertArrayEquals(new int[] { keyed.indexOf('?') }, ParsedSql.parse(keyed).positionalParameterOffsets(), keyed);
+            }
+        }
+
+        @Test
         void testJsonEntryKeywordsBeforeGlobAndMatchColumns() {
             for (final String entry : List.of("KEY glob ? :arg VALUE 1", "KEY NOT match ? :arg VALUE 1", "'hit' VALUE glob ? :arg",
                     "'hit' VALUE NOT match ? :arg", "KEY key VALUE glob ? :arg", "KEY value VALUE NOT match ? :arg", "value VALUE xor ? :arg",
@@ -3646,6 +3683,21 @@ public class ParsedSqlTest extends TestBase {
             final ParsedSql myBatis = ParsedSql.parse("SELECT JSON_OBJECT(KEY value ? #{ rhs, jdbcType=VARCHAR } VALUE 1) FROM t");
             assertEquals(List.of("rhs"), myBatis.namedParameters());
             assertEquals("SELECT JSON_OBJECT(KEY value ? ? VALUE 1) FROM t", myBatis.parameterizedSql());
+        }
+
+        @Test
+        void testJsonObjectValueIgnoresColonsInDollarQuotedOperands() {
+            for (final String literal : List.of("$$a:b$$", "$tag$?:x$tag$")) {
+                for (final String expression : List.of("JSON_OBJECT(key VALUE ?||" + literal + ")", "ARRAY[JSON_OBJECTAGG(key VALUE ?||" + literal + ")]")) {
+                    final String sql = "SELECT " + expression + " FROM t";
+                    assertOffsets(sql, sql.indexOf('?'));
+                    assertEquals(sql, ParsedSql.parse(sql).parameterizedSql());
+                }
+
+                // A colon after the closing tag still separates key and value.
+                final String separated = "SELECT JSON_OBJECT(KEY value ? " + literal + ":?) FROM t";
+                assertOffsets(separated, separated.lastIndexOf('?'));
+            }
         }
 
         @Test
@@ -4554,6 +4606,72 @@ public class ParsedSqlTest extends TestBase {
 
             assertEquals("SELECT * FROM users WHERE id = :userId", parsed.originalSql());
             assertEquals("SELECT * FROM users WHERE id = ?", parsed.parameterizedSql());
+        }
+
+        @Test
+        void testParsedSqlPreservesSqlServerTemporaryTablesAfterJoins() {
+            final Dsl sqlServer = Dsl.forDialect(
+                    SqlDialect.builder().productInfo(SqlDialect.ProductInfo.of("Microsoft SQL Server")).sqlPolicy(SqlDialect.SqlPolicy.NAMED_SQL).build());
+
+            for (final String source : List.of("CROSS APPLY #tmp AS b", "OUTER APPLY tempdb..##tmp AS b", "CROSS APPLY dbo.fn(a.id) v, #tmp b",
+                    "INNER JOIN x ON a.id = x.id, #tmp b", "LEFT JOIN x ON (x.id = a.id AND x.v = a.v), #tmp b", "LEFT JOIN x ON x.id=a.id AND x.v=a.v, #tmp b",
+                    "JOIN x ON x.id=a.id OR x.v=a.v, #tmp b", "JOIN x ON a.id = x.id, y, tempdb..#tmp b")) {
+                final String sql = "SELECT * FROM t a " + source + " WHERE b.id = :id";
+                final var built = sqlServer.select("*").from("t a " + source).where(Filters.eq("b.id", 7)).build();
+                QueryTestSupport.assertSql(sql, List.of(7), built);
+                final ParsedSql parsed = ParsedSql.parse(built.query());
+                assertEquals(sql.replace(":id", "?"), parsed.parameterizedSql(), sql);
+                assertEquals(List.of("id"), parsed.namedParameters(), sql);
+            }
+        }
+
+        @Test
+        void testMyBatisJoinOperandsPreserveTheTemporaryTableAndLaterBindings() {
+            for (final String body : List.of(" id ", "id, jdbcType=INTEGER", "id:INTEGER", "a.b.c.d.e", "items[0].id", "items['sku'].id", "map['}'].id",
+                    "id, /* } */ jdbcType=INTEGER", "id, -- }\n jdbcType=INTEGER", "id, javaType=java.lang.Integer, jdbcType=INTEGER")) {
+                final String marker = "#{" + body + "}";
+                final String name = body.split("[,:]", 2)[0].strip();
+                for (final String on : List.of("a.id = " + marker, "a.id = " + marker + " AND a.v=b.v", "a.v=b.v OR a.id=" + marker)) {
+                    final String sql = "SELECT * FROM a JOIN b ON " + on + ", #tmp c WHERE c.id = #{other}";
+                    final ParsedSql parsed = ParsedSql.parse(sql);
+                    assertEquals(sql.replace(marker, "?").replace("#{other}", "?"), parsed.parameterizedSql(), sql);
+                    assertEquals(List.of(name, "other"), parsed.namedParameters(), sql);
+                    assertEquals(2, parsed.parameterCount(), sql);
+                    assertEquals(sql.indexOf("WHERE"), SqlParser.indexOfToken(sql, "WHERE"), sql);
+                    assertTrue(SqlParser.tokenize(sql).contains("#tmp"), sql);
+                }
+                final String sort = "SELECT * FROM a JOIN b ON a.id=b.id ORDER BY x = " + marker + ", #note #{ignored}\n #{other}";
+                assertEquals(List.of(name, "other"), ParsedSql.parse(sort).namedParameters(), sort);
+            }
+        }
+
+        @Test
+        void testJoinBindingsAndCompoundEqualitiesPreserveFollowingTemporaryTable() {
+            for (final String marker : List.of("?", ":tenant", "#{tenant}")) {
+                final String other = marker.replace("tenant", "region");
+                for (final String condition : List.of("x.tenant = " + marker, "x.tenant=" + marker + " AND a.id=x.id", "a.id=x.id AND x.tenant=" + marker,
+                        "(a.id=x.id AND a.active=1) OR x.tenant = " + marker)) {
+                    final String sql = "SELECT * FROM a LEFT JOIN data AS x ON " + condition + ", tempdb..#tmp b WHERE b.region = " + other;
+                    final ParsedSql parsed = ParsedSql.parse(sql);
+                    assertEquals(sql.replace(marker, "?").replace(other, "?"), parsed.parameterizedSql(), sql);
+                    assertEquals(2, parsed.parameterCount(), sql);
+                    if (!marker.equals("?")) {
+                        assertEquals(List.of("tenant", "region"), parsed.namedParameters(), sql);
+                    }
+                    assertEquals(sql.indexOf("WHERE"), SqlParser.indexOfToken(sql, "WHERE"), sql);
+                }
+            }
+
+            final String commented = "SELECT * FROM a JOIN b ON b.id=a.id /* key */ AND b.v = :val, #tmp c WHERE c.id = :id";
+            assertEquals("SELECT * FROM a JOIN b ON b.id=a.id AND b.v = ?, #tmp c WHERE c.id = ?", ParsedSql.parse(commented).parameterizedSql());
+            assertEquals(List.of("val", "id"), ParsedSql.parse(commented).namedParameters());
+
+            // Equality tests in a result or sort list cannot introduce a table, even with an earlier JOIN in the query.
+            for (final String prefix : List.of("SELECT a=b AND c=d", "SELECT * FROM a JOIN b ON a.id=b.id ORDER BY a=b AND c=d",
+                    "SELECT * FROM a JOIN b ON a.id=b.id GROUP BY a=b", "SELECT 1 = :id")) {
+                final String sql = prefix + ", #note :ignore\n :keep";
+                assertEquals(prefix.endsWith(":id") ? List.of("id", "keep") : List.of("keep"), ParsedSql.parse(sql).namedParameters(), sql);
+            }
         }
 
         @Test

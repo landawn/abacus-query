@@ -19,16 +19,11 @@ package com.landawn.abacus.query.condition;
  * The HAVING clause filters grouped or aggregate results based on grouping expressions, aggregate
  * expressions, or both. It is typically used with GROUP BY, but SQL also permits HAVING without
  * GROUP BY, in which case the qualifying input is treated as a single group.
- * Unlike WHERE, which filters individual rows before grouping, HAVING filters entire groups after
- * aggregation has been performed.
  *
- * <p>Key differences between WHERE and HAVING:</p>
- * <ul>
- *   <li>WHERE filters rows before grouping; HAVING filters groups after aggregation</li>
- *   <li>WHERE cannot directly filter on aggregate results; HAVING can</li>
- *   <li>WHERE is processed earlier in query execution; HAVING is processed after GROUP BY</li>
- *   <li>WHERE is more efficient for filtering individual rows; HAVING for filtering aggregated results</li>
- * </ul>
+ * <p>Use {@link Where} to filter the input rows before grouping. For instance, a
+ * {@code WHERE active = true} clause restricts the rows counted by {@code COUNT(*)}.
+ * A subsequent {@code HAVING COUNT(*) > 5} keeps groups with at least six active rows.
+ * The database chooses the physical execution order.</p>
  *
  * <p>Common use cases for HAVING:</p>
  * <ul>

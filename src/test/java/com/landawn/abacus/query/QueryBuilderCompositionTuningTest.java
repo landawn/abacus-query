@@ -344,6 +344,45 @@ class QueryBuilderCompositionTuningTest {
     }
 
     @Test
+    void testProjectionBoundIgnoresFromInPrefixInsertedByExtension() throws ReflectiveOperationException {
+        final SqlBuilder builder = Dsl.PSC.select("id").from("t");
+        // A subclass can update the protected SELECT position, but not the private projection boundary.
+        // Put a different " FROM " at the saved offset to exercise the range check, not the spelling check.
+        final String prefix = "/*prefixx FROM */ ";
+        assertEquals(builder._sb.indexOf(" FROM "), prefix.indexOf(" FROM "));
+        builder._sb.insert(0, prefix);
+        builder._selectKeywordEndIdx += prefix.length();
+        builder.union("SELECT id FROM u");
+        assertEquals(builder._sb.length(), projectionEnd(builder));
+        assertEquals(prefix + "SELECT id FROM t UNION SELECT id FROM u ORDER BY id", builder.orderBy("id").build().query());
+    }
+
+    @Test
+    void testProtectedMultiSelectNormalizesClassAliasesBeforeRendering() {
+        class DirectBuilder extends SqlBuilder {
+            DirectBuilder(final List<Selection> selections) {
+                super(Dsl.PSC.sqlDialect());
+                checkMultiSelects(selections);
+                _op = OperationType.QUERY;
+                _multiSelects = selections;
+            }
+        }
+
+        for (final String padding : List.of("\u000b", "\f", "\u2028", "\u2029", " \t")) {
+            final Selection selection = Selection.builder(Account.class).classAlias(padding + "acct" + padding).includedPropNames(List.of("id")).build();
+            final List<Selection> selections = List.of(selection);
+            final String expected = Dsl.PSC.select(selections).from("account").build().query();
+            assertTrue(expected.contains("\"acct.id\""), expected);
+            assertEquals(expected, new DirectBuilder(selections).from("account").build().query());
+            assertEquals(padding + "acct" + padding, selection.classAlias());
+        }
+        for (final String invalid : List.of("ac\u2028ct", "\nacct", "acct\r", "\u0085acct")) {
+            final Selection selection = Selection.builder(Account.class).classAlias(invalid).build();
+            assertThrows(IllegalArgumentException.class, () -> SqlBuilder.checkMultiSelects(List.of(selection)));
+        }
+    }
+
+    @Test
     void testProjectionBoundPreservesCustomAndAmbiguousPrefixes() throws ReflectiveOperationException {
         final Dsl custom = Dsl
                 .forDialect(Dsl.PSB.sqlDialect().toBuilder().tokenizerConfig(SqlParser.TokenizerConfig.builder().withSeparator(" FROM ").build()).build());

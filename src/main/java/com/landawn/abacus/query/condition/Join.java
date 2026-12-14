@@ -328,7 +328,9 @@ public class Join extends AbstractCondition {
      * @throws IllegalArgumentException if {@code joinEntity} contains a top-level {@code ON} or {@code USING} keyword
      */
     private static void checkNoTopLevelJoinConnector(final String joinEntity, final String argName) {
-        if (!Strings.containsIgnoreCase(joinEntity, "on") && !Strings.containsIgnoreCase(joinEntity, "using")) {
+        // Common table names such as "transactions" contain the letters ON within a single identifier.
+        if (SqlExpression.isSimpleIdentifier(joinEntity) && !isOnOrUsing(joinEntity)
+                || !Strings.containsIgnoreCase(joinEntity, "on") && !Strings.containsIgnoreCase(joinEntity, "using")) {
             return;
         }
 
@@ -702,7 +704,7 @@ public class Join extends AbstractCondition {
         for (final String joinEntity : joinEntities) {
             checkJoinFragment(joinEntity, "joinEntity in joinEntities");
 
-            if (single == null && copy == null) {
+            if (single == null) {
                 single = joinEntity;
             } else {
                 if (copy == null) {
@@ -955,7 +957,9 @@ public class Join extends AbstractCondition {
 
         if (condition != null) {
             sb.append(_SPACE);
-            if (condition.operator() != Operator.ON && condition.operator() != Operator.USING) {
+            // Only explicit connectors provide their own keyword. A custom predicate's operator()
+            // can change after construction or even during the rendering above.
+            if (!(condition instanceof On || condition instanceof Using)) {
                 sb.append(Operator.ON).append(_SPACE);
             }
             sb.append(conditionString);

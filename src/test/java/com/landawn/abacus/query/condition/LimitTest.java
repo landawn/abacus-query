@@ -399,6 +399,19 @@ public class LimitTest extends TestBase {
     }
 
     @Test
+    void testHashCodeReadsTheOperatorOnce() {
+        final Limit limit = new Limit(10) {
+            private int reads;
+
+            @Override
+            public Operator operator() {
+                return ++reads == 1 ? Operator.LIMIT : null;
+            }
+        };
+        assertEquals(new Limit(10).hashCode(), limit.hashCode());
+    }
+
+    @Test
     void testHashCodeWithExpression() {
         Limit limit1 = new Limit("LIMIT 10");
         Limit limit2 = new Limit("LIMIT 10");

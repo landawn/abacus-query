@@ -765,7 +765,9 @@ public class QueryUtilTest extends TestBase {
 
         @Test
         void testBlockCommentAfterH2LineCommentOrOracleAlternativeLiteral() {
-            for (final String fragment : List.of("a // it's\n/* x 'y'", "a // it's\r/* x 'y'", "n = q'[it's]' /* x '", "n = NQ'!it's!' /* x '")) {
+            // H2 ignores the tagged delimiter and honors the bare pair even without a slash comment.
+            for (final String fragment : List.of("a // it's\n/* x 'y'", "a // it's\r/* x 'y'", "x = $name$ || $$'$$ /* note '$name$", "n = q'[it's]' /* x '",
+                    "n = NQ'!it's!' /* x '")) {
                 assertTrue(QueryUtil.hasUnterminatedBlockComment(fragment), fragment);
                 assertFalse(QueryUtil.hasUnterminatedBlockComment(fragment + " */"), fragment);
                 assertThrows(IllegalArgumentException.class, () -> DynamicQuery.builder().where().append(fragment), fragment);
@@ -774,6 +776,17 @@ public class QueryUtilTest extends TestBase {
             assertFalse(QueryUtil.hasUnterminatedBlockComment("link = 'https://example.org/*'"));
             assertFalse(QueryUtil.hasUnterminatedBlockComment("n = q'[text /* here]'"));
             assertFalse(QueryUtil.hasUnterminatedBlockComment("n = q'[text]' /* complete */"));
+        }
+
+        @Test
+        void testBlockCommentAfterSqliteBracketIdentifier() {
+            // SQL Server consumes the doubled closing bracket. A reading without bracket
+            // identifiers puts the opener inside the intervening apostrophes.
+            final String fragment = "t.[a']] /* note ']";
+            assertTrue(QueryUtil.hasUnterminatedBlockComment(fragment));
+            assertFalse(QueryUtil.hasUnterminatedBlockComment(fragment, false));
+            assertFalse(QueryUtil.hasUnterminatedBlockComment(fragment + " */"));
+            assertThrows(IllegalArgumentException.class, () -> DynamicQuery.builder().where().append(fragment));
         }
 
         @Test
@@ -2307,6 +2320,30 @@ public class QueryUtilTest extends TestBase {
     @Nested
     class NestedExclusionLookup {
         @Test
+        void testExclusionMissesReuseCachedNamesAndLaterMatchesStillFilter() {
+            final Set<String> exclusions = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+            exclusions.add("unrelated");
+            final ImmutableList<String> all = QueryUtil.selectPropNames(ExclusionRoot.class, false, null);
+            assertSame(all, QueryUtil.selectPropNames(ExclusionRoot.class, false, exclusions));
+            assertSame(QueryUtil.selectPropNames(ExclusionRoot.class, true, null), QueryUtil.selectPropNames(ExclusionRoot.class, true, exclusions));
+            assertSame(QueryUtil.insertPropNames(ExclusionRoot.class, null), QueryUtil.insertPropNames(ExclusionRoot.class, exclusions));
+            assertSame(QueryUtil.insertPropNames(new ExclusionRoot(), null), QueryUtil.insertPropNames(new ExclusionRoot(), exclusions));
+            assertSame(QueryUtil.updatePropNames(ExclusionRoot.class, null), QueryUtil.updatePropNames(ExclusionRoot.class, exclusions));
+
+            exclusions.add("CHILDISH");
+            assertEquals(List.of("visible"), QueryUtil.selectPropNames(ExclusionRoot.class, false, exclusions));
+            assertEquals(List.of("visible", "child.firstName", "child.lastName"), QueryUtil.selectPropNames(ExclusionRoot.class, true, exclusions));
+            assertEquals(List.of("visible"), QueryUtil.insertPropNames(ExclusionRoot.class, exclusions));
+            assertEquals(List.of("visible"), QueryUtil.insertPropNames(new ExclusionRoot(), exclusions));
+            assertEquals(List.of("visible"), QueryUtil.updatePropNames(ExclusionRoot.class, exclusions));
+            assertEquals(List.of("visible", "childish"), all);
+            exclusions.add("visible");
+            assertSame(ImmutableList.empty(), QueryUtil.selectPropNames(ExclusionRoot.class, false, exclusions));
+            exclusions.add("child");
+            assertSame(ImmutableList.empty(), QueryUtil.selectPropNames(ExclusionRoot.class, true, exclusions));
+        }
+
+        @Test
         void testLargeExclusionsHonorSortedComparatorsAndMatchIdentitySetEntriesBySpelling() {
             final Set<String> insensitive = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
             insensitive.addAll(exclusionMisses(32));
@@ -2387,6 +2424,33 @@ public class QueryUtilTest extends TestBase {
         }
 
         @Test
+        void testConvertPropNameKeepsDollarQuotedAndHexadecimalLiteralsIntact() {
+            for (final String value : List.of("$$HelloWorld$$", "$tag$Hello.World$tag$", "0xDeadBeef", "0XFE12")) {
+                for (final NamingPolicy policy : NamingPolicy.values()) {
+                    assertEquals(value, QueryUtil.convertPropName(value, policy), value);
+                    assertEquals(value + " = 1", Filters.eq(value, 1).toSql(policy), value);
+                }
+                final var query = PSC.select("*").from("t").where(Filters.eq(value, 1)).build();
+                assertEquals("SELECT * FROM t WHERE " + value + " = ?", query.query());
+                assertEquals(List.of(1), query.parameters());
+            }
+            // The condition guard still terminates a possible hash comment on servers without dollar quotes.
+            assertEquals("$Tag$#FieldName$Tag$\n = 1", Filters.eq("$Tag$#FieldName$Tag$", 1).toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("abc$my_var$", QueryUtil.convertPropName("abc$myVar$", NamingPolicy.SNAKE_CASE));
+            assertEquals("0x_account_name", QueryUtil.convertPropName("0xAccountName", NamingPolicy.SNAKE_CASE));
+            assertEquals("0total_price", QueryUtil.convertPropName("0totalPrice", NamingPolicy.SNAKE_CASE));
+            assertEquals("0", QueryUtil.convertPropName("0", NamingPolicy.SNAKE_CASE));
+        }
+
+        @Test
+        void testConvertPropNameKeepsHashesInsideDialectLiterals() {
+            for (final String literal : List.of("$$#FieldName$$", "$tag$# FieldName$tag$", "E'\\'#FieldName'", "q'[it's #FieldName]'", "'it\\'s #FieldName'")) {
+                final String expression = "COALESCE(firstName, " + literal + ")";
+                assertEquals("COALESCE(first_name, " + literal + ")", QueryUtil.convertPropName(expression, NamingPolicy.SNAKE_CASE), literal);
+            }
+        }
+
+        @Test
         void testUnchangedQuotedNamesReuseTheirOriginalStrings() {
             for (final String text : List.of("\"Exact.Name\"", "`back``tick`", "[a]]b]", "U&\"name\" UESCAPE '!'", "\"first\"..[last]", "\"unterminated",
                     "U&\"name\" UESCAPE E'!!'", "\"fixed\".".repeat(128) + "[last]")) {
@@ -2447,7 +2511,8 @@ public class QueryUtilTest extends TestBase {
 
             // An expression with a temporary-table reference, or with any '#' the token loop would drop as a comment, also keeps
             // convertIdentifier; any other '#' (a JSON operator, a marker, quoted text) does not.
-            for (final String name : List.of("COUNT(#t.id)", "#t.a + 1", "##g.a into evil", "x = #temp.firstName", "firstName # note")) {
+            for (final String name : List.of("COUNT(#t.id)", "#t.a + 1", "##g.a into evil", "x = #temp.firstName", "firstName # note",
+                    "firstName --compact#note\n + $$Text$$")) {
                 assertEquals(QueryUtil.convertIdentifier(name, snake), QueryUtil.convertPropName(name, snake), name);
             }
 
@@ -2506,7 +2571,8 @@ public class QueryUtilTest extends TestBase {
         void testParenthesizedArraysMapIndexesWithoutChangingBracketedAliases() {
             assertEquals("SELECT (ARRAY[[acc.first_name], [acc.last_name]])[acc.id][col_index] AS chosen FROM account acc",
                     PSC.select("(ARRAY[[firstName], [lastName]])[id][colIndex] AS chosen").from(Account.class).build().query());
-            for (final String type : List.of("text[]", "varchar(10)[]", "numeric(10, 2)[]")) {
+            for (final String type : List.of("text[]", "varchar(10)[]", "numeric(10, 2)[]", "public . myType[]", "\"Schema\".myType[]",
+                    "public . varchar(32)[]", " \"Schema\".\"myType\"[]")) {
                 assertEquals("SELECT (acc.first_name::" + type + ")[acc.id] AS chosen FROM account acc",
                         PSC.select("(firstName::" + type + ")[id] AS chosen").from(Account.class).build().query());
             }
@@ -2520,6 +2586,70 @@ public class QueryUtilTest extends TestBase {
                         .replace("rowIndex", "row_index");
                 assertEquals(expected, SqlExpression.of(expression).toSql(NamingPolicy.SNAKE_CASE), expression);
             }
+        }
+
+        @Test
+        void testNestedArrayGroupsMapIndexesWithoutLeakingThroughScalarCalls() {
+            for (final String expression : List.of("((ARRAY[firstName]))[rowIndex]", "( ( ARRAY[firstName] ) )[rowIndex]", "((firstName::text[]))[rowIndex]",
+                    "((firstName::public . varchar(32)[]))[rowIndex]", "((CAST(firstName AS text[])))[rowIndex]",
+                    "COALESCE((ARRAY[firstName]), (ARRAY[firstName]))[rowIndex]", "IFNULL(NULL, (ARRAY[firstName]))[rowIndex]",
+                    "GREATEST((ARRAY[firstName]), (ARRAY[firstName]))[rowIndex]", "ARRAY_CAT((ARRAY[firstName]), (ARRAY[firstName]))[rowIndex]",
+                    "JSON_OBJECT('k':((ARRAY[firstName]))[rowIndex])", "CARDINALITY(ARRAY[firstName])[ResultAlias]",
+                    "ARRAY_LENGTH(firstName::text[])[ResultAlias]", "TO_JSON(ARRAY[firstName])[ResultAlias]", "SUM(ARRAY[firstName])[ResultAlias]",
+                    "ARRAY_LENGTH(firstName::varchar(10)[])[ResultAlias]", "COALESCE(NULL, ARRAY[firstName])[rowIndex]",
+                    "CAST(firstName AS varchar(10)[])[rowIndex]", "ARRAY_CAT(ARRAY[firstName], ARRAY[firstName])[rowIndex]",
+                    "ARRAY_LENGTH((ARRAY[firstName]))[ResultAlias]", "ARRAY_LENGTH(CAST(firstName AS text[]))[ResultAlias]",
+                    "((ARRAY[firstName])) [ResultAlias]", "SUM((firstName))[ResultAlias]")) {
+                final String expected = expression.replace("firstName", "first_name").replace("rowIndex", "row_index");
+                assertEquals(expected, SqlExpression.of(expression).toSql(NamingPolicy.SNAKE_CASE), expression);
+            }
+            assertEquals("SELECT ((ARRAY[acc.first_name]))[acc.id] AS chosen FROM account acc",
+                    PSC.select("((ARRAY[firstName]))[id] AS chosen").from(Account.class).build().query());
+            assertEquals("(((ARRAY[first_name] /* one */) /* two */))[row_index]",
+                    renderRaw("-- Keep comments\n(((ARRAY[firstName] /* one */) /* two */))[rowIndex]", false, new int[1]));
+            assertEquals("((ARRAY[first_name]))/* gap */[ResultAlias]",
+                    renderRaw("-- Keep comments\n((ARRAY[firstName]))/* gap */[ResultAlias]", false, new int[1]));
+
+            final String grouped = "(".repeat(4096) + "ARRAY[firstName]" + ")".repeat(4096);
+            assertEquals(grouped.replace("firstName", "first_name") + "[row_index]", SqlExpression.of(grouped + "[rowIndex]").toSql(NamingPolicy.SNAKE_CASE));
+        }
+
+        @Test
+        void testArrayCastTypeAndOptionalBoundsPreserveTheirSpelling() {
+            final Dsl h2 = Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of("H2")).build());
+            for (final String type : List.of("VARCHAR ARRAY", "VARCHAR(20) aRrAy", "CHARACTER VARYING ARRAY", "VARCHAR ARRAY[10]", "VARCHAR ARRAY [10]")) {
+                for (final String expression : List.of("CAST(ARRAY[firstName] AS " + type + ")", "((CAST(ARRAY[firstName] AS " + type + ")))",
+                        "(ARRAY[firstName]::" + type + ")", "(ARRAY[firstName] :: " + type + ")")) {
+                    final String expected = expression.replace("firstName", "acc.first_name");
+                    assertEquals("SELECT " + expected + "[acc.id] AS chosen FROM account acc",
+                            h2.select(expression + "[id] AS chosen").from(Account.class).build().query(), expression);
+                }
+            }
+            for (final String expression : List.of("CAST(firstName AS VARCHAR ARRAY) [ResultAlias]", "CAST(firstName AS [ARRAY])[ResultAlias]",
+                    "ARRAY_LENGTH(CAST(firstName AS VARCHAR ARRAY))[ResultAlias]", "CAST(firstName AS [MyType])[ResultAlias]")) {
+                assertEquals(expression.replace("firstName", "first_name"), SqlExpression.of(expression).toSql(NamingPolicy.SNAKE_CASE), expression);
+            }
+        }
+
+        @Test
+        void testQuotedSubscriptTextDoesNotStopColumnConversion() {
+            for (final String quoted : List.of("'a[$$''$$]'", "'x[$$\"$$]'", "\"a[$$'$$]\"", "`a[$$'$$]`", "E'a[$$''$$]'", "q'{a[$$''$$]}'", "q'[a[$$''$$]]'",
+                    "'prefix''a[$$''$$]'", "\"prefix\"\"a[$$'$$]\"")) {
+                final String expression = quoted + " || lastName";
+                assertEquals(quoted + " || last_name", SqlExpression.of(expression).toSql(NamingPolicy.SNAKE_CASE), expression);
+                assertEquals("SELECT " + quoted + " || acc.last_name AS label FROM account acc",
+                        PSC.select(expression + " AS label").from(Account.class).build().query(), expression);
+            }
+        }
+
+        @Test
+        void testDollarQuotesInSubscriptCommentsDoNotStopOuterConversion() {
+            for (final String comment : List.of("/* $$'$$ */", "/* outer /* $tag$']$tag$ */ inner */", "-- $$'$$\n", "-- $$'$$\r\n")) {
+                final String subscript = "arr[" + comment + " firstName]";
+                assertEquals(subscript + " || last_name", SqlExpression.of(subscript + " || lastName").toSql(NamingPolicy.SNAKE_CASE));
+            }
+            final String ambiguous = "arr[/* $$'$$ */ $$'$$] || lastName";
+            assertEquals(ambiguous, SqlExpression.of(ambiguous).toSql(NamingPolicy.SNAKE_CASE));
         }
 
         @Test
@@ -2578,11 +2708,43 @@ public class QueryUtilTest extends TestBase {
         @Test
         void testChainedSubscriptsKeepQuotedBracketsAndSpaces() {
             final Dsl postgres = Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of("PostgreSQL")).build());
-            for (final String literal : List.of("'a]  as  b'", "E'a]  as  b'", "'a'']  as  b'", "\"a]  as  b\"")) {
+            for (final String literal : List.of("'a]  as  b'", "E'a]  as  b'", "'a'']  as  b'", "\"a]  as  b\"", "$$a]  as  b$$", "$txt$a]  as  b$txt$")) {
                 final String item = "arr[1][[" + literal + "]] AS outputAlias";
                 for (final Dsl dsl : List.of(PSC, postgres)) {
                     assertEquals("SELECT " + item + " FROM t", dsl.select(item).from("t").build().query(), item);
                 }
+                assertEquals("my_list[[" + literal + "] + row_index]",
+                        QueryUtil.convertPropName("myList[[" + literal + "] + rowIndex]", NamingPolicy.SNAKE_CASE));
+            }
+        }
+
+        @Test
+        void testCompactSliceAndJsonSeparatorsDoNotStartNamedBindings() {
+            for (final String expression : List.of("arr[(firstName):lastName]", "arr[COALESCE(firstName, 0):lastName]", "arr[firstName[1]:lastName]",
+                    "arr['k':lastName]", "arr[\"k\":lastName]", "arr[t.[k]:lastName]", "arr[firstName[1]:lastName[rowIdx][colIdx]]",
+                    "JSON_OBJECT('k':lastName)", "JSON_OBJECT(CONCAT('a','b'):lastName)", "JSON_OBJECT('k':myFn(lastName))", "JSON_OBJECT(firstName:lastName)",
+                    "JSON_OBJECT(t.firstName:lastName)", "JSON_OBJECT(1:lastName)", "JSON_OBJECT($$key$$:lastName)", "json_objectagg(firstName:lastName)",
+                    "JSON_OBJECT('k':JSON_OBJECT(firstName:lastName))", "JSON_OBJECT(firstName:CAST(lastName AS customType))",
+                    "JSON_OBJECT('k':CAST(lastName AS customType))")) {
+                final String expected = expression.replace("firstName", "first_name")
+                        .replace("lastName", "last_name")
+                        .replace("rowIdx", "row_idx")
+                        .replace("colIdx", "col_idx");
+                assertEquals(List.of(), ParsedSql.parse("SELECT " + expression + " FROM t").namedParameters(), expression);
+                assertEquals(expected, SqlExpression.of(expression).toSql(NamingPolicy.SNAKE_CASE), expression);
+            }
+            assertEquals("SELECT JSON_OBJECT('k':acc.last_name) AS chosen FROM account acc",
+                    PSC.select("JSON_OBJECT('k':lastName) AS chosen").from(Account.class).build().query());
+            assertEquals("SELECT JSON_OBJECT(acc.first_name:acc.last_name) AS chosen FROM account acc",
+                    PSC.select("JSON_OBJECT(firstName:lastName) AS chosen").from(Account.class).build().query());
+            assertEquals("arr[(first_name) :lastName]", QueryUtil.convertPropName("arr[(firstName) :lastName]", NamingPolicy.SNAKE_CASE));
+            assertEquals("JSON_OBJECT('k' :lastName)", QueryUtil.convertPropName("JSON_OBJECT('k' :lastName)", NamingPolicy.SNAKE_CASE));
+            assertEquals("JSON_OBJECT(:firstName:lastName)", QueryUtil.convertPropName("JSON_OBJECT(:firstName:lastName)", NamingPolicy.SNAKE_CASE));
+
+            // Outside the direct argument list a colon can be a case-sensitive JSON path operator.
+            for (final String path : List.of("payload[0]:lastName", "\"payload\":lastName", "f(payload):lastName", "JSON_OBJECT('k':f(payload[0]:lastName))",
+                    "JSON_OBJECT('k':payload) || f(payload[0]:lastName)")) {
+                assertEquals(path, QueryUtil.convertPropName(path, NamingPolicy.SNAKE_CASE), path);
             }
         }
 
@@ -4167,6 +4329,14 @@ public class QueryUtilTest extends TestBase {
         QueryUtil.appendRawExpression(sb, expr, tokenizer.tokenize(expr), tokenizer, false, w -> QueryUtil.convertIdentifier(w, NamingPolicy.CAMEL_CASE),
                 w -> QueryUtil.convertIdentifier(w, NamingPolicy.CAMEL_CASE));
         assertEquals("myTable.u&\"FirstName\" uescape '!' = u&'val'", sb.toString());
+
+        for (final String escape : List.of("'.'", "E'!'")) {
+            final String prefix = "u&\"table.name\" UESCAPE " + escape;
+            final String sql = prefix + ".firstName[myIndex] + lastName";
+            final String expected = prefix + ".first_name[my_index] + last_name";
+            assertEquals(expected, SqlExpression.of(sql).toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals(expected, QueryUtil.convertPropName(sql, NamingPolicy.SNAKE_CASE));
+        }
     }
 
     @Test
