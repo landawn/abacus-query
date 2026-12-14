@@ -153,10 +153,12 @@ public class BatchInsertRegressionTest {
         final Map<String, Object> first = new LinkedHashMap<>();
         first.put("userId", 1);
         first.put("label", null);
-        final List<Map<String, Object>> rows = List.of(first, Map.of("label", "two", "userId", 2), Map.of("userId", Filters.QME, "label", Filters.expr("DEFAULT")),
+        final List<Map<String, Object>> rows = List.of(first, Map.of("label", "two", "userId", 2),
+                Map.of("userId", Filters.QME, "label", Filters.expr("DEFAULT")),
                 Map.of("userId", new SubQuery("SELECT id FROM names WHERE name = ?", List.of("Bo")), "label", "three"), first);
         final SP mixed = PSC.batchInsert(rows).into("accounts").build();
-        assertEquals("INSERT INTO accounts (user_id, label) VALUES (?, ?), (?, ?), (?, DEFAULT), ((SELECT id FROM names WHERE name = ?), ?), (?, ?)", mixed.query());
+        assertEquals("INSERT INTO accounts (user_id, label) VALUES (?, ?), (?, ?), (?, DEFAULT), ((SELECT id FROM names WHERE name = ?), ?), (?, ?)",
+                mixed.query());
         assertEquals(Arrays.asList(1, null, 2, "two", "Bo", "three", 1, null), mixed.parameters());
     }
 

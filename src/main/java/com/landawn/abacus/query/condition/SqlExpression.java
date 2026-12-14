@@ -1288,6 +1288,21 @@ public class SqlExpression extends ComposableCondition {
         }
     }
 
+    // An explicitly customized toSql remains authoritative. Subclasses inheriting a
+    // library renderer can use its checked-operator path without calling operator() again.
+    private static final ClassValue<Boolean> STANDARD_OPERAND_RENDERER = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(final Class<?> type) {
+            try {
+                final Class<?> owner = type.getMethod("toSql", NamingPolicy.class).getDeclaringClass();
+                return owner == Binary.class || owner == AbstractBetween.class || owner == AbstractIn.class || owner == AbstractInSubQuery.class
+                        || owner == ComposableCell.class || owner == Not.class || owner == Junction.class;
+            } catch (final NoSuchMethodException | SecurityException | LinkageError e) {
+                return false;
+            }
+        }
+    };
+
     /**
      * Validates and renders an operand once. A custom expression can return different literals on
      * successive calls, so a separate rendering pass could insert SQL that was never checked.
@@ -1311,6 +1326,12 @@ public class SqlExpression extends ComposableCondition {
         if (operand instanceof final SubQuery subQuery) {
             validateSubQuerySelectArity(1, subQuery);
         } else if (operand instanceof final Condition cond) {
+            final boolean standardRenderer = cond instanceof ComposableCondition
+                    && (hasStablePredicateShape(cond) || STANDARD_OPERAND_RENDERER.get(cond.getClass()));
+            if (standardRenderer && (cond instanceof Junction || cond instanceof Not)) {
+                // Snapshot nested predicates as a unit, including the root operator.
+                return SK.PARENTHESIS_L + QueryUtil.terminateLineComment(renderValue(snapshotPredicate(cond, argumentName, null))) + SK.PARENTHESIS_R;
+            }
             final Operator op = cond.operator();
             if (op == null) {
                 throw new IllegalArgumentException(argumentName + " must not be an uninitialized Condition with a null operator: " + describeForMessage(cond));
@@ -1322,14 +1343,16 @@ public class SqlExpression extends ComposableCondition {
                             argumentName + " must not be a quantified subquery operand in this expression: " + describeForMessage(cond));
                 }
 
-                validateQuantifiedOperand(cond, argumentName);
+                final SubQuery checked = validateQuantifiedOperand(cond, op, argumentName);
+                return op.sqlToken() + SK._SPACE + renderValue(checked);
             } else if (cond instanceof Clause || cond instanceof Join || cond instanceof On || cond instanceof Using || cond instanceof Criteria || isClause(op)
                     || isOnOrUsing(op)) {
                 throw new IllegalArgumentException(argumentName + " must not be a SQL clause, Criteria, or join connector: " + describeForMessage(cond));
-            } else if (cond instanceof ComposableCondition) {
+            } else if (cond instanceof final ComposableCondition predicate) {
                 // A Boolean predicate is a legal scalar in some dialects. Group it to preserve
                 // precedence and avoid producing a chained comparison such as "x = y = 1".
-                return SK.PARENTHESIS_L + QueryUtil.terminateLineComment(String.valueOf(renderValue(cond))) + SK.PARENTHESIS_R;
+                final String rendered = standardRenderer ? predicate.toSqlWithOperator(NamingPolicy.NO_CHANGE, op) : renderValue(predicate);
+                return SK.PARENTHESIS_L + QueryUtil.terminateLineComment(String.valueOf(rendered)) + SK.PARENTHESIS_R;
             }
         }
 
@@ -1418,8 +1441,8 @@ public class SqlExpression extends ComposableCondition {
         N.checkArgNotNull(min, cs.minValue);
         N.checkArgNotNull(max, cs.maxValue);
 
-        return QueryUtil.terminateLineComment(literal) + SK._SPACE + operator.sqlToken() + SK._SPACE + renderOperand(min, cs.minValue, false)
-                + SK._SPACE + SK.AND + SK._SPACE + renderOperand(max, cs.maxValue, false);
+        return QueryUtil.terminateLineComment(literal) + SK._SPACE + operator.sqlToken() + SK._SPACE + renderOperand(min, cs.minValue, false) + SK._SPACE
+                + SK.AND + SK._SPACE + renderOperand(max, cs.maxValue, false);
     }
 
     /**

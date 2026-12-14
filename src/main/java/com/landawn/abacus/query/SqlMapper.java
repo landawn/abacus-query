@@ -1139,8 +1139,9 @@ public final class SqlMapper {
      * mapper.saveTo("sql/queries.xml");
      * }</pre>
      *
-     * @param filePath the target file path; must not be {@code null}, empty, or blank
-     * @throws IllegalArgumentException if {@code filePath} is {@code null}, empty, or blank
+     * @param filePath the target file path
+     * @throws IllegalArgumentException if {@code filePath} is null, empty or consists only of whitespace,
+     *         Unicode space characters or ASCII control characters (including DEL)
      * @throws IllegalStateException if a stored identifier, SQL body, or emitted attribute value contains an
      *         unpaired surrogate or an XML 1.0-invalid character; checked before creating directories or opening the file
      * @throws SecurityException if creating parent directories or opening {@code filePath} for writing is denied

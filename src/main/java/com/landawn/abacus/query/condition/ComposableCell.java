@@ -225,10 +225,14 @@ public abstract class ComposableCell extends ComposableCondition {
      */
     @Override
     public String toSql(final NamingPolicy namingPolicy) {
+        return toSqlWithOperator(namingPolicy, operator());
+    }
+
+    @Override
+    final String toSqlWithOperator(final NamingPolicy namingPolicy, final Operator op) {
         final NamingPolicy effectiveNamingPolicy = namingPolicy == null ? NamingPolicy.NO_CHANGE : namingPolicy;
         final Condition cond = condition();
         final String conditionString = cond == null ? "" : QueryUtil.terminateLineComment(String.valueOf(cond.toSql(effectiveNamingPolicy)));
-        final Operator op = operator();
         final String opStr = op == null ? Strings.NULL : op.toString();
         return opStr + SK._SPACE + SK._PARENTHESIS_L + conditionString + SK._PARENTHESIS_R;
     }

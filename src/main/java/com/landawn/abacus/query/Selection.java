@@ -394,8 +394,9 @@ public final class Selection {
 
         /**
          * Sets the result class alias. {@code null} or an empty string means no alias; a non-empty alias is
-         * validated when the selection is rendered and must not be blank, quoted, or contain a line break or SQL
-         * comment tokens (it prefixes every rendered column alias, e.g. {@code "acc.id"}).
+         * validated at render time. Outer space and control padding is stripped before prefixing
+         * each column alias (e.g. {@code "acc.id"}). Blank or quoted names, SQL comment tokens
+         * and embedded line breaks are rejected. CR, LF and NEL are rejected even in padding.
          *
          * @param classAlias the class alias
          * @return this builder

@@ -16,6 +16,8 @@ package com.landawn.abacus.query.condition;
 
 import java.util.List;
 
+import com.landawn.abacus.util.NamingPolicy;
+
 /**
  * A {@link Condition} that supports logical composition via {@code and()}, {@code or()},
  * {@code not()}, and {@code xor()}.
@@ -61,6 +63,12 @@ public abstract class ComposableCondition extends AbstractCondition {
      */
     protected ComposableCondition(final Operator operator) {
         super(operator);
+    }
+
+    // Standard renderers use the operator already checked by the expression helper.
+    // Independent condition implementations keep their public rendering contract.
+    String toSqlWithOperator(final NamingPolicy namingPolicy, @SuppressWarnings("unused") final Operator checkedOperator) {
+        return toSql(namingPolicy);
     }
 
     /**

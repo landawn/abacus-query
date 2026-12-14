@@ -74,6 +74,7 @@ final class SubQuerySnapshot extends SubQuery {
     transient SqlDialect validatedDialect;
 
     // Kryo restores the captured SQL, bindings and naming state after constructing this shell.
+    @SuppressWarnings("unused")
     private SubQuerySnapshot() {
         sqlPolicy = SqlPolicy.PARAMETERIZED_SQL;
         hasGeneratedParameterPlaceholder = false;

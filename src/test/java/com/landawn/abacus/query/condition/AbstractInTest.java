@@ -343,8 +343,7 @@ public class AbstractInTest extends TestBase {
             }
         };
 
-        final IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
-                () -> Filters.notIn(List.of("a", "b"), List.of(unboundedRow)));
+        final IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> Filters.notIn(List.of("a", "b"), List.of(unboundedRow)));
 
         assertEquals(2, nextCalls[0]);
         assertTrue(error.getMessage().contains("found at least 3"));

@@ -400,8 +400,7 @@ public final class ParsedSql {
                     final int subscriptBracket = findSubscriptBracketOutsideIbatis(word, 0, chainedSubscript);
 
                     if (subscriptBracket >= 0) {
-                        final int[] embedded = findSubscriptPositionalParameterIndexes(word, subscriptBracket + 1, mayHoldIbatisMarker,
-                                outerClassifier);
+                        final int[] embedded = findSubscriptPositionalParameterIndexes(word, subscriptBracket + 1, mayHoldIbatisMarker, outerClassifier);
 
                         if (embedded.length > 0) {
                             if (subscriptParameterOffsets == null) {
@@ -1533,9 +1532,8 @@ public final class ParsedSql {
             // first would skip the comment skipping below and resolve the markers inside the comment. A
             // retained comment starts with an opener itself, so it still matches here. In "##{key}"
             // and "#@temp" the first '#' is a separate token and must not match an earlier hash comment.
-            if (sql.startsWith(word, cursor)
-                    && (!startsWithCommentOpener(sql, cursor) || (startsWithCommentOpener(word, 0)
-                            && (!"#".equals(word) || sql.startsWith("##{", cursor) || sql.startsWith("#@", cursor))))) {
+            if (sql.startsWith(word, cursor) && (!startsWithCommentOpener(sql, cursor)
+                    || (startsWithCommentOpener(word, 0) && (!"#".equals(word) || sql.startsWith("##{", cursor) || sql.startsWith("#@", cursor))))) {
                 return cursor;
             }
 
@@ -3281,11 +3279,10 @@ public final class ParsedSql {
                         // after it names a column: "'k' VALUE xor ? 'key'".
                         final boolean startsOperand = beforePreviousClosesDistinctOn
                                 || (jsonObjectScope && "XOR".equalsIgnoreCase(previousWord) && followsJsonEntryKeyword(wordBeforePrevious, i, i));
-                        previousIsOperand = !previousClosesDistinctOn
-                                && (previousWord.equals(")") || previousWord.equals("]")
-                                        || SqlParser.defaultSeparatorLength(previousWord, 0) != previousWord.length())
-                                // MINUS can name a JSON column where a value is expected. After a
-                                // completed query it keeps its usual set-operation meaning.
+                        previousIsOperand = !previousClosesDistinctOn && (previousWord.equals(")") || previousWord.equals("]")
+                                || SqlParser.defaultSeparatorLength(previousWord, 0) != previousWord.length())
+                        // MINUS can name a JSON column where a value is expected. After a
+                        // completed query it keeps its usual set-operation meaning.
                                 && (canPrecedeJsonQuestionOperator(previousWord) || "XOR".equalsIgnoreCase(previousWord)
                                         || "MINUS".equalsIgnoreCase(previousWord) && (startsOperand || wordBeforePrevious.equals("(")
                                                 || introducesColumnOperand(wordBeforePrevious, i, jsonObjectScope)))
@@ -3445,8 +3442,9 @@ public final class ParsedSql {
                 }
                 // FIRST, LAST and ROW can name SQLite columns. An implicit alias after the
                 // pattern ("first GLOB ? hit") is then a result name, not a JSON key.
-                return canPrecedeJsonQuestionOperator(left) || (marker.equals("?||") || startsValuePostfixClause(next) || isRowKeyword(left))
-                        && startsWithSqlExpressionWord(left) && !introducesColumnOperand(left, afterOperand, false);
+                return canPrecedeJsonQuestionOperator(left)
+                        || (marker.equals("?||") || startsValuePostfixClause(next) || isRowKeyword(left) || "XOR".equalsIgnoreCase(left))
+                                && startsWithSqlExpressionWord(left) && !introducesColumnOperand(left, afterOperand, jsonObjectScope);
             }
 
             if (wordBeforePrevious.equals("(")
@@ -3711,7 +3709,20 @@ public final class ParsedSql {
                 if ("XOR".equalsIgnoreCase(wordBeforeValues)) {
                     // XOR itself can name a key or column ("KEY xor VALUE ...", "SELECT xor GLOB ?").
                     final String left = before < 0 ? Strings.EMPTY : words.get(before);
-                    return !(jsonObjectScope && matchesAsciiKeyword(left, 0, left.length(), "KEY")) && isXorOperatorAfter(left);
+                    if (jsonObjectScope && matchesAsciiKeyword(left, 0, left.length(), "KEY")) {
+                        return false;
+                    }
+                    // In 'k' VALUE xor [NOT] GLOB ?, VALUE introduces the column xor.
+                    // Limit the lookbehind to pattern operators so that deciding whether
+                    // VALUE is itself a separator cannot recurse through a chain of XORs.
+                    if (jsonObjectScope && "VALUE".equalsIgnoreCase(left) && values >= 0) {
+                        final String pattern = words.get(values);
+                        if (("NOT".equalsIgnoreCase(pattern) || "MATCH".equalsIgnoreCase(pattern) || "GLOB".equalsIgnoreCase(pattern))
+                                && followsJsonEntryKeyword(left, values, markerIndex)) {
+                            return false;
+                        }
+                    }
+                    return isXorOperatorAfter(left);
                 }
 
                 if ("FROM".equalsIgnoreCase(wordBeforeValues)) {
@@ -4728,8 +4739,8 @@ public final class ParsedSql {
     }
 
     private static boolean isRowKeyword(final String word) {
-        return "FIRST".equalsIgnoreCase(word) || "LAST".equalsIgnoreCase(word) || "NEXT".equalsIgnoreCase(word)
-                || "ROW".equalsIgnoreCase(word) || "ROWS".equalsIgnoreCase(word);
+        return "FIRST".equalsIgnoreCase(word) || "LAST".equalsIgnoreCase(word) || "NEXT".equalsIgnoreCase(word) || "ROW".equalsIgnoreCase(word)
+                || "ROWS".equalsIgnoreCase(word);
     }
 
     private static boolean isSqlExpressionBoundaryWord(final String word) {

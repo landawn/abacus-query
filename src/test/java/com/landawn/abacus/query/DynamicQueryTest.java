@@ -2699,7 +2699,7 @@ public class DynamicQueryTest extends TestBase {
         }
 
         @Test
-        void testSelectAppendCollectionRejectsSnapshotThatBecomesEmpty() {
+        void testSelectAppendCollectionUsesEmptySnapshotDespiteReportedSize() {
             Collection<String> disappearingCollection = new AbstractCollection<>() {
                 @Override
                 public java.util.Iterator<String> iterator() {
@@ -2713,7 +2713,7 @@ public class DynamicQueryTest extends TestBase {
             };
 
             Builder builder = DynamicQuery.builder();
-            assertThrows(IllegalArgumentException.class, () -> builder.select().append(disappearingCollection));
+            builder.select().append(disappearingCollection);
             assertEquals("", builder.build());
         }
 
@@ -2723,6 +2723,27 @@ public class DynamicQueryTest extends TestBase {
             builder.select().append("id");
             assertEquals("Element in columns must not be null, empty, or blank",
                     assertThrows(IllegalArgumentException.class, () -> builder.select().append(Arrays.asList("name", "  "))).getMessage());
+            assertEquals("SELECT id", builder.build());
+        }
+
+        @Test
+        void testSelectAppendCollectionUsesEmptySnapshotWhenInputGrows() {
+            // Model a concurrent addition deterministically, just after an empty snapshot.
+            class GrowingQueue extends java.util.concurrent.ConcurrentLinkedQueue<String> {
+                @Override
+                public <T> T[] toArray(final T[] target) {
+                    final T[] snapshot = super.toArray(target);
+                    add("id");
+                    return snapshot;
+                }
+            }
+            final Builder builder = DynamicQuery.builder();
+            final GrowingQueue columns = new GrowingQueue();
+            builder.select().append(columns);
+            builder.from().append(new GrowingQueue());
+            builder.groupBy().append(new GrowingQueue());
+            builder.orderBy().append(new GrowingQueue());
+            builder.select().append(columns);
             assertEquals("SELECT id", builder.build());
         }
 

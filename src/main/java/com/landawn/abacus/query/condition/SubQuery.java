@@ -701,6 +701,11 @@ public class SubQuery extends AbstractCondition {
      * @return immutable list of property names to select, or {@code null} for raw SQL and builder-backed subqueries
      */
     public ImmutableList<String> selectPropNames() {
+        return ownedSelectPropNames();
+    }
+
+    // Keep projection validation aligned with the actual list read by toSql().
+    final ImmutableList<String> ownedSelectPropNames() {
         if (propNames == null) {
             return null;
         }
@@ -1467,8 +1472,8 @@ public class SubQuery extends AbstractCondition {
             last = i + 1;
 
             // As on the leading side: prevent fusing into "--", "/*", "//", or parameter markers across the boundary.
-            if (last < sql.length()
-                    && (isBareNameCodePoint(sql.codePointAt(last)) || !text.isEmpty() && fusesIntoSyntaxToken(text.charAt(text.length() - 1), sql.charAt(last)))) {
+            if (last < sql.length() && (isBareNameCodePoint(sql.codePointAt(last))
+                    || !text.isEmpty() && fusesIntoSyntaxToken(text.charAt(text.length() - 1), sql.charAt(last)))) {
                 sb.append(_SPACE);
             }
         }

@@ -7337,7 +7337,8 @@ public class SqlBuilderTest extends TestBase {
         assertTrue(subclass._parameters.isEmpty());
         assertEquals("SELECT * FROM t WHERE ok = ?", subclass.where(Filters.eq("ok", 2)).build().query());
 
-        // Junction whose operator() becomes null during rendering throws IAE and rolls back where(...) cleanly.
+        // A builder hook can change the original operator between validation and rendering.
+        // A direct render must still reject an invalid operator and roll back cleanly.
         final boolean[] rendering = { false };
         final SqlBuilder junctionBuilder = new SqlBuilder(PSC.sqlDialect()) {
             @Override
@@ -7355,11 +7356,38 @@ public class SqlBuilderTest extends TestBase {
                 return rendering[0] ? null : Operator.AND;
             }
         };
-        final IllegalArgumentException junctionErr = assertThrows(IllegalArgumentException.class, () -> junctionBuilder.where(flippingJunction));
+        final IllegalArgumentException junctionErr = assertThrows(IllegalArgumentException.class,
+                () -> junctionBuilder.mutateAtomically(() -> junctionBuilder.appendCondition(flippingJunction)));
         assertEquals("'operator' cannot be null", junctionErr.getMessage());
         assertEquals("SELECT * FROM t", junctionBuilder._sb.toString());
         assertTrue(junctionBuilder._parameters.isEmpty());
-        assertSql("SELECT * FROM t WHERE c = ?", List.of(3), junctionBuilder.where(Filters.eq("c", 3)).build());
+        assertThrows(IllegalArgumentException.class, () -> junctionBuilder.where(flippingJunction));
+        rendering[0] = false;
+        assertSql("SELECT * FROM t WHERE (a = ?) AND (b = ?)", List.of(1, 2), junctionBuilder.where(flippingJunction).build());
+    }
+
+    @Test
+    void testOperatorOnlyJunctionSubclassUsesOneOperatorPerRender() {
+        for (final Operator replacement : Arrays.asList(Operator.OR, Operator.WHERE, Operator.UNION, null)) {
+            final int[] reads = { 0 };
+            final Junction changing = new Junction(Operator.AND, Filters.eq("a", 1), Filters.eq("b", 2)) {
+                @Override
+                public Operator operator() {
+                    return ++reads[0] == 1 ? Operator.AND : replacement;
+                }
+            };
+            assertSql("SELECT * FROM t WHERE (a = ?) AND (b = ?)", List.of(1, 2), PSC.select("*").from("t").where(changing).build());
+            assertEquals(1, reads[0]);
+        }
+        final Junction empty = new Junction(Operator.OR) {
+            private int reads;
+
+            @Override
+            public Operator operator() {
+                return ++reads == 1 ? Operator.OR : Operator.AND;
+            }
+        };
+        assertSql("SELECT * FROM t WHERE 1 = 0", List.of(), PSC.select("*").from("t").where(empty).build());
     }
 
     @Test

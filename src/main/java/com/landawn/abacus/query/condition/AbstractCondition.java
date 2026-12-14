@@ -443,10 +443,9 @@ public abstract class AbstractCondition implements Condition {
                 yield !rowCount && ParsedSql.canFollowJsonQuestionOperator(key);
             }
             // A Boolean column can be a complete operand without an explicit comparison.
-            default -> equalsAsciiIgnoreCase("COLLATE", token) || equalsAsciiIgnoreCase("AT", token)
-                    || equalsAsciiIgnoreCase("DIV", token) || equalsAsciiIgnoreCase("MOD", token) || equalsAsciiIgnoreCase("AND", token)
-                    || equalsAsciiIgnoreCase("OR", token) || equalsAsciiIgnoreCase("XOR", token) || equalsAsciiIgnoreCase("ISNULL", token)
-                    || equalsAsciiIgnoreCase("NOTNULL", token);
+            default -> equalsAsciiIgnoreCase("COLLATE", token) || equalsAsciiIgnoreCase("AT", token) || equalsAsciiIgnoreCase("DIV", token)
+                    || equalsAsciiIgnoreCase("MOD", token) || equalsAsciiIgnoreCase("AND", token) || equalsAsciiIgnoreCase("OR", token)
+                    || equalsAsciiIgnoreCase("XOR", token) || equalsAsciiIgnoreCase("ISNULL", token) || equalsAsciiIgnoreCase("NOTNULL", token);
         };
     }
 
@@ -516,8 +515,8 @@ public abstract class AbstractCondition implements Condition {
                 depth++;
             } else if (!query) {
                 final String head = keywordPart(word);
-                query = equalsAsciiIgnoreCase("SELECT", head) || equalsAsciiIgnoreCase("WITH", head)
-                        || equalsAsciiIgnoreCase("VALUES", head) || equalsAsciiIgnoreCase("TABLE", head);
+                query = equalsAsciiIgnoreCase("SELECT", head) || equalsAsciiIgnoreCase("WITH", head) || equalsAsciiIgnoreCase("VALUES", head)
+                        || equalsAsciiIgnoreCase("TABLE", head);
                 if (!query || depth == 1) {
                     return query;
                 }
@@ -696,8 +695,11 @@ public abstract class AbstractCondition implements Condition {
      *         or a custom condition that merely carries one of those operators)
      */
     protected static boolean isQuantifiedSubQueryOperand(final Condition cond) {
-        return cond != null && ((cond instanceof All && cond.operator() == Operator.ALL) || (cond instanceof Any && cond.operator() == Operator.ANY)
-                || (cond instanceof Some && cond.operator() == Operator.SOME));
+        return (cond instanceof All || cond instanceof Any || cond instanceof Some) && matchesQuantifier(cond, cond.operator());
+    }
+
+    private static boolean matchesQuantifier(final Condition operand, final Operator op) {
+        return operand instanceof All && op == Operator.ALL || operand instanceof Any && op == Operator.ANY || operand instanceof Some && op == Operator.SOME;
     }
 
     /**
@@ -950,8 +952,8 @@ public abstract class AbstractCondition implements Condition {
                 if (current instanceof final Junction junction) {
                     if (check == PredicateCheck.VALIDATE) {
                         junction.markOperandsValidated();
-                    } else if (capture && junction.hasCustomOperands()) {
-                        // An empty custom junction has no frame, but its next read could be nonempty.
+                    } else if (capture && !Junction.isStandardJunction(junction)) {
+                        // Even an empty junction's Boolean identity depends on its captured operator.
                         checked = new Junction(operator, List.of(), true);
                     }
                 }
@@ -1007,9 +1009,9 @@ public abstract class AbstractCondition implements Condition {
             this.previous = previous;
             this.operator = operator;
             captured = operator != null && siblings != null && !hasStablePredicateShape(parent) ? new ArrayList<>() : null;
-            // A custom accessor can return different immutable children on each call. Keep
-            // this read even when no child itself needed replacing.
-            changed = operator != null && (parent instanceof final Junction junction ? junction.hasCustomOperands() : parent.getClass() != Not.class);
+            // Capture a custom operator even when the wrapper inherits an immutable operand
+            // list. A second operator() call could change AND to OR or even a clause keyword.
+            changed = operator != null && (parent instanceof Junction ? !Junction.isStandardJunction(parent) : parent.getClass() != Not.class);
         }
 
         Condition rebuild(final Condition child) {
@@ -1205,13 +1207,15 @@ public abstract class AbstractCondition implements Condition {
         };
     }
 
-    static void validateQuantifiedOperand(final Condition operand, final String argumentName) {
-        // A subclass can expose a different condition() from the one validated by its constructor.
-        if (!isQuantifiedSubQueryOperand(operand) || !(operand instanceof final ComposableCell cell) || !(cell.condition() instanceof final SubQuery subQuery)) {
+    // The operator and subquery must be the ones rendered by the caller. Each accessor
+    // can be overridden independently of the values supplied to the constructor.
+    static SubQuery validateQuantifiedOperand(final Condition operand, final Operator op, final String argumentName) {
+        if (!(operand instanceof final ComposableCell cell) || !matchesQuantifier(operand, op) || !(cell.condition() instanceof final SubQuery subQuery)) {
             throw new IllegalArgumentException(argumentName + " must wrap an initialized scalar SubQuery: " + describeForMessage(operand));
         }
 
         validateSubQuerySelectArity(1, subQuery);
+        return subQuery;
     }
 
     /**
@@ -1279,7 +1283,7 @@ public abstract class AbstractCondition implements Condition {
                 throw new IllegalArgumentException(
                         argumentName + " must not be an ALL/ANY/SOME operand; quantified operands require a direct scalar-comparison RHS");
             }
-            validateQuantifiedOperand(condition, argumentName);
+            validateQuantifiedOperand(condition, condition.operator(), argumentName);
         }
 
         return operand;
@@ -1332,8 +1336,19 @@ public abstract class AbstractCondition implements Condition {
     static void validateSubQuerySelectArity(final int expectedArity, final SubQuery subQuery) {
         checkSubQuery(subQuery);
 
-        final Collection<String> subQuerySelectPropNames = subQuery.selectPropNames();
+        final Collection<String> exposed = subQuery.selectPropNames();
+        validateProjectionWidth(expectedArity, exposed);
+        if (subQuery.getClass() != SubQuery.class) {
+            // SubQuery.toSql uses its owned projection. A subclass can expose a shorter
+            // list through selectPropNames(), which must not hide the actual width.
+            final Collection<String> rendered = subQuery.ownedSelectPropNames();
+            if (rendered != exposed) {
+                validateProjectionWidth(expectedArity, rendered);
+            }
+        }
+    }
 
+    private static void validateProjectionWidth(final int expectedArity, final Collection<String> subQuerySelectPropNames) {
         if (subQuerySelectPropNames != null && !hasWildcardProjection(subQuerySelectPropNames)) {
             final int width = projectionWidth(subQuerySelectPropNames);
 

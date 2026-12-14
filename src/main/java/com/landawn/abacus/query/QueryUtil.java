@@ -146,9 +146,9 @@ public final class QueryUtil {
 
     // Lazy initialization keeps the reflective scan off the metadata and placeholder-only paths.
     private static final class Keywords {
-        private static final Set<String> VALUE_EXPRESSIONS = Set.of("NULL", "TRUE", "FALSE", "UNKNOWN", "DEFAULT", "CURRENT_CATALOG", "CURRENT_DATE", "CURRENT_PATH",
-                "CURRENT_ROLE", "CURRENT_SCHEMA", "CURRENT_TIME", "CURRENT_TIMESTAMP", "CURRENT_USER", "LOCALTIME", "LOCALTIMESTAMP", "SESSION_USER",
-                "SYSTEM_USER", "UTC_DATE", "UTC_TIME", "UTC_TIMESTAMP", "BINARY_FLOAT_NAN", "BINARY_FLOAT_INFINITY", "BINARY_DOUBLE_NAN",
+        private static final Set<String> VALUE_EXPRESSIONS = Set.of("NULL", "TRUE", "FALSE", "UNKNOWN", "DEFAULT", "CURRENT_CATALOG", "CURRENT_DATE",
+                "CURRENT_PATH", "CURRENT_ROLE", "CURRENT_SCHEMA", "CURRENT_TIME", "CURRENT_TIMESTAMP", "CURRENT_USER", "LOCALTIME", "LOCALTIMESTAMP",
+                "SESSION_USER", "SYSTEM_USER", "UTC_DATE", "UTC_TIME", "UTC_TIMESTAMP", "BINARY_FLOAT_NAN", "BINARY_FLOAT_INFINITY", "BINARY_DOUBLE_NAN",
                 "BINARY_DOUBLE_INFINITY");
 
         private static final Set<String> TOKENS = load();
@@ -2845,8 +2845,8 @@ public final class QueryUtil {
      * dollar-quoted string whose text holds a quote character, a {@code [}, a {@code #} or a comment opener is read
      * differently by a server without dollar quotes ({@code $$'$$ -- c} is a name and a string there, but a string
      * and a comment on PostgreSQL), and so is one that is never closed. Conversion stops at such a string, as at a
-     * token that depends on backslash escapes: it and the rest of {@code expr} (or of the subscript's interior) are
-     * appended exactly as written.</p>
+     * token that depends on backslash escapes. The remainder of the expression is copied as written,
+     * including any casts, operators or trailing comments after the containing subscript.</p>
      *
      * <p><b>Usage Example</b></p>
      * <pre>{@code
@@ -2926,11 +2926,6 @@ public final class QueryUtil {
         final int trailingGap = verbatimFrom < 0 ? strippedCommentGapStart(expr, words, hashComments) : -1;
         if (trailingGap >= 0) {
             renderedTokenCount--;
-            // A quote inside a dollar string may still be open without dollar quoting. Keep
-            // the original tail in that case, as we do for an ambiguous top-level literal.
-            if (!backslashEscapesOnly && renderedTokenCount > 0 && dependsOnSubscriptDollarQuoting(words.get(renderedTokenCount - 1))) {
-                verbatimFrom = trailingGap;
-            }
         }
 
         final ExpressionRendering rendering = new ExpressionRendering(tokenizer, wordConverter, qualifiedPartConverter, mappedPath, hashComments,
@@ -3011,9 +3006,30 @@ public final class QueryUtil {
                 }
             }
 
-            // A dollar quote that the rendering keeps opens at the start of a token. Inside one, a '$' continues a name, sits in
-            // a subscript (see appendSubscriptInterior) or follows a "::" or '.', where no server accepts a string. The token
-            // text alone tells whether it can open one; its offset is needed only then.
+            // A subscript can hide a quote that remains open on a server without dollar
+            // quoting. Render the subscript normally (including identifiers before the
+            // quote), then keep the entire original suffix, even across other tokens.
+            if (token.indexOf('$') >= 0 && token.indexOf('[') >= 0) {
+                final int close = ambiguousSubscriptEnd(token, i > 0 && (tokens.get(i - 1).endsWith("]") || tokens.get(i - 1).equals(")")));
+                if (close >= 0) {
+                    if (offsets == null) {
+                        tokenStart = tokenSourceStart(expr, tokens, i, hashComments);
+                    }
+                    if (tokenStart < 0) {
+                        verbatimFrom[0] = 0;
+                        return List.of();
+                    }
+                    if (result == null) {
+                        result = new ArrayList<>(i + 1);
+                        result.addAll(tokens.subList(0, i));
+                    }
+                    result.add(token.substring(0, close));
+                    verbatimFrom[0] = tokenStart + close;
+                    return result;
+                }
+            }
+
+            // A top-level dollar quote must start a token. A '$' glued to a name continues it.
             if (token.length() > 1 && token.charAt(0) == '$' && SqlParser.dollarQuoteEnd(token, 0, false) != 0) {
                 if (offsets == null) {
                     offsets = tokenSourceOffsets(expr, tokens, size - 1, hashComments);
@@ -3055,21 +3071,23 @@ public final class QueryUtil {
         return result == null ? tokens : result;
     }
 
-    private static boolean dependsOnSubscriptDollarQuoting(final String token) {
+    /** Returns the exclusive end of an ambiguous subscript, including one followed by a glued cast or field. */
+    private static int ambiguousSubscriptEnd(final String token, final boolean chained) {
         final int open = token.indexOf('[');
-        if (open < 1 || !token.endsWith("]") || !SqlParser.isGluedSubscript(token, open) || token.indexOf('$', open) < 0) {
-            return false;
+        if (open < 0 || !(open == 0 ? chained : SqlParser.isGluedSubscript(token, open)) || token.indexOf('$', open) < 0) {
+            return -1;
         }
 
         final SqlParser.QuoteScanMemo quotes = SqlParser.quoteMemoFor(token);
-        for (int i = open + 1; i < token.length(); i++) {
+        final int close = SqlParser.subscriptEndIndex(token, open + 1, false, quotes);
+        for (int i = open + 1; i < close; i++) {
             final int end = subscriptQuoteEnd(token, i, quotes);
             if (token.charAt(i) == '$' && end > i && dependsOnDollarQuoting(token, i, end + 1)) {
-                return true;
+                return Math.min(close + 1, token.length());
             }
             i = end;
         }
-        return false;
+        return -1;
     }
 
     /**
@@ -3265,7 +3283,7 @@ public final class QueryUtil {
                 } else if (token.charAt(0) == ')' && parenLevel > 0) {
                     // PostgreSQL parenthesizes ARRAY constructors before indexing them. Keep a
                     // following bracketed alias opaque after an unrelated call such as SUM(id).
-                    final boolean arrayCast = previousNonTrivia.endsWith("[]") && (previousNonTrivia.startsWith("::") || parenLevel == castTypeLevel);
+                    final boolean arrayCast = previousNonTrivia.endsWith("[]") && (parenLevel == castTypeLevel || endsWithArrayCast(tokens, i));
                     chainable = arrayCast || previousNonTrivia.endsWith("]") && previousNonTrivia.startsWith("[", 5)
                             && SqlParser.matchesAsciiKeyword(previousNonTrivia, 0, 5, "ARRAY");
                     if (parenLevel == castTypeLevel) {
@@ -3502,6 +3520,41 @@ public final class QueryUtil {
     private static final int TYPE_NAME_NONE = 0;
     private static final int TYPE_NAME_PART_EXPECTED = 1; // after "::", COLLATE or a '.': a name part may follow
     private static final int TYPE_NAME_PART_ENDED = 2; // after a name part: a '.' may continue the name
+
+    // A PostgreSQL cast may be glued to its operand (col::text[]) or split by
+    // type modifiers (col::numeric(10, 2)[]). Only look back for an actual [] suffix,
+    // so an ordinary call followed by a bracketed SQL Server alias stays opaque.
+    private static boolean endsWithArrayCast(final List<String> tokens, final int closingParen) {
+        int i = closingParen - 1;
+        while (i >= 0 && (isExpressionTrivia(tokens.get(i)) || "[]".equals(tokens.get(i)))) {
+            i--;
+        }
+        if (i >= 0 && ")".equals(tokens.get(i))) {
+            // A type's length, precision and scale are numeric, with no nested calls.
+            while (--i >= 0 && !"(".equals(tokens.get(i))) {
+                final String part = tokens.get(i);
+                if (!isExpressionTrivia(part) && !",".equals(part) && !Character.isDigit(part.charAt(0))) {
+                    return false;
+                }
+            }
+            i--;
+        }
+        while (i >= 0 && isExpressionTrivia(tokens.get(i))) {
+            i--;
+        }
+        if (i < 0) {
+            return false;
+        }
+        if (gluedCastTypeStart(tokens.get(i)) >= 0) {
+            return true;
+        }
+        // A tokenizer can also split a spaced cast into col:: and text[].
+        i--;
+        while (i >= 0 && isExpressionTrivia(tokens.get(i))) {
+            i--;
+        }
+        return i >= 0 && tokens.get(i).endsWith("::");
+    }
 
     /** Whether a '(' preceded by {@code previousNonTrivia} opens a {@code CAST}, {@code TRY_CAST} or {@code SAFE_CAST} call. */
     private static boolean isCastCall(final String previousNonTrivia) {
@@ -4497,17 +4550,22 @@ public final class QueryUtil {
         return anno == null ? null : normalizeTableAlias(anno.alias());
     }
 
-    /** Preserve outer padding, but keep result labels and table identifiers on one line. */
+    /** Table and selection aliases lose outer padding during normalization. */
     static boolean containsAliasLineBreak(final String alias) {
+        return containsAliasLineBreak(alias, true);
+    }
+
+    // An alias emitted verbatim must be checked all the way to both ends.
+    static boolean containsAliasLineBreak(final String alias, final boolean stripPadding) {
         // CR and LF were never allowed, including around the alias. NEXT LINE is not
         // recognized by Character.isWhitespace or Character.isSpaceChar.
         if (alias.indexOf('\r') >= 0 || alias.indexOf('\n') >= 0 || alias.indexOf('\u0085') >= 0) {
             return true;
         }
-        for (int i = skipAliasPadding(alias, 0); i < alias.length(); i++) {
+        for (int i = stripPadding ? skipAliasPadding(alias, 0) : 0; i < alias.length(); i++) {
             final char ch = alias.charAt(i);
             if (ch == '\u000b' || ch == '\f' || ch == '\u2028' || ch == '\u2029') {
-                return skipAliasPadding(alias, i + 1) < alias.length();
+                return !stripPadding || skipAliasPadding(alias, i + 1) < alias.length();
             }
         }
         return false;
@@ -4972,7 +5030,8 @@ public final class QueryUtil {
 
                 // A lone FIRST or LAST may itself be a key. Only NULLS FIRST/LAST forms a modifier.
                 if (!hasContent && depth == 0 && (affected == null || affected.get(item))) {
-                    if (!direction && (SqlParser.matchesAsciiKeyword(rendered, i, wordEnd, "ASC") || SqlParser.matchesAsciiKeyword(rendered, i, wordEnd, "DESC"))) {
+                    if (!direction
+                            && (SqlParser.matchesAsciiKeyword(rendered, i, wordEnd, "ASC") || SqlParser.matchesAsciiKeyword(rendered, i, wordEnd, "DESC"))) {
                         direction = true;
                         i = wordEnd - 1;
                         continue;
@@ -4984,7 +5043,8 @@ public final class QueryUtil {
                             while (nextEnd < len && isMySqlSortWordChar(rendered.charAt(nextEnd))) {
                                 nextEnd++;
                             }
-                            if (SqlParser.matchesAsciiKeyword(rendered, next, nextEnd, "FIRST") || SqlParser.matchesAsciiKeyword(rendered, next, nextEnd, "LAST")) {
+                            if (SqlParser.matchesAsciiKeyword(rendered, next, nextEnd, "FIRST")
+                                    || SqlParser.matchesAsciiKeyword(rendered, next, nextEnd, "LAST")) {
                                 i = nextEnd - 1;
                                 continue;
                             }

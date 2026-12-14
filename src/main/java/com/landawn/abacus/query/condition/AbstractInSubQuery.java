@@ -313,9 +313,13 @@ public abstract class AbstractInSubQuery extends ComposableCondition {
      */
     @Override
     public String toSql(final NamingPolicy namingPolicy) {
+        return toSqlWithOperator(namingPolicy, operator());
+    }
+
+    @Override
+    final String toSqlWithOperator(final NamingPolicy namingPolicy, final Operator op) {
         final NamingPolicy effectiveNamingPolicy = namingPolicy == null ? NamingPolicy.NO_CHANGE : namingPolicy;
         final String subQueryString = subQuery == null ? Strings.EMPTY : QueryUtil.terminateLineComment(String.valueOf(subQuery.toSql(effectiveNamingPolicy)));
-        final Operator op = operator();
         final String opStr = op == null ? Strings.NULL : op.toString();
 
         if (N.notEmpty(propNames)) {

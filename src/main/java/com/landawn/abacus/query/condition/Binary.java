@@ -555,8 +555,12 @@ public class Binary extends ComposableCondition {
      */
     @Override
     public String toSql(final NamingPolicy namingPolicy) {
+        return toSqlWithOperator(namingPolicy, operator());
+    }
+
+    @Override
+    final String toSqlWithOperator(final NamingPolicy namingPolicy, final Operator op) {
         final NamingPolicy effectiveNamingPolicy = namingPolicy == null ? NamingPolicy.NO_CHANGE : namingPolicy;
-        final Operator op = operator();
         final String renderedPropName = QueryUtil.terminateLineComment(String.valueOf(QueryUtil.convertPropName(propName, effectiveNamingPolicy)));
 
         if (propValue == null) {

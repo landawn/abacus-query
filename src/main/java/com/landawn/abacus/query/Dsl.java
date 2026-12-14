@@ -336,7 +336,7 @@ public final class Dsl {
         for (int i = 0, size = selectionSnapshots.size(); i < size; i++) {
             final Selection resolved = listedSubEntities.withTableAliasFallback(i);
             if (resolved != selectionSnapshots.get(i)) { // NOSONAR - only a substituted alias needs validation
-                validateAlias("Table alias", resolved.entityClass().getSimpleName(), resolved.tableAlias());
+                validateAlias("Table alias", resolved.entityClass().getSimpleName(), resolved.tableAlias(), true);
                 // Fallback @Table aliases bypass checkMultiSelects, so enforce the same single-identifier shape check here
                 // before borrowing a pooled SqlBuilder.
                 SqlBuilder.checkEntityTableQualifierShape(resolved.entityClass(), resolved.tableAlias());
@@ -431,7 +431,7 @@ public final class Dsl {
      *
      * @param propOrColumnNames collection of property or column names to insert
      * @return a new SqlBuilder instance configured for INSERT operation
-     * @throws IllegalArgumentException if propOrColumnNames is null or empty, or contains a null, empty, or blank element
+     * @throws IllegalArgumentException if propOrColumnNames is null or empty, or contains a non-string, null, empty, or blank element
      */
     public SqlBuilder insert(final Collection<String> propOrColumnNames) {
         return createColumnBuilder(OperationType.ADD, QueryUtil.snapshotStrings(propOrColumnNames, cs.propOrColumnNames));
@@ -1167,7 +1167,7 @@ public final class Dsl {
      *
      * @param propOrColumnNames collection of property or column names to select
      * @return a new SqlBuilder instance configured for SELECT operation
-     * @throws IllegalArgumentException if propOrColumnNames is null or empty, or contains a null, empty, or blank element
+     * @throws IllegalArgumentException if propOrColumnNames is null or empty, or contains a non-string, null, empty, or blank element
      */
     public SqlBuilder select(final Collection<String> propOrColumnNames) {
         return createColumnBuilder(OperationType.QUERY, QueryUtil.snapshotStrings(propOrColumnNames, cs.propOrColumnNames));
@@ -1854,7 +1854,7 @@ public final class Dsl {
      *
      * @param selections list of Selection objects defining what to select from each entity
      * @return a new SqlBuilder instance configured for SELECT operation
-     * @throws IllegalArgumentException if {@code selections} is {@code null} or empty, contains a {@code null} element,
+     * @throws IllegalArgumentException if {@code selections} is {@code null} or empty, contains a null or non-{@link Selection} element,
      *                                  a {@code null}, empty, or blank included property name, or a blank (including Unicode space and ASCII control characters), quoted, invalid as a qualifier, or
      *                                  comment-bearing table or class alias, resolves to no properties in total, or
      *                                  contains a selection whose entity class is not a valid entity bean class and that
@@ -2063,7 +2063,7 @@ public final class Dsl {
      *
      * @param selections list of Selection objects defining what to select from each entity
      * @return a new SqlBuilder instance with SELECT and FROM configured
-     * @throws IllegalArgumentException if {@code selections} is {@code null} or empty, contains a {@code null} element,
+     * @throws IllegalArgumentException if {@code selections} is {@code null} or empty, contains a null or non-{@link Selection} element,
      *                                  a {@code null}, empty, or blank included property name, or a blank (including Unicode space and ASCII control characters), quoted, invalid as a qualifier, or
      *                                  comment-bearing table or class alias, resolves to no properties in total,
      *                                  contains an entity class that is not a valid entity bean class, or produces a
@@ -2382,7 +2382,7 @@ public final class Dsl {
      *                                  token ({@code --}, {@code /*}, {@code *}{@code /}, or {@code #})
      */
     static void validateColumnAlias(final String propOrColumnName, final String alias) {
-        validateAlias("Column alias", propOrColumnName, alias);
+        validateAlias("Column alias", propOrColumnName, alias, false);
     }
 
     /**
@@ -2393,16 +2393,16 @@ public final class Dsl {
      * @param aliasKind the label used in the error message, for example {@code "Column alias"} or {@code "Table alias"}
      * @param ownerName the name the alias belongs to (used in the error message)
      * @param alias the alias to validate
-     * @throws IllegalArgumentException if {@code alias} is {@code null}, blank (including Unicode space and ASCII control
-     *                                  characters), contains a quote character ({@code "}, {@code `}, or {@code '}), a line break, or an SQL comment
-     *                                  token ({@code --}, {@code /*}, {@code *}{@code /}, or {@code #})
+     * @param stripPadding whether the caller removes control and space padding before emission
+     * @throws IllegalArgumentException if the alias is null, blank, quoted, contains a SQL comment token
+     *         or contains a line break that would survive normalization. CR, LF and NEL are always rejected.
      */
-    static void validateAlias(final String aliasKind, final String ownerName, final String alias) {
+    static void validateAlias(final String aliasKind, final String ownerName, final String alias, final boolean stripPadding) {
         // '#' starts a comment in MySQL and a single quote opens a string literal; both would truncate
         // or corrupt the statement when the alias is emitted unquoted (e.g. inline "expr AS alias" or "alias.col").
         // Also reject Unicode-space-only (e.g. U+00A0) and ASCII-control-only aliases alongside blank ones.
         if (QueryUtil.isBlankOrControlOrSpaceOnly(alias) || alias.indexOf('"') >= 0 || alias.indexOf('`') >= 0 || alias.indexOf('\'') >= 0
-                || QueryUtil.containsAliasLineBreak(alias) || alias.contains("--") || alias.contains("/*") || alias.contains("*/")
+                || QueryUtil.containsAliasLineBreak(alias, stripPadding) || alias.contains("--") || alias.contains("/*") || alias.contains("*/")
                 || alias.indexOf('#') >= 0) {
             throw new IllegalArgumentException(aliasKind + " for '" + ownerName + "' must not be null, blank, quoted, or contain SQL comment tokens: " + alias);
         }

@@ -2491,9 +2491,8 @@ public class QueryUtilTest extends TestBase {
     class RawExpressionSubscripts {
         @Test
         void testArrayRowsSeparatedByExpressionsKeepTheirIndividualMappings() {
-            for (final String expression : List.of("ARRAY[[firstName], ARRAY[lastName], [firstName]]",
-                    "ARRAY[ARRAY[firstName], [lastName], ARRAY[firstName]]", "ARRAY[[firstName]::text[], [lastName]::text[]]",
-                    "ARRAY[ [firstName] ,  ARRAY[COALESCE(lastName, '], comma')],  [firstName] ]",
+            for (final String expression : List.of("ARRAY[[firstName], ARRAY[lastName], [firstName]]", "ARRAY[ARRAY[firstName], [lastName], ARRAY[firstName]]",
+                    "ARRAY[[firstName]::text[], [lastName]::text[]]", "ARRAY[ [firstName] ,  ARRAY[COALESCE(lastName, '], comma')],  [firstName] ]",
                     "ARRAY[ARRAY[firstName], COALESCE(tags, [QuotedName]), [lastName]]")) {
                 final String expected = expression.replace("firstName", "first_name").replace("lastName", "last_name");
                 assertEquals(expected, SqlExpression.of(expression).toSql(NamingPolicy.SNAKE_CASE), expression);
@@ -2507,13 +2506,34 @@ public class QueryUtilTest extends TestBase {
         void testParenthesizedArraysMapIndexesWithoutChangingBracketedAliases() {
             assertEquals("SELECT (ARRAY[[acc.first_name], [acc.last_name]])[acc.id][col_index] AS chosen FROM account acc",
                     PSC.select("(ARRAY[[firstName], [lastName]])[id][colIndex] AS chosen").from(Account.class).build().query());
+            for (final String type : List.of("text[]", "varchar(10)[]", "numeric(10, 2)[]")) {
+                assertEquals("SELECT (acc.first_name::" + type + ")[acc.id] AS chosen FROM account acc",
+                        PSC.select("(firstName::" + type + ")[id] AS chosen").from(Account.class).build().query());
+            }
             for (final String expression : List.of("(ARRAY[firstName]::text[])[rowIndex]", "CAST(ARRAY[firstName] AS text[])[rowIndex]",
+                    "(firstName::text[])[rowIndex]", "(firstName::varchar(10)[])[rowIndex]", "(firstName::numeric(10, 2)[])[rowIndex]",
                     "ARRAY[[t.myTags[rowIndex]], [\"T\".myTags[firstName:lastName]]]", "CAST(firstName AS [CustomType])[ResultAlias]",
                     "SUM(firstName)[ResultAlias]", "(ARRAY[firstName]) [ResultAlias]")) {
-                final String expected = expression.replace("firstName", "first_name").replace("lastName", "last_name")
-                        .replace("myTags", "my_tags").replace("rowIndex", "row_index");
+                final String expected = expression.replace("firstName", "first_name")
+                        .replace("lastName", "last_name")
+                        .replace("myTags", "my_tags")
+                        .replace("rowIndex", "row_index");
                 assertEquals(expected, SqlExpression.of(expression).toSql(NamingPolicy.SNAKE_CASE), expression);
             }
+        }
+
+        @Test
+        void testAmbiguousDollarQuotesInSubscriptsPreserveTheOuterTail() {
+            for (final String expression : List.of("ARRAY[$tag$']$tag$]::text", "arr[$$'$$]::int", "arr[$$'$$].field", "(ARRAY[$$'$$])",
+                    "ARRAY[$$'$$] || firstName", "arr[1][$$'$$] || firstName")) {
+                assertEquals(expression, SqlExpression.of(expression).toSql(NamingPolicy.SNAKE_CASE), expression);
+                final String withComment = expression + " -- tail";
+                assertEquals(withComment, SqlExpression.of(withComment).toSql(NamingPolicy.SNAKE_CASE), withComment);
+                assertEquals("UPDATE t SET labels = " + withComment + "\n WHERE id = ?",
+                        PSC.update("t").set("labels", Filters.expr(withComment)).where(Filters.eq("id", 1)).build().query());
+            }
+            assertEquals("my_tags[first_name || $$'$$] || lastName", SqlExpression.of("myTags[firstName || $$'$$] || lastName").toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("ARRAY[$$plain$$] || first_name", SqlExpression.of("ARRAY[$$plain$$] || firstName").toSql(NamingPolicy.SNAKE_CASE));
         }
 
         @Test

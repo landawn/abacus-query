@@ -9571,6 +9571,17 @@ public class DslTest extends TestBase {
         }
 
         @Test
+        void testSelectMapRejectsLineBreaksAtAliasBoundaries() {
+            // Map aliases retain their exact text, unlike padded selection aliases.
+            for (final String separator : List.of("\n", "\r", "\u000b", "\f", "\u0085", "\u2028", "\u2029")) {
+                for (final String alias : List.of(separator + "name", "name" + separator, " " + separator + "name" + separator + " ")) {
+                    assertThrows(IllegalArgumentException.class, () -> PSC.select(Map.of("id", alias)));
+                }
+            }
+            assertEquals("SELECT id AS \" name \" FROM t", PSC.select(Map.of("id", " name ")).from("t").build().query());
+        }
+
+        @Test
         void testSelectFromValidatesIncludedSubEntityTableAliases() {
             final int before = AbstractQueryBuilder.activeStringBuilderCounter.get();
 

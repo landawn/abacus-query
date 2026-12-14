@@ -2124,7 +2124,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             }
             final long markers = (long) width * rows;
             if (markers > 0 && markers <= Integer.MAX_VALUE) {
-                _sb.ensureCapacity(QueryUtil.checkPlaceholderLength((int) markers, (long) _sb.length() + 2L * rows - 1));
+                _sb.ensureCapacity(QueryUtil.checkPlaceholderLength((int) markers, _sb.length() + 2L * rows - 1));
                 QueryUtil.ensureParameterCapacity(_parameters, markers);
             }
         }
@@ -8324,8 +8324,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES, UPDATE, or DELETE statement, if the current SELECT segment has no {@code FROM} clause yet or a
      *         completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination,
      *         FOR UPDATE) has already been emitted
-     * @throws IllegalArgumentException if {@code groupings} is {@code null} or empty, contains a {@code null}, empty, or blank key,
-     *         a key containing a SQL comment token, names a self-referencing or empty sub-entity property, or maps any key to a {@code null} direction
+     * @throws IllegalArgumentException if {@code groupings} is null or empty, any key is duplicated, non-string, null, blank or contains
+     *         a SQL comment token, any value is null or not a {@link SortDirection}, or a key names a self-referencing or empty sub-entity property
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      */
     public This groupBy(final Map<String, SortDirection> groupings) {
@@ -8799,8 +8799,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES statement or an UPDATE statement that has no SET columns, if the current SELECT segment has no
      *         {@code FROM} clause yet, or if pagination or {@code FOR UPDATE} has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if {@code orders} is {@code null} or empty, contains a {@code null}, empty, or blank key,
-     *         a key containing a SQL comment token, names a self-referencing, empty, or partially labelled compound-query sub-entity property, or maps any key to a {@code null} direction;
+     * @throws IllegalArgumentException if {@code orders} is null or empty, any key is duplicated, non-string, null, blank or contains
+     *         a SQL comment token, any value is null or not a {@link SortDirection}, or a key names a self-referencing, empty,
+     *         or partially labelled compound-query sub-entity property,
      *         or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered,
      *         or the UPDATE/DELETE target table name contains an unterminated block comment.
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
@@ -10525,9 +10526,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      */
     private int firstOperandProjectionEnd() {
         final int end = _firstProjectionEnd;
-        if (end < 5 || end >= _sb.length() || _tokenizer.tokenizerConfig() != SqlParser.tokenizer().tokenizerConfig()
-                || _sb.charAt(end - 5) != ' ' || _sb.charAt(end) != ' ' || (_sb.charAt(end - 4) | 32) != 'f' || (_sb.charAt(end - 3) | 32) != 'r'
-                || (_sb.charAt(end - 2) | 32) != 'o' || (_sb.charAt(end - 1) | 32) != 'm') {
+        if (end < 5 || end >= _sb.length() || _tokenizer.tokenizerConfig() != SqlParser.tokenizer().tokenizerConfig() || _sb.charAt(end - 5) != ' '
+                || _sb.charAt(end) != ' ' || (_sb.charAt(end - 4) | 32) != 'f' || (_sb.charAt(end - 3) | 32) != 'r' || (_sb.charAt(end - 2) | 32) != 'o'
+                || (_sb.charAt(end - 1) | 32) != 'm') {
             return _sb.length();
         }
         return end;
@@ -11205,7 +11206,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         // a valid operand.)
         // An overridden rawSql() or toSql() need not return the text that was checked earlier.
         if (!(operand instanceof SubQuerySnapshot) && (operand.getClass() != SubQuery.class || Strings.isEmpty(operand.rawSql())
-                || (_sqlPolicy == SqlPolicy.RAW_SQL || _sqlPolicy == SqlPolicy.NAMED_SQL && _handlerForNamedParameter != SqlDialect.DEFAULT_NAMED_PARAMETER_HANDLER)
+                || (_sqlPolicy == SqlPolicy.RAW_SQL
+                        || _sqlPolicy == SqlPolicy.NAMED_SQL && _handlerForNamedParameter != SqlDialect.DEFAULT_NAMED_PARAMETER_HANDLER)
                         && N.notEmpty(operand.parameters()))) {
             checkSetOperationSubQuery(_sb.substring(operandStart), operator.toString());
         }
@@ -11384,8 +11386,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         // comments, strings, index hints and nested queries just as the inline join(...) path does.
         if (_joinConditionAllowed && startsWithJoinConnector(expr)) {
             _joinConditionAllowed = (expr.indexOf('j') >= 0 || expr.indexOf('J') >= 0) && !suppliesTopLevelJoinCondition(expr);
-            _joinConnectorHiddenByLoneCarriageReturn = _joinConditionAllowed && hasLoneCarriageReturn(expr)
-                    && completesQualifiedJoinUnderAnyLineEnd(expr);
+            _joinConnectorHiddenByLoneCarriageReturn = _joinConditionAllowed && hasLoneCarriageReturn(expr) && completesQualifiedJoinUnderAnyLineEnd(expr);
         }
 
         return self();
@@ -12630,7 +12631,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 String oldToken = null;
                 String newToken = null;
 
-                if (custom && (rename || _handlerForNamedParameter != SqlDialect.DEFAULT_NAMED_PARAMETER_HANDLER || childParameterTokens.containsKey(oldName))) {
+                if (custom
+                        && (rename || _handlerForNamedParameter != SqlDialect.DEFAULT_NAMED_PARAMETER_HANDLER || childParameterTokens.containsKey(oldName))) {
                     oldToken = childParameterTokens.get(oldName);
                     if (oldToken == null) {
                         oldToken = ":" + oldName;
@@ -17851,7 +17853,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             }
 
             if (Strings.isNotEmpty(selection.classAlias())) {
-                Dsl.validateColumnAlias(selection.entityClass().getSimpleName(), selection.classAlias());
+                Dsl.validateAlias("Column alias", selection.entityClass().getSimpleName(), selection.classAlias(), true);
             }
         }
     }
@@ -17870,7 +17872,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *                                  token ({@code --}, {@code /*}, {@code *}{@code /}, or {@code #})
      */
     private static void validateTableAlias(final String entityName, final String tableAlias) {
-        Dsl.validateAlias("Table alias", entityName, tableAlias);
+        Dsl.validateAlias("Table alias", entityName, tableAlias, true);
     }
 
     /**

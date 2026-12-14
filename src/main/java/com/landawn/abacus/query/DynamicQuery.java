@@ -143,16 +143,16 @@ public final class DynamicQuery {
      * @param values the SQL fragments to copy and validate
      * @param argName the argument name used in exception messages
      * @return a snapshot of {@code values} preserving iteration order
-     * @throws IllegalArgumentException if a non-empty collection produces an empty snapshot, or any element
-     *         is {@code null}, empty, blank, or contains an unterminated block comment
+     * @throws IllegalArgumentException if any captured element is not a string, is null, empty or blank,
+     *         or contains an unterminated block comment
      */
     private static String[] copyAndCheckSqlFragments(final Collection<String> values, final String argName) {
-        // A live collection can report size zero even when its snapshot contains fragments.
+        // The collection may grow or shrink immediately after toArray(). Only the
+        // captured elements determine whether there is anything to append.
         final String[] copy = QueryUtil.snapshotStrings(values, argName);
-        if (copy == null || copy.length == 0 && values.isEmpty()) {
+        if (copy == null || copy.length == 0) {
             return N.EMPTY_STRING_ARRAY;
         }
-        N.checkArgNotEmpty(copy, argName);
 
         for (final String value : copy) {
             if (QueryUtil.isBlankOrControlOrSpaceOnly(value)) {
@@ -2005,7 +2005,7 @@ public final class DynamicQuery {
         final String[] snapshotFragments(final Collection<String> values, final String argName) {
             assertNotClosed();
             final String[] snapshot = copyAndCheckSqlFragments(values, argName);
-            // An input collection can call build() from isEmpty(), toArray() or iterator() and release this buffer.
+            // An input collection can call build() from toArray() or iterator() and release this buffer.
             assertNotClosed();
             return snapshot;
         }
@@ -2185,8 +2185,7 @@ public final class DynamicQuery {
         /**
          * Appends multiple columns to the {@code SELECT} clause.
          * Columns are separated by commas. If the collection is empty, this method does nothing.
-         * A non-empty collection is snapshotted before validation and rendering, so both phases
-         * observe the same elements even if the supplied collection is live or mutable.
+         * Validation and rendering use a single snapshot. An empty snapshot adds no columns, even if the collection grows later.
          *
          * <p><b>Usage Examples:</b></p>
          * <pre>{@code
@@ -2198,8 +2197,8 @@ public final class DynamicQuery {
          *                individual elements must not be {@code null}, empty, or blank)
          * @return this {@link SelectClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
-         * @throws IllegalArgumentException if a non-empty input yields an empty snapshot, or any
-         *                                  snapshotted element is {@code null}, empty, blank, or contains an unterminated block comment
+         * @throws IllegalArgumentException if any captured element is not a string, is null, empty or blank,
+         *                                  or contains an unterminated block comment
          */
         public SelectClause append(final Collection<String> columns) {
             final String[] columnsSnapshot = snapshotFragments(columns, "columns");
@@ -2419,7 +2418,7 @@ public final class DynamicQuery {
         /**
          * Appends multiple tables to the {@code FROM} clause.
          * Tables are separated by commas (creating a cross join). If the collection is empty, this method does nothing.
-         * A non-empty collection is snapshotted before validation and rendering.
+         * Validation and rendering use a single snapshot. An empty snapshot adds no fragments, even if the collection grows later.
          *
          * <p><b>Usage Examples:</b></p>
          * <pre>{@code
@@ -2431,9 +2430,8 @@ public final class DynamicQuery {
          *               individual elements must not be {@code null}, empty, or blank)
          * @return this {@link FromClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
-         * @throws IllegalArgumentException if a non-empty input yields an empty snapshot, or any
-         *                                  snapshotted element is {@code null}, empty, or blank, or contains an
-         *                                  unterminated block comment
+         * @throws IllegalArgumentException if any captured element is not a string, is null, empty or blank,
+         *                                  or contains an unterminated block comment
          */
         public FromClause append(final Collection<String> tables) {
             final String[] tablesSnapshot = snapshotFragments(tables, "tables");
@@ -3145,7 +3143,7 @@ public final class DynamicQuery {
         /**
          * Appends multiple columns to the {@code GROUP BY} clause.
          * Columns are separated by commas. If the collection is empty, this method does nothing.
-         * A non-empty collection is snapshotted before validation and rendering.
+         * Validation and rendering use a single snapshot. An empty snapshot adds no fragments, even if the collection grows later.
          *
          * <p><b>Usage Examples:</b></p>
          * <pre>{@code
@@ -3157,8 +3155,8 @@ public final class DynamicQuery {
          *                individual elements must not be {@code null}, empty, or blank)
          * @return this {@link GroupByClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
-         * @throws IllegalArgumentException if a non-empty input yields an empty snapshot, or any
-         *                                  snapshotted element is {@code null}, empty, blank, or contains an unterminated block comment
+         * @throws IllegalArgumentException if any captured element is not a string, is null, empty or blank,
+         *                                  or contains an unterminated block comment
          */
         public GroupByClause append(final Collection<String> columns) {
             final String[] columnsSnapshot = snapshotFragments(columns, "columns");
@@ -3544,7 +3542,7 @@ public final class DynamicQuery {
          * Appends multiple columns to the {@code ORDER BY} clause.
          * Columns are separated by commas. Sort direction can be included with each column.
          * If the collection is empty, this method does nothing.
-         * A non-empty collection is snapshotted before validation and rendering.
+         * Validation and rendering use a single snapshot. An empty snapshot adds no fragments, even if the collection grows later.
          *
          * <p><b>Usage Examples:</b></p>
          * <pre>{@code
@@ -3556,8 +3554,8 @@ public final class DynamicQuery {
          *                individual elements must not be {@code null}, empty, or blank)
          * @return this {@link OrderByClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
-         * @throws IllegalArgumentException if a non-empty input yields an empty snapshot, or any
-         *                                  snapshotted element is {@code null}, empty, blank, or contains an unterminated block comment
+         * @throws IllegalArgumentException if any captured element is not a string, is null, empty or blank,
+         *                                  or contains an unterminated block comment
          */
         public OrderByClause append(final Collection<String> columns) {
             final String[] columnsSnapshot = snapshotFragments(columns, "columns");

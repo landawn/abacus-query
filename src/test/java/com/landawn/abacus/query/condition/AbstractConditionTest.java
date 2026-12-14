@@ -1980,13 +1980,13 @@ public class AbstractConditionTest extends TestBase {
 
         @Test
         void testScalarExpressionsPreserveIdentifiersAndNonScalarClauseTails() {
-            for (final String name : List.of("order", "offset", "limit", "CURRENT_TIMESTAMP", "offset + 1", "offset::int", "t.offset",
-                    "COALESCE(x, 0)", "LEFT(firstName, 1)", "MINUS(a, b)", "MINUS (a, b)", "MINUS((SELECT 1), b)", "limit - (n + 1)",
-                    "offset + (rows + 1)", "offset + 1 & rows", "limit(a, b) || offset", "CURRENT_TIMESTAMP(3)", "offset MOD 2", "offset DIV 2",
-                    "offset #>> '{x}'", "offset @> '[1]'", "offset + 1 * limit", "offset + 1 * (SELECT 1 FROM t LIMIT 2)", "minus AND enabled",
-                    "minus OR enabled", "minus ISNULL", "minus NOTNULL", "offset + 1 AND rows", "offset + 1 OR limit > 0", "limit + 1 OR offset > 0",
-                    "limit(a, b) AND offset > 0", "offset + 1 DIV rows", "offset + 1 MOD rows", "offset + 1 BETWEEN rows AND limit",
-                    "MINUS((SELECT 1) + 2, b)", "MINUS((SELECT 1) + f(a, b), c)", "MINUS(((SELECT 1) + 2), b)", "\"WHERE\"", "[ORDER BY]", "`ON`", "'WHERE id = 1'")) {
+            for (final String name : List.of("order", "offset", "limit", "CURRENT_TIMESTAMP", "offset + 1", "offset::int", "t.offset", "COALESCE(x, 0)",
+                    "LEFT(firstName, 1)", "MINUS(a, b)", "MINUS (a, b)", "MINUS((SELECT 1), b)", "limit - (n + 1)", "offset + (rows + 1)", "offset + 1 & rows",
+                    "limit(a, b) || offset", "CURRENT_TIMESTAMP(3)", "offset MOD 2", "offset DIV 2", "offset #>> '{x}'", "offset @> '[1]'",
+                    "offset + 1 * limit", "offset + 1 * (SELECT 1 FROM t LIMIT 2)", "minus AND enabled", "minus OR enabled", "minus ISNULL", "minus NOTNULL",
+                    "offset + 1 AND rows", "offset + 1 OR limit > 0", "limit + 1 OR offset > 0", "limit(a, b) AND offset > 0", "offset + 1 DIV rows",
+                    "offset + 1 MOD rows", "offset + 1 BETWEEN rows AND limit", "MINUS((SELECT 1) + 2, b)", "MINUS((SELECT 1) + f(a, b), c)",
+                    "MINUS(((SELECT 1) + 2), b)", "\"WHERE\"", "[ORDER BY]", "`ON`", "'WHERE id = 1'")) {
                 final SqlExpression value = SqlExpression.of(name);
                 assertEquals("x = " + name, new Equal("x", value).toString(), name);
                 assertEquals("x = " + name, SqlExpression.equal("x", value), name);
@@ -1994,7 +1994,8 @@ public class AbstractConditionTest extends TestBase {
             }
 
             assertEquals("flag = offset ? 'key'", SqlExpression.equal("flag", SqlExpression.of("offset ? 'key'")));
-            for (final String key : List.of("tag_key", "lower(tag_key)", "$tag$key$tag$", "'key'", "('k' || id)", ":key", "?", "first", "last", "next", "rows")) {
+            for (final String key : List.of("tag_key", "lower(tag_key)", "$tag$key$tag$", "'key'", "('k' || id)", ":key", "?", "first", "last", "next",
+                    "rows")) {
                 final SqlExpression value = Filters.expr("minus ? " + key);
                 assertEquals("flag = minus ? " + key, SqlExpression.equal("flag", value));
                 assertEquals("flag = minus ? " + key, Filters.eq("flag", value).toString());
@@ -2008,12 +2009,12 @@ public class AbstractConditionTest extends TestBase {
         void testScalarExpressionsRejectClausesAndInvalidOperators() {
             assertThrows(IllegalArgumentException.class, () -> AbstractCondition.validateScalarExpression(null, "value"));
             for (final String text : List.of("WHERE active = 1", "/* note */ ORDER BY id", "GROUP\u00A0BY id", "ON t.id = u.id", "USING (id)", "LIMIT 3",
-                    "LIMIT'3'", "OFFSET\"amount\"", "LIMIT :count", "OFFSET ? ROWS", "LIMIT ?", "OFFSET ? ROW", "LIMIT ? OFFSET ?",
-                    "OFFSET (5) ROWS", "OFFSET (? + 1) ROWS FETCH NEXT 5 ROWS ONLY", "offset -3 row", "LIMIT -1 OFFSET 3", "LIMIT (5) OFFSET 1",
-                    "OFFSET (5) LIMIT 10", "OFFSET +5 LIMIT 10", "OFFSET ? LIMIT 10", "LIMIT (5) FOR UPDATE", "LIMIT (? + 1) FOR /* lock */ UPDATE",
-                    "OFFSET (5) FOR SHARE", "LIMIT -1 FOR NO KEY UPDATE", "OFFSET (5) FOR KEY SHARE",
-                    "LIMIT -1, 5", "OFFSET +5 ROWS", "OFFSET +@count ROWS", "EXCEPT (SELECT id FROM archive)", "EXCEPT (SELECT\"id\" FROM archive)",
-                    "INTERSECT (/* inner */ SELECT id FROM t)", "INTERSECT (VALUES (1), (2))", "MINUS ((SELECT 1))")) {
+                    "LIMIT'3'", "OFFSET\"amount\"", "LIMIT :count", "OFFSET ? ROWS", "LIMIT ?", "OFFSET ? ROW", "LIMIT ? OFFSET ?", "OFFSET (5) ROWS",
+                    "OFFSET (? + 1) ROWS FETCH NEXT 5 ROWS ONLY", "offset -3 row", "LIMIT -1 OFFSET 3", "LIMIT (5) OFFSET 1", "OFFSET (5) LIMIT 10",
+                    "OFFSET +5 LIMIT 10", "OFFSET ? LIMIT 10", "LIMIT (5) FOR UPDATE", "LIMIT (? + 1) FOR /* lock */ UPDATE", "OFFSET (5) FOR SHARE",
+                    "LIMIT -1 FOR NO KEY UPDATE", "OFFSET (5) FOR KEY SHARE", "LIMIT -1, 5", "OFFSET +5 ROWS", "OFFSET +@count ROWS",
+                    "EXCEPT (SELECT id FROM archive)", "EXCEPT (SELECT\"id\" FROM archive)", "INTERSECT (/* inner */ SELECT id FROM t)",
+                    "INTERSECT (VALUES (1), (2))", "MINUS ((SELECT 1))")) {
                 final SqlExpression value = SqlExpression.of(text);
                 assertThrows(IllegalArgumentException.class, () -> SqlExpression.equal("x", value), text);
                 assertThrows(IllegalArgumentException.class, () -> new Equal("x", value), text);

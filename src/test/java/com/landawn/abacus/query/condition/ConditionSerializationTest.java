@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.Date;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
@@ -40,7 +41,7 @@ class ConditionSerializationTest {
     }
 
     @Test
-    void chainedJunctionsRoundTripBeforeAndAfterMaterialization() {
+    void testChainedJunctionsRoundTripBeforeAndAfterMaterialization() {
         final Equal one = Filters.eq("id", 1);
         final Equal two = Filters.eq("id", 2);
         final Or or = roundTrip(one.or(two).or(Filters.eq("id", 3)));
@@ -61,11 +62,27 @@ class ConditionSerializationTest {
     }
 
     @Test
-    void membershipListsRetainBindingOrderAndImmutableViews() {
+    void testEmptyAndSingletonJunctionsRoundTrip() {
+        // Inside this package new And() selects the uninitialized Kryo constructor.
+        // Use the public collection constructor for a real empty AND and its singleton append.
+        final And empty = roundTrip(new And(List.of()));
+        assertTrue(empty.conditions().isEmpty());
+        assertEquals("1 = 1", empty.toString());
+        final And single = roundTrip(empty.and(Filters.eq("id", 1)));
+        assertEquals(1, single.conditions().size());
+        assertEquals(List.of(1), single.parameters());
+        assertEquals(List.of(1, 2), single.and(Filters.eq("id", 2)).parameters());
+        assertTrue(empty.conditions().isEmpty());
+    }
+
+    @Test
+    void testMembershipListsRetainBindingOrderAndImmutableViews() {
         final SubQuery subQuery = new SubQuery("SELECT id FROM other_table WHERE active = ?", List.of(true));
         final List<Condition> membership = List.of(Filters.in("id", new int[] { 1, 2, 3 }), Filters.notIn("id", List.of(4, 5, 6)),
-                new Binary("id", Operator.IN, List.of(7, 8)), new Binary("id", Operator.NOT_IN, List.of(9, 10)), Filters.in("id", subQuery),
-                Filters.notIn("id", subQuery), Filters.in(List.of("id", "groupId"), List.of(List.of(1, 2), List.of(3, Filters.expr("NULL")))));
+                new Binary("id", Operator.IN, List.of(7, 8)), new Binary("id", Operator.NOT_IN, List.of(9, 10)),
+                new Binary("id", Operator.IN, List.of(7, Filters.expr("NULL"))), new Binary("id", Operator.NOT_IN, List.of(Filters.expr("NULL"), 8)),
+                Filters.in("id", subQuery), Filters.notIn("id", subQuery),
+                Filters.in(List.of("id", "groupId"), List.of(List.of(1, 2), List.of(3, Filters.expr("NULL")))));
         for (final Condition original : membership) {
             final SP expected = Dsl.PSC.select("*").from("t").where(original).build();
             final Condition restored = roundTrip(original);
@@ -84,7 +101,38 @@ class ConditionSerializationTest {
     }
 
     @Test
-    void subQueriesRetainMutableBindingIsolationAndNamedParameterMetadata() {
+    void testMutableMembershipBindingsRemainIsolatedAfterDeserialization() {
+        final List<Object> values = List.of(new Date(1234), new byte[] { 1, 2 });
+        final List<String> columns = List.of("createdAt", "data");
+        for (final Condition condition : List.of(new Binary("x", Operator.IN, values), new Binary("x", Operator.NOT_IN, values), Filters.in("x", values),
+                Filters.notIn("x", values), Filters.in(columns, List.of(values)), Filters.notIn(columns, List.of(values)))) {
+            final Condition restored = roundTrip(condition);
+            final List<Object> exposed = restored.parameters();
+            ((Date) exposed.get(0)).setTime(999);
+            ((byte[]) exposed.get(1))[0] = 9;
+            final List<Object> fresh = restored.parameters();
+            assertEquals(new Date(1234), fresh.get(0));
+            assertArrayEquals(new byte[] { 1, 2 }, (byte[]) fresh.get(1));
+            assertEquals(condition, restored);
+        }
+    }
+
+    @Test
+    void testNamedSnapshotRetainsCustomTokensAndSetOperationIsolation() {
+        final Dsl custom = Dsl
+                .forDialect(Dsl.NSC.sqlDialect().toBuilder().namedParameterHandler((sb, name) -> sb.append("#{").append(name).append('}')).build());
+        final SubQuery child = roundTrip(custom.select("id").from("u").where(Filters.eq("id", 2)).orderBy("id").limit(1).toSubQuery());
+        final SP result = custom.select("id").from("t").where(Filters.and(Filters.eq("id", 1), Filters.in("id", child))).build();
+        assertEquals("SELECT id FROM t WHERE (id = #{id}) AND (id IN (SELECT id FROM u WHERE id = #{id_2} ORDER BY id LIMIT 1))", result.query());
+        assertEquals(List.of(1, 2), result.parameters());
+        // The child's local ordering and pagination cannot escape into the compound query.
+        final var parent = custom.select("id").from("t");
+        assertThrows(IllegalArgumentException.class, () -> parent.append(new Union(child)));
+        assertEquals("SELECT id FROM t", parent.build().query());
+    }
+
+    @Test
+    void testSubQueriesRetainMutableBindingIsolationAndNamedParameterMetadata() {
         final byte[] value = { 1, 2 };
         final SubQuery raw = new SubQuery("SELECT id FROM t WHERE data = ?", List.of(value));
         final SubQuery restored = roundTrip(raw);
@@ -100,9 +148,12 @@ class ConditionSerializationTest {
     }
 
     @Test
-    void criteriaRebuildsTransientViewsAndKeepsClauseOrder() {
-        final Criteria original = Criteria.builder().orderBy("t.id").where(Filters.eq("t.state", 1).and(Filters.eq("u.state", 2)).and(Filters.eq("t.id", 3)))
-                .join(new Join("u", new On("t.id", "u.id"))).build();
+    void testCriteriaRebuildsTransientViewsAndKeepsClauseOrder() {
+        final Criteria original = Criteria.builder()
+                .orderBy("t.id")
+                .where(Filters.eq("t.state", 1).and(Filters.eq("u.state", 2)).and(Filters.eq("t.id", 3)))
+                .join(new Join("u", new On("t.id", "u.id")))
+                .build();
         final SP expected = Dsl.PSC.select("*").from("t").append(original).build();
         final Criteria restored = roundTrip(original);
         assertEquals(1, restored.joins().size());

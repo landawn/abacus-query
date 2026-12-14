@@ -1147,9 +1147,9 @@ public class CriteriaTest extends TestBase {
         @Test
         void testKeywordNamedSortExpressionsAllowDirectionsAndRejectNestedClauses() {
             assertEquals("ORDER BY offset NULLS LAST", Filters.orderBy(Filters.expr("offset NULLS LAST")).toString());
-            for (final String key : List.of("offset", "offset DESC", "limit ASC", "minus, total", "offset + 1", "offset + 1 DESC", "offset * 2",
-                    "offset::int", "offset.val DESC", "offset AT TIME ZONE 'UTC'", "limit(a, b) DESC", "minus(a, b)", "limit(a, b), id",
-                    "limit(a, b), offset DESC", "offset + 1, rows DESC")) {
+            for (final String key : List.of("offset", "offset DESC", "limit ASC", "minus, total", "offset + 1", "offset + 1 DESC", "offset * 2", "offset::int",
+                    "offset.val DESC", "offset AT TIME ZONE 'UTC'", "limit(a, b) DESC", "minus(a, b)", "limit(a, b), id", "limit(a, b), offset DESC",
+                    "offset + 1, rows DESC")) {
                 final SqlExpression expression = Filters.expr(key);
                 assertEquals("ORDER BY " + key, Filters.orderBy(expression).toString());
                 assertEquals("GROUP BY " + key, Filters.groupBy(expression).toString());

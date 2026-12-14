@@ -2722,9 +2722,8 @@ public class Criteria extends AbstractCondition {
 
             switch (conditionOperator) {
                 case LIMIT -> limit(requireConditionType(condition, Limit.class));
-                case ORDER_BY, GROUP_BY, HAVING, WHERE, UNION, UNION_ALL, INTERSECT, EXCEPT, MINUS,
-                        JOIN, LEFT_JOIN, RIGHT_JOIN, FULL_JOIN, CROSS_JOIN, INNER_JOIN, NATURAL_JOIN -> addValidatedCondition(
-                                requireConditionType(condition, expectedCriteriaConditionType(conditionOperator)));
+                case ORDER_BY, GROUP_BY, HAVING, WHERE, UNION, UNION_ALL, INTERSECT, EXCEPT, MINUS, JOIN, LEFT_JOIN, RIGHT_JOIN, FULL_JOIN, CROSS_JOIN, INNER_JOIN, NATURAL_JOIN -> addValidatedCondition(
+                        requireConditionType(condition, expectedCriteriaConditionType(conditionOperator)));
                 default -> {
                     validateClauseCondition(condition, null, "add");
                     addPredicateToWhere(condition);

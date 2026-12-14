@@ -439,6 +439,124 @@ public class SqlExpressionTest extends TestBase {
         }
 
         @Test
+        void testLinkCapturesQuantifiedSubQueriesAndOperators() {
+            final SubQuery scalar = new SubQuery("t", "a", null);
+            final SubQuery multi = new SubQuery("t", List.of("a", "b"), null);
+            final int[] reads = { 0 };
+            final All all = new All(scalar) {
+                @Override
+                public Condition condition() {
+                    return ++reads[0] == 1 ? scalar : multi;
+                }
+            };
+            final Any any = new Any(scalar) {
+                @Override
+                public Condition condition() {
+                    return ++reads[0] == 1 ? scalar : multi;
+                }
+            };
+            final Some some = new Some(scalar) {
+                @Override
+                public Condition condition() {
+                    return ++reads[0] == 1 ? scalar : multi;
+                }
+            };
+            for (final Condition operand : List.of(all, any, some)) {
+                reads[0] = 0;
+                assertEquals("x = " + operand.operator() + " (SELECT a FROM t)", SqlExpression.equal("x", operand));
+                assertEquals(1, reads[0]);
+                assertThrows(IllegalArgumentException.class, () -> SqlExpression.equal("x", operand));
+            }
+            final Any changingOperator = new Any(scalar) {
+                private int calls;
+
+                @Override
+                public Operator operator() {
+                    return ++calls == 1 ? Operator.ANY : Operator.WHERE;
+                }
+            };
+            assertEquals("x = ANY (SELECT a FROM t)", SqlExpression.equal("x", changingOperator));
+        }
+
+        @Test
+        void testLinkChecksTheRenderedSubQueryProjection() {
+            final SubQuery misleading = new SubQuery("t", List.of("a", "b"), null) {
+                @Override
+                public ImmutableList<String> selectPropNames() {
+                    return ImmutableList.of("a");
+                }
+            };
+            assertThrows(IllegalArgumentException.class, () -> SqlExpression.equal("x", misleading));
+            assertThrows(IllegalArgumentException.class, () -> new All(misleading));
+            assertThrows(IllegalArgumentException.class, () -> new InSubQuery("x", misleading));
+        }
+
+        @Test
+        void testLinkUsesCheckedOperatorsAcrossPredicateFamilies() {
+            final SubQuery child = new SubQuery("SELECT id FROM t");
+            final int[] reads = { 0 };
+            final List<Condition> conditions = List.of(new Between("x", 1, 2) {
+                @Override
+                public Operator operator() {
+                    return ++reads[0] == 1 ? Operator.BETWEEN : Operator.WHERE;
+                }
+            }, new In("x", List.of(1, 2)) {
+                @Override
+                public Operator operator() {
+                    return ++reads[0] == 1 ? Operator.IN : Operator.WHERE;
+                }
+            }, new InSubQuery("x", child) {
+                @Override
+                public Operator operator() {
+                    return ++reads[0] == 1 ? Operator.IN : Operator.WHERE;
+                }
+            }, new Exists(child) {
+                @Override
+                public Operator operator() {
+                    return ++reads[0] == 1 ? Operator.EXISTS : Operator.WHERE;
+                }
+            });
+            final List<String> expected = List.of("x BETWEEN 1 AND 2", "x IN (1, 2)", "x IN (SELECT id FROM t)", "EXISTS (SELECT id FROM t)");
+            for (int i = 0; i < conditions.size(); i++) {
+                reads[0] = 0;
+                assertEquals("flag = (" + expected.get(i) + ")", SqlExpression.equal("flag", conditions.get(i)));
+                assertEquals(1, reads[0]);
+            }
+        }
+
+        @Test
+        void testLinkUsesTheCapturedPredicateOperator() {
+            final int[] reads = { 0 };
+            final Equal predicate = new Equal("b", 2) {
+                @Override
+                public Operator operator() {
+                    return ++reads[0] == 1 ? Operator.EQUAL : Operator.WHERE;
+                }
+            };
+            assertEquals("x = (b = 2)", SqlExpression.equal("x", predicate));
+            assertEquals(1, reads[0]);
+            assertThrows(IllegalArgumentException.class, () -> SqlExpression.equal("x", predicate));
+
+            final Junction junction = new Junction(Operator.AND, Filters.eq("a", 1), Filters.eq("b", 2)) {
+                @Override
+                public Operator operator() {
+                    return ++reads[0] == 1 ? Operator.AND : Operator.UNION;
+                }
+            };
+            reads[0] = 0;
+            assertEquals("x = (((a = 1) AND (b = 2)))", SqlExpression.equal("x", junction));
+            assertEquals(1, reads[0]);
+
+            final Equal customSql = new Equal("b", 2) {
+                @Override
+                public String toSql(final NamingPolicy namingPolicy) {
+                    return "CUSTOM(b)";
+                }
+            };
+            assertEquals("x = (CUSTOM(b))", SqlExpression.equal("x", customSql));
+        }
+
+        @Test
         void testLinkUsesTheValidatedLiteralWithoutReReadingCustomOperands() {
             final class ChangingExpression extends SqlExpression {
                 private int reads;

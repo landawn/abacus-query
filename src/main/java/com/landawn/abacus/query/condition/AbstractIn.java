@@ -363,8 +363,7 @@ public abstract class AbstractIn extends ComposableCondition {
         /** For each dotted name only a getter walk resolves (as {@link Beans#getPropValue(Object, String)} does): its getters. */
         private final List<Method>[] getterChains;
 
-        private BeanRowReader(final Class<?> beanClass, final PropInfo[] directProps, final List<PropInfo>[] propChains,
-                final List<Method>[] getterChains) {
+        private BeanRowReader(final Class<?> beanClass, final PropInfo[] directProps, final List<PropInfo>[] propChains, final List<Method>[] getterChains) {
             this.beanClass = beanClass;
             this.directProps = directProps;
             this.propChains = propChains;
@@ -833,8 +832,12 @@ public abstract class AbstractIn extends ComposableCondition {
      */
     @Override
     public String toSql(final NamingPolicy namingPolicy) {
+        return toSqlWithOperator(namingPolicy, operator());
+    }
+
+    @Override
+    final String toSqlWithOperator(final NamingPolicy namingPolicy, final Operator op) {
         final NamingPolicy effectiveNamingPolicy = namingPolicy == null ? NamingPolicy.NO_CHANGE : namingPolicy;
-        final Operator op = operator();
         final String opStr = op == null ? Strings.NULL : op.toString();
 
         final int size = values == null ? 0 : values.size();

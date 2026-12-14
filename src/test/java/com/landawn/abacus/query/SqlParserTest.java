@@ -7351,8 +7351,8 @@ public class SqlParserTest extends TestBase {
         void testSubscriptTokenBoundsIgnoreDollarQuotedBrackets() {
             final String next = "['x]y', :id]";
             for (final String expression : List.of("ARRAY[[$$a]  b$$, firstName], [$$c]d$$, lastName]]",
-                    "ARRAY[[$test$a]  b$test$, firstName], [$test$c]d$test$, lastName]]", "ARRAY[[$$a[b$$, firstName], [$$c[d$$, lastName]]",
-                    "arr[$$a [b$$]", "arr[$tag$] -- ' /* [ FROM $tag$]", "arr[unquoted$$]", "arr[$missing$]")) {
+                    "ARRAY[[$test$a]  b$test$, firstName], [$test$c]d$test$, lastName]]", "ARRAY[[$$a[b$$, firstName], [$$c[d$$, lastName]]", "arr[$$a [b$$]",
+                    "arr[$tag$] -- ' /* [ FROM $tag$]", "arr[unquoted$$]", "arr[$missing$]")) {
                 final String sql = "SELECT " + expression + next + " FROM t";
                 assertEquals(List.of("SELECT", " ", expression, next, " ", "FROM", " ", "t"), SqlParser.tokenize(sql), sql);
                 assertEquals(expression, SqlParser.nextToken(sql, 7), sql);

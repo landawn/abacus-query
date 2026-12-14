@@ -169,6 +169,7 @@ public class Junction extends ComposableCondition {
 
         // Collection serializers such as Kryo rebuild lists by calling a no-arg constructor
         // and adding the elements in order. Only those instances have no separate last element.
+        @SuppressWarnings("unused")
         private AppendedOperands() {
             prefix = new ArrayList<>();
             last = null;
@@ -316,26 +317,9 @@ public class Junction extends ComposableCondition {
         operandsValidated = validateConstructorOperands();
     }
 
-    private static boolean isStandardJunction(final Condition condition) {
+    static boolean isStandardJunction(final Condition condition) {
         final Class<?> type = condition.getClass();
         return type == And.class || type == Or.class || type == Junction.class;
-    }
-
-    // A subclass overriding only operator() still owns the immutable list and keeps its
-    // rendering hooks. Only an overridden conditions() can replace that list between reads.
-    private static final ClassValue<Boolean> CUSTOM_OPERANDS = new ClassValue<>() {
-        @Override
-        protected Boolean computeValue(final Class<?> type) {
-            try {
-                return type.getMethod("conditions").getDeclaringClass() != Junction.class;
-            } catch (final NoSuchMethodException | SecurityException | LinkageError e) {
-                return true; // Capture the operands if the subclass cannot be inspected.
-            }
-        }
-    };
-
-    final boolean hasCustomOperands() {
-        return !isStandardJunction(this) && CUSTOM_OPERANDS.get(getClass());
     }
 
     // Trusted construction and deserialization skip the initial check. Validate those lists once

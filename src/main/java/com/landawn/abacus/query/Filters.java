@@ -588,7 +588,7 @@ public final class Filters {
      * @return an {@link Or} condition
      * @throws IllegalArgumentException if {@code entity} is {@code null} or is a map, or if
      *                                  {@code includedPropNames} is {@code null}, empty, or contains a
-     *                                  null, blank, unreadable or non-scalar property path, or if the class of
+     *                                  non-string, null, blank, unreadable or non-scalar property path, or if the class of
      *                                  {@code entity} is not a bean class (declares no bean property);
      *                                  if a condition-valued entry is invalid as a scalar operand, including a structured
      *                                  {@link SubQuery} whose known, non-wildcard projection contains more than one column;
@@ -783,7 +783,7 @@ public final class Filters {
      * @return an {@link And} condition
      * @throws IllegalArgumentException if {@code entity} is {@code null} or is a map, or if
      *                                  {@code includedPropNames} is {@code null}, empty, or contains a
-     *                                  null, blank, unreadable or non-scalar property path, or if the class of
+     *                                  non-string, null, blank, unreadable or non-scalar property path, or if the class of
      *                                  {@code entity} is not a bean class (declares no bean property);
      *                                  if a condition-valued entry is invalid as a scalar operand, including a structured
      *                                  {@link SubQuery} whose known, non-wildcard projection contains more than one column;
@@ -1138,7 +1138,7 @@ public final class Filters {
      * @return an {@link Or} condition
      * @throws IllegalArgumentException if {@code entities} or {@code includedPropNames} is {@code null} or empty,
      *                                  all entities are null, an element is a map, an entity's class is not a bean class,
-     *                                  or a property path is blank, unreadable, crosses a scalar column or ends at a sub-entity,
+     *                                  or a property path is null, non-string, blank, unreadable, crosses a scalar column or ends at a sub-entity,
      *                                  if a condition-valued entry is invalid as a scalar operand, including a structured
      *                                  {@link SubQuery} whose known, non-wildcard projection contains more than one column;
      *                                  or if a value is a cyclic object array

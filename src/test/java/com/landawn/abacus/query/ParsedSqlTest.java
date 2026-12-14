@@ -3438,6 +3438,19 @@ public class ParsedSqlTest extends TestBase {
     @Nested
     class SqlJsonExpressions {
         @Test
+        void testJsonEntryXorColumnBeforePatternOperators() {
+            for (final String pattern : List.of("xor GLOB ?||'*'", "xor NOT GLOB ?||'*'", "xor GLOB ? COLLATE NOCASE", "xor MATCH ?", "xor NOT MATCH ?")) {
+                for (final String sql : List.of("SELECT JSON_OBJECT(KEY " + pattern + " VALUE 1) FROM t",
+                        "SELECT JSON_OBJECTAGG('hit' VALUE " + pattern + ") FROM t")) {
+                    assertArrayEquals(new int[] { sql.indexOf('?') }, ParsedSql.parse(sql).positionalParameterOffsets(), sql);
+                    assertEquals(List.of("A*"), new SubQuery(sql, List.of("A*")).parameters(), sql);
+                }
+            }
+            // Here XOR operates on two values, and match is the right-hand JSON column.
+            assertEquals(0, ParsedSql.parse("SELECT JSON_OBJECT('hit' VALUE enabled XOR match ? 'key') FROM t").parameterCount());
+        }
+
+        @Test
         void testJsonEntryKeywordsBeforeGlobAndMatchColumns() {
             for (final String entry : List.of("KEY glob ? :arg VALUE 1", "KEY NOT match ? :arg VALUE 1", "'hit' VALUE glob ? :arg",
                     "'hit' VALUE NOT match ? :arg", "KEY key VALUE glob ? :arg", "KEY value VALUE NOT match ? :arg", "value VALUE xor ? :arg",
@@ -5855,8 +5868,13 @@ public class ParsedSqlTest extends TestBase {
 
         @Test
         void testSubscriptOpeningOffsetsHandleSeparatedRootsAndQualifiedNames() {
-            final SqlParser.Tokenizer tokenizer = SqlParser.tokenizer(SqlParser.tokenizerConfigBuilder().withSeparator("arr").withSeparator("e")
-                    .withSeparator(" . ").withSeparator(":: ").withSeparator('[').build());
+            final SqlParser.Tokenizer tokenizer = SqlParser.tokenizer(SqlParser.tokenizerConfigBuilder()
+                    .withSeparator("arr")
+                    .withSeparator("e")
+                    .withSeparator(" . ")
+                    .withSeparator(":: ")
+                    .withSeparator('[')
+                    .build());
             final String sql = "SELECT arr[0][i], name[1], t . [?], x:: [:hidden], name [alias], name/* gap */[label]";
             final int[] expected = { sql.indexOf("[0]"), sql.indexOf("[i]"), sql.indexOf("[1]") };
             assertArrayEquals(expected, ParsedSql.subscriptOpeningOffsets(sql));

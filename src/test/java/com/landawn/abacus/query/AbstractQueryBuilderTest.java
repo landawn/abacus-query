@@ -2238,7 +2238,8 @@ public class AbstractQueryBuilderTest extends TestBase {
                         update.set("name", "Anne").where(Filters.eq("id", 7)).build());
 
                 assertThrows(IllegalArgumentException.class, () -> PSC.insert(values).into("people").build(), clause);
-                assertThrows(IllegalArgumentException.class, () -> PSC.batchInsert(List.of(Map.of("age", 5, "name", "Bo"), values)).into("people").build(), clause);
+                assertThrows(IllegalArgumentException.class, () -> PSC.batchInsert(List.of(Map.of("age", 5, "name", "Bo"), values)).into("people").build(),
+                        clause);
             }
 
             assertSql("UPDATE people SET age = age + 1, changed = CURRENT_TIMESTAMP", List.of(),
@@ -2395,8 +2396,12 @@ public class AbstractQueryBuilderTest extends TestBase {
 
         @Test
         void testCompoundSortCanReuseNestedLabelsAcrossSortKeys() {
-            final SP sp = PSC.select("id", "child").from(BlankAliasChildOwner.class).unionSelect(List.of("x", "y", "z")).from("other")
-                    .orderByDesc("child", "id", "child").build();
+            final SP sp = PSC.select("id", "child")
+                    .from(BlankAliasChildOwner.class)
+                    .unionSelect(List.of("x", "y", "z"))
+                    .from("other")
+                    .orderByDesc("child", "id", "child")
+                    .build();
             assertSql("SELECT p.id AS \"id\", blank_alias_child.id AS \"child.id\", blank_alias_child.street_name AS \"child.streetName\""
                     + " FROM blank_alias_parent p UNION SELECT x, y, z FROM other ORDER BY \"child.id\" DESC, \"child.streetName\" DESC, \"id\" DESC,"
                     + " \"child.id\" DESC, \"child.streetName\" DESC", List.of(), sp);
@@ -3771,8 +3776,7 @@ public class AbstractQueryBuilderTest extends TestBase {
         void testGeneratedUnicodeNamesSurviveCompositionAndParsing() {
             for (final String name : List.of("\uD801\uDC00Name", "e\u0301tat", "a\u200Cb", "a\u200Db", "\u2160code", "a\uFF3Fb")) {
                 assertEquals(name, AbstractQueryBuilder.sanitizeNamedParameterName(name));
-                final SP result = NSB.select("id").from("a").where(Filters.eq(name, 1))
-                        .union(NSB.select("id").from("b").where(Filters.eq(name, 2))).build();
+                final SP result = NSB.select("id").from("a").where(Filters.eq(name, 1)).union(NSB.select("id").from("b").where(Filters.eq(name, 2))).build();
                 assertEquals(List.of(name, name + "_2"), ParsedSql.parse(result.query()).namedParameters(), result.query());
                 assertEquals(List.of(1, 2), result.parameters());
                 final SP ibatis = MSC.select("id").from("a").where(Filters.eq(name, 3)).build();
@@ -4272,8 +4276,8 @@ public class AbstractQueryBuilderTest extends TestBase {
             };
             builder._op = com.landawn.abacus.util.OperationType.QUERY;
             builder._propOrColumnNames = List.of("*");
-            assertSql("SELECT * FROM people a JOIN users b ON (a.user_id = b.user_id) AND (a.id = b.id) GROUP BY user_id, id ORDER BY id, user_id",
-                    List.of(), builder.from("people a").join("users b").on(join).groupBy(group).orderBy(order).build());
+            assertSql("SELECT * FROM people a JOIN users b ON (a.user_id = b.user_id) AND (a.id = b.id) GROUP BY user_id, id ORDER BY id, user_id", List.of(),
+                    builder.from("people a").join("users b").on(join).groupBy(group).orderBy(order).build());
             assertEquals("1 = 2", join[1]);
             assertEquals("changed", group[1]);
             assertEquals("changed", order[1]);
@@ -7060,8 +7064,10 @@ public class AbstractQueryBuilderTest extends TestBase {
             expected.addAll(ids);
             expected.addAll(ids);
             expected.add(2_049);
-            final SP nested = PSC.select("id").from("current")
-                    .where(Filters.and(Filters.eq("a", 0), Filters.in("id", snapshot), Filters.in("otherId", snapshot), Filters.eq("b", 2_049))).build();
+            final SP nested = PSC.select("id")
+                    .from("current")
+                    .where(Filters.and(Filters.eq("a", 0), Filters.in("id", snapshot), Filters.in("otherId", snapshot), Filters.eq("b", 2_049)))
+                    .build();
             assertEquals(expected, nested.parameters());
             assertEquals(expected.size(), ParsedSql.parse(nested.query()).parameterCount());
             assertEquals(ids, snapshot.parameters());
@@ -7681,16 +7687,42 @@ public class AbstractQueryBuilderTest extends TestBase {
         @Test
         void testCompoundOrderingUsesFirstEntityAndEachOperandResolvesItsOwnColumns() {
             assertSql("SELECT a.f_name FROM profile a UNION SELECT b.archived_name FROM profile_archive b WHERE b.archived_name = ? ORDER BY f_name DESC",
-                    List.of("Bo"), PSB.select("fullName").from(DivergentColumnProfile.class, "a").unionSelect(List.of("fullName"))
-                            .from(ArchivedProfile.class, "b").where(Filters.eq("fullName", "Bo")).orderByDesc("fullName").build());
+                    List.of("Bo"),
+                    PSB.select("fullName")
+                            .from(DivergentColumnProfile.class, "a")
+                            .unionSelect(List.of("fullName"))
+                            .from(ArchivedProfile.class, "b")
+                            .where(Filters.eq("fullName", "Bo"))
+                            .orderByDesc("fullName")
+                            .build());
             assertSql("SELECT fullName FROM raw_profile INTERSECT SELECT b.archived_name FROM profile_archive b ORDER BY fullName", List.of(),
-                    PSB.select("fullName").from("raw_profile").intersectSelect(List.of("fullName")).from(ArchivedProfile.class, "b").orderBy("fullName").build());
-            assertSql("SELECT a.f_name FROM profile a UNION ALL SELECT fullName FROM raw_profile WHERE fullName = ? UNION SELECT archived_name FROM profile_archive ORDER BY f_name",
-                    List.of("Bo"), PSB.select("fullName").from(DivergentColumnProfile.class, "a").unionAllSelect(List.of("fullName"))
-                            .from("raw_profile").where(Filters.eq("fullName", "Bo")).unionSelect(List.of("fullName")).from(ArchivedProfile.class).orderBy("fullName").build());
-            assertSql("SELECT a.f_name AS \"fullName\" FROM profile a UNION SELECT b.archived_name AS \"fullName\" FROM profile_archive b ORDER BY \"fullName\"",
-                    List.of(), PSC.select("fullName").from(DivergentColumnProfile.class, "a").unionSelect(List.of("fullName")).from(ArchivedProfile.class, "b")
-                            .orderBy("fullName").build());
+                    PSB.select("fullName")
+                            .from("raw_profile")
+                            .intersectSelect(List.of("fullName"))
+                            .from(ArchivedProfile.class, "b")
+                            .orderBy("fullName")
+                            .build());
+            assertSql(
+                    "SELECT a.f_name FROM profile a UNION ALL SELECT fullName FROM raw_profile WHERE fullName = ? UNION SELECT archived_name FROM profile_archive ORDER BY f_name",
+                    List.of("Bo"),
+                    PSB.select("fullName")
+                            .from(DivergentColumnProfile.class, "a")
+                            .unionAllSelect(List.of("fullName"))
+                            .from("raw_profile")
+                            .where(Filters.eq("fullName", "Bo"))
+                            .unionSelect(List.of("fullName"))
+                            .from(ArchivedProfile.class)
+                            .orderBy("fullName")
+                            .build());
+            assertSql(
+                    "SELECT a.f_name AS \"fullName\" FROM profile a UNION SELECT b.archived_name AS \"fullName\" FROM profile_archive b ORDER BY \"fullName\"",
+                    List.of(),
+                    PSC.select("fullName")
+                            .from(DivergentColumnProfile.class, "a")
+                            .unionSelect(List.of("fullName"))
+                            .from(ArchivedProfile.class, "b")
+                            .orderBy("fullName")
+                            .build());
         }
 
         @Test
@@ -7902,10 +7934,13 @@ public class AbstractQueryBuilderTest extends TestBase {
             assertSql("SELECT x, y FROM a WHERE id = :id UNION SELECT JSON_OBJECT('k':id), arr[f(x):id] FROM b WHERE id = :id_2", List.of(1, 2), result);
             assertEquals(2, ParsedSql.parse(result.query()).parameterCount());
 
-            final Dsl custom = Dsl.forDialect(NSC.sqlDialect().toBuilder()
-                    .namedParameterHandler((sql, name) -> sql.append(':').append(name.toUpperCase(java.util.Locale.ROOT))).build());
-            final SP cast = NSC.select("x").from("a").where(Filters.eq("text", 1))
-                    .union(custom.select("c::TEXT").from("b").where(Filters.eq("text", 2))).build();
+            final Dsl custom = Dsl.forDialect(
+                    NSC.sqlDialect().toBuilder().namedParameterHandler((sql, name) -> sql.append(':').append(name.toUpperCase(java.util.Locale.ROOT))).build());
+            final SP cast = NSC.select("x")
+                    .from("a")
+                    .where(Filters.eq("text", 1))
+                    .union(custom.select("c::TEXT").from("b").where(Filters.eq("text", 2)))
+                    .build();
             assertSql("SELECT x FROM a WHERE text = :text UNION SELECT c::TEXT FROM b WHERE text = :text_2", List.of(1, 2), cast);
             assertEquals(2, ParsedSql.parse(cast.query()).parameterCount());
         }
@@ -9200,13 +9235,18 @@ public class AbstractQueryBuilderTest extends TestBase {
 
             @Test
             void testHintsPreserveEntityMappingsAndAliasBoundaries() {
-                for (final String hint : List.of("WITH (NOLOCK)", "WITH (INDEX (ix))", "USE INDEX (i)", "IGNORE KEY FOR ORDER BY (i)", "FORCE INDEX FOR GROUP BY (i)",
-                        "USE INDEX (a1) IGNORE INDEX (i)", "USE INDEX FOR JOIN (i) USE INDEX FOR GROUP BY (a) IGNORE KEY FOR ORDER BY (b)")) {
+                for (final String hint : List.of("WITH (NOLOCK)", "WITH (INDEX (ix))", "USE INDEX (i)", "IGNORE KEY FOR ORDER BY (i)",
+                        "FORCE INDEX FOR GROUP BY (i)", "USE INDEX (a1) IGNORE INDEX (i)",
+                        "USE INDEX FOR JOIN (i) USE INDEX FOR GROUP BY (a) IGNORE KEY FOR ORDER BY (b)")) {
                     assertSql("SELECT a.archived_name AS \"fullName\" FROM profile_archive AS a " + hint + " WHERE a.id = ?", List.of(3),
                             PSC.select("fullName").from(ArchivedProfile.class, "AS a " + hint).where(Filters.eq("id", 3)).build());
                     assertSql("SELECT id FROM people JOIN profile_archive a " + hint + " ON a.archived_name = ? WHERE a.id = ?", List.of("Bo", 3),
-                            PSC.select("id").from("people").join(ArchivedProfile.class, "a " + hint).on(Filters.eq("a.fullName", "Bo"))
-                                    .where(Filters.eq("a.id", 3)).build());
+                            PSC.select("id")
+                                    .from("people")
+                                    .join(ArchivedProfile.class, "a " + hint)
+                                    .on(Filters.eq("a.fullName", "Bo"))
+                                    .where(Filters.eq("a.id", 3))
+                                    .build());
                 }
 
                 assertSql("SELECT \"a b\".archived_name AS \"fullName\" FROM profile_archive AS \"a b\" WITH (INDEX (ix)) /* hint */", List.of(),
@@ -11290,8 +11330,8 @@ public class AbstractQueryBuilderTest extends TestBase {
         @Test
         void testPostgresJsonKeyExpressionsOnClauseNamedColumns() {
             final Dsl postgres = lexDialect(PSC, "PostgreSQL");
-            for (final String key : List.of("tag_key", "lower(tag_key)", "$tag$key$tag$", "'key'", "('key' || id)", "CAST(tag_key AS text)",
-                    "first", "last", "next", "rows")) {
+            for (final String key : List.of("tag_key", "lower(tag_key)", "$tag$key$tag$", "'key'", "('key' || id)", "CAST(tag_key AS text)", "first", "last",
+                    "next", "rows")) {
                 final String expression = "minus ? " + key;
                 assertSql("SELECT * FROM t WHERE has_tag = " + expression, List.of(),
                         postgres.select("*").from("t").where(Filters.eq("hasTag", Filters.expr(expression))).build());
@@ -11314,11 +11354,12 @@ public class AbstractQueryBuilderTest extends TestBase {
             final String literal = product.equals("MySQL") ? "--1" : "price // /* price is final\n+ 5";
             final String rendered = product.equals("MySQL") ? "- -1" : literal;
             assertSql("UPDATE items SET price = " + rendered, List.of(), dsl.update("items").set("price", Filters.expr(literal)).build());
-            assertSql("INSERT INTO items (price) VALUES (" + rendered + ")", List.of(), dsl.insert(Map.of("price", Filters.expr(literal))).into("items").build());
+            assertSql("INSERT INTO items (price) VALUES (" + rendered + ")", List.of(),
+                    dsl.insert(Map.of("price", Filters.expr(literal))).into("items").build());
 
             final String comment = product.equals("MySQL") ? "# ignored" : "// ignored";
-            for (final String invalid : List.of(comment, comment + "\nWHERE id = 2", "1 " + comment + "\n /* open", "OFFSET (5) ROWS",
-                    "OFFSET (5) LIMIT 10", "OFFSET +5 LIMIT 10", "LIMIT (5) FOR UPDATE")) {
+            for (final String invalid : List.of(comment, comment + "\nWHERE id = 2", "1 " + comment + "\n /* open", "OFFSET (5) ROWS", "OFFSET (5) LIMIT 10",
+                    "OFFSET +5 LIMIT 10", "LIMIT (5) FOR UPDATE")) {
                 assertThrows(IllegalArgumentException.class, () -> dsl.update("items").set("price", Filters.expr(invalid)).build(), invalid);
                 assertThrows(IllegalArgumentException.class, () -> dsl.insert(Map.of("price", Filters.expr(invalid))).into("items").build(), invalid);
             }
@@ -11343,7 +11384,8 @@ public class AbstractQueryBuilderTest extends TestBase {
                 final ChangingExpression price = new ChangingExpression();
                 assertSql("UPDATE items SET cost = unit_price", List.of(), dsl.update("items").set("cost", price).build());
                 assertEquals(1, price.reads);
-                assertSql("INSERT INTO items (cost) VALUES (unit_price)", List.of(), dsl.insert(Map.of("cost", new ChangingExpression())).into("items").build());
+                assertSql("INSERT INTO items (cost) VALUES (unit_price)", List.of(),
+                        dsl.insert(Map.of("cost", new ChangingExpression())).into("items").build());
 
                 // Predicate construction and rendering are separate operations. Reject a later change to a clause
                 // and roll back any partially rendered predicate before the builder is reused.
@@ -11401,7 +11443,8 @@ public class AbstractQueryBuilderTest extends TestBase {
             final SqlBuilder parent = NSC.select("*").from(child, "p").join(ArchivedProfile.class, "a").on("a.id = p.id").distinct();
             assertTrue(parent._tableName.contains("SELECT"));
             assertNotNull(parent._aliasPropColumnNameMap);
-            assertSql("SELECT DISTINCT * FROM (SELECT id FROM people WHERE name = :name) p JOIN profile_archive a ON a.id = p.id", List.of("Bo"), parent.build());
+            assertSql("SELECT DISTINCT * FROM (SELECT id FROM people WHERE name = :name) p JOIN profile_archive a ON a.id = p.id", List.of("Bo"),
+                    parent.build());
             assertNull(parent._tableName);
             assertNull(parent._tableAlias);
             assertNull(parent._selectModifier);

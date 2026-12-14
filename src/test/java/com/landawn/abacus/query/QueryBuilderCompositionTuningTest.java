@@ -364,7 +364,9 @@ class QueryBuilderCompositionTuningTest {
     @Test
     void testLowercaseFromBoundsIndependentProjection() throws ReflectiveOperationException {
         for (final String from : List.of("FROM", "from", "FrOm", "fRoM")) {
-            final SqlBuilder builder = Dsl.PSB.select(Map.of("coalesce(id, 0)", "result")).from("t").where("payload = '" + "x".repeat(65536) + "'")
+            final SqlBuilder builder = Dsl.PSB.select(Map.of("coalesce(id, 0)", "result"))
+                    .from("t")
+                    .where("payload = '" + "x".repeat(65536) + "'")
                     .union("SELECT id FROM u");
             final int start = builder._sb.indexOf(" FROM t") + 1;
             builder._sb.replace(start, start + 4, from);

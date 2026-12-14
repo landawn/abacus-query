@@ -403,8 +403,12 @@ public abstract class AbstractBetween extends ComposableCondition {
      */
     @Override
     public String toSql(final NamingPolicy namingPolicy) {
+        return toSqlWithOperator(namingPolicy, operator());
+    }
+
+    @Override
+    final String toSqlWithOperator(final NamingPolicy namingPolicy, final Operator op) {
         final NamingPolicy effectiveNamingPolicy = namingPolicy == null ? NamingPolicy.NO_CHANGE : namingPolicy;
-        final Operator op = operator();
         final String opStr = op == null ? Strings.NULL : op.toString();
 
         final String propSql = QueryUtil.terminateLineComment(String.valueOf(QueryUtil.convertPropName(propName, effectiveNamingPolicy)));
