@@ -178,6 +178,22 @@ class QueryBuilderCompositionTuningTest {
     }
 
     @Test
+    void testCompoundResultLabelsUnescapeDoubledDelimiters() throws ReflectiveOperationException {
+        final SqlBuilder builder = rawProjection(Dsl.PSC, "SELECT id AS \"a\"\"b\", price AS amount FROM t UNION SELECT id, price FROM u");
+        try {
+            assertEquals(Set.of("a\"b", "amount"), resultLabels(builder));
+        } finally {
+            builder.releaseResources();
+        }
+        final SqlBuilder simple = Dsl.PSC.select("id").from("t");
+        try {
+            assertEquals(Set.of(), resultLabels(simple));
+        } finally {
+            simple.releaseResources();
+        }
+    }
+
+    @Test
     void testCustomHandlerOrderAndFailureRetryRemainUnchanged() {
         final List<String> calls = new ArrayList<>();
         final AtomicBoolean fail = new AtomicBoolean(false);
@@ -409,6 +425,21 @@ class QueryBuilderCompositionTuningTest {
     }
 
     @Test
+    void testLastAvailableSuffixIsUsedBeforeOverflow() {
+        final List<Condition> occupied = new ArrayList<>(List.of(Filters.eq("id", 0)));
+        for (int i = 1; i <= 10; i++) {
+            occupied.add(Filters.eq("id_" + (Integer.MAX_VALUE - i), i));
+        }
+        final SqlBuilder parent = Dsl.NSB.select("id").from("t").where(Filters.and(occupied));
+        // Model a near-exhausted counter without generating billions of bindings.
+        parent._namedParameterNameOccurrences.put("id", Integer.MAX_VALUE - 12);
+        final SP result = parent.union(Dsl.NSB.select("id").from("u").where(repeated(2))).build();
+        final List<String> names = ParsedSql.parse(result.query()).namedParameters();
+        assertEquals(List.of("id_" + (Integer.MAX_VALUE - 11), "id_" + Integer.MAX_VALUE), names.subList(11, 13));
+        assertEquals(List.of(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0, 1), result.parameters());
+    }
+
+    @Test
     void testOverflowFallsBackWithoutChangingNames() {
         final List<Condition> parentConditions = new ArrayList<>(List.of(Filters.eq("id", -1)));
         for (int i = 12; i >= 0; i--) {
@@ -439,6 +470,19 @@ class QueryBuilderCompositionTuningTest {
         assertNull(current.get());
         assertEquals(Dsl.NSC.update(Account.class).build(), result);
         assertThrows(IllegalStateException.class, builder::build);
+    }
+
+    @Test
+    void testRenameSkipsLiteralColonsAndIncompleteMyBatisMarkers() {
+        final SqlBuilder named = Dsl.NSC.select("id").from("t").where(Filters.eq("id", 1));
+        final SqlBuilder json = Dsl.NSC.select("JSON_OBJECT('key' : value)").from("u").where(Filters.eq("id", 2));
+        QueryTestSupport.assertSql("SELECT id FROM t WHERE id = :id UNION SELECT JSON_OBJECT('key' : value) FROM u WHERE id = :id_2", List.of(1, 2),
+                named.union(json).build());
+
+        final SqlBuilder myBatis = Dsl.MSC.select("id").from("t").where(Filters.eq("id", 1));
+        final SqlBuilder incomplete = Dsl.MSC.select("x = #{open").from("s").where(Filters.eq("id", 2));
+        QueryTestSupport.assertSql("SELECT id FROM t WHERE id = #{id} UNION SELECT x = #{open FROM s WHERE id = #{id_2}", List.of(1, 2),
+                myBatis.union(incomplete).build());
     }
 
     @Test
@@ -482,6 +526,49 @@ class QueryBuilderCompositionTuningTest {
     }
 
     @Test
+    void testSeededChildWithoutBindingsStillRequiresCompatibleNamingState() {
+        final SqlBuilder named = Dsl.NSC.select("id").from("t").where(Filters.eq("id", 1));
+        final SqlBuilder child = Dsl.NSC.select("id").from("u");
+        final SqlBuilder parent = Dsl.PSC.select("id").from("v");
+        try {
+            named.seedNamedParameterOccurrences(child);
+            final IllegalArgumentException failure = assertThrows(IllegalArgumentException.class, () -> parent.union(child));
+            assertTrue(failure.getMessage().contains("same SQL policy"), failure.getMessage());
+            QueryTestSupport.assertSql("SELECT id FROM v UNION SELECT id FROM u", List.of(), parent.union("SELECT id FROM u").build());
+        } finally {
+            named.releaseResources();
+            child.releaseResources();
+            parent.releaseResources();
+        }
+    }
+
+    @Test
+    void testSeedingCopiesInheritedNamesAndCustomTokens() {
+        final SqlBuilder outer = Dsl.NSC.select("id").from("t").where(Filters.eq("id", 1));
+        final SqlBuilder middle = Dsl.NSC.select("id").from("u");
+        final Dsl custom = Dsl.forDialect(Dsl.NSC.sqlDialect().toBuilder().namedParameterHandler((sql, name) -> sql.append('@').append(name)).build());
+        final SqlBuilder inner = custom.select("id").from("v");
+        final SqlBuilder positional = Dsl.PSC.select("id").from("w");
+        try {
+            outer.seedStructuredNamedParameterOccurrences(middle);
+            middle.where(Filters.eq("id", 2));
+            middle.seedNamedParameterOccurrences(inner);
+            inner.where(Filters.eq("id", 3));
+            inner.seedNamedParameterOccurrences(positional);
+            assertEquals(Map.of("id_3", "@id_3"), positional._renderedNamedParameterTokens);
+            QueryTestSupport.assertSql("SELECT id FROM w WHERE id = ?", List.of(4), positional.where(Filters.eq("id", 4)).build());
+            QueryTestSupport.assertSql("SELECT id FROM v WHERE id = @id_3", List.of(3), inner.build());
+            QueryTestSupport.assertSql("SELECT id FROM u WHERE id = :id_2", List.of(2), middle.build());
+            QueryTestSupport.assertSql("SELECT id FROM t WHERE id = :id", List.of(1), outer.build());
+        } finally {
+            positional.releaseResources();
+            inner.releaseResources();
+            middle.releaseResources();
+            outer.releaseResources();
+        }
+    }
+
+    @Test
     void testSnapshotMergesCheckGeneratedNamesInStructuredAncestors() {
         for (final SqlPolicy policy : List.of(SqlPolicy.NAMED_SQL, SqlPolicy.IBATIS_SQL)) {
             final Dsl dsl = Dsl.forDialect(Dsl.NSC.sqlDialect().toBuilder().sqlPolicy(policy).build());
@@ -498,6 +585,26 @@ class QueryBuilderCompositionTuningTest {
                 assertEquals(policy == SqlPolicy.NAMED_SQL ? sql : sql.replaceAll(":([a-z_0-9]+)", "#{$1}"), result.query());
                 assertEquals(List.of(0, 1, 2, 3), result.parameters());
             }
+        }
+    }
+
+    @Test
+    void testSubclassChildInheritsNamesFromEveryAncestorDuringUnion() {
+        final SqlBuilder outer = Dsl.NSC.select("id").from("t").where(Filters.eq("id", 1));
+        final SqlBuilder middle = Dsl.NSC.select("id").from("u");
+        final SqlBuilder child = new SqlBuilder(Dsl.NSC.sqlDialect()) {
+        };
+        try {
+            outer.seedStructuredNamedParameterOccurrences(middle);
+            child._op = OperationType.QUERY;
+            child._propOrColumnNames = List.of("id");
+            child.from("v").where(Filters.eq("id", 2));
+            QueryTestSupport.assertSql("SELECT id FROM u UNION SELECT id FROM v WHERE id = :id_2", List.of(2), middle.union(child).build());
+            QueryTestSupport.assertSql("SELECT id FROM t WHERE id = :id", List.of(1), outer.build());
+        } finally {
+            child.releaseResources();
+            middle.releaseResources();
+            outer.releaseResources();
         }
     }
 

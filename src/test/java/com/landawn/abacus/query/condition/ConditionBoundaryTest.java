@@ -3,6 +3,7 @@ package com.landawn.abacus.query.condition;
 import static com.landawn.abacus.util.NamingPolicy.SNAKE_CASE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeout;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -15,8 +16,53 @@ import org.junit.jupiter.api.Test;
 
 import com.landawn.abacus.query.Filters;
 import com.landawn.abacus.query.SortDirection;
+import com.landawn.abacus.util.NamingPolicy;
 
 class ConditionBoundaryTest {
+    @Test
+    void testJoinConnectorsExposedByEscapedQuotesAndHashComments() {
+        // With backslash escapes the second quote is data and the third closes the string.
+        assertThrows(IllegalArgumentException.class, () -> new CrossJoin("t 'a\\'b' --x ON x = y"));
+        assertThrows(IllegalArgumentException.class, () -> new CrossJoin("t # (\n --x USING (id)"));
+    }
+
+    @Test
+    void testNestedOperandsWithDifferentLengthsAreUnequal() {
+        final Equal id = new Equal("id", 1);
+        assertNotEquals(new And(new Or(id)), new And(new Or(id, new Equal("id", 2))));
+        final Equal data = new Equal("data", new Object[] { 1 });
+        assertNotEquals(data, new Equal("data", new Object[] { 1, 2 }));
+        assertNotEquals(data, new Equal("data", 1));
+        assertNotEquals(new Equal("data", new Object[] { new Object[] { 1 } }), data);
+    }
+
+    @Test
+    void testRawBindingsRejectColumnReferencesByIndex() {
+        final IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+                () -> new SubQuery("SELECT ?, ?", List.of(1, NamedProperty.of("firstName"))));
+        assertTrue(failure.getMessage().contains("parameters[1]"), failure.getMessage());
+    }
+
+    @Test
+    void testSnapshotCapturesCustomCellAndItsCurrentChild() {
+        final Cell source = new Cell(Operator.NOT, Filters.eq("userId", 7)) {
+            @Override
+            public String toSql(final NamingPolicy policy) {
+                throw new AssertionError("A snapshot must render the captured operator and operand");
+            }
+        };
+        final Condition snapshot = AbstractCondition.snapshotPredicate(source, "WHERE", null);
+        assertEquals(Operator.NOT, snapshot.operator());
+        assertEquals("NOT user_id = 7", snapshot.toSql(SNAKE_CASE));
+        assertEquals(List.of(7), snapshot.parameters());
+    }
+
+    @Test
+    void testUsingDistinguishesDollarQuoteOpenersFromDollarNames() {
+        assertEquals("USING ($, $tag-name)", new Using("$", "$tag-name").toString());
+        assertThrows(IllegalArgumentException.class, () -> new Using("$tag$name", "id"));
+    }
+
     @Test
     void usingChecksEachColumnBeforeRendering() {
         final String nested = "/* outer /* inner */ */";
@@ -60,6 +106,8 @@ class ConditionBoundaryTest {
             assertEquals(List.of(item, "id"), new SubQuery("t", List.of(item + ", id"), null).selectPropNames());
         }
         assertEquals(List.of("'#{literal'", "id"), new SubQuery("t", List.of("'#{literal', id"), null).selectPropNames());
+        assertEquals(List.of("'#{literal}'", "#{id, jdbcType=INTEGER}"),
+                new SubQuery("t", List.of("'#{literal}', #{id, jdbcType=INTEGER}"), null).selectPropNames());
     }
 
     @Test

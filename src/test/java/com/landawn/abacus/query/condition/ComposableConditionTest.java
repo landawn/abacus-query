@@ -74,6 +74,13 @@ public class ComposableConditionTest extends TestBase {
         assertThrows(IllegalArgumentException.class, () -> left.or(null));
     }
 
+    @Test
+    void testToSqlWithOperatorPreservesCustomRendererAndNamingPolicy() {
+        final ComposableCondition condition = new TestComposableCondition("orderCount", 3);
+        assertEquals("order_count = 3", condition.toSqlWithOperator(NamingPolicy.SNAKE_CASE, Operator.EQUAL));
+        assertEquals("orderCount = 3", condition.toSqlWithOperator(null, Operator.EQUAL));
+    }
+
     // Verifies XOR expands to the documented OR-of-ANDs structure.
     @Test
     void testXor() {

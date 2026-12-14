@@ -15,14 +15,175 @@ import org.junit.jupiter.api.Test;
 
 import com.landawn.abacus.annotation.Table;
 import com.landawn.abacus.query.condition.And;
+import com.landawn.abacus.query.condition.Binary;
 import com.landawn.abacus.query.condition.Condition;
 import com.landawn.abacus.query.condition.Criteria;
 import com.landawn.abacus.query.condition.GroupBy;
 import com.landawn.abacus.query.condition.Limit;
+import com.landawn.abacus.query.condition.Operator;
 import com.landawn.abacus.query.condition.OrderBy;
 import com.landawn.abacus.query.entity.Account;
+import com.landawn.abacus.util.OperationType;
 
 class QueryBuilderBoundaryTest {
+    @Test
+    void testCompoundOrderByPrefersAResultLabelOverAnEntityExpansion() {
+        // The subclass path decides whether to expand a sub-entity before calling the single-column sort hook.
+        final SqlBuilder builder = new SqlBuilder(PSC.sqlDialect()) {
+        };
+        builder._op = OperationType.QUERY;
+        builder._propOrColumnNames = List.of("id AS devices");
+        QueryTestSupport.assertSql("SELECT acc.id AS devices FROM account acc UNION SELECT 1 ORDER BY devices DESC", List.of(),
+                builder.from(Account.class).union("SELECT 1").orderBy("devices", SortDirection.DESC).build());
+    }
+
+    @Test
+    void testCrossJoinChecksForConnectorsAcrossMultipleComments() {
+        final SqlBuilder builder = PSC.select("id").from("t");
+        assertThrows(IllegalArgumentException.class, () -> builder.crossJoin("u /* one */ ON u.id = t.id /* two */"));
+        QueryTestSupport.assertSql("SELECT id FROM t CROSS JOIN u /* one */ other /* two */", List.of(),
+                builder.crossJoin("u /* one */ other /* two */").build());
+    }
+
+    @Test
+    void testDialectSpecificHashCommentsKeepColumnBoundaries() {
+        final Dsl mysql = dialect("MySQL");
+        QueryTestSupport.assertSql("SELECT id FROM t WHERE first_name #tail\n= 1 #more\n", List.of(),
+                mysql.select("id").from("t").where("firstName /* note */#tail\n= 1 /* note */#more").build());
+        QueryTestSupport.assertSql("SELECT id FROM t WHERE first_name", List.of(), mysql.select("id").from("t").where("firstName #").build());
+        QueryTestSupport.assertSql("SELECT id FROM t WHERE id # 2 = 1", List.of(),
+                dialect("PostgreSQL").select("id").from("t").where("id # 2 = 1 /* comment */").build());
+    }
+
+    @Test
+    void testEntityAliasRequiresACompleteIndexHint() {
+        final SqlBuilder builder = PSC.select("id");
+        for (final String hint : List.of("USE HASH (idx)", "FORCE INDEX FOR GROUP (idx)", "IGNORE KEY FOR FILTER (idx)", "USE INDEX", "WITH NOLOCK")) {
+            assertThrows(IllegalArgumentException.class, () -> builder.from(Account.class, "a " + hint), hint);
+        }
+        QueryTestSupport.assertSql("SELECT a.id AS \"id\" FROM account a USE INDEX FOR ORDER BY (idx)", List.of(),
+                builder.from(Account.class, "a USE INDEX FOR ORDER BY (idx)").build());
+    }
+
+    @Test
+    void testFragmentValidationIdentifiesTheOffendingMapKey() {
+        final IllegalArgumentException nonString = assertThrows(IllegalArgumentException.class,
+                () -> AbstractQueryBuilder.checkSqlFragmentKeysNotBlank(Map.of(42, "value"), "columns"));
+        assertEquals("columns keys must be non-blank strings, but found: 42", nonString.getMessage());
+        final IllegalArgumentException blank = assertThrows(IllegalArgumentException.class,
+                () -> AbstractQueryBuilder.checkSqlFragmentKeysNotBlank(Map.of(" ", "value"), "columns"));
+        assertEquals("Key in columns must not be null, empty, or blank", blank.getMessage());
+    }
+
+    @Test
+    void testInlineQueryRecognizesOnlyCompleteParenthesizedSelectsWithoutFrom() {
+        for (final String query : List.of("SELECT 1", "(SELECT 1)", "/* lead */ ( -- comment\n SELECT f(')') /* ) */ ) -- tail",
+                "((# note\nSELECT 1)) /* tail */", "(SELECT ##stage)")) {
+            assertTrue(AbstractQueryBuilder.isInlineQuery(query), query);
+        }
+        for (final String fragment : List.of("prefix SELECT 1", "(SELECT 1", "((SELECT 1)", "(SELECT 1) + 2", "(SELECT 1) /* open")) {
+            assertFalse(AbstractQueryBuilder.isInlineQuery(fragment), fragment);
+        }
+    }
+
+    @Test
+    void testJoinAfterCommaRequiresItsOwnConnector() {
+        final String source = "orders o ON o.id = t.id, users u";
+        QueryTestSupport.assertSql("SELECT id FROM t JOIN " + source, List.of(), PSC.select("id").from("t").join(source).build());
+        final String joined = "orders o ON o.id = t.id POSITIONAL JOIN items i ON i.id = o.id";
+        QueryTestSupport.assertSql("SELECT id FROM t JOIN " + joined, List.of(), PSC.select("id").from("t").join(joined).build());
+        final SqlBuilder incomplete = PSC.select("id").from("t").join(source + " JOIN items i");
+        assertThrows(IllegalStateException.class, incomplete::build);
+    }
+
+    @Test
+    void testLimitAndOffsetCannotReplaceAnEarlierLimit() {
+        final SqlBuilder builder = PSC.select("id").from("t").limit(2);
+        assertEquals("'LIMIT' has already been set and cannot be set again", assertThrows(IllegalStateException.class, () -> builder.limit(3, 4)).getMessage());
+        QueryTestSupport.assertSql("SELECT id FROM t LIMIT 2", List.of(), builder.build());
+    }
+
+    @Test
+    void testMultiColumnMyBatisBindingsFollowRowOrder() {
+        final Condition rows = Filters.in(List.of("userId", "itemId"), List.of(List.of(1, 2), List.of(3, 4)));
+        QueryTestSupport.assertSql("SELECT id FROM t WHERE (user_id, item_id) IN ((#{userId1}, #{itemId1}), (#{userId2}, #{itemId2}))", List.of(1, 2, 3, 4),
+                Dsl.MSC.select("id").from("t").where(rows).build());
+    }
+
+    @Test
+    void testNullComparisonsDoNotConsumeBindings() {
+        for (final Operator operator : List.of(Operator.NOT_EQUAL, Operator.NOT_EQUAL_ANSI, Operator.IS_NOT)) {
+            QueryTestSupport.assertSql("SELECT id FROM orders WHERE user_id IS NOT NULL", List.of(),
+                    PSC.select("id").from("orders").where(new Binary("userId", operator, null)).build());
+        }
+    }
+
+    @Test
+    void testRawClauseChecksParenthesesAcrossCommentReadings() {
+        final SqlBuilder builder = PSC.select("id").from("t");
+        try {
+            builder.checkRawClauseSubQuery("SELECT id FROM t WHERE (a = 1 /* one */ AND b = 2 /* two */)");
+            assertThrows(IllegalArgumentException.class, () -> builder.checkRawClauseSubQuery("SELECT id FROM t WHERE (a = 1 /* one */ AND b = 2 /* two */"));
+        } finally {
+            builder.releaseResources();
+        }
+    }
+
+    @Test
+    void testSetOperandsSkipCommentsAndNestedParenthesesInTheirOwnDialect() {
+        final String operand = "(SELECT abs(1) /* ) */ + 2 -- )\n)";
+        QueryTestSupport.assertSql("SELECT id FROM t UNION " + operand, List.of(), PSC.select("id").from("t").union(operand).build());
+        final String temp = "(SELECT ##stage\n)";
+        QueryTestSupport.assertSql("SELECT id FROM t UNION " + temp, List.of(), PSC.select("id").from("t").union(temp).build());
+        final String xor = "(SELECT 5 # 2)";
+        QueryTestSupport.assertSql("SELECT id FROM t UNION " + xor + "\n", List.of(), dialect("PostgreSQL").select("id").from("t").union(xor).build());
+
+        final SqlBuilder builder = PSC.select("id").from("t");
+        for (final String query : List.of("(SELECT 1 /* open)", "(/* open SELECT 1)", "(SELECT 1) /* open", "(SELECT 1 + (2)")) {
+            assertThrows(IllegalArgumentException.class, () -> builder.union(query), query);
+        }
+        QueryTestSupport.assertSql("SELECT id FROM t UNION SELECT 2", List.of(), builder.union("SELECT 2").build());
+    }
+
+    @Test
+    void testStagedDeleteRevalidatesTheTargetWhenRendered() {
+        // A subclass can supply the target directly, bypassing the DSL's factory checks.
+        final SqlBuilder builder = new SqlBuilder(PSC.sqlDialect()) {
+        };
+        builder._op = OperationType.DELETE;
+        builder._tableName = "/* missing table */";
+        final IllegalArgumentException failure = assertThrows(IllegalArgumentException.class, builder::build);
+        assertEquals("tableName must contain more than comments: /* missing table */", failure.getMessage());
+    }
+
+    @Test
+    void testUsingRechecksColumnsRenderedBySubclassBeforeCommitting() {
+        final SqlBuilder builder = new SqlBuilder(PSC.sqlDialect()) {
+            @Override
+            protected void appendColumnName(final String name) {
+                if ("legacyId".equals(name)) {
+                    _sb.append("legacy_id /* old */");
+                } else {
+                    super.appendColumnName(name);
+                }
+            }
+        };
+        builder._op = OperationType.QUERY;
+        builder._propOrColumnNames = List.of("id");
+        builder.from("orders").join("items");
+        final IllegalArgumentException failure = assertThrows(IllegalArgumentException.class, () -> builder.using("id", "legacyId"));
+        assertTrue(failure.getMessage().contains("SQL comment token"), failure.getMessage());
+        QueryTestSupport.assertSql("SELECT id FROM orders JOIN items USING (id, user_id)", List.of(), builder.using("id", "userId").build());
+    }
+
+    @Test
+    void testUsingValidationLeavesTheJoinAvailableAfterFailure() {
+        final SqlBuilder builder = PSC.select("id").from("orders").join("items");
+        assertThrows(IllegalArgumentException.class, () -> builder.using("( ( )  )"));
+        assertThrows(IllegalArgumentException.class, () -> builder.using("id", " "));
+        QueryTestSupport.assertSql("SELECT id FROM orders JOIN items USING (id, user_id)", List.of(), builder.using("id", "userId").build());
+    }
+
     @Test
     void duplicateMappedSetColumnsRollBackBeforeRetry() {
         final SqlBuilder builder = PSC.update("profile", AbstractQueryBuilderTest.DivergentColumnProfile.class);
@@ -426,6 +587,9 @@ class QueryBuilderBoundaryTest {
         assertTrue(hashQualified.endsWith("WHERE t. # note\nfirst_name = 1"), hashQualified);
         final String blockQualified = my.select("*").from(Account.class, "a").where("-- Keep comments\nt. /* c */ firstName = 1").build().query();
         assertTrue(blockQualified.endsWith("WHERE t. /* c */ first_name = 1"), blockQualified);
+
+        QueryTestSupport.assertSql("SELECT a.id AS \"id\" FROM account a WHERE a /* note */ .first_name = 1", List.of(),
+                PSC.select("id").from(Account.class, "a").where("-- Keep comments\na /* note */ .firstName = 1").build());
 
         // Delimited qualifiers followed by a retained comment still convert the unquoted column part.
         final String hashDelim = my.select("*").from("t").where("\"T\" # note\n.firstName = 1").build().query();

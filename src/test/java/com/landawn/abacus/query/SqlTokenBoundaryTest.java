@@ -12,6 +12,120 @@ import org.junit.jupiter.api.Test;
 
 class SqlTokenBoundaryTest {
     @Test
+    void testCommentScanningAcrossQuoteAndLineEndingModes() {
+        assertFalse(QueryUtil.hasUnterminatedBlockComment("SELECT '\\' , `\\` -- /*"));
+        assertTrue(QueryUtil.hasUnterminatedBlockComment("b'x\\'y' AND c = 'C:\\' -- end\r /* open '"));
+        assertTrue(QueryUtil.hasUnterminatedBlockComment("a[1 /* unfinished"));
+        assertFalse(QueryUtil.hasUnterminatedBlockComment("[a -- /*"));
+    }
+
+    @Test
+    void testCommentTokensDistinguishEmptyTextFromPaddedWords() {
+        assertTrue(SqlParser.isCommentOrSpaceToken("/* note */"));
+        assertTrue(SqlParser.isCommentOrSpaceToken("-- note"));
+        assertTrue(SqlParser.isCommentOrSpaceToken(""));
+        assertTrue(SqlParser.isCommentOrSpaceToken(null));
+        assertFalse(SqlParser.isCommentOrSpaceToken(" x"));
+    }
+
+    @Test
+    void testConflictUpdateRequiresAdjacentKeywords() {
+        final String insert = "INSERT INTO t VALUES (1) ";
+        for (final String token : List.of("42", "'literal'", "\"quoted\"", "[column]", "`key`")) {
+            final String interrupted = insert + "ON " + token + " CONFLICT DO UPDATE SET x = 2";
+            final String interruptedAction = insert + "ON CONFLICT DO " + token + " UPDATE SET x = 2";
+            assertTrue(SqlParser.isReadOrInsertQuery(interrupted), interrupted);
+            assertTrue(SqlParser.isReadOrInsertQuery(interruptedAction), interruptedAction);
+            assertFalse(SqlParser.isReadOrInsertQuery(interruptedAction + " ON CONFLICT DO UPDATE SET y = 3"), token);
+        }
+    }
+
+    @Test
+    void testCursorRetainsTheBoundsOfLongQuotedExpressions() {
+        final String literal = "q'[" + "x".repeat(1100) + "]'";
+        final String sql = "SELECT " + literal + ", [total]]cost]";
+        final SqlParser.TokenCursor cursor = SqlParser.cursor(sql);
+        for (final String token : List.of("SELECT", literal, ",", "[total]]cost]")) {
+            assertTrue(cursor.next());
+            assertEquals(token, cursor.token());
+            assertEquals(token, sql.substring(cursor.startIndex(), cursor.endIndex()));
+        }
+        assertFalse(cursor.next());
+    }
+
+    @Test
+    void testDynamicPlaceholdersFollowingQuotedCommentText() {
+        final var local = DynamicQuery.builder();
+        local.where().append("note = '/*' AND [customer's id] IN (").appendPlaceholders(2).append(")");
+        assertEquals("WHERE note = '/*' AND [customer's id] IN (?, ? )", local.build());
+
+        final var merged = DynamicQuery.builder();
+        merged.select().append("[a]]b] /* ok */");
+        merged.where().append("x='/*' AND y IN (").appendPlaceholders(2).append(")");
+        assertEquals("SELECT [a]]b] /* ok */ WHERE x='/*' AND y IN (?, ? )", merged.build());
+    }
+
+    @Test
+    void testHashAfterUsingNeedsAMergeTarget() {
+        // The hash starts a comment after a derived table or a broken target, even when USING precedes it.
+        for (final String prefix : List.of("SELECT * FROM f(x) USING", "MERGE INTO ) USING", "MERGE INTO ] USING", "MERGE INTO + USING",
+                "MERGE INTO a.b.c.d.e USING")) {
+            final String sql = prefix + " #note :ignored\n WHERE id = :id";
+            assertEquals(List.of("id"), ParsedSql.parse(sql).namedParameters(), prefix);
+        }
+        // PERCENT without a preceding TOP expression cannot introduce a temporary table either.
+        assertEquals(-1, SqlParser.indexOfToken("PERCENT #note WHERE", "WHERE", 0, false));
+        final ParsedSql merge = ParsedSql.parse("MERGE INTO dbo.t WITH (HOLDLOCK) USING #src s ON t.id = :id AND s.id = :other");
+        assertEquals("MERGE INTO dbo.t WITH (HOLDLOCK) USING #src s ON t.id = ? AND s.id = ?", merge.parameterizedSql());
+        assertEquals(List.of("id", "other"), merge.namedParameters());
+    }
+
+    @Test
+    void testMyBatisOptionsAndBracketedKeysStayInsideTheirBindings() {
+        final ParsedSql sql = ParsedSql.parse("SELECT #{a, option=?} + #{row[0]}, arr[#{ids[1]}]");
+        assertEquals("SELECT ? + ?, arr[?]", sql.parameterizedSql());
+        assertEquals(List.of("a", "row[0]", "ids[1]"), sql.namedParameters());
+        assertArrayEquals(new int[0], sql.positionalParameterOffsets());
+
+        final ParsedSql paths = ParsedSql.parse("SELECT #{[a]}, #{a.[b]}, #{a[?]}");
+        assertEquals("SELECT ?, ?, ?", paths.parameterizedSql());
+        assertEquals(List.of("[a]", "a.[b]", "a[?]"), paths.namedParameters());
+
+        final ParsedSql adjacent = ParsedSql.parse("SELECT #{a}#{b, jdbcType=BIGINT}.[amount]");
+        assertEquals("SELECT ? ?.[amount]", adjacent.parameterizedSql());
+        assertEquals(List.of("a", "b"), adjacent.namedParameters());
+    }
+
+    @Test
+    void testNestedCommentAndArrayExpressionsAreReadQueries() {
+        for (final String query : List.of("SELECT 'x\\'abc' /* nested /* hi */ */ -- '", "SELECT a--b /* outer /* inner */ /* tail */ */ FROM t",
+                "SELECT ARRAY [( SELECT 1)]", "SELECT arr[1] [( SELECT 2)]", "SELECT [subtotal (   SELECT count(*) FROM t)]")) {
+            assertTrue(SqlParser.isSyntacticallyReadQuery(query), query);
+        }
+    }
+
+    @Test
+    void testNestedCommentsBeforeInsertOrReplace() {
+        final String insert = "INSERT OR REPLACE INTO t VALUES (1)";
+        assertTrue(SqlParser.isInsertOrReplaceQuery("/* outer /* inner */ tail */ " + insert));
+        assertTrue(SqlParser.isInsertOrReplaceQuery("/* note */ " + insert + " -- tail"));
+        // A flat comment ends after "inner". With nesting, the second opener needs a second closer.
+        assertTrue(SqlParser.isInsertOrReplaceQuery("/* outer /* inner */ " + insert));
+        assertFalse(SqlParser.isInsertOrReplaceQuery("/* outer /* inner */ " + insert + " */ SELECT 1"));
+    }
+
+    @Test
+    void testPositionalOffsetsInSubscriptsAndUnfinishedJsonExpressions() {
+        final String array = "SELECT ARRAY[? -- ?\n, ?]";
+        assertArrayEquals(new int[] { array.indexOf('?'), array.lastIndexOf('?') }, ParsedSql.parse(array).positionalParameterOffsets());
+        for (final String sql : List.of("SELECT JSON_OBJECT(KEY ?", "SELECT JSON_OBJECT(KEY value ? COALESCE(", "SELECT JSON_OBJECT(KEY value ? foo",
+                "SELECT ARRAY[JSON_OBJECT(KEY value ? arr[idx] VALUE ?)]", "SELECT arr[?", "SELECT ARRAY[? ,", "SELECT ?- ?::text []::line",
+                "SELECT cost$usd[?]")) {
+            assertArrayEquals(new int[] { sql.lastIndexOf('?') }, ParsedSql.parse(sql).positionalParameterOffsets(), sql);
+        }
+    }
+
+    @Test
     void sortModifiersNeedAKeyButKeywordNamesCanStillBeKeys() {
         for (final String spec : List.of("DESC", "a, ASC", "NULLS LAST", "x, DESC NULLS FIRST")) {
             assertThrows(IllegalArgumentException.class, () -> QueryUtil.checkRenderedSortItems(spec));

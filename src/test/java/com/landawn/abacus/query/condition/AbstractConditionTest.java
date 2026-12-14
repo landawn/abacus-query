@@ -736,6 +736,14 @@ public class AbstractConditionTest extends TestBase {
         }
 
         @Test
+        void testExpressionRenderingSurvivesMissingOptionalMethodDependency() throws Exception {
+            final Class<?> type = defineWithoutOptionalDependency(OptionalDependencyPublicAnd.class);
+            final Condition isolated = (Condition) type.getConstructor(Condition[].class).newInstance((Object) new Condition[] { Filters.eq("id", 7) });
+            assertThrows(NoClassDefFoundError.class, () -> type.getMethod("toSql", NamingPolicy.class));
+            assertEquals("flag = (((id = 7)))", SqlExpression.eq("flag", isolated));
+        }
+
+        @Test
         void testGetOperator() {
             AbstractCondition condition = new Equal("name", "John");
             assertEquals(Operator.EQUAL, condition.operator());
@@ -1792,6 +1800,10 @@ public class AbstractConditionTest extends TestBase {
         void testClauseClassificationHandlesIncompleteAndAmbiguousPredicates() {
             assertFalse(AbstractCondition.isClause((Condition) null));
             assertFalse(AbstractCondition.isOnOrUsing((Condition) null));
+            assertTrue(AbstractCondition.isEmptyLiteral(null));
+            assertTrue(AbstractCondition.isEmptyLiteral(""));
+            assertFalse(AbstractCondition.isOnOrUsing(new SqlExpression("")));
+            assertThrows(IllegalArgumentException.class, () -> new OrderBy(new SqlExpression("MINUS ((SELECT 1)")));
             assertFalse(AbstractCondition.isClause(new SqlExpression("LEFT OUTER")));
             for (final String expression : List.of("offset", "offset ~", "offset NOT = 1", "offset NOT ~ 'x'", "offset SIMILAR'x'", "offset REGEXP",
                     "offset REGEXP = 1", "offset NOT NOT IN (1)", "offset NOT'x'")) {
@@ -1843,6 +1855,13 @@ public class AbstractConditionTest extends TestBase {
 
     @Nested
     class Validation {
+        @Test
+        void testCapacityFallsBackForEmptyAndOverflowingEstimates() {
+            assertEquals(64, AbstractCondition.safeCapacity(0, 16, 64));
+            assertEquals(64, AbstractCondition.safeCapacity(Integer.MAX_VALUE, 16, 64));
+            assertEquals(48, AbstractCondition.safeCapacity(3, 16, 64));
+        }
+
         @Test
         void testIndexedListElementValidatorAgreesWithTheSingleOperandValidator() {
             // the list/row validators skip non-Condition elements without building their name[index]; that is

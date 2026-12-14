@@ -18,9 +18,42 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
 
+import com.landawn.abacus.annotation.Transient;
 import com.landawn.abacus.query.condition.Or;
+import com.landawn.abacus.query.entity.Account;
+import com.landawn.abacus.util.NamingPolicy;
 
 class QueryUtilityTuningTest {
+    @Test
+    void testAffectedSortItemsKeepTheirPositionsAcrossCommentsAndNestedCalls() {
+        final String first = "COALESCE(a, IF(b, '#', c)) /* #, */ -- #,\n";
+        final String source = first + ", #lost\n DESC, lastName";
+        final String rendered = first + ", DESC, last_name";
+        final IllegalArgumentException failure = assertThrows(IllegalArgumentException.class, () -> QueryUtil.checkRenderedSortItems(source, rendered, true));
+        assertEquals("Each GROUP BY or ORDER BY item must contain more than comments: " + rendered, failure.getMessage());
+
+        // A direction can itself be a column name in an item unaffected by stripping.
+        QueryUtil.checkRenderedSortItems(first + ", DESC, name # tail", first + ", DESC, name", true);
+        QueryUtil.checkRenderedSortItems("DESC, userName", "DESC, user_name");
+    }
+
+    @Test
+    void testAllEqualMissingCollectionHasNoDefaultPrimitiveId() {
+        for (final Account account : List.of(new Account(), new Account().setDevices(List.of()))) {
+            final var predicate = Filters.allEqual(account, List.of("devices.id"));
+            assertEquals("((devices.id IS NULL))", predicate.toString());
+            assertTrue(predicate.parameters().isEmpty());
+        }
+    }
+
+    @Test
+    void testAllEqualRejectsAnEntityWithoutSelectableProperties() {
+        final TransientRow row = new TransientRow();
+        final IllegalArgumentException failure = assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(row));
+        assertTrue(failure.getMessage().contains("no selectable property"), failure.getMessage());
+        assertEquals(failure.getMessage(), assertThrows(IllegalArgumentException.class, () -> Filters.anyOfAllEqual(List.of(row))).getMessage());
+    }
+
     @Test
     void testAlternativeQuotesDoNotHideAnOpenComment() {
         for (final String literal : List.of("q'[it's]'", "nQ'(it's)'", "'''it's'''", "\"\"\"a\"b\"\"\"")) {
@@ -44,6 +77,14 @@ class QueryUtilityTuningTest {
         assertEquals(1, inferredRows.snapshots);
         assertEquals(1, explicitRows.snapshots);
         assertEquals(1, names.snapshots);
+    }
+
+    @Test
+    void testCastTypeModifiersAndSubscriptsDistinguishAliasesFromIndexes() {
+        assertEquals("(scores:: numeric (10, 2)[])[my_index]", QueryUtil.convertPropName("(scores:: numeric (10, 2)[])[myIndex]", NamingPolicy.SNAKE_CASE));
+        assertEquals("(scores:: myType[])[my_index]", QueryUtil.convertPropName("(scores:: myType[])[myIndex]", NamingPolicy.SNAKE_CASE));
+        assertEquals("(foo(bar)[])[MyAlias]", QueryUtil.convertPropName("(foo(bar)[])[MyAlias]", NamingPolicy.SNAKE_CASE));
+        assertEquals("\"Column\"x + first_name", QueryUtil.convertPropName("\"Column\"x + firstName", NamingPolicy.SNAKE_CASE));
     }
 
     @Test
@@ -113,6 +154,47 @@ class QueryUtilityTuningTest {
         assertTrue(QueryUtil.hasUnterminatedBlockComment("n = q'[it's]' /* x '"));
         assertFalse(QueryUtil.hasUnterminatedBlockComment("a // it's\n/* x 'y' */"));
         assertFalse(QueryUtil.hasUnterminatedBlockComment("n = q'[it's]' /* x ' */"));
+    }
+
+    @Test
+    void testMisalignedDollarQuotedSubscriptIsCopiedVerbatim() {
+        final String source = "items[$$a'b$$]";
+        final StringBuilder rendered = new StringBuilder();
+        // If custom tokens cannot be located, converting only a guessed prefix could corrupt the literal.
+        final int start = QueryUtil.appendRawExpression(rendered, source, List.of("other[$$a'b$$]"), SqlParser.tokenizer(), false, word -> "converted",
+                word -> "converted");
+        assertEquals(0, start);
+        assertEquals(source, rendered.toString());
+    }
+
+    @Test
+    void testMySqlSortModifiersSeparatedByCommentsStillNeedAKey() {
+        for (final String trivia : List.of("/* note */", "-- note\n", "# note\n")) {
+            final String rendered = "id, ASC NULLS " + trivia + " FIRST";
+            assertThrows(IllegalArgumentException.class, () -> QueryUtil.checkRenderedSortItems("id, #lost\n ASC NULLS FIRST", rendered, true), trivia);
+            assertThrows(IllegalArgumentException.class, () -> QueryUtil.checkRenderedSortItems(null, "id, " + trivia + " DESC", true), trivia);
+            QueryUtil.checkRenderedSortItems(null, "id, " + trivia + " lastName DESC", true);
+        }
+        for (final String comment : List.of("/* unfinished", "-- trailing", "# trailing")) {
+            assertThrows(IllegalArgumentException.class, () -> QueryUtil.checkRenderedSortItems(null, "id, " + comment, true), comment);
+        }
+        QueryUtil.checkRenderedSortItems(null, "NULLS, NULLS + 1, NULLS other, col--1, #{x, jdbcType=INTEGER}", true);
+    }
+
+    @Test
+    void testOnlyCompleteMyBatisMarkersProtectSortItemCommas() {
+        for (final String marker : List.of("#{id}", "#{ id, jdbcType=INTEGER}", "#{x}#{y, jdbcType=VARCHAR}")) {
+            QueryUtil.checkRenderedSortItems(marker + ", desc, name # tail", marker + ", desc, name");
+            assertThrows(IllegalArgumentException.class, () -> QueryUtil.checkRenderedSortItems(marker + ", #gone\n DESC", marker + ", DESC"), marker);
+        }
+        for (final String malformed : List.of("#{id", "#{ ", "#{a, #{b}")) {
+            assertThrows(IllegalArgumentException.class, () -> QueryUtil.checkRenderedSortItems(malformed + ", DESC"), malformed);
+        }
+    }
+
+    @Test
+    void testPatternRequiresAValueForAValidProperty() {
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> Filters.contains("name", null)).getMessage().contains("propValue"));
     }
 
     @Test
@@ -203,6 +285,11 @@ class QueryUtilityTuningTest {
     }
 
     public static class NoProperties {
+    }
+
+    public static class TransientRow {
+        @Transient
+        public int id;
     }
 
     private static final class SnapshotCollection<T> extends AbstractCollection<T> {
