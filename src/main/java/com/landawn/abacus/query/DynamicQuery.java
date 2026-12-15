@@ -270,6 +270,10 @@ public final class DynamicQuery {
         // that character plus the fragment. Whether they join is unknown: the '/' may close an earlier "*/" (then
         // "/* note */" + "* -- c" is no "/*" opener and the "--" starts a comment), so both readings are checked.
         final char before = fragmentStart > 0 ? sb.charAt(fragmentStart - 1) : 0;
+        if (!state.mayEndInsideOpenRegion && !hasRegionDelimiter(fragment, before)) {
+            state.previousQuotedMarker = 0;
+            return sb;
+        }
         // A balanced, independent block cannot cover a later marker, even if the quote
         // state changes at merge time. Keep rescanning only for ambiguous delimiters.
         if (!state.mayHaveOpenBlock) {
@@ -431,6 +435,23 @@ public final class DynamicQuery {
      */
     private static boolean mayOpenLineComment(final String text) {
         return text.contains("--") || text.contains("//") || AbstractQueryBuilder.mayOpenHashComment(text);
+    }
+
+    // One pass for ordinary column names, comparisons and placeholder frames. Include possible
+    // openers spanning the append boundary, such as a slash followed by an asterisk.
+    private static boolean hasRegionDelimiter(final String text, final char before) {
+        if (before == '/' && text.startsWith("*")) {
+            return true;
+        }
+        for (int i = 0, length = text.length(); i < length; i++) {
+            switch (text.charAt(i)) {
+                case '\'', '"', '`', '[', ']', '$', '#', '/', '-':
+                    return true;
+                default:
+                    break;
+            }
+        }
+        return false;
     }
 
     private static boolean mayEndInsideLineComment(final String text) {
@@ -925,13 +946,11 @@ public final class DynamicQuery {
      */
     public static class Builder {
 
-        // Clause buffers are plain, small StringBuilders on purpose. Do NOT switch them to Objectory.createStringBuilder():
-        // that shared pool is a single ArrayBlockingQueue with one global lock (3 lock acquisitions per borrow/recycle pair,
-        // ~12 per build), which serialised concurrent builds across the whole JVM (8 threads built fewer queries/s than 1),
-        // and it hands out 16 KB buffers for fragments of ~5-20 chars. Short-lived 64-char builders are cheaper even uncontended.
+        // SELECT receives the complete statement and WHERE can grow with the number of bindings.
+        // Reuse buffers for those two clauses and keep the other short fragments local.
 
         /** The {@link SelectClause} for this builder. */
-        private SelectClause selectClause = new SelectClause(new StringBuilder(64));
+        private SelectClause selectClause = new SelectClause(QueryUtil.borrowSqlBuffer());
 
         /** The {@link FromClause} for this builder. */
         private FromClause fromClause;
@@ -1029,7 +1048,7 @@ public final class DynamicQuery {
             checkNotBuilt();
 
             if (fromClause == null) {
-                fromClause = new FromClause(new StringBuilder(64));
+                fromClause = new FromClause(new StringBuilder(32));
             }
 
             return fromClause;
@@ -1053,7 +1072,7 @@ public final class DynamicQuery {
             checkNotBuilt();
 
             if (whereClause == null) {
-                whereClause = new WhereClause(new StringBuilder(64));
+                whereClause = new WhereClause(QueryUtil.borrowSqlBuffer());
             }
 
             return whereClause;
@@ -1077,7 +1096,7 @@ public final class DynamicQuery {
             checkNotBuilt();
 
             if (groupByClause == null) {
-                groupByClause = new GroupByClause(new StringBuilder(64));
+                groupByClause = new GroupByClause(new StringBuilder(32));
             }
 
             return groupByClause;
@@ -1101,7 +1120,7 @@ public final class DynamicQuery {
             checkNotBuilt();
 
             if (havingClause == null) {
-                havingClause = new HavingClause(new StringBuilder(64));
+                havingClause = new HavingClause(new StringBuilder(32));
             }
 
             return havingClause;
@@ -1125,7 +1144,7 @@ public final class DynamicQuery {
             checkNotBuilt();
 
             if (orderByClause == null) {
-                orderByClause = new OrderByClause(new StringBuilder(64));
+                orderByClause = new OrderByClause(new StringBuilder(32));
             }
 
             return orderByClause;
@@ -1890,8 +1909,8 @@ public final class DynamicQuery {
 
         /**
          * Builds the final SQL string from all the components and releases resources.
-         * This method MUST be called to get the SQL. The clause buffers are plain, unpooled {@link StringBuilder}s, so a
-         * builder that is never built leaks nothing.
+         * Call this method to obtain the SQL and return reusable buffers to the bounded pool.
+         * The pool holds no references to live builders or their buffers.
          * After calling {@code build()}, this builder is closed and must not be reused: any subsequent
          * call to a builder method (including {@code build()} itself) throws {@link IllegalStateException}.
          *
@@ -1963,8 +1982,10 @@ public final class DynamicQuery {
                 }
 
                 if (whereClause != null) {
+                    final StringBuilder buffer = whereClause.sb;
                     whereClause.close();
                     whereClause = null;
+                    QueryUtil.recycleSqlBuffer(buffer);
                 }
 
                 if (groupByClause != null) {
@@ -1986,8 +2007,10 @@ public final class DynamicQuery {
                 moreParts = null;
 
                 if (selectClause != null) {
+                    final StringBuilder buffer = selectClause.sb;
                     selectClause.close();
                     selectClause = null;
+                    QueryUtil.recycleSqlBuffer(buffer);
                 }
             }
         }

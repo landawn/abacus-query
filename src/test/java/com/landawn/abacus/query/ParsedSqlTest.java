@@ -216,6 +216,9 @@ public class ParsedSqlTest extends TestBase {
         void testParse_cachedInstanceIsSharedAcrossThreads() throws Exception {
             final String[] sqls = new String[8];
             final ParsedSql[] expected = new ParsedSql[sqls.length];
+            final String positional = "SELECT id FROM shared_cache_t WHERE id IN (" + QueryUtil.placeholders(1024) + ")";
+            final ParsedSql shared = ParsedSql.parse(positional);
+            final int[] expectedOffsets = java.util.stream.IntStream.range(0, positional.length()).filter(i -> positional.charAt(i) == '?').toArray();
 
             for (int i = 0; i < sqls.length; i++) {
                 sqls[i] = "SELECT * FROM shared_cache_t WHERE id = :id AND k = " + i + " AND x IN (:xs)";
@@ -232,6 +235,12 @@ public class ParsedSqlTest extends TestBase {
                     final int offset = t;
                     results.add(executor.submit(() -> {
                         start.await();
+
+                        // First readers can race. A caller may adjust its own offsets without
+                        // changing another reader's view of the shared statement.
+                        final int[] positions = shared.positionalParameterOffsets();
+                        assertArrayEquals(expectedOffsets, positions);
+                        Arrays.fill(positions, -1);
 
                         for (int i = 0; i < 20_000; i++) {
                             final int k = (i + offset) % sqls.length;
@@ -254,6 +263,7 @@ public class ParsedSqlTest extends TestBase {
                 executor.shutdownNow();
             }
 
+            assertArrayEquals(expectedOffsets, shared.positionalParameterOffsets());
             assertEquals(List.of("id", "xs"), expected[0].namedParameters());
             assertEquals("SELECT * FROM shared_cache_t WHERE id = ? AND k = 0 AND x IN (?)", expected[0].parameterizedSql());
         }
@@ -4477,6 +4487,78 @@ public class ParsedSqlTest extends TestBase {
             assertEquals("SELECT * FROM users", parsed.parameterizedSql());
             assertFalse(parsed.parameterizedSql().endsWith(";"));
             assertFalse(parsed.parameterizedSql().endsWith(" "));
+        }
+
+        @Test
+        void testSimplePositionalStatementsKeepOffsetsInTheTrimmedSource() {
+            for (final int size : new int[] { 1, 2, 16, 17, 1024, 4096 }) {
+                final String sql = "SELECT id FROM t WHERE score >= ? AND id IN (" + QueryUtil.placeholders(size) + ") AND active=? ; ;";
+                final ParsedSql parsed = ParsedSql.parse("  " + sql + "\n", null);
+                assertEquals(sql, parsed.originalSql());
+                assertEquals(sql.substring(0, sql.lastIndexOf('?') + 1), parsed.parameterizedSql());
+                assertTrue(parsed.isDataOperation());
+                assertEquals(size + 2, parsed.parameterCount());
+                assertTrue(parsed.namedParameters().isEmpty());
+                final int[] expected = java.util.stream.IntStream.range(0, sql.length()).filter(i -> sql.charAt(i) == '?').toArray();
+                final int[] first = parsed.positionalParameterOffsets();
+                assertArrayEquals(expected, first);
+                first[0] = -1;
+                assertArrayEquals(expected, parsed.positionalParameterOffsets());
+                assertArrayEquals(Arrays.stream(expected).map(i -> i + 2).toArray(), QueryUtil.positionalParameterOffsets("  " + sql));
+            }
+        }
+
+        @Test
+        void testSimpleBindingsAndFullSyntaxHaveTheSameResult() {
+            for (final String marker : List.of(":id", "#{id}", "?")) {
+                final String sql = "UPDATE t SET a=" + marker + ", b = " + marker + " WHERE c IN (" + marker + ", " + marker + ")";
+                final ParsedSql parsed = ParsedSql.parse(sql, null);
+                final ParsedSql withComment = ParsedSql.parse("/* leading */ " + sql, null);
+                assertEquals("UPDATE t SET a=?, b = ? WHERE c IN (?, ?)", parsed.parameterizedSql());
+                assertEquals(parsed.parameterizedSql(), withComment.parameterizedSql());
+                assertEquals(parsed.namedParameters(), withComment.namedParameters());
+                assertEquals(4, parsed.parameterCount());
+                assertEquals(parsed.parameterCount(), withComment.parameterCount());
+            }
+
+            final ParsedSql named = ParsedSql.parse("SELECT :x, :x2, :x, :X, :_name FROM t;", null);
+            assertEquals(List.of("x", "x2", "x", "X", "_name"), named.namedParameters());
+            assertEquals("SELECT ?, ?, ?, ?, ? FROM t", named.parameterizedSql());
+            assertArrayEquals(new int[0], named.positionalParameterOffsets());
+        }
+
+        @Test
+        void testRepeatedBindingsPreserveSpellingAndOrderBeyondTheCompactionThreshold() {
+            for (final String marker : List.of(":userId", "#{userId}")) {
+                for (final int count : new int[] { 31, 32, 33, 512 }) {
+                    final String sql = "SELECT * FROM t WHERE id IN (" + marker + (", " + marker).repeat(count - 1) + ")";
+                    final ParsedSql parsed = ParsedSql.parse(sql, null);
+                    assertEquals("SELECT * FROM t WHERE id IN (" + QueryUtil.placeholders(count) + ")", parsed.parameterizedSql());
+                    assertEquals(java.util.Collections.nCopies(count, "userId"), parsed.namedParameters());
+                    assertEquals(count, parsed.parameterCount());
+
+                    final ParsedSql withComment = ParsedSql.parse("/* leading */ " + sql, null);
+                    assertEquals(parsed.namedParameters(), withComment.namedParameters());
+                    assertEquals(parsed.parameterizedSql(), withComment.parameterizedSql());
+
+                    final String other = marker.charAt(0) == ':' ? ":other" : "#{other}";
+                    final ParsedSql mixed = ParsedSql.parse(sql + " AND other = " + other + " AND id = " + marker, null);
+                    assertEquals(parsed.namedParameters(), mixed.namedParameters().subList(0, count));
+                    assertEquals("other", mixed.namedParameters().get(count));
+                    assertEquals("userId", mixed.namedParameters().getLast());
+                }
+            }
+        }
+
+        @Test
+        void testAmbiguousSuffixPreservesLexicalRulesAfterSimpleMarkers() {
+            final String sql = "SELECT * FROM t WHERE id=? AND data ? 'key' AND k=? /* ? */";
+            final ParsedSql parsed = ParsedSql.parse(sql, null);
+            assertArrayEquals(new int[] { sql.indexOf('?'), sql.indexOf("k=?") + 2 }, parsed.positionalParameterOffsets());
+            assertEquals(List.of("id", "obj.value"), ParsedSql.parse("SELECT :id, :obj.value::text", null).namedParameters());
+            assertEquals(List.of("id", "next"), ParsedSql.parse("SELECT #{id}, #{next, jdbcType=INTEGER}", null).namedParameters());
+            assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("UPDATE t SET a=:id WHERE b=?", null));
+            assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("SELECT #{id}, #{broken", null));
         }
 
         @Test

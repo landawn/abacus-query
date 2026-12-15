@@ -19,6 +19,7 @@ import static com.landawn.abacus.query.SqlParser.matchesAsciiKeyword;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -33,7 +34,6 @@ import com.landawn.abacus.util.IOUtil;
 import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.IntList;
 import com.landawn.abacus.util.N;
-import com.landawn.abacus.util.Objectory;
 import com.landawn.abacus.util.SK;
 import com.landawn.abacus.util.Strings;
 
@@ -249,6 +249,9 @@ public final class ParsedSql {
     /** Bit flag recording that a {@code #{propName}} placeholder was found. */
     private static final int IBATIS_PARAMETER_TYPE = 4;
 
+    /** Identity sentinel. Every question mark binds and the offsets have not been requested yet. */
+    private static final int[] ALL_QUESTION_MARKS = new int[0];
+
     private final String sql;
 
     private final String parameterizedSql;
@@ -263,9 +266,11 @@ public final class ParsedSql {
     /**
      * Character offsets, in {@link #originalSql()}, of exactly the positional {@code '?'} markers counted by
      * {@link #parameterCount()} (ascending), or {@code null} if the token stream could not be aligned back onto
-     * the original text. Empty when no positional marker was counted.
+     * the original text. Empty when no positional marker was counted. For simple positional SQL,
+     * {@link #ALL_QUESTION_MARKS} defers the array until a caller needs to rewrite the bindings.
+     * Published arrays are never modified or exposed to a caller.
      */
-    private final int[] positionalParameterOffsets;
+    private volatile int[] positionalParameterOffsets;
 
     /**
      * Parses a non-null SQL string. {@link #parse(String)} only rejects {@code null}, so this constructor is where empty
@@ -286,12 +291,36 @@ public final class ParsedSql {
         // String.trim() also strips control characters (U+0000..U+001F) that Strings.isBlank does not treat as blank.
         N.checkArgument(Strings.isNotBlank(this.sql), "sql must not be null, empty, or blank");
 
-        if (isNonDataOperationLeadingAsciiWord(this.sql)) {
+        final int operationEnd = leadingOperationEnd(this.sql);
+        if (operationEnd < 0) {
             dataOperation = false;
             parameterizedSql = normalizeSql(this.sql);
             namedParameters = ImmutableList.empty();
             parameterCount = 0;
             positionalParameterOffsets = N.EMPTY_INT_ARRAY;
+            return;
+        }
+
+        // For statements that need no lexical rewriting, avoid building tokens for every word
+        // and separator. Only named markers require a second copy of the SQL.
+        final int simpleCount = operationEnd > 0 ? simpleParameterCount(this.sql, operationEnd) : -1;
+        if (simpleCount >= 0) {
+            dataOperation = true;
+            parameterCount = simpleCount;
+            if (simpleCount > 0 && this.sql.indexOf('?') < 0) {
+                final StringBuilder sb = QueryUtil.borrowSqlBuffer();
+                try {
+                    namedParameters = replaceSimpleNames(this.sql, simpleCount, sb);
+                    parameterizedSql = normalizeSql(sb, this.sql);
+                } finally {
+                    QueryUtil.recycleSqlBuffer(sb);
+                }
+                positionalParameterOffsets = N.EMPTY_INT_ARRAY;
+            } else {
+                parameterizedSql = normalizeSql(this.sql);
+                namedParameters = ImmutableList.empty();
+                positionalParameterOffsets = simpleCount == 0 ? N.EMPTY_INT_ARRAY : ALL_QUESTION_MARKS;
+            }
             return;
         }
 
@@ -360,7 +389,7 @@ public final class ParsedSql {
         // Monotonic lookahead across consecutive retained block comments so scanning stays O(n) total.
         int nextAfterBlockCommentIndex = -1;
         boolean nextAfterBlockCommentIsSingleQuote = false;
-        final StringBuilder sb = Objectory.createStringBuilder();
+        final StringBuilder sb = QueryUtil.borrowSqlBuffer();
 
         try {
             for (int i = 0, size = words.size(); i < size; i++) {
@@ -854,7 +883,7 @@ public final class ParsedSql {
                                 offsets);
             }
         } finally {
-            Objectory.recycle(sb);
+            QueryUtil.recycleSqlBuffer(sb);
         }
     }
 
@@ -924,6 +953,16 @@ public final class ParsedSql {
 
         final int size = names.size();
         if (size >= 32) {
+            // One repeated binding needs only its name and the number of occurrences.
+            final String first = names.getFirst();
+            int run = 1;
+            while (run < size && first.equals(names.get(run))) {
+                run++;
+            }
+            if (run == size) {
+                return ImmutableList.wrap(Collections.nCopies(size, first));
+            }
+
             // An early repeat selects common large repetitive statements without building a map for
             // small or distinct-name lists. Bound the local cache even when the rest has unique names.
             boolean repeated = false;
@@ -1409,11 +1448,23 @@ public final class ParsedSql {
      * @throws IllegalStateException if the tokenized form could not be aligned back onto the original text
      */
     int[] positionalParameterOffsets() {
-        if (positionalParameterOffsets == null) {
+        int[] offsets = positionalParameterOffsets;
+        if (offsets == null) {
             throw new IllegalStateException("Cannot locate the positional '?' placeholders in the original text of: " + sql);
         }
 
-        return positionalParameterOffsets.clone();
+        if (offsets == ALL_QUESTION_MARKS) {
+            // The simple scan counted every '?' in the trimmed source, so no token alignment is needed.
+            offsets = new int[parameterCount];
+            fillQuestionMarkOffsets(sql, offsets);
+            if (sql.length() > MAX_CACHEABLE_SQL_LENGTH) {
+                return offsets;
+            }
+            // Concurrent first readers may compute identical arrays. Publish only the fully populated
+            // array, then give each caller its own copy for any leading-whitespace adjustments.
+            positionalParameterOffsets = offsets;
+        }
+        return offsets.clone();
     }
 
     /**
@@ -1764,8 +1815,9 @@ public final class ParsedSql {
     }
 
     /**
-     * Returns {@code true} when {@code sql} unambiguously opens with a non-data-operation ASCII keyword
-     * delimited by end-of-string, token whitespace, {@code ';'}, {@code '('}, or {@code ','}. The keyword may follow
+     * Returns the end of an initial data-operation keyword, -1 for a definite non-data operation and 0
+     * when the tokenizer must decide or handle leading trivia. A keyword ends at the end of the string,
+     * token whitespace, {@code ';'}, {@code '('} or {@code ','}. The keyword may follow
      * any run of token whitespace, {@code '('}, {@code "--"} line comments and closed {@code /* ... *}{@code /} block
      * comments, which the tokenizer drops or emits as tokens that {@link #resolveFirstOpWord(List)} skips. Because none
      * of {@link SqlParser}'s default separators starts with an ASCII word character and all those delimiters are
@@ -1773,7 +1825,7 @@ public final class ParsedSql {
      * lets DDL/session statements bypass full tokenization. Anything else ({@code '#'}, a byte-order mark, a quote,
      * <code>'{'</code>, an unclosed block comment) leaves the decision to the tokenizer.
      */
-    private static boolean isNonDataOperationLeadingAsciiWord(final String sql) {
+    private static int leadingOperationEnd(final String sql) {
         final int len = sql.length();
         int start = 0;
 
@@ -1794,7 +1846,7 @@ public final class ParsedSql {
 
                 // Stopping at the inner closer could mistake comment text for the statement's leading verb.
                 if (close < 0 || SqlParser.containsNestedBlockOpener(sql, start, close)) {
-                    return false;
+                    return 0;
                 }
 
                 start = close + 2;
@@ -1804,13 +1856,13 @@ public final class ParsedSql {
         }
 
         if (start >= len) {
-            return false;
+            return 0;
         }
 
         final char first = sql.charAt(start);
 
         if (!((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z'))) {
-            return false;
+            return 0;
         }
 
         int end = start + 1;
@@ -1829,11 +1881,112 @@ public final class ParsedSql {
             final char delimiter = sql.charAt(end);
 
             if (!(SqlParser.isTokenWhitespace(delimiter) || delimiter == ';' || delimiter == '(' || delimiter == ',')) {
-                return false;
+                return 0;
             }
         }
 
-        return !isOpSqlPrefixWord(sql, start, end);
+        return !isOpSqlPrefixWord(sql, start, end) ? -1 : start == 0 ? end : 0;
+    }
+
+    /**
+     * Counts one style of standalone marker. Defer quoting, comments, whitespace rewriting,
+     * mixed styles and ambiguous operators to the full tokenizer and classifier.
+     */
+    private static int simpleParameterCount(final String sql, final int start) {
+        int count = 0;
+        char style = 0;
+        for (int i = start, len = sql.length(); i < len; i++) {
+            final char ch = sql.charAt(i);
+            switch (ch) {
+                case ' ' -> {
+                    if (sql.charAt(i - 1) == ' ') {
+                        return -1;
+                    }
+                }
+                case '?', ':', '#' -> {
+                    if (style != 0 && style != ch) {
+                        return -1;
+                    }
+                    style = ch;
+                    char before = sql.charAt(i - 1);
+                    if (ch == '?' && before == ' ') {
+                        // A question mark after a value can be a JSON operator, even across a space.
+                        before = sql.charAt(i - 2);
+                    }
+                    if (before != '=' && before != '<' && before != '>' && before != ',' && before != '(' && before != ' ') {
+                        return -1;
+                    }
+                    if (ch != '?') {
+                        final boolean braced = ch == '#';
+                        if (braced && !sql.startsWith(LEFT_OF_IBATIS_NAMED_PARAMETER, i)) {
+                            return -1;
+                        }
+                        final int nameStart = i + (braced ? 2 : 1);
+                        final int end = simpleNameEnd(sql, nameStart);
+                        if (end == nameStart || braced && (end == len || sql.charAt(end) != '}')) {
+                            return -1;
+                        }
+                        i = braced ? end : end - 1;
+                    }
+                    if (i + 1 < len && " ,);".indexOf(sql.charAt(i + 1)) < 0) {
+                        return -1;
+                    }
+                    count++;
+                }
+                case '\t', '\r', '\n', '\f', '\'', '"', '`', '[', '$', '/', '-' -> {
+                    return -1;
+                }
+                default -> {
+                    // Ordinary token text and separators are emitted verbatim.
+                }
+            }
+        }
+        return count;
+    }
+
+    // Restrict the shortcut to plain ASCII names. Paths, attributes, Unicode and invalid
+    // characters all retain the regular scanner's validation and diagnostics.
+    private static int simpleNameEnd(final String sql, final int start) {
+        int end = start;
+        while (end < sql.length()) {
+            final char ch = sql.charAt(end);
+            if (ch != '_' && (ch < 'a' || ch > 'z') && (ch < 'A' || ch > 'Z') && (end == start || ch < '0' || ch > '9')) {
+                break;
+            }
+            end++;
+        }
+        return end;
+    }
+
+    /** Replaces only markers already checked by {@link #simpleParameterCount(String, int)}. */
+    private static ImmutableList<String> replaceSimpleNames(final String sql, final int count, final StringBuilder sb) {
+        final boolean braced = sql.indexOf('#') >= 0;
+        final char marker = braced ? '#' : ':';
+        ArrayList<String> names = null;
+        String previous = null;
+        int copied = 0;
+        for (int n = 0; n < count; n++) {
+            final int i = sql.indexOf(marker, copied);
+            final int start = i + (braced ? 2 : 1);
+            final int end = simpleNameEnd(sql, start);
+            if (previous == null || previous.length() != end - start || !sql.startsWith(previous, start)) {
+                // Until a second distinct name appears, the first name and its count suffice.
+                if (names == null && n > 0) {
+                    names = new ArrayList<>(count);
+                    for (int j = 0; j < n; j++) {
+                        names.add(previous);
+                    }
+                }
+                previous = sql.substring(start, end);
+            }
+            if (names != null) {
+                names.add(previous);
+            }
+            sb.append(sql, copied, i).append('?');
+            copied = braced ? end + 1 : end;
+        }
+        sb.append(sql, copied, sql.length());
+        return names == null ? ImmutableList.wrap(Collections.nCopies(count, previous)) : compactNamedParameters(names);
     }
 
     /** Recognizes a statement prefix with the same ASCII keyword rules as the query classifier. */

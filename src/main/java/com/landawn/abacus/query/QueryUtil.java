@@ -97,6 +97,50 @@ public final class QueryUtil {
         // utility class — no instances
     }
 
+    // Keep the pool independent of thread lifetime, including for virtual threads. A second slot
+    // covers the common nested-builder case. Collisions can only cost a cache miss: a borrower
+    // atomically removes the buffer before using it, and a return never waits for a free slot.
+    private static final AtomicReferenceArray<StringBuilder> SQL_BUFFERS = new AtomicReferenceArray<>(128);
+    static final int MAX_SQL_BUFFER_CAPACITY = 16 * 1024;
+
+    private static int sqlBufferSlot() {
+        return ((int) Thread.currentThread().threadId() & (SQL_BUFFERS.length() / 2 - 1)) * 2;
+    }
+
+    static StringBuilder borrowSqlBuffer() {
+        final int slot = sqlBufferSlot();
+        StringBuilder buffer = SQL_BUFFERS.getAndSet(slot, null);
+        if (buffer == null) {
+            buffer = SQL_BUFFERS.getAndSet(slot + 1, null);
+        }
+        // A builder grows by 2 * capacity + 2. Starting two characters below a power of two
+        // keeps the 16,382-character growth step inside the pool's retention bound.
+        return buffer == null ? new StringBuilder(256 - 2) : buffer;
+    }
+
+    static void recycleSqlBuffer(final StringBuilder buffer) {
+        if (buffer == null) {
+            return;
+        }
+
+        final StringBuilder reusable;
+        if (buffer.capacity() > MAX_SQL_BUFFER_CAPACITY) {
+            // A bulk append can skip a growth step. Keep a bounded buffer for the next
+            // similar query only if the completed text itself fits the pool.
+            if (buffer.length() <= MAX_SQL_BUFFER_CAPACITY / 2 || buffer.length() > MAX_SQL_BUFFER_CAPACITY) {
+                return;
+            }
+            reusable = new StringBuilder(MAX_SQL_BUFFER_CAPACITY);
+        } else {
+            buffer.setLength(0);
+            reusable = buffer;
+        }
+        final int slot = sqlBufferSlot();
+        if (!SQL_BUFFERS.compareAndSet(slot, null, reusable)) {
+            SQL_BUFFERS.set(slot + 1, reusable);
+        }
+    }
+
     /**
      * Returns the immutable set of tokens excluded from SQL identifier conversion. Includes the
      * public strings in {@link SK} and their upper-case forms, plus dialect-specific keywords.
@@ -1560,6 +1604,9 @@ public final class QueryUtil {
     public static int[] positionalParameterOffsets(final String sql) {
         final ParsedSql parsedSql = ParsedSql.parse(sql);
         final int[] offsets = parsedSql.positionalParameterOffsets();
+        if (sql == parsedSql.originalSql()) {
+            return offsets;
+        }
 
         // ParsedSql offsets refer to the trimmed text: add back the leading whitespace String.trim() dropped.
         int leadingWhitespace = 0;
@@ -1572,8 +1619,10 @@ public final class QueryUtil {
             throw new IllegalStateException("The parsed text does not match the raw text: " + sql);
         }
 
-        for (int i = 0; i < offsets.length; i++) {
-            offsets[i] += leadingWhitespace;
+        if (leadingWhitespace > 0) {
+            for (int i = 0; i < offsets.length; i++) {
+                offsets[i] += leadingWhitespace;
+            }
         }
 
         return offsets;
@@ -2471,18 +2520,14 @@ public final class QueryUtil {
      * naming policy (abacus-common 8.0.0 collapses {@code a__b} to {@code a_b} under
      * {@link NamingPolicy#SNAKE_CASE}), because keeping them would defeat snake-to-camel conversion.</p>
      *
-     * <p>Every rendering path that converts an identifier goes through this method: the
-     * {@code SqlExpression.toSql(NamingPolicy)} literal path, the structured conditions
-     * ({@code Binary}, {@code AbstractIn}, {@code AbstractBetween}, {@code AbstractInSubQuery},
-     * {@code SubQuery}) and the query builders ({@code AbstractQueryBuilder}). A plain column name
-     * therefore renders identically through {@code Condition.toSql(NamingPolicy)} and through a builder.
-     * The one exception is a column literally named after a registered SQL keyword (for example
-     * {@code TRUE}): {@code SqlExpression} and the builders leave registered keywords untouched, while the
-     * structured conditions do not consult the keyword registry and convert such a name like any other
-     * (a {@code SubQuery}'s select list does consult it and keeps the keyword, as the builders do).</p>
+     * <p>{@code SqlExpression}, structured conditions and query builders share these conversion rules
+     * for plain column names. Builders can write simple {@code SNAKE_CASE} names directly into the SQL
+     * buffer without creating an intermediate string. Keyword handling depends on the rendering path.
+     * {@code SqlExpression}, the builders and a {@code SubQuery}'s select list preserve registered SQL
+     * keywords such as {@code TRUE}. Other structured conditions convert such names like any other identifier.</p>
      *
-     * <p>The text must be an identifier: each segment is handed to the naming policy as a whole, so expression
-     * text is rewritten, not tokenized. Whitespace, operators, string literals and comments are converted with
+     * <p>The text must be an identifier. Conversion treats each segment as a whole and does not tokenize
+     * expressions. Whitespace, operators, string literals and comments are converted with
      * the words around them ({@code COUNT(DISTINCT userId)} becomes {@code count(distinct_user_id)} and
      * {@code myJson->>'aB'} becomes {@code my_json_>>'a_b'} under {@code SNAKE_CASE}). A property name that may be an
      * expression must go through {@link #convertPropName(String, NamingPolicy)} instead, which renders such text with
@@ -2506,7 +2551,7 @@ public final class QueryUtil {
      * QueryUtil.convertIdentifier("", NamingPolicy.SNAKE_CASE);                     // ""
      * }</pre>
      *
-     * <p>Qualified names consisting only of lowercase ASCII letters, non-adjacent underscores, and dots are reused under
+     * <p>Qualified names consisting only of lowercase ASCII letters, digits, non-adjacent underscores, and dots are reused under
      * {@code SNAKE_CASE}, avoiding temporary segment strings when rendering common join predicates such as
      * {@code u.id = a.user_id}. Quoted names whose segments need no conversion also reuse their original string.</p>
      *
@@ -2521,18 +2566,20 @@ public final class QueryUtil {
             return identifier;
         }
 
-        if (containsIdentifierQuote(identifier)) {
-            return convertQuoteAwareIdentifier(identifier, namingPolicy);
+        if (namingPolicy == NamingPolicy.SNAKE_CASE) {
+            final int change = simpleSnakeCaseChange(identifier, 0, identifier.length());
+            if (change == identifier.length()) {
+                return identifier;
+            }
+            if (change >= 0) {
+                return appendSimpleSnakeCase(new StringBuilder(identifier.length() + 8), identifier, change).toString();
+            }
         }
 
-        final int firstDot = identifier.indexOf('.');
-
-        if (firstDot < 0) {
+        final boolean quoted = containsIdentifierQuote(identifier);
+        final int dot = quoted ? indexOfQualifyingDot(identifier, 0) : identifier.indexOf('.');
+        if (!quoted && dot < 0) {
             return convertIdentifierSegment(identifier, namingPolicy);
-        }
-
-        if (namingPolicy == NamingPolicy.SNAKE_CASE && isLowercaseAsciiDottedName(identifier)) {
-            return identifier;
         }
 
         // Convert each dot-separated segment on its own. Handing the whole qualified name to the policy lets the
@@ -2543,34 +2590,7 @@ public final class QueryUtil {
         // case-insensitive unquoted identifiers, but not full parity. A mixed-case qualifier is respelled, not only
         // re-cased, under SNAKE_CASE or CAMEL_CASE ("myAcc.id" renders as "my_acc.id"), so such an alias referenced
         // from a condition (an outer alias inside a structured SubQuery, say) no longer names the declared alias.
-        // Names that need conversion retain the segment-by-segment rules. The conservative identity check
-        // above avoids this allocation for lowercase ASCII names without changing underscores or Unicode.
-        StringBuilder sb = null;
-        int copiedTo = 0;
-        int start = 0;
-        int dot = firstDot;
-
-        while (true) {
-            final int end = dot < 0 ? identifier.length() : dot;
-            final String segment = identifier.substring(start, end);
-            final String converted = convertIdentifierSegment(segment, namingPolicy);
-
-            if (!segment.equals(converted)) {
-                if (sb == null) {
-                    sb = new StringBuilder(identifier.length() + 8);
-                }
-
-                sb.append(identifier, copiedTo, start).append(converted);
-                copiedTo = end;
-            }
-
-            if (dot < 0) {
-                return sb == null ? identifier : sb.append(identifier, copiedTo, identifier.length()).toString();
-            }
-
-            start = end + 1;
-            dot = identifier.indexOf('.', start);
-        }
+        return convertQualifiedIdentifier(identifier, namingPolicy, quoted, dot);
     }
 
     /**
@@ -2721,20 +2741,15 @@ public final class QueryUtil {
      * delimiter ({@code "..."}, {@code `...`}, {@code [...]}, {@code U&"..."}) verbatim, and converts the others.
      * A delimited identifier is exact, case-sensitive text; converting inside it would target a different column.
      */
-    private static String convertQuoteAwareIdentifier(final String identifier, final NamingPolicy namingPolicy) {
+    private static String convertQualifiedIdentifier(final String identifier, final NamingPolicy namingPolicy, final boolean quoted, int dot) {
         StringBuilder sb = null;
         int copiedTo = 0;
         int start = 0;
 
         while (true) {
-            // Scan the original text: copying the remaining suffix for every segment grows quadratically for long qualified names.
-            final int dot = indexOfQualifyingDot(identifier, start);
             final int end = dot < 0 ? identifier.length() : dot;
-            final int trimmedStart = skipSqlWhitespace(identifier, start);
-            final char first = trimmedStart >= end ? 0 : identifier.charAt(trimmedStart);
-
-            if (first != SK._DOUBLE_QUOTE && first != SK._BACKTICK && first != '[' && !isUnicodeQuotedIdentifierStart(identifier, trimmedStart)
-                    && !(namingPolicy == NamingPolicy.SNAKE_CASE && isLowercaseAsciiDottedName(identifier, start, end))) {
+            if ((!quoted || !isDelimitedSegment(identifier, start, end))
+                    && (namingPolicy != NamingPolicy.SNAKE_CASE || simpleSnakeCaseChange(identifier, start, end) != end)) {
                 final String segment = identifier.substring(start, end);
                 final String converted = convertIdentifierSegment(segment, namingPolicy);
 
@@ -2755,28 +2770,58 @@ public final class QueryUtil {
             }
 
             start = end + 1;
+            dot = quoted ? indexOfQualifyingDot(identifier, start) : identifier.indexOf('.', start);
         }
     }
 
-    /** Only lowercase ASCII letters, dots, and non-adjacent underscores are proven unchanged under SNAKE_CASE; all other spellings use the converter. */
-    private static boolean isLowercaseAsciiDottedName(final String identifier) {
-        return isLowercaseAsciiDottedName(identifier, 0, identifier.length());
+    private static boolean isDelimitedSegment(final String identifier, final int start, final int end) {
+        final int trimmedStart = skipSqlWhitespace(identifier, start);
+        final char first = trimmedStart >= end ? 0 : identifier.charAt(trimmedStart);
+        return first == SK._DOUBLE_QUOTE || first == SK._BACKTICK || first == '[' || isUnicodeQuotedIdentifierStart(identifier, trimmedStart);
     }
 
-    private static boolean isLowercaseAsciiDottedName(final String identifier, final int fromIndex, final int toIndex) {
+    // A simple column can be written straight into the query, avoiding a converted String per column.
+    static void appendSnakeCaseColumn(final StringBuilder sb, final String column) {
+        final int change = simpleSnakeCaseChange(column, 0, column.length());
+        if (change < 0) {
+            sb.append(convertIdentifierSegment(column, NamingPolicy.SNAKE_CASE));
+        } else {
+            appendSimpleSnakeCase(sb, column, change);
+        }
+    }
+
+    // Return the first capital, end for an unchanged name, or -1 to delegate to the naming policy.
+    // Only lower-to-upper-to-lower transitions are unambiguous. Acronyms, edge capitals, repeated
+    // underscores and non-ASCII text use the general converter, separately for each qualifier.
+    private static int simpleSnakeCaseChange(final String name, final int start, final int end) {
+        int change = end;
         char prev = 0;
-
-        for (int i = fromIndex; i < toIndex; i++) {
-            final char ch = identifier.charAt(i);
-
-            if ((ch < 'a' || ch > 'z') && ch != '.' && (ch != '_' || prev == '_')) {
-                return false;
+        for (int i = start; i < end; i++) {
+            final char ch = name.charAt(i);
+            if (ch >= 'A' && ch <= 'Z') {
+                if (prev < 'a' || prev > 'z' || i + 1 == end || name.charAt(i + 1) < 'a' || name.charAt(i + 1) > 'z') {
+                    return -1;
+                }
+                change = Math.min(change, i);
+            } else if ((ch < 'a' || ch > 'z') && (ch < '0' || ch > '9') && ch != '.' && (ch != '_' || prev == '_')) {
+                return -1;
             }
-
             prev = ch;
         }
+        return change;
+    }
 
-        return true;
+    private static StringBuilder appendSimpleSnakeCase(final StringBuilder sb, final String name, final int change) {
+        sb.append(name, 0, change);
+        for (int i = change; i < name.length(); i++) {
+            final char ch = name.charAt(i);
+            if (ch >= 'A' && ch <= 'Z') {
+                sb.append('_').append((char) (ch + ('a' - 'A')));
+            } else {
+                sb.append(ch);
+            }
+        }
+        return sb;
     }
 
     /**
@@ -4645,10 +4690,10 @@ public final class QueryUtil {
         if (alias.indexOf('\r') >= 0 || alias.indexOf('\n') >= 0 || alias.indexOf('\u0085') >= 0) {
             return true;
         }
-        for (int i = stripPadding ? skipAliasPadding(alias, 0) : 0; i < alias.length(); i++) {
+        for (int i = stripPadding ? skipControlAndSpacePadding(alias, 0) : 0; i < alias.length(); i++) {
             final char ch = alias.charAt(i);
             if (ch == '\u000b' || ch == '\f' || ch == '\u2028' || ch == '\u2029') {
-                return !stripPadding || skipAliasPadding(alias, i + 1) < alias.length();
+                return !stripPadding || skipControlAndSpacePadding(alias, i + 1) < alias.length();
             }
         }
         return false;
@@ -4670,7 +4715,7 @@ public final class QueryUtil {
         // Validate the declaration before deriving the qualifier. Neither a second AS nor a
         // column list can supply the identifier used in a qualified column reference.
         final int end = aliasIdentifierEnd(declaration, start);
-        if (end < 0 || isAliasKeyword(declaration, start, false) || isAliasKeyword(declaration, skipAliasPadding(declaration, end), false)) {
+        if (end < 0 || isAliasKeyword(declaration, start, false) || isAliasKeyword(declaration, skipControlAndSpacePadding(declaration, end), false)) {
             throw new IllegalArgumentException("Table alias requires an identifier after an optional AS: " + alias);
         }
 
@@ -4734,7 +4779,7 @@ public final class QueryUtil {
         }
 
         // AS must be a separate keyword. Aliases such as asset, asOf and AS_1 are complete names.
-        final int start = skipAliasPadding(declaration, 2);
+        final int start = skipControlAndSpacePadding(declaration, 2);
         // A bare AS would leave an unfinished FROM/JOIN clause and qualify columns with the keyword.
         if (start == declaration.length()) {
             throw new IllegalArgumentException("Table alias requires an identifier after AS");
@@ -4742,7 +4787,7 @@ public final class QueryUtil {
         return start;
     }
 
-    private static int skipAliasPadding(final String text, int index) {
+    private static int skipControlAndSpacePadding(final String text, int index) {
         while (index < text.length() && isControlOrSpaceChar(text.charAt(index))) {
             index++;
         }
@@ -4768,11 +4813,8 @@ public final class QueryUtil {
             return null;
         }
 
-        int start = 0;
+        final int start = skipControlAndSpacePadding(str, 0);
         int end = str.length();
-        while (start < end && isControlOrSpaceChar(str.charAt(start))) {
-            start++;
-        }
         while (end > start && isControlOrSpaceChar(str.charAt(end - 1))) {
             end--;
         }
@@ -4808,19 +4850,7 @@ public final class QueryUtil {
      */
     @Internal
     public static boolean isBlankOrControlOrSpaceOnly(final String str) {
-        if (str == null) {
-            return true;
-        }
-
-        for (int i = 0, len = str.length(); i < len; i++) {
-            final char ch = str.charAt(i);
-
-            if (!isControlOrSpaceChar(ch)) {
-                return false;
-            }
-        }
-
-        return true;
+        return str == null || skipControlAndSpacePadding(str, 0) == str.length();
     }
 
     /**
@@ -4895,8 +4925,19 @@ public final class QueryUtil {
     public static boolean hasSqlTokenOutsideComments(final SqlParser.Tokenizer tokenizer, final String sql) {
         N.checkArgNotNull(tokenizer, cs.tokenizer);
 
-        if (isBlankOrControlOrSpaceOnly(sql)) {
+        if (sql == null) {
             return false;
+        }
+
+        // Only a comment can discard the first non-padding character, even with custom separators.
+        // Avoid creating a cursor and searching the rest of a long predicate for nested comments.
+        final int first = skipControlAndSpacePadding(sql, 0);
+        if (first == sql.length()) {
+            return false;
+        }
+        final char ch = sql.charAt(first);
+        if (ch != '-' && ch != '/' && ch != '#') {
+            return true;
         }
 
         // The ordinary token cursor stops at the first closing delimiter. A word between
@@ -4909,9 +4950,7 @@ public final class QueryUtil {
 
         while (cursor.next()) {
             for (int i = cursor.startIndex(), end = cursor.endIndex(); i < end; i++) {
-                final char ch = sql.charAt(i);
-
-                if (!isControlOrSpaceChar(ch)) {
+                if (!isControlOrSpaceChar(sql.charAt(i))) {
                     return true;
                 }
             }

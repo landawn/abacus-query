@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -5443,6 +5444,133 @@ public class SqlParserTest extends TestBase {
 
             assertTrue(pathPredicateWords.contains("@?"), pathPredicateWords.toString());
             assertEquals(1, ParsedSql.parse(pathPredicate).parameterCount());
+        }
+
+        @Test
+        void testTokenSpellingAndLongestSeparatorSurviveSharedWordLookup() {
+            final SqlParser.Tokenizer custom = SqlParser
+                    .tokenizer(SqlParser.TokenizerConfig.builder().withSeparator("?x").withSeparator("?xy").withSeparator("?xyz").withSeparator("ü>").build());
+            final String sql = "select SeLect SELECT SelecT SELXCT selectx FROM from x?xy?xyz?xü>y?";
+            assertEquals("", SqlParser.tokenText(sql, 2, 2));
+            final List<String> expected = List.of("select", " ", "SeLect", " ", "SELECT", " ", "SelecT", " ", "SELXCT", " ", "selectx", " ", "FROM", " ",
+                    "from", " ", "x", "?xy", "?xyz", "?x", "ü>", "y", "?");
+            assertEquals(expected, custom.tokenize(sql));
+            final SqlParser.TokenCursor cursor = custom.cursor(sql);
+            for (final String token : expected) {
+                if (!token.equals(" ")) {
+                    assertTrue(cursor.next());
+                    assertEquals(token, cursor.token());
+                    assertEquals(token, sql.substring(cursor.startIndex(), cursor.endIndex()));
+                }
+            }
+            assertFalse(cursor.next());
+        }
+
+        @Test
+        void testRepeatedWordsPreserveCollidingNamesAndCustomSeparators() {
+            final String sql = "SELECT alpha, alXha FROM t WHERE " + "a.id = :id OR a.xd = :md OR ".repeat(64) + "a.id = :id";
+            // These pairs have identical lengths and end characters. A recent-word hit needs an exact match.
+            final List<String> tokens = SqlParser.tokenize(sql);
+            assertEquals(sql, String.join("", tokens));
+            assertEquals(65, tokens.stream().filter(":id"::equals).count());
+            assertEquals(64, tokens.stream().filter(":md"::equals).count());
+            final var custom = SqlParser.tokenizer(SqlParser.TokenizerConfig.builder().withSeparator(", ").withSeparator(" = ").build());
+            final List<String> withCompoundSeparators = custom.tokenize(sql);
+            assertTrue(withCompoundSeparators.contains(", "));
+            assertTrue(withCompoundSeparators.contains(" = "));
+            assertEquals(sql, String.join("", withCompoundSeparators));
+        }
+
+        @Test
+        void testTokenListGrowthAcrossSparseAndDenseSections() {
+            final String literal = "'" + "x".repeat(8192) + "'";
+            final String values = QueryUtil.placeholders(2048);
+            for (final String sql : List.of(literal + ", " + values, values + ", " + literal)) {
+                final List<String> tokens = SqlParser.tokenize(sql);
+                assertEquals(sql, String.join("", tokens));
+                assertEquals(2048, tokens.stream().filter("?"::equals).count());
+                tokens.add("extra");
+                assertEquals("extra", tokens.getLast());
+            }
+        }
+
+        private static com.sun.management.ThreadMXBean allocationCounter() {
+            final java.lang.management.ThreadMXBean threadBean = java.lang.management.ManagementFactory.getThreadMXBean();
+            assumeTrue(threadBean instanceof com.sun.management.ThreadMXBean, "per-thread allocation counter unavailable");
+            final com.sun.management.ThreadMXBean counter = (com.sun.management.ThreadMXBean) threadBean;
+            assumeTrue(counter.isThreadAllocatedMemorySupported() && counter.isThreadAllocatedMemoryEnabled() && counter.getCurrentThreadAllocatedBytes() >= 0,
+                    "per-thread allocation counter unsupported or disabled");
+            return counter;
+        }
+
+        @Test
+        void testLastIdentifierDoesNotTriggerSpeculativeTokenArrayGrowth() {
+            final com.sun.management.ThreadMXBean counter = allocationCounter();
+            final String[] columns = java.util.stream.IntStream.range(0, 46).mapToObj(i -> "column_" + i).toArray(String[]::new);
+            final String prefix = "SELECT " + String.join(", ", columns) + " FROM t WHERE id IN (" + QueryUtil.placeholders(283) + ") ORDER BY ";
+            // The shorter identifier starts with just one slot left in the estimated array. Both names need only that one slot.
+            final long longer = tokenizationBytes(counter, prefix + "long_user_id", 283);
+            final long shorter = tokenizationBytes(counter, prefix + "user_id", 283);
+            assertTrue(shorter < longer * 5 / 4, "Allocated " + shorter + " bytes vs " + longer + " bytes with a longer identifier");
+        }
+
+        @Test
+        void testSparseSuffixDoesNotReserveOneTokenPerCharacter() {
+            final com.sun.management.ThreadMXBean counter = allocationCounter();
+            final String padding = "x".repeat(5000);
+            for (final int count : new int[] { 100, 1000 }) {
+                final String select = "SELECT * FROM t WHERE id IN (" + QueryUtil.placeholders(count) + ")";
+                final long denseBytes = tokenizationBytes(counter, select, count);
+                for (final String suffix : List.of(" /*" + padding + "*/", " /*" + "a,b,".repeat(1250) + "*/", " -- " + padding, " ".repeat(5000))) {
+                    final long bytes = tokenizationBytes(counter, select + suffix, count);
+                    assertTrue(bytes < denseBytes * 3 / 2, "Allocated " + bytes + " bytes vs " + denseBytes + " bytes without a suffix");
+                }
+
+                // Only the literal itself needs space proportional to the padding, possibly in UTF-16.
+                final long literalBytes = tokenizationBytes(counter, select + " AND notes = '" + padding + "'", count);
+                assertTrue(literalBytes < denseBytes * 3 / 2 + 2L * padding.length(), "Allocated " + literalBytes + " bytes with a literal suffix");
+            }
+
+            // A short comment between dense lists should not force a second large allocation.
+            final String values = QueryUtil.placeholders(1000);
+            final long uninterrupted = tokenizationBytes(counter, values + ", " + values, 2000);
+            final long interrupted = tokenizationBytes(counter, values + ", /*" + "x".repeat(256) + "*/ " + values, 2000);
+            assertTrue(interrupted < uninterrupted * 5 / 4, "Allocated " + interrupted + " bytes vs " + uninterrupted + " bytes without a comment");
+        }
+
+        @Test
+        void testDenseTailAfterSparsePrefixAvoidsRepeatedTokenArrayGrowth() {
+            final com.sun.management.ThreadMXBean counter = allocationCounter();
+
+            final String padding = "x".repeat(8192);
+            for (final int count : new int[] { 1024, 2048 }) {
+                final String values = QueryUtil.placeholders(count);
+                final long denseBytes = tokenizationBytes(counter, values, count);
+                final String select = "SELECT * FROM users WHERE user_id IN (" + values + ")";
+                for (final String sql : List.of(select, "/*" + padding + "*/ " + select, "-- " + padding + "\n" + values, " ".repeat(8192) + values,
+                        "SELECT " + "a".repeat(200) + " FROM t WHERE id IN (" + values + ")")) {
+                    final long bytes = tokenizationBytes(counter, sql, count);
+                    // A short SELECT or a discarded comment should cost much less than another token array.
+                    assertTrue(bytes < denseBytes * 3 / 2, "Allocated " + bytes + " bytes vs " + denseBytes + " bytes without a prefix");
+                }
+
+                // A quoted prefix also retains a copy of the literal, potentially in UTF-16.
+                final long literalBytes = tokenizationBytes(counter, "SELECT '" + padding + "', " + values, count);
+                assertTrue(literalBytes < denseBytes * 3 / 2 + 2L * padding.length(), "Allocated " + literalBytes + " bytes with a literal prefix");
+            }
+        }
+
+        private static long tokenizationBytes(final com.sun.management.ThreadMXBean counter, final String sql, final int count) {
+            final List<String> expected = SqlParser.tokenize(sql);
+            assertEquals(count, expected.stream().filter("?"::equals).count());
+            long minimum = Long.MAX_VALUE;
+            for (int i = 0; i < 5; i++) {
+                final long before = counter.getCurrentThreadAllocatedBytes();
+                final List<String> actual = SqlParser.tokenize(sql);
+                minimum = Math.min(minimum, counter.getCurrentThreadAllocatedBytes() - before);
+                assertEquals(expected, actual);
+            }
+            return minimum;
         }
 
         @Test

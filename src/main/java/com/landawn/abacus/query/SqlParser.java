@@ -1241,20 +1241,71 @@ public final class SqlParser {
         return tokenize(sql, tokenizerConfig, mode, -1);
     }
 
+    // Probe backwards from the proposed end so a comment between two dense lists
+    // doesn't cut the reservation short. For a run of positional markers, look for
+    // more markers: punctuation in a following literal or comment can look dense too.
+    private static int denseTokenSpan(final String sql, final int index, final int limit, final TokenizerConfig config) {
+        final boolean placeholders = sql.indexOf('?', index - 8, index) >= 0;
+        int span = limit;
+        while (span > 128) {
+            // Leave one block of slack for the transition and any trailing tokens.
+            final int sample = index + span - 64;
+            for (int i = sample; i < sample + 8; i++) {
+                final char ch = sql.charAt(i);
+                if (placeholders ? ch == '?' : ch > ' ' && ch < 128 && config.asciiCharacterKinds[ch] != 0) {
+                    return span;
+                }
+            }
+            span -= 64;
+        }
+        return span;
+    }
+
     private static List<String> tokenize(final String sql, final TokenizerConfig tokenizerConfig, final TokenMode mode, int keepComments) {
         final boolean forParameters = mode == TokenMode.PARAMETERS;
         final boolean hashComments = mode != TokenMode.POSTGRES_EXPRESSION;
         final int sqlLength = sql.length();
         HashScanMemo memo = null;
-        // Source length can overestimate token count: a large literal or discarded comment may yield only one token.
-        // Ordinary SQL yields 0.3-1 tokens per character, so half the length avoids most regrowth; the estimate is kept
-        // through 16 KiB statements, while bounding unused slots for large sparse input.
-        final List<String> tokens = new ArrayList<>(Math.max(16, Math.min(8192, sqlLength / 2)));
+        // Estimate density over the second half of the initial array. A long first literal
+        // or discarded comment then has no effect on the estimate for the following SQL.
+        final int initialCapacity = Math.min(sqlLength, Math.clamp(sqlLength / 2, 16, 128));
+        final ArrayList<String> tokens = new ArrayList<>(initialCapacity);
+        int sampleAt = sqlLength > 256 ? initialCapacity / 2 : Integer.MAX_VALUE;
+        int previousSize = 0;
+        int previousIndex = 0;
+        // Long lists and predicates often repeat aliases and binding names. This small table
+        // belongs to one scan and never keeps caller text alive after tokenization.
+        final String[] recentWords = sqlLength > 256 ? new String[16] : null;
         int tokenStart = -1;
         int afterSubscript = -1;
         int pendingPropertyPath = -1;
 
         for (int index = 0; index < sqlLength; index++) {
+            if (tokens.size() >= sampleAt) {
+                final int size = tokens.size();
+                if (previousSize == 0) {
+                    // One iteration can emit a pending word and a separator.
+                    sampleAt = initialCapacity - 1;
+                } else {
+                    // If the first estimate was too low, use only the tokens since the last sample.
+                    // Allow 1/8 headroom, capped by the remaining input and 8192 total slots.
+                    final int remaining = sqlLength - index;
+                    final long estimate = (long) (size - previousSize) * remaining / (index - previousIndex);
+                    final int limit = Math.min(8192 - size, remaining);
+                    final long projected = estimate + estimate / 8;
+                    final int extra = limit >= 512 && projected >= remaining ? denseTokenSpan(sql, index, limit, tokenizerConfig)
+                            : (int) Math.min(limit, Math.max(size, projected));
+                    // ArrayList already grows by half when full. Asking for just a few more
+                    // slots can trigger that whole copy even when the final word still fits.
+                    if (extra > size / 2) {
+                        tokens.ensureCapacity(size + extra);
+                    }
+                    sampleAt = extra == limit ? Integer.MAX_VALUE : size + extra - 1;
+                }
+                previousIndex = index;
+                previousSize = size;
+            }
+
             final char ch = sql.charAt(index);
             if (forParameters && ch == '$') {
                 if (memo == null && sqlLength > MAX_LOCAL_QUOTE_SCAN) {
@@ -1263,7 +1314,7 @@ public final class SqlParser {
                 final int after = parameterDollarQuoteEnd(sql, index, memo);
                 if (after > 0) {
                     if (tokenStart >= 0) {
-                        tokens.add(tokenText(sql, tokenStart, index));
+                        tokens.add(wordToken(sql, recentWords, tokenStart, index));
                         tokenStart = -1;
                     }
                     tokens.add(sql.substring(index, after));
@@ -1271,10 +1322,21 @@ public final class SqlParser {
                     continue;
                 }
             }
-            if (ch < 128 ? tokenizerConfig.asciiCharacterKinds[ch] == 0 : !tokenizerConfig.hasNonAsciiSeparators) {
+            final int kind = ch < 128 ? tokenizerConfig.asciiCharacterKinds[ch] : tokenizerConfig.hasNonAsciiSeparators ? TokenizerConfig.SPECIAL_START : 0;
+            if (kind == 0) {
                 if (tokenStart < 0) {
                     tokenStart = index;
                 }
+                continue;
+            }
+            // A bare single-character separator cannot open a quote, comment or longer
+            // separator. This covers ordinary spaces, commas and closing parentheses.
+            if (kind == TokenizerConfig.SINGLE_SEPARATOR) {
+                if (tokenStart >= 0) {
+                    tokens.add(wordToken(sql, recentWords, tokenStart, index));
+                    tokenStart = -1;
+                }
+                appendSingleCharToken(tokens, ch);
                 continue;
             }
             String separator = null;
@@ -1292,7 +1354,7 @@ public final class SqlParser {
             if ((ch == '-' && index + 1 < sqlLength && sql.charAt(index + 1) == '-')
                     || (ch == '#' && hashComments && !hashWord && (separator = matchMultiCharSeparator(sql, sqlLength, index, tokenizerConfig)) == null)) {
                 if (tokenStart >= 0) {
-                    tokens.add(tokenText(sql, tokenStart, index));
+                    tokens.add(wordToken(sql, recentWords, tokenStart, index));
                     tokenStart = -1;
                 }
                 final int end = lineCommentEnd(sql, index + 1);
@@ -1307,7 +1369,7 @@ public final class SqlParser {
                 index = end - 1; // Reprocess the newline, including with custom whitespace separators.
             } else if (ch == '/' && index + 1 < sqlLength && sql.charAt(index + 1) == '*') {
                 if (tokenStart >= 0) {
-                    tokens.add(tokenText(sql, tokenStart, index));
+                    tokens.add(wordToken(sql, recentWords, tokenStart, index));
                     tokenStart = -1;
                 }
                 if (keepComments == -1) {
@@ -1386,25 +1448,21 @@ public final class SqlParser {
             } else if (!hashWord && (separator != null || (separator = matchMultiCharSeparator(sql, sqlLength, index, tokenizerConfig)) != null
                     || tokenizerConfig.isSingleCharSeparator(ch))) {
                 if (tokenStart >= 0) {
-                    tokens.add(tokenText(sql, tokenStart, index));
+                    tokens.add(wordToken(sql, recentWords, tokenStart, index));
                     tokenStart = -1;
                 }
                 if (separator != null) {
                     tokens.add(separator);
                     index += separator.length() - 1;
-                } else if (isTokenWhitespace(ch)) {
-                    if (!tokens.isEmpty() && !tokens.get(tokens.size() - 1).equals(SK.SPACE)) {
-                        tokens.add(SK.SPACE);
-                    }
                 } else {
-                    tokens.add(singleCharToken(ch));
+                    appendSingleCharToken(tokens, ch);
                 }
             } else if (tokenStart < 0) {
                 tokenStart = index;
             }
         }
         if (tokenStart >= 0) {
-            tokens.add(tokenText(sql, tokenStart, sqlLength));
+            tokens.add(wordToken(sql, recentWords, tokenStart, sqlLength));
         }
         return tokens;
     }
@@ -1425,8 +1483,69 @@ public final class SqlParser {
         return ch < ASCII_TOKENS.length ? ASCII_TOKENS[ch] : String.valueOf(ch);
     }
 
+    private static void appendSingleCharToken(final ArrayList<String> tokens, final char ch) {
+        if (!isTokenWhitespace(ch)) {
+            tokens.add(singleCharToken(ch));
+        } else if (!tokens.isEmpty() && !tokens.getLast().equals(SK.SPACE)) {
+            tokens.add(SK.SPACE);
+        }
+    }
+
+    // Only fixed spellings are shared across calls. Never intern or retain words from a caller's SQL.
+    private static final String[] COMMON_WORDS = commonWords();
+
+    private static String[] commonWords() {
+        final String[] words = { "SELECT", "FROM", "WHERE", "AND", "OR", "ORDER", "BY", "GROUP", "HAVING", "AS", "ON", "IN", "NOT", "IS", "NULL", "JOIN",
+                "LEFT", "RIGHT", "INNER", "OUTER", "LIMIT", "OFFSET", "ASC", "DESC", "DISTINCT", "INSERT", "INTO", "VALUES", "UPDATE", "SET", "DELETE", "WITH",
+                "UNION", "ALL", "LIKE", "BETWEEN", "COUNT", "SUM", "CASE", "WHEN", "THEN", "ELSE", "END", "TRUE", "FALSE", "EXISTS" };
+        // Keep at least half the power-of-two table free after adding both spellings.
+        final String[] table = new String[Integer.highestOneBit(words.length * 4 - 1) << 1];
+        final int mask = table.length - 1;
+        for (final String word : words) {
+            for (final String spelling : List.of(word, word.toLowerCase(Locale.ROOT))) {
+                int slot = wordHash(spelling, 0, spelling.length()) & mask;
+                while (table[slot] != null) {
+                    slot = (slot + 1) & mask;
+                }
+                table[slot] = spelling;
+            }
+        }
+        return table;
+    }
+
+    private static int wordHash(final String sql, final int start, final int end) {
+        return (sql.charAt(start) * 31 + end - start) * 31 + sql.charAt(end - 1);
+    }
+
+    private static String wordToken(final String sql, final String[] recent, final int start, final int end) {
+        if (recent == null || end - start < 2) {
+            return tokenText(sql, start, end);
+        }
+        final int slot = wordHash(sql, start, end) & (recent.length - 1);
+        final String word = recent[slot];
+        if (word != null && word.length() == end - start && sql.startsWith(word, start)) {
+            return word;
+        }
+        final String token = tokenText(sql, start, end);
+        recent[slot] = token;
+        return token;
+    }
+
     static String tokenText(final String sql, final int start, final int end) {
-        return end - start == 1 ? singleCharToken(sql.charAt(start)) : sql.substring(start, end);
+        final int length = end - start;
+        if (length == 1) {
+            return singleCharToken(sql.charAt(start));
+        }
+        if (length >= 2 && length <= 8 && Strings.isAsciiAlpha(sql.charAt(start)) && Strings.isAsciiAlpha(sql.charAt(start + 1))) {
+            final int mask = COMMON_WORDS.length - 1;
+            for (int slot = wordHash(sql, start, end) & mask; COMMON_WORDS[slot] != null; slot = (slot + 1) & mask) {
+                final String word = COMMON_WORDS[slot];
+                if (word.length() == length && sql.startsWith(word, start)) {
+                    return word;
+                }
+            }
+        }
+        return sql.substring(start, end);
     }
 
     static boolean isTokenWhitespace(final char ch) {
@@ -4724,12 +4843,14 @@ public final class SqlParser {
 
         final char first = str.charAt(index);
         final String[] candidates = first < 128 ? tokenizerConfig.asciiMultiCharSeparators[first] : tokenizerConfig.nonAsciiMultiCharSeparators.get(first);
-        if (candidates == null) {
+        if (candidates == null || index + 1 >= len) {
             return null;
         }
 
+        // The first character is already known. Most occurrences, e.g. "?,", match no second character.
+        final char second = str.charAt(index + 1);
         for (final String candidate : candidates) {
-            if (candidate.length() <= len - index && str.startsWith(candidate, index)) {
+            if (candidate.charAt(1) == second && (candidate.length() == 2 || candidate.length() <= len - index && str.startsWith(candidate, index))) {
                 // An operator never runs into a comment opener: "?--" is the operator "?" followed by a "--" line
                 // comment and "||/*" is "||" followed by a block comment (an operator name cannot contain "--" or
                 // "/*"), so a candidate whose last character forms such an opener with the next source character is

@@ -36,6 +36,15 @@ public class DynamicQueryTest extends TestBase {
     @Nested
     class FragmentBoundaries {
         @Test
+        void testPlainFragmentsBetweenOpenAndClosingQuoteStillTerminateComments() {
+            final Builder builder = DynamicQuery.builder();
+            builder.select().append("id");
+            builder.from().append("t");
+            builder.where().append("v = 'start").append("plain").append("end' -- note").and("n IN ").appendPlaceholders(2, "(", ")");
+            assertEquals("SELECT id FROM t WHERE v = 'start plain end' -- note\n AND n IN (?, ?)", builder.build());
+        }
+
+        @Test
         void testAliasAfterHashCommentRequiresACompleteTableName() {
             final Builder builder = DynamicQuery.builder();
             final DynamicQuery.FromClause from = builder.from();
@@ -405,11 +414,20 @@ public class DynamicQueryTest extends TestBase {
         @Test
         void testBlockCommentExposedOnlyWhenMergingClauses() {
             final Builder builder = DynamicQuery.builder();
-            builder.select().append("'a");
-            builder.where().append("x = 'b /*'");
+            final var select = builder.select().append("'a");
+            final var where = builder.where().append("x = 'b /*'");
             builder.limit(1);
             assertThrows(IllegalArgumentException.class, builder::build);
             assertThrows(IllegalStateException.class, builder::build);
+            assertNull(select.sb);
+            assertNull(where.sb);
+
+            final Builder retry = DynamicQuery.builder();
+            retry.select().append("id");
+            retry.where().append("ok");
+            assertThrows(IllegalStateException.class, () -> select.append("old"));
+            assertThrows(IllegalStateException.class, () -> where.append("old"));
+            assertEquals("SELECT id WHERE ok", retry.build());
         }
 
         @Test

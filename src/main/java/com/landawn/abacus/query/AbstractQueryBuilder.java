@@ -80,7 +80,6 @@ import com.landawn.abacus.util.ImmutableMap;
 import com.landawn.abacus.util.ImmutableSet;
 import com.landawn.abacus.util.N;
 import com.landawn.abacus.util.NamingPolicy;
-import com.landawn.abacus.util.Objectory;
 import com.landawn.abacus.util.OperationType;
 import com.landawn.abacus.util.SK;
 import com.landawn.abacus.util.Strings;
@@ -705,7 +704,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     protected final SqlParser.Tokenizer _tokenizer; //NOSONAR
 
     /** Keywords of the clauses already appended, tracked for clause-order validation. */
-    protected final Set<String> calledOpSet = new HashSet<>(); //NOSONAR
+    protected final Set<String> calledOpSet = new HashSet<>(8); //NOSONAR
 
     /**
      * Constructs a new AbstractQueryBuilder with the specified SQL dialect.
@@ -743,7 +742,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
         this.sqlDialect = sqlDialect == null ? DEFAULT_SQL_DIALECT : sqlDialect;
 
-        _sb = Objectory.createStringBuilder();
+        _sb = QueryUtil.borrowSqlBuffer();
 
         _namingPolicy = this.sqlDialect.namingPolicy() == null ? NamingPolicy.SNAKE_CASE : this.sqlDialect.namingPolicy();
         _sqlPolicy = this.sqlDialect.sqlPolicy() == null ? SqlPolicy.PARAMETERIZED_SQL : this.sqlDialect.sqlPolicy();
@@ -753,8 +752,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         if (_sqlPolicy == SqlPolicy.NAMED_SQL || _sqlPolicy == SqlPolicy.IBATIS_SQL) {
             // Child renames visit base names in this order. A failed mutation can grow the table
             // permanently, so hash-bucket order would make a retry produce different SQL.
-            _namedParameterNameOccurrences = new LinkedHashMap<>();
-            _generatedNamedParameterNames = new HashSet<>();
+            _namedParameterNameOccurrences = new LinkedHashMap<>(8);
+            _generatedNamedParameterNames = new HashSet<>(8);
             _renderedNamedParameterTokens = new HashMap<>();
         }
 
@@ -1591,17 +1590,21 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *
      * @param values the SQL fragments to validate
      * @param argName the argument name used in the exception message
+     * @return the combined length of the fragments, excluding separators
      * @throws IllegalArgumentException if {@code values} is {@code null} or empty, or contains a {@code null}, empty, or blank element
      */
-    static void checkSqlFragmentsNotBlank(final String[] values, final String argName) {
+    static long checkSqlFragmentsNotBlank(final String[] values, final String argName) {
         N.checkArgNotEmpty(values, argName);
 
+        long length = 0;
         for (int i = 0; i < values.length; i++) {
             // The indexed argument label is only needed when validation fails.
             if (QueryUtil.isBlankOrControlOrSpaceOnly(values[i])) {
                 checkSqlFragmentNotBlank(values[i], argName + "[" + i + "]");
             }
+            length += values[i].length();
         }
+        return length;
     }
 
     /**
@@ -9743,13 +9746,40 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         // need to be undone if that enclosing mutation fails later.
         final boolean journalState = !copySql && getClass() == SqlBuilder.class && shouldJournalMutation();
         final MutationJournal journal = journalState ? mutationJournal() : null;
-        // Without a journal, an exact SqlBuilder still restores its bindings by length rather than copying them
-        // (for positional and named policies alike): its mutations only append bindings (the same rule the journal
-        // levels rely on). Under NAMED_SQL/IBATIS_SQL, MutationCheckpoint.PARAMETERS_BY_LENGTH still flat-snapshots
-        // the small named-parameter maps/sets while avoiding an Object[] copy of _parameters.
-        final boolean parametersByLength = !journalState && !copySql && getClass() == SqlBuilder.class;
-        final MutationCheckpoint checkpoint = new MutationCheckpoint(this, copySql, _openMutationCheckpoints > 0,
-                journalState ? journal.levels : parametersByLength ? MutationCheckpoint.PARAMETERS_BY_LENGTH : MutationCheckpoint.FLAT_SNAPSHOT);
+        // Each nested call has its own rollback state. Keep scalar fields and references in the
+        // call frame so that a successful clause needs no heap object for the checkpoint itself.
+        final int journalLevel = journalState ? journal.levels : -1;
+        final JournaledStateSnapshot state = journalState ? null : JournaledStateSnapshot.capture(this);
+        final boolean nested = _openMutationCheckpoints > 0;
+        final int sqlLength = _sb.length();
+        final String sql = copySql ? _sb.toString() : null;
+        // An exact SqlBuilder only appends bindings. A protected mutation, subclass or custom
+        // handler can also change earlier entries, so it needs a full snapshot.
+        final int parameterSize = _parameters.size();
+        final Object[] parameters = copySql || getClass() != SqlBuilder.class ? JournaledStateSnapshot.snapshot(_parameters) : null;
+        final Object[] calledOperations = JournaledStateSnapshot.snapshot(calledOpSet);
+        final OperationType operation = _op;
+        final Class<?> entityClass = _entityClass;
+        final BeanInfo entityInfo = _entityInfo;
+        final ImmutableMap<String, ColumnInfo> propColumnNameMap = _propColumnNameMap;
+        final Collection<String> propOrColumnNames = _propOrColumnNames;
+        final Map<String, String> propOrColumnNameAliases = _propOrColumnNameAliases;
+        final List<Selection> multiSelects = _multiSelects;
+        final Map<String, Object> props = _props;
+        final Collection<Map<String, Object>> propsList = _propsList;
+        final String tableName = _tableName;
+        final String tableAlias = _tableAlias;
+        final String selectModifier = _selectModifier;
+        final int selectKeywordEndIdx = _selectKeywordEndIdx;
+        final int firstProjectionEnd = _firstProjectionEnd;
+        final FirstOperand firstOperand = _firstOperand;
+        final boolean hasGeneratedParameterPlaceholder = _hasGeneratedParameterPlaceholder;
+        final boolean hasFromBeenSet = _hasFromBeenSet;
+        final boolean joinConditionAllowed = _joinConditionAllowed;
+        final boolean joinConnectorHiddenByLoneCarriageReturn = _joinConnectorHiddenByLoneCarriageReturn;
+        final boolean hasCompletedSetOperation = _hasCompletedSetOperation;
+        final boolean hasSetOperation = _hasSetOperation;
+        final boolean setListStarted = _setListStarted;
 
         if (journalState && journal.open(_aliasPropColumnNameMap) == journal.convertedLevels) {
             // The lowest journaling level: its journal may grow to an eighth of the snapshot that replaces it, but to at least
@@ -9768,7 +9798,40 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             // Throwable, not RuntimeException | Error: user callbacks run inside the mutation (a named-parameter handler
             // written in Kotlin or with @SneakyThrows, a value's toString under RAW_SQL) can throw a checked exception
             // sneakily, and it must not skip the restore. Precise rethrow keeps the method free of a throws clause.
-            checkpoint.restore(this, e);
+            restoreSql(sqlLength, sql, nested, e);
+            if (parameters != null) {
+                JournaledStateSnapshot.restore(_parameters, parameters);
+            } else if (_parameters.size() > parameterSize) {
+                _parameters.subList(parameterSize, _parameters.size()).clear();
+            }
+            if (journalState) {
+                restoreJournalLevel(journalLevel);
+            } else {
+                state.restoreJournaledState(this);
+            }
+            JournaledStateSnapshot.restore(calledOpSet, calledOperations);
+            _op = operation;
+            _entityClass = entityClass;
+            _entityInfo = entityInfo;
+            _propColumnNameMap = propColumnNameMap;
+            _propOrColumnNames = propOrColumnNames;
+            _propOrColumnNameAliases = propOrColumnNameAliases;
+            _multiSelects = multiSelects;
+            _props = props;
+            _propsList = propsList;
+            _tableName = tableName;
+            _tableAlias = tableAlias;
+            _selectModifier = selectModifier;
+            _selectKeywordEndIdx = selectKeywordEndIdx;
+            _firstProjectionEnd = firstProjectionEnd;
+            _firstOperand = firstOperand;
+            _hasGeneratedParameterPlaceholder = hasGeneratedParameterPlaceholder;
+            _hasFromBeenSet = hasFromBeenSet;
+            _joinConditionAllowed = joinConditionAllowed;
+            _joinConnectorHiddenByLoneCarriageReturn = joinConnectorHiddenByLoneCarriageReturn;
+            _hasCompletedSetOperation = hasCompletedSetOperation;
+            _hasSetOperation = hasSetOperation;
+            _setListStarted = setListStarted;
             throw e;
         } finally {
             _openMutationCheckpoints--;
@@ -9780,12 +9843,12 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
     private boolean shouldJournalMutation() {
         if (_sqlPolicy == SqlPolicy.NAMED_SQL || _sqlPolicy == SqlPolicy.IBATIS_SQL) {
-            // Exact SqlBuilder checkpoints restore append-only _parameters by length (PARAMETERS_BY_LENGTH),
+            // Exact SqlBuilder checkpoints restore append-only _parameters by length,
             // so only the references in the journaled collections determine snapshot cost.
             return journaledStateReferences() > MUTATION_SNAPSHOT_REFERENCE_LIMIT;
         }
 
-        // Positional bindings alone need no journal: they roll back by length (see MutationCheckpoint.PARAMETERS_BY_LENGTH).
+        // Positional bindings alone roll back by length.
         // Only named-parameter state or registered aliases, rare under a positional policy, are worth journaling.
         return !hasNoNamedParameterState() || _aliasPropColumnNameMap != null && !_aliasPropColumnNameMap.isEmpty();
     }
@@ -10072,29 +10135,30 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     }
 
     /**
-     * Flat snapshots of the collections a {@link MutationJournal} records the changes of: the named-parameter bookkeeping
-     * and the alias map. A checkpoint that does not journal takes them upfront (see {@link MutationCheckpoint}), and a
-     * converted journal takes them when it stops journaling (see {@link JournalConversion}).
+     * Flat snapshots of the named-parameter state and alias map. A checkpoint takes these upfront
+     * or records individual changes in a {@link MutationJournal} until it converts to a snapshot
+     * (see {@link JournalConversion}).
      */
     private static class JournaledStateSnapshot {
         static final Object[] EMPTY_SNAPSHOT = new Object[0];
+        private static final JournaledStateSnapshot EMPTY = new JournaledStateSnapshot(null);
 
         private final Object[] namedParameterNameOccurrences;
         private final Object[] generatedNamedParameterNames;
         private final Object[] renderedNamedParameterTokens;
         private final Object[] aliasPropColumnNameMap;
 
-        /**
-         * Captures the journaled collections of {@code builder}.
-         *
-         * @param builder the builder to capture, or {@code null} to capture nothing (a checkpoint restoring them through its journal level)
-         * @param aliasMap the builder's alias map, which is captured as well (unless {@code builder} is {@code null})
-         */
-        JournaledStateSnapshot(final AbstractQueryBuilder<?> builder, final Map<?, ?> aliasMap) {
-            namedParameterNameOccurrences = builder == null ? null : snapshot(builder._namedParameterNameOccurrences);
-            generatedNamedParameterNames = builder == null ? null : snapshot(builder._generatedNamedParameterNames);
-            renderedNamedParameterTokens = builder == null ? null : snapshot(builder._renderedNamedParameterTokens);
-            aliasPropColumnNameMap = builder == null || aliasMap == null ? null : snapshot(aliasMap);
+        static JournaledStateSnapshot capture(final AbstractQueryBuilder<?> builder) {
+            // A subclass can supply its own collections. Read those only once, during capture.
+            return builder.getClass() == SqlBuilder.class && builder._aliasPropColumnNameMap == null && builder.hasNoNamedParameterState() ? EMPTY
+                    : new JournaledStateSnapshot(builder);
+        }
+
+        JournaledStateSnapshot(final AbstractQueryBuilder<?> builder) {
+            namedParameterNameOccurrences = builder == null ? EMPTY_SNAPSHOT : snapshot(builder._namedParameterNameOccurrences);
+            generatedNamedParameterNames = builder == null ? EMPTY_SNAPSHOT : snapshot(builder._generatedNamedParameterNames);
+            renderedNamedParameterTokens = builder == null ? EMPTY_SNAPSHOT : snapshot(builder._renderedNamedParameterTokens);
+            aliasPropColumnNameMap = builder == null || builder._aliasPropColumnNameMap == null ? null : snapshot(builder._aliasPropColumnNameMap);
         }
 
         /** Restores the captured collections into {@code builder}; the alias map is replaced by a new map (or {@code null}). */
@@ -10178,7 +10242,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         private final Object[] replacedAliasMaps;
 
         JournalConversion(final AbstractQueryBuilder<?> builder, final MutationJournal journal) {
-            super(builder, builder._aliasPropColumnNameMap);
+            super(builder);
             undo = journal.undo;
             aliasMap = builder._aliasPropColumnNameMap;
             Object[] replaced = null;
@@ -10213,157 +10277,23 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         }
     }
 
-    /** Snapshot of the mutable state touched while initializing or rendering a structured clause. */
-    private static final class MutationCheckpoint extends JournaledStateSnapshot {
-        /** The buffer length at capture: an append-only mutation is undone by truncating back to it. */
-        private final int sqlLength;
-        /** The full SQL text at capture, taken only when the mutation may rewrite text before {@link #sqlLength}. */
-        private final String sql;
-        /** Whether another checkpoint of the same builder was open at capture (this one runs nested inside it). */
-        private final boolean nested;
-        /** {@link #journalLevel} of a checkpoint that takes flat snapshots of the bindings and the journaled collections. */
-        static final int FLAT_SNAPSHOT = -1;
-        /** {@link #journalLevel} of a checkpoint that takes flat snapshots of the journaled collections but restores the bindings by length. */
-        static final int PARAMETERS_BY_LENGTH = -2;
-
-        /**
-         * This checkpoint's level in the builder's {@link MutationJournal}, or {@link #FLAT_SNAPSHOT} /
-         * {@link #PARAMETERS_BY_LENGTH} when it takes flat snapshots.
-         */
-        private final int journalLevel;
-        private final int parameterSize;
-        private final Object[] parameters;
-        private final Object[] calledOperations;
-        private final OperationType operation;
-        private final Class<?> entityClass;
-        private final BeanInfo entityInfo;
-        private final ImmutableMap<String, ColumnInfo> propColumnNameMap;
-        private final Collection<String> propOrColumnNames;
-        private final Map<String, String> propOrColumnNameAliases;
-        private final List<Selection> multiSelects;
-        private final Map<String, Object> props;
-        private final Collection<Map<String, Object>> propsList;
-        private final String tableName;
-        private final String tableAlias;
-        private final String selectModifier;
-        private final int selectKeywordEndIdx;
-        private final int firstProjectionEnd;
-        private final FirstOperand firstOperand;
-        private final boolean hasGeneratedParameterPlaceholder;
-        private final boolean hasFromBeenSet;
-        private final boolean joinConditionAllowed;
-        private final boolean joinConnectorHiddenByLoneCarriageReturn;
-        private final boolean hasCompletedSetOperation;
-        private final boolean hasSetOperation;
-        private final boolean setListStarted;
-
-        /**
-         * Captures a snapshot of the mutable state that structured-clause rendering may change. The SQL text is copied
-         * only when {@code mayRewritePrefix} is set: a copy per clause call is O(SQL built so far), which made every
-         * clause after a wide select list or a large batch INSERT pay for the whole buffer, while a truncation to the
-         * recorded length is an exact restore for the append-only mutations.
-         *
-         * @param builder the builder whose state is captured
-         * @param mayRewritePrefix whether the mutation may change buffer text before the current end, so the full SQL text is copied
-         * @param nested whether this checkpoint opens inside another open checkpoint of the same builder
-         * @param journalLevel the journal level this checkpoint opens, or {@link #FLAT_SNAPSHOT} to take flat snapshots of the
-         *        collections, or {@link #PARAMETERS_BY_LENGTH} to take them of every collection but the append-only bindings
-         */
-        MutationCheckpoint(final AbstractQueryBuilder<?> builder, final boolean mayRewritePrefix, final boolean nested, final int journalLevel) {
-            super(journalLevel >= 0 ? null : builder, builder._aliasPropColumnNameMap);
-            sqlLength = builder._sb.length();
-            sql = mayRewritePrefix ? builder._sb.toString() : null;
-            this.nested = nested;
-            this.journalLevel = journalLevel;
-            parameterSize = builder._parameters.size();
-            parameters = journalLevel == FLAT_SNAPSHOT ? snapshot(builder._parameters) : null;
-            calledOperations = snapshot(builder.calledOpSet);
-            operation = builder._op;
-            entityClass = builder._entityClass;
-            entityInfo = builder._entityInfo;
-            propColumnNameMap = builder._propColumnNameMap;
-            propOrColumnNames = builder._propOrColumnNames;
-            propOrColumnNameAliases = builder._propOrColumnNameAliases;
-            multiSelects = builder._multiSelects;
-            props = builder._props;
-            propsList = builder._propsList;
-            tableName = builder._tableName;
-            tableAlias = builder._tableAlias;
-            selectModifier = builder._selectModifier;
-            selectKeywordEndIdx = builder._selectKeywordEndIdx;
-            firstProjectionEnd = builder._firstProjectionEnd;
-            firstOperand = builder._firstOperand;
-            hasGeneratedParameterPlaceholder = builder._hasGeneratedParameterPlaceholder;
-            hasFromBeenSet = builder._hasFromBeenSet;
-            joinConditionAllowed = builder._joinConditionAllowed;
-            joinConnectorHiddenByLoneCarriageReturn = builder._joinConnectorHiddenByLoneCarriageReturn;
-            hasCompletedSetOperation = builder._hasCompletedSetOperation;
-            hasSetOperation = builder._hasSetOperation;
-            setListStarted = builder._setListStarted;
-        }
-
-        /**
-         * Restores the captured snapshot into the given builder, discarding every mutation made since capture.
-         *
-         * @param builder the builder the snapshot was captured from
-         * @param failure the exception that aborted the mutation; receives a suppressed {@link IllegalStateException}
-         *        if the SQL text cannot be restored (only from the outermost checkpoint, see {@link #nested})
-         */
-        void restore(final AbstractQueryBuilder<?> builder, final Throwable failure) {
-            if (sql == null) {
-                if (builder._sb.length() >= sqlLength) {
-                    builder._sb.setLength(sqlLength);
-                } else if (!nested) {
-                    // The append-only invariant of _sb was broken (e.g. by an overridden hook): the text before
-                    // sqlLength is gone, and setLength would pad the SQL with '\0's. Leave it as it is and report.
-                    // A nested checkpoint leaves the text to the enclosing one instead: a full-copy checkpoint restores
-                    // it exactly, and a truncating one applies this same test to its own (never later) start, so the
-                    // failure is reported once, by the outermost checkpoint, and only if the text is really lost.
-                    failure.addSuppressed(new IllegalStateException(
-                            "Cannot restore the SQL text after a failed mutation: the buffer was shortened from " + sqlLength + " to " + builder._sb.length()
-                                    + " characters, but a structured-clause mutation may only append to it (see AbstractQueryBuilder._sb)"));
-                }
-            } else {
-                builder._sb.setLength(0);
-                builder._sb.append(sql);
+    private void restoreSql(final int sqlLength, final String sql, final boolean nested, final Throwable failure) {
+        if (sql == null) {
+            if (_sb.length() >= sqlLength) {
+                _sb.setLength(sqlLength);
+            } else if (!nested) {
+                // The append-only invariant of _sb was broken (e.g. by an overridden hook): the text before
+                // sqlLength is gone, and setLength would pad the SQL with '\0's. Leave it as it is and report.
+                // A nested checkpoint leaves the text to the enclosing one instead: a full-copy checkpoint restores
+                // it exactly, and a truncating one applies this same test to its own (never later) start, so the
+                // failure is reported once, by the outermost checkpoint, and only if the text is really lost.
+                failure.addSuppressed(
+                        new IllegalStateException("Cannot restore the SQL text after a failed mutation: the buffer was shortened from " + sqlLength + " to "
+                                + _sb.length() + " characters, but a structured-clause mutation may only append to it (see AbstractQueryBuilder._sb)"));
             }
-
-            if (journalLevel >= 0) {
-                if (builder._parameters.size() > parameterSize) {
-                    builder._parameters.subList(parameterSize, builder._parameters.size()).clear();
-                }
-                builder.restoreJournalLevel(journalLevel);
-            } else {
-                if (parameters != null) {
-                    restore(builder._parameters, parameters);
-                } else if (builder._parameters.size() > parameterSize) {
-                    builder._parameters.subList(parameterSize, builder._parameters.size()).clear();
-                }
-                restoreJournaledState(builder);
-            }
-            restore(builder.calledOpSet, calledOperations);
-            builder._op = operation;
-            builder._entityClass = entityClass;
-            builder._entityInfo = entityInfo;
-            builder._propColumnNameMap = propColumnNameMap;
-            builder._propOrColumnNames = propOrColumnNames;
-            builder._propOrColumnNameAliases = propOrColumnNameAliases;
-            builder._multiSelects = multiSelects;
-            builder._props = props;
-            builder._propsList = propsList;
-            builder._tableName = tableName;
-            builder._tableAlias = tableAlias;
-            builder._selectModifier = selectModifier;
-            builder._selectKeywordEndIdx = selectKeywordEndIdx;
-            builder._firstProjectionEnd = firstProjectionEnd;
-            builder._firstOperand = firstOperand;
-            builder._hasGeneratedParameterPlaceholder = hasGeneratedParameterPlaceholder;
-            builder._hasFromBeenSet = hasFromBeenSet;
-            builder._joinConditionAllowed = joinConditionAllowed;
-            builder._joinConnectorHiddenByLoneCarriageReturn = joinConnectorHiddenByLoneCarriageReturn;
-            builder._hasCompletedSetOperation = hasCompletedSetOperation;
-            builder._hasSetOperation = hasSetOperation;
-            builder._setListStarted = setListStarted;
+        } else {
+            _sb.setLength(0);
+            _sb.append(sql);
         }
     }
 
@@ -10820,6 +10750,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
     /** Returns the first recorded clause at or after the given index in SQL clause order. */
     private String firstCalledClause(final int firstIndex) {
+        if (calledOpSet.isEmpty()) {
+            return null;
+        }
+
         for (int i = firstIndex; i < CLAUSE_ORDER.length; i++) {
             final String clause = CLAUSE_ORDER[i];
             if (calledOpSet.contains(clause)) {
@@ -14429,7 +14363,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      */
     final void releaseResources() {
         if (_sb != null) {
-            Objectory.recycle(_sb);
+            QueryUtil.recycleSqlBuffer(_sb);
             _sb = null;
             activeStringBuilderCounter.decrementAndGet();
         }
@@ -15310,6 +15244,39 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     }
 
     /**
+     * A first run of plain scalar IN bindings has distinct names by construction. Populate the ordered
+     * counts and the generated-name set directly while the builder has no names to collide with.
+     * The caller supplies a sanitized base and one binding per value. Nested mutations and journals
+     * may refer to the original maps, so they keep the regular per-value path.
+     */
+    final boolean appendInitialNamedInValues(final String base, final List<?> values) {
+        if (_namingParent != null || _mutationJournal != null || _openMutationCheckpoints > 1 || !supportsIncrementalNaming() || !hasNoNamedParameterState()) {
+            return false;
+        }
+
+        final int size = values.size();
+        _namedParameterNameOccurrences = LinkedHashMap.newLinkedHashMap(size);
+        _generatedNamedParameterNames = HashSet.newHashSet(size);
+        final boolean named = _sqlPolicy == SqlPolicy.NAMED_SQL;
+        for (int i = 0; i < size; i++) {
+            if (i > 0) {
+                _sb.append(_COMMA_SPACE);
+            }
+            final String name = base + (i + 1);
+            _namedParameterNameOccurrences.put(name, 1);
+            _generatedNamedParameterNames.add(name);
+            if (named) {
+                _sb.append(':').append(name);
+            } else {
+                _sb.append("#{").append(name).append('}');
+            }
+            _parameters.add(values.get(i));
+        }
+        _hasGeneratedParameterPlaceholder = true;
+        return true;
+    }
+
+    /**
      * Generates the next unique named parameter name for the given property name.
      * The source text is normalized so that names like {@code "u.id"}, {@code "ord.orderDate"},
      * or {@code "COUNT(*)"} produce SQL-compatible placeholders (e.g. {@code :id},
@@ -15335,6 +15302,11 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
         if (isJournalingMutation()) {
             recordMutationUndo(occurrences, sanitized, localPrevious != null || occurrences.containsKey(sanitized) ? localPrevious : ABSENT_MUTATION_VALUE);
+        } else if (localPrevious == null && _namingParent == null && getClass() == SqlBuilder.class && writableGeneratedNamedParameterNames().add(sanitized)) {
+            // Most names (including the indexed names in an IN list) occur once. Reserve the
+            // name in one lookup. A collision with a generated suffix still needs the loop below.
+            occurrences.put(sanitized, 1);
+            return sanitized;
         }
 
         int occurrence;
@@ -15359,8 +15331,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
     /**
      * Returns {@link #_namedParameterNameOccurrences}, allocating it first if a positional builder left it {@code null}.
-     * Every write goes through these accessors; an allocated collection is never released again, so a rollback snapshot
-     * taken while it was {@code null} (empty) restores into the allocated one by clearing it.
+     * Once allocated, the field never returns to {@code null}. A rollback snapshot taken while the field
+     * was absent or empty can therefore restore it by clearing the current collection, even after
+     * {@link #appendInitialNamedInValues(String, List)} replaced an empty table.
      */
     private Map<String, Integer> writableNamedParameterNameOccurrences() {
         if (_namedParameterNameOccurrences == null) {
@@ -15570,7 +15543,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @return the sanitized identifier suitable for use after {@code :} or inside {@code #{}}
      */
     protected static String sanitizeNamedParameterName(final String propName) {
-        if (propName == null || propName.isEmpty()) {
+        if (propName == null || propName.isEmpty() || propName.charAt(propName.length() - 1) != '_' && isSimpleColumnName(propName)) {
             return propName;
         }
 
@@ -15861,6 +15834,25 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         assertNotClosed();
         checkSqlFragmentNotBlank(expr, "expr");
 
+        if (ASTERISK.equals(expr)) {
+            _sb.append('*');
+            return;
+        }
+
+        // A simple identifier cannot contain comments or a SQL Server temporary-table marker.
+        // Resolve mapped properties on the expression path even for long identifiers.
+        if (isSimpleColumnName(expr)) {
+            if (!isFromAppendColumn) {
+                _sb.append(normalizeColumnName(_propColumnNameMap, expr));
+            } else if (_namingPolicy == NamingPolicy.SNAKE_CASE && !isColumnKeyword(expr)) {
+                QueryUtil.appendSnakeCaseColumn(_sb, expr);
+            } else {
+                _sb.append(normalizeColumnName(expr, _namingPolicy));
+            }
+
+            return;
+        }
+
         final boolean containsSqlServerTempIdentifier = _dialectFamily == DialectFamily.SQL_SERVER && containsSqlServerTempIdentifier(expr);
 
         if ((isFromAppendColumn || containsSqlServerTempIdentifier) && containsSqlCommentToken(expr)) {
@@ -15869,18 +15861,6 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
         if (containsSqlServerTempIdentifier) {
             _sb.append(expr);
-            return;
-        }
-
-        // Direct simple-column fast path (any length): resolves property mappings when !isFromAppendColumn without
-        // routing >=64-char property names through the tokenizer (which would bypass non-simple _propColumnNameMap keys).
-        if (isSimpleColumnName(expr)) {
-            if (isFromAppendColumn) {
-                _sb.append(normalizeColumnName(expr, _namingPolicy));
-            } else {
-                _sb.append(normalizeColumnName(_propColumnNameMap, expr));
-            }
-
             return;
         }
 
@@ -17506,7 +17486,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @return the normalized column name
      */
     protected static String normalizeColumnName(final String word, final NamingPolicy namingPolicy) {
-        if (namingPolicy == NamingPolicy.NO_CHANGE || sqlKeyWords.contains(word) || QueryUtil.isSqlLiteralKeyword(word)) {
+        if (namingPolicy == NamingPolicy.NO_CHANGE || isColumnKeyword(word)) {
             return word;
         }
 
@@ -17518,6 +17498,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             return word;
         }
         return QueryUtil.convertIdentifier(word, namingPolicy);
+    }
+
+    private static boolean isColumnKeyword(final String word) {
+        return sqlKeyWords.contains(word) || QueryUtil.isSqlLiteralKeyword(word);
     }
 
     /**
@@ -18182,7 +18166,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         final boolean postgres = traits.family == DialectFamily.LIMIT_STYLE && !traits.h2 && !traits.sqlite;
         final String source = mysql ? separateMySqlDashOperators(item) : item;
         final SqlParser.Tokenizer tokenizer = dialect.tokenizerConfig() == null ? SqlParser.tokenizer() : SqlParser.tokenizer(dialect.tokenizerConfig());
-        final StringBuilder scratch = Objectory.createStringBuilder();
+        final StringBuilder scratch = QueryUtil.borrowSqlBuffer();
         try {
             QueryUtil.appendRawExpression(scratch, source, SqlParser.tokenizeExpression(source, tokenizer, postgres), tokenizer, mysql, word -> {
                 if (word.indexOf(SK._PERIOD) > 0) {
@@ -18191,7 +18175,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 return word;
             }, word -> word, mappedPath, !postgres, splitAlias);
         } finally {
-            Objectory.recycle(scratch);
+            QueryUtil.recycleSqlBuffer(scratch);
         }
     }
 

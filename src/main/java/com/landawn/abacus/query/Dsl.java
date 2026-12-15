@@ -271,8 +271,18 @@ public final class Dsl {
     /** The private snapshot can back the builder's list directly. Validate exactly what the builder will render. */
     private SqlBuilder createColumnBuilder(final OperationType operation, final String[] snapshot) {
         N.checkArgNotEmpty(snapshot, operation == OperationType.ADD ? SqlBuilder.INSERTION_PART_MSG : SqlBuilder.SELECTION_PART_MSG);
-        AbstractQueryBuilder.checkSqlFragmentsNotBlank(snapshot, cs.propOrColumnNames);
-        return createColumnBuilder(operation, Arrays.asList(snapshot));
+        final long length = AbstractQueryBuilder.checkSqlFragmentsNotBlank(snapshot, cs.propOrColumnNames);
+        final SqlBuilder instance = createColumnBuilder(operation, Arrays.asList(snapshot));
+        final long projectionLength = length + (long) (snapshot.length - 1) * AbstractQueryBuilder._COMMA_SPACE.length;
+        if (operation == OperationType.QUERY && projectionLength > instance._sb.capacity()) {
+            // Include room for aliases and clauses that can take a projection just over the
+            // pool limit. A buffer that already fits the projection should stay reusable.
+            final long capacity = projectionLength + projectionLength / 8;
+            if (capacity > QueryUtil.MAX_SQL_BUFFER_CAPACITY && capacity <= Integer.MAX_VALUE) {
+                instance._sb.ensureCapacity((int) capacity);
+            }
+        }
+        return instance;
     }
 
     /**

@@ -490,7 +490,16 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
                 baseParamName = Strings.isEmpty(sanitized) ? "param" : sanitized;
             }
 
-            for (int i = 0, len = values.size(); i < len; i++) {
+            final int len = values.size();
+            if (indexedParamName && len > 10 && getClass() == SqlBuilder.class && AbstractCondition.hasPlainMembershipValues(membership)) {
+                QueryUtil.ensureParameterCapacity(_parameters, len);
+                if (appendInitialNamedInValues(baseParamName, values)) {
+                    _sb.append(SK._PARENTHESIS_R);
+                    return;
+                }
+            }
+
+            for (int i = 0; i < len; i++) {
                 if (i > 0) {
                     _sb.append(_COMMA_SPACE);
                 }
@@ -507,10 +516,9 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
     }
 
     /**
-     * Bulk-binds a {@code PARAMETERIZED_SQL} IN list of more than 16 values. Each run of plain values is
+     * Bulk-binds a {@code PARAMETERIZED_SQL} IN list. Each run of plain values is
      * copied directly into the parameter list, leaving condition elements at their original positions.
-     * Returns {@code false} without rendering anything for 16 or fewer values, another SQL policy, or a
-     * custom builder or condition, preserving individual setter calls and access to live values.
+     * Small mixed lists, custom builders and live condition values retain individual setter calls.
      *
      * @param membership the source of the membership values
      * @param propName the property/column name the values are bound for
@@ -522,7 +530,7 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
      */
     private boolean appendPositionalInValues(final Condition membership, final String propName, final List<?> values) {
         final int size = values.size();
-        if (size <= 16 || _sqlPolicy != SqlPolicy.PARAMETERIZED_SQL || getClass() != SqlBuilder.class) {
+        if (size < 2 || _sqlPolicy != SqlPolicy.PARAMETERIZED_SQL || getClass() != SqlBuilder.class) {
             return false;
         }
 
@@ -534,7 +542,7 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
         // Looking ahead for the next expression is safe only on owned snapshots. A custom
         // values() or propValue() can return a live list whose second read differs from the first.
         final Class<?> type = membership.getClass();
-        if (type != In.class && type != NotIn.class && type != Binary.class) {
+        if (size <= 16 || type != In.class && type != NotIn.class && type != Binary.class) {
             return false;
         }
 
@@ -598,7 +606,8 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
         _sb.append(operator.toString());
         _sb.append(SK.SPACE_PARENTHESIS_L);
 
-        if (_sqlPolicy == SqlPolicy.PARAMETERIZED_SQL && getClass() == SqlBuilder.class && AbstractCondition.hasPlainMembershipValues(membership)) {
+        final boolean plain = getClass() == SqlBuilder.class && AbstractCondition.hasPlainMembershipValues(membership);
+        if (_sqlPolicy == SqlPolicy.PARAMETERIZED_SQL && plain) {
             appendPositionalTuples(values, columnCount);
         } else {
             final boolean indexedParamName = _sqlPolicy == SqlPolicy.NAMED_SQL || _sqlPolicy == SqlPolicy.IBATIS_SQL;
@@ -613,7 +622,12 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
                 }
             }
 
-            for (int i = 0, len = values.size(); i < len; i++) {
+            final int len = values.size();
+            if (indexedParamName && plain) {
+                QueryUtil.ensureParameterCapacity(_parameters, (long) len * columnCount);
+            }
+
+            for (int i = 0; i < len; i++) {
                 if (i > 0) {
                     _sb.append(_COMMA_SPACE);
                 }
@@ -677,14 +691,20 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
         _sb.ensureCapacity(QueryUtil.checkPlaceholderLength((int) markers, _sb.length() + 2L * rowCount + 1));
         QueryUtil.ensureParameterCapacity(_parameters, markers);
 
-        for (int i = 0; i < rowCount; i++) {
-            if (i > 0) {
-                _sb.append(_COMMA_SPACE);
-            }
-            _sb.append(SK._PARENTHESIS_L);
-            QueryUtil.appendPlaceholders(_sb, width);
-            _sb.append(SK._PARENTHESIS_R);
+        // All rows have the same width. Copy complete rows already written to the buffer,
+        // doubling the run each time, without creating a separate placeholder string.
+        final int start = _sb.length();
+        _sb.append(SK._PARENTHESIS_L);
+        QueryUtil.appendPlaceholders(_sb, width);
+        _sb.append(SK._PARENTHESIS_R);
+        final int stride = _sb.length() - start + _COMMA_SPACE.length;
+        for (int written = 1; written < rowCount;) {
+            final int copied = Math.min(written, rowCount - written);
+            _sb.append(_COMMA_SPACE).append(_sb, start, start + copied * stride - _COMMA_SPACE.length);
+            written += copied;
+        }
 
+        for (int i = 0; i < rowCount; i++) {
             final List<?> row = (List<?>) rows.get(i);
             for (int c = 0; c < width; c++) {
                 _parameters.add(row.get(c));

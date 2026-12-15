@@ -2774,6 +2774,122 @@ public class SqlBuilderTest extends TestBase {
         }
 
         @Test
+        void testFirstNamedMembershipSupportsRollbackAndSubsequentCollisions() {
+            final List<Integer> values = java.util.stream.IntStream.range(0, 64).boxed().toList();
+            final Condition in = Filters.in("id", values);
+            for (final Dsl dsl : List.of(NSC, MSC)) {
+                final SqlBuilder builder = dsl.select("*").from("t");
+                final IllegalStateException failure = new IllegalStateException("abort");
+                assertSame(failure, assertThrows(IllegalStateException.class, () -> builder.mutateAtomically(() -> {
+                    builder.appendCondition(in);
+                    assertEquals(values, builder.parameters());
+                    assertEquals(64, builder._generatedNamedParameterNames.size());
+                    throw failure;
+                })));
+                assertTrue(builder.parameters().isEmpty());
+                assertTrue(builder._generatedNamedParameterNames.isEmpty());
+                assertTrue(builder._namedParameterNameOccurrences.isEmpty());
+
+                final SP retried = builder.where(Filters.and(in, Filters.eq("id1", 7), Filters.eq("id1_2", 8))).build();
+                final List<String> names = ParsedSql.parse(retried.query(), null).namedParameters();
+                assertEquals("id1", names.getFirst());
+                assertEquals(List.of("id64", "id1_2", "id1_2_2"), names.subList(63, 66));
+                final SP reversed = dsl.select("*").from("t").where(Filters.and(Filters.eq("id1", 7), in)).build();
+                assertEquals(List.of("id1", "id1_2", "id2"), ParsedSql.parse(reversed.query(), null).namedParameters().subList(0, 3));
+            }
+        }
+
+        @Test
+        void testIndexedMembershipInNestedQueriesAndMixedLists() {
+            final List<Integer> values = java.util.stream.IntStream.rangeClosed(1, 16).boxed().toList();
+            final Condition in = Filters.in("id", values);
+            final SubQuery child = Filters.subQuery("orders", List.of("user_id"), in);
+            final List<Object> mixed = new ArrayList<>(values);
+            mixed.add(2, SqlExpression.of("99"));
+
+            for (final Dsl dsl : List.of(NSC, MSC)) {
+                final SP outer = dsl.select("*").from("users").where(Filters.and(Filters.eq("id1", 42), Filters.in("id", child))).build();
+                assertEquals(List.of("id1", "id1_2", "id2"), ParsedSql.parse(outer.query(), null).namedParameters().subList(0, 3));
+                assertEquals(values, outer.parameters().subList(1, values.size() + 1));
+
+                final SqlBuilder nested = dsl.select("*").from("users");
+                nested.mutateAtomically(() -> nested.where(in));
+                assertEquals(dsl.select("*").from("users").where(in).build(), nested.build());
+
+                final SP withExpression = dsl.select("*").from("users").where(Filters.in("id", mixed)).build();
+                assertEquals(values, withExpression.parameters());
+                assertEquals(List.of("id1", "id2", "id4"), ParsedSql.parse(withExpression.query(), null).namedParameters().subList(0, 3));
+            }
+        }
+
+        @Test
+        void testInitialNamedMembershipInvokesCustomHandlerForEveryValue() {
+            final List<String> calls = new ArrayList<>();
+            final Dsl custom = Dsl.forDialect(NSC.sqlDialect().toBuilder().namedParameterHandler((sql, name) -> {
+                calls.add(name);
+                sql.append('@').append(name);
+            }).build());
+            final List<Integer> values = java.util.stream.IntStream.rangeClosed(1, 20).boxed().toList();
+            final SP result = custom.select("*").from("t").where(Filters.in("id", values)).build();
+            assertEquals(values.stream().map(i -> "id" + i).toList(), calls);
+            assertEquals("SELECT * FROM t WHERE id IN (@" + String.join(", @", calls) + ")", result.query());
+            assertEquals(values, result.parameters());
+        }
+
+        @Test
+        void testMembershipRetainsParameterHooksOnSubclasses() {
+            final List<Integer> values = java.util.stream.IntStream.range(0, 12).boxed().toList();
+            final Condition condition = Filters.and(Filters.in("id", values), Filters.in(List.of("a", "b"), List.of(List.of(4, 7), List.of(5, 8))));
+            for (final Dsl dsl : List.of(PSC, NSC, MSC)) {
+                final List<Object> calls = new ArrayList<>();
+                final SqlBuilder custom = new SqlBuilder(dsl.sqlDialect()) {
+                    @Override
+                    protected void setParameter(final String propName, final Object value) {
+                        calls.add(value);
+                        super.setParameter(propName, value);
+                    }
+                };
+                custom._op = com.landawn.abacus.util.OperationType.QUERY;
+                custom._propOrColumnNames = List.of("*");
+                final SP expected = dsl.select("*").from("t").where(condition).build();
+                assertEquals(expected, custom.from("t").where(condition).build());
+                assertEquals(expected.parameters(), calls);
+            }
+        }
+
+        @Test
+        void testPositionalTupleRunsKeepSqlAndBindingsInRowOrder() {
+            for (final int count : new int[] { 1, 2, 3, 4, 7, 8, 9, 257 }) {
+                final List<List<Integer>> rows = java.util.stream.IntStream.range(0, count).mapToObj(i -> List.of(i, i + 1, -i)).toList();
+                final SP result = PSC.select("*").from("t").where(Filters.in(List.of("a", "b", "c"), rows)).build();
+                assertEquals("SELECT * FROM t WHERE (a, b, c) IN ((?, ?, ?)" + ", (?, ?, ?)".repeat(count - 1) + ")", result.query());
+                assertEquals(rows.stream().flatMap(List::stream).toList(), result.parameters());
+            }
+        }
+
+        @Test
+        void testMembershipBoundariesPreserveOrderingAndNames() {
+            for (final int count : new int[] { 1, 2, 10, 11, 15, 16, 17, 31, 128 }) {
+                final List<Integer> values = java.util.stream.IntStream.range(0, count).boxed().toList();
+                final Condition in = Filters.in("id", values);
+                final Condition binary = Filters.binary("id", Operator.IN, values);
+                final String expected = "SELECT * FROM t WHERE id IN (" + QueryUtil.placeholders(count) + ")";
+                for (final Dsl dsl : List.of(PSC, NSC, MSC)) {
+                    final SP result = dsl.select("*").from("t").where(in).build();
+                    assertEquals(result, dsl.select("*").from("t").where(binary).build());
+                    assertEquals(values, result.parameters());
+                    final ParsedSql parsed = ParsedSql.parse(result.query(), null);
+                    assertEquals(expected, parsed.parameterizedSql());
+                    assertEquals(count, parsed.parameterCount());
+                    if (dsl != PSC) {
+                        assertEquals("id1", parsed.namedParameters().getFirst());
+                        assertEquals("id" + count, parsed.namedParameters().getLast());
+                    }
+                }
+            }
+        }
+
+        @Test
         void testLargePositionalInKeepsExpressionBindingsAndRejectsNulls() {
             for (final int size : new int[] { 16, 17, 256 }) {
                 final List<Object> values = new ArrayList<>();
