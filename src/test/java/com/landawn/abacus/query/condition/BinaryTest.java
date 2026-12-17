@@ -1269,15 +1269,11 @@ public class BinaryTest extends TestBase {
         }
 
         @Test
-        void testMembershipConditionParametersAreReadOnEveryCall() {
-            final AtomicInteger reads = new AtomicInteger();
+        void testMembershipSqlExpressionSubclassContributesNoParameters() {
+            // SqlExpression.parameters() is final, so a subclass occupies a slot without binding a value.
             final SqlExpression expression = new SqlExpression("custom_expression") {
-                @Override
-                public ImmutableList<Object> parameters() {
-                    return ImmutableList.of(reads.incrementAndGet());
-                }
             };
-            final Binary condition = new Binary("id", Operator.IN, List.of(expression));
+            final Binary condition = new Binary("id", Operator.IN, List.of(expression, 7));
 
             final List<?> exposed = (List<?>) condition.propValue();
             final List<?> typedExposure = condition.propValueAs(List.class);
@@ -1286,9 +1282,9 @@ public class BinaryTest extends TestBase {
             assertSame(expression, typedExposure.get(0));
             assertThrows(UnsupportedOperationException.class, exposed::clear);
             assertThrows(UnsupportedOperationException.class, typedExposure::clear);
-            assertEquals(0, reads.get());
-            assertEquals(List.of(1), condition.parameters());
-            assertEquals(List.of(2), condition.parameters());
+            assertEquals(List.of(7), condition.parameters());
+            assertSame(condition.parameters(), condition.parameters());
+            assertEquals("id IN (custom_expression, 7)", condition.toString());
         }
 
         @Test
@@ -1614,7 +1610,7 @@ public class BinaryTest extends TestBase {
 
             // A nested condition's parameters are read on every call, directly and through a composite alike.
             final AtomicInteger calls = new AtomicInteger();
-            final SqlExpression perCall = new SqlExpression("?") {
+            final SubQuery perCall = new SubQuery("SELECT ?", List.of(0)) {
                 @Override
                 public com.landawn.abacus.util.ImmutableList<Object> parameters() {
                     return com.landawn.abacus.util.ImmutableList.of(calls.incrementAndGet());

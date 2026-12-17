@@ -59,8 +59,10 @@ class ConditionBoundaryTest {
 
     @Test
     void testUsingDistinguishesDollarQuoteOpenersFromDollarNames() {
-        assertEquals("USING ($, $tag-name)", new Using("$", "$tag-name").toString());
+        assertEquals("USING ($, $tag_name, $tag@name)", new Using("$", "$tag_name", "$tag@name").toString());
         assertThrows(IllegalArgumentException.class, () -> new Using("$tag$name", "id"));
+        // A hyphen is an operator, never part of an unquoted name.
+        assertThrows(IllegalArgumentException.class, () -> new Using("$tag-name"));
     }
 
     @Test
@@ -174,9 +176,9 @@ class ConditionBoundaryTest {
             }
         };
         for (final Condition exists : List.of(new Exists(custom), new NotExists(custom))) {
-            assertFalse(AbstractCondition.containsOnOrUsing(exists));
-            assertFalse(AbstractCondition.containsOnOrUsing(new And(exists)));
-            assertFalse(AbstractCondition.containsOnOrUsing(new Not(exists)));
+            assertFalse(AbstractCondition.containsNonPredicateComponent(exists));
+            assertFalse(AbstractCondition.containsNonPredicateComponent(new And(exists)));
+            assertFalse(AbstractCondition.containsNonPredicateComponent(new Not(exists)));
         }
     }
 

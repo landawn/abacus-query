@@ -514,8 +514,8 @@ public class Criteria extends AbstractCondition {
      * Clauses are emitted in SQL order: select modifier, JOINs, WHERE, GROUP BY, HAVING,
      * set operations (UNION/UNION ALL/INTERSECT/EXCEPT/MINUS), ORDER BY, LIMIT. Each clause is prefixed by a
      * leading space, so a non-empty result starts with a space.
-     * A trailing line comment in a custom select modifier is terminated before any following clause
-     * (the stored modifier returned by {@link #selectModifier()} is unchanged), and a trailing line comment
+     * A trailing line comment in a custom select modifier is terminated with a newline, even when no clause
+     * follows (the stored modifier returned by {@link #selectModifier()} is unchanged), and a trailing line comment
      * in any rendered clause is likewise terminated with a newline so callers may safely append SQL.
      *
      * <p><b>Usage Examples:</b></p>
@@ -541,7 +541,7 @@ public class Criteria extends AbstractCondition {
         final int size = this.conditions.size();
 
         if (size == 0) {
-            return Strings.isEmpty(this.selectModifier) ? Strings.EMPTY : SK.SPACE + this.selectModifier;
+            return Strings.isEmpty(this.selectModifier) ? Strings.EMPTY : SK.SPACE + QueryUtil.terminateLineComment(this.selectModifier);
         }
 
         final NamingPolicy effectiveNamingPolicy = namingPolicy == null ? NamingPolicy.NO_CHANGE : namingPolicy;
@@ -810,7 +810,8 @@ public class Criteria extends AbstractCondition {
      *
      * @return a new mutable Builder initialized from this criteria
      * @throws IllegalArgumentException if a stored condition reports a null or non-clause operator,
-     *         or no longer matches the clause type required by its operator
+     *         no longer matches the clause type required by its operator, or is a set-operation clause that exposes
+     *         an invalid subquery or a {@code subQuery()} that differs from its wrapped {@code condition()}
      */
     public Builder toBuilder() {
         final Builder builder = new Builder();
@@ -1037,7 +1038,7 @@ public class Criteria extends AbstractCondition {
 
             if (joins.length == 1) {
                 final Join join = joins[0];
-                checkCondition(join);
+                validateCriteriaCondition(join);
                 conditions.add(join);
                 return this;
             }
@@ -1045,7 +1046,7 @@ public class Criteria extends AbstractCondition {
             final Join[] joinsCopy = joins.clone();
 
             for (final Join join : joinsCopy) {
-                checkCondition(join);
+                validateCriteriaCondition(join);
             }
 
             Collections.addAll(conditions, joinsCopy);
@@ -1086,7 +1087,7 @@ public class Criteria extends AbstractCondition {
                 if (!(elem instanceof final Join join)) {
                     throw new IllegalArgumentException("Expected Join element in joins, but was: " + elem.getClass().getName());
                 }
-                checkCondition(join);
+                validateCriteriaCondition(join);
             }
 
             for (final Object elem : snapshot) {
@@ -1602,9 +1603,8 @@ public class Criteria extends AbstractCondition {
                 throw new IllegalArgumentException("'" + cs.expr + "' cannot be null or empty or blank");
             }
 
-            addCondition(new Where(Filters.expr(expr)));
-
-            return this;
+            // Delegate so a rejected text gets the same clause-specific diagnostic as where(Filters.expr(expr)).
+            return where(Filters.expr(expr));
         }
 
         /**
@@ -1642,7 +1642,8 @@ public class Criteria extends AbstractCondition {
          *
          * @param propNames the property names to group by ascending
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements or an element containing an unterminated block comment
+         * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements or an element containing an unterminated block comment,
+         *                                  or a repeated element after stripping surrounding whitespace and control padding
          */
         public Builder groupByAsc(final String... propNames) {
             addCondition(Filters.groupByAsc(propNames));
@@ -1666,7 +1667,8 @@ public class Criteria extends AbstractCondition {
          *                  (use an ordered collection such as {@link List} or {@link java.util.LinkedHashSet}
          *                  to preserve the column order)
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements or an element containing an unterminated block comment
+         * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements or an element containing an unterminated block comment,
+         *                                  or a repeated element after stripping surrounding whitespace and control padding
          */
         public Builder groupByAsc(final Collection<String> propNames) {
             return groupBy(propNames, SortDirection.ASC);
@@ -1707,7 +1709,8 @@ public class Criteria extends AbstractCondition {
          *
          * @param propNames the property names to group by descending
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements or an element containing an unterminated block comment
+         * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements or an element containing an unterminated block comment,
+         *                                  or a repeated element after stripping surrounding whitespace and control padding
          */
         public Builder groupByDesc(final String... propNames) {
             addCondition(Filters.groupByDesc(propNames));
@@ -1731,7 +1734,8 @@ public class Criteria extends AbstractCondition {
          *                  (use an ordered collection such as {@link List} or {@link java.util.LinkedHashSet}
          *                  to preserve the column order)
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements or an element containing an unterminated block comment
+         * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements or an element containing an unterminated block comment,
+         *                                  or a repeated element after stripping surrounding whitespace and control padding
          */
         public Builder groupByDesc(final Collection<String> propNames) {
             return groupBy(propNames, SortDirection.DESC);
@@ -1758,7 +1762,7 @@ public class Criteria extends AbstractCondition {
          *                                  quantified operand, is or contains a standalone {@link SubQuery}, reports or contains a {@code null} operator,
          *                                  reports the {@code GROUP_BY} operator without being a {@link GroupBy}, or is or contains a clause condition
          *                                  with an operator other than {@code GROUP_BY} (an {@link SqlExpression} whose literal
-         *                                  begins with a clause keyword counts as a clause condition and is rejected as well;
+         *                                  begins with a recognized clause such as {@code WHERE} or {@code ORDER BY} is rejected as well;
          *                                  pass only the grouping text). An empty {@link Junction} is
          *                                  accepted and renders its Boolean identity (for example {@code GROUP BY 1 = 1})
          */
@@ -1792,7 +1796,8 @@ public class Criteria extends AbstractCondition {
          *
          * @param propNames the property names to group by
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or contains a {@code null}, empty, blank, or comment-only element or an element containing an unterminated block comment
+         * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or contains a {@code null}, empty, blank, or comment-only element or an element containing an unterminated block comment,
+         *                                  or a repeated element after stripping surrounding whitespace and control padding
          */
         public Builder groupBy(final String... propNames) {
             addCondition(new GroupBy(propNames));
@@ -1893,7 +1898,8 @@ public class Criteria extends AbstractCondition {
          *                  (use an ordered collection such as {@link List} or {@link java.util.LinkedHashSet}
          *                  to preserve the column order; must not be {@code null} or empty)
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or contains a {@code null}, empty, blank, or comment-only element or an element containing an unterminated block comment
+         * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or contains a {@code null}, empty, blank, or comment-only element or an element containing an unterminated block comment,
+         *                                  or a repeated element after stripping surrounding whitespace and control padding
          */
         public Builder groupBy(final Collection<String> propNames) {
             addCondition(new GroupBy(propNames));
@@ -1920,7 +1926,7 @@ public class Criteria extends AbstractCondition {
          * @param direction the sort direction for all properties
          * @return this Builder instance for method chaining
          * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements or an element containing an unterminated block comment,
-         *                                  or if {@code direction} is {@code null}
+         *                                  a repeated element after stripping surrounding whitespace and control padding, or if {@code direction} is {@code null}
          */
         public Builder groupBy(final Collection<String> propNames, final SortDirection direction) {
             addCondition(new GroupBy(propNames, direction));
@@ -1948,7 +1954,8 @@ public class Criteria extends AbstractCondition {
          * @return this Builder instance for method chaining
          * @throws IllegalArgumentException if {@code groupings} is {@code null}, empty, contains a {@code null} entry,
          *                                  or contains {@code null}, empty, blank, or comment-only keys, keys containing an unterminated block comment,
-         *                                  or {@code null} values
+         *                                  {@code null} values, or two distinct keys that are equal once surrounding whitespace padding is
+         *                                  ignored (such as {@code "a"} and {@code " a"})
          */
         public Builder groupBy(final Map<String, SortDirection> groupings) {
             addCondition(new GroupBy(groupings));
@@ -1982,7 +1989,7 @@ public class Criteria extends AbstractCondition {
          *                                  quantified operand, is or contains a standalone {@link SubQuery}, reports or contains a {@code null} operator,
          *                                  reports the {@code HAVING} operator without being a {@link Having}, or is or contains a clause condition
          *                                  with an operator other than {@code HAVING} (an {@link SqlExpression} whose literal
-         *                                  begins with a clause keyword counts as a clause condition and is rejected as well;
+         *                                  begins with a recognized clause such as {@code WHERE} or {@code ORDER BY} is rejected as well;
          *                                  pass only the predicate text)
          */
         public Builder having(final Condition condition) {
@@ -2032,9 +2039,8 @@ public class Criteria extends AbstractCondition {
                 throw new IllegalArgumentException("'" + cs.expr + "' cannot be null or empty or blank");
             }
 
-            addCondition(new Having(Filters.expr(expr)));
-
-            return this;
+            // Delegate so a rejected text gets the same clause-specific diagnostic as having(Filters.expr(expr)).
+            return having(Filters.expr(expr));
         }
 
         /**
@@ -2072,7 +2078,8 @@ public class Criteria extends AbstractCondition {
          *
          * @param propNames the property names to order by ascending
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements or an element containing an unterminated block comment
+         * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements or an element containing an unterminated block comment,
+         *                                  or a repeated element after stripping surrounding whitespace and control padding
          */
         public Builder orderByAsc(final String... propNames) {
             addCondition(Filters.orderByAsc(propNames));
@@ -2096,7 +2103,8 @@ public class Criteria extends AbstractCondition {
          *                  (use an ordered collection such as {@link List} or {@link java.util.LinkedHashSet}
          *                  to preserve the column order)
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements or an element containing an unterminated block comment
+         * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements or an element containing an unterminated block comment,
+         *                                  or a repeated element after stripping surrounding whitespace and control padding
          */
         public Builder orderByAsc(final Collection<String> propNames) {
             return orderBy(propNames, SortDirection.ASC);
@@ -2137,7 +2145,8 @@ public class Criteria extends AbstractCondition {
          *
          * @param propNames the property names to order by descending
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements or an element containing an unterminated block comment
+         * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements or an element containing an unterminated block comment,
+         *                                  or a repeated element after stripping surrounding whitespace and control padding
          */
         public Builder orderByDesc(final String... propNames) {
             addCondition(Filters.orderByDesc(propNames));
@@ -2161,7 +2170,8 @@ public class Criteria extends AbstractCondition {
          *                  (use an ordered collection such as {@link List} or {@link java.util.LinkedHashSet}
          *                  to preserve the column order)
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements or an element containing an unterminated block comment
+         * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements or an element containing an unterminated block comment,
+         *                                  or a repeated element after stripping surrounding whitespace and control padding
          */
         public Builder orderByDesc(final Collection<String> propNames) {
             return orderBy(propNames, SortDirection.DESC);
@@ -2188,7 +2198,7 @@ public class Criteria extends AbstractCondition {
          *                                  quantified operand, is or contains a standalone {@link SubQuery}, reports or contains a {@code null} operator,
          *                                  reports the {@code ORDER_BY} operator without being an {@link OrderBy}, or is or contains a clause condition
          *                                  with an operator other than {@code ORDER_BY} (an {@link SqlExpression} whose literal
-         *                                  begins with a clause keyword counts as a clause condition and is rejected as well;
+         *                                  begins with a recognized clause such as {@code WHERE} or {@code ORDER BY} is rejected as well;
          *                                  pass only the ordering text). An empty {@link Junction} is
          *                                  accepted and renders its Boolean identity (for example {@code ORDER BY 1 = 0})
          */
@@ -2223,7 +2233,8 @@ public class Criteria extends AbstractCondition {
          *
          * @param propNames the property names to order by
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or contains a {@code null}, empty, blank, or comment-only element or an element containing an unterminated block comment
+         * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or contains a {@code null}, empty, blank, or comment-only element or an element containing an unterminated block comment,
+         *                                  or a repeated element after stripping surrounding whitespace and control padding
          */
         public Builder orderBy(final String... propNames) {
             addCondition(new OrderBy(propNames));
@@ -2325,7 +2336,8 @@ public class Criteria extends AbstractCondition {
          *                  (use an ordered collection such as {@link List} or {@link java.util.LinkedHashSet}
          *                  to preserve the column order; must not be {@code null} or empty)
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or contains a {@code null}, empty, blank, or comment-only element or an element containing an unterminated block comment
+         * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or contains a {@code null}, empty, blank, or comment-only element or an element containing an unterminated block comment,
+         *                                  or a repeated element after stripping surrounding whitespace and control padding
          */
         public Builder orderBy(final Collection<String> propNames) {
             addCondition(new OrderBy(propNames));
@@ -2352,7 +2364,7 @@ public class Criteria extends AbstractCondition {
          * @param direction the sort direction for all properties
          * @return this Builder instance for method chaining
          * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements or an element containing an unterminated block comment,
-         *                                  or if {@code direction} is {@code null}
+         *                                  a repeated element after stripping surrounding whitespace and control padding, or if {@code direction} is {@code null}
          */
         public Builder orderBy(final Collection<String> propNames, final SortDirection direction) {
             addCondition(new OrderBy(propNames, direction));
@@ -2380,7 +2392,8 @@ public class Criteria extends AbstractCondition {
          * @return this Builder instance for method chaining
          * @throws IllegalArgumentException if {@code orders} is {@code null}, empty, contains a {@code null} entry,
          *                                  or contains {@code null}, empty, blank, or comment-only keys, keys containing an unterminated block comment,
-         *                                  or {@code null} values
+         *                                  {@code null} values, or two distinct keys that are equal once surrounding whitespace padding is
+         *                                  ignored (such as {@code "a"} and {@code " a"})
          */
         public Builder orderBy(final Map<String, SortDirection> orders) {
             addCondition(new OrderBy(orders));
@@ -2693,8 +2706,7 @@ public class Criteria extends AbstractCondition {
             }
 
             switch (conditionOperator) {
-                case LIMIT -> limit(requireConditionType(condition, Limit.class));
-                case ORDER_BY, GROUP_BY, HAVING, WHERE, UNION, UNION_ALL, INTERSECT, EXCEPT, MINUS, JOIN, LEFT_JOIN, RIGHT_JOIN, FULL_JOIN, CROSS_JOIN, INNER_JOIN, NATURAL_JOIN -> addValidatedCondition(
+                case LIMIT, ORDER_BY, GROUP_BY, HAVING, WHERE, UNION, UNION_ALL, INTERSECT, EXCEPT, MINUS, JOIN, LEFT_JOIN, RIGHT_JOIN, FULL_JOIN, CROSS_JOIN, INNER_JOIN, NATURAL_JOIN -> addValidatedCondition(
                         requireConditionType(condition, expectedCriteriaConditionType(conditionOperator)));
                 default -> {
                     validateClauseCondition(condition, null, "add");
@@ -2744,7 +2756,7 @@ public class Criteria extends AbstractCondition {
             }
             final Where existing = (Where) conditions.get(whereIndex);
             if (existing.getClass() != Where.class) {
-                checkCondition(existing);
+                validateCriteriaCondition(existing);
             }
             final Condition previous = existing.condition();
             if (existing.getClass() != Where.class || previous instanceof And && previous.getClass() != And.class) {
@@ -2881,18 +2893,6 @@ public class Criteria extends AbstractCondition {
             }
         }
 
-        /**
-         * Validates that a single condition is a valid clause-level condition for a {@code Criteria};
-         * see the {@link Criteria} constructor for the exact rules.
-         *
-         * @param cond the condition to validate (must not be {@code null})
-         * @throws IllegalArgumentException if {@code cond} is {@code null}, reports a {@code null} or non-clause operator,
-         *         or is not an instance of the condition type its operator requires
-         */
-        private void checkCondition(final Condition cond) {
-            validateCriteriaCondition(cond);
-        }
-
         // The concrete clause type fixes its category. Re-reading an overridable operator() here
         // could replace a WHERE with a LIMIT or mistake a JOIN for a WHERE. build() rechecks roles.
         private int indexOfClause(final int category) {
@@ -2909,7 +2909,7 @@ public class Criteria extends AbstractCondition {
          * (WHERE, GROUP BY, HAVING, ORDER BY, or LIMIT), any previously added clause of the same
          * kind is replaced; otherwise the condition is appended.
          *
-         * @param cond the condition to add; assumed already validated by {@link #checkCondition(Condition)}
+         * @param cond the condition to add; assumed already validated by {@link Criteria#validateCriteriaCondition(Condition)}
          */
         private void addCondition(final Condition cond) {
             final int category = validatedCategoryBit(cond);
@@ -2934,7 +2934,7 @@ public class Criteria extends AbstractCondition {
          *         operator, or is not an instance of the condition type its operator requires
          */
         private void addValidatedCondition(final Condition cond) {
-            checkCondition(cond);
+            validateCriteriaCondition(cond);
             addCondition(cond);
         }
 

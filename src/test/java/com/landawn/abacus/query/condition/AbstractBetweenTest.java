@@ -585,4 +585,14 @@ public class AbstractBetweenTest extends TestBase {
         assertEquals("null BETWEEN null AND null", reportingBetween.toSql(NamingPolicy.NO_CHANGE));
         assertEquals("null NOT BETWEEN null AND null", reportingNotBetween.toSql(NamingPolicy.NO_CHANGE));
     }
+
+    @Test
+    public void testSqlExpressionSubclassBoundKeepsParametersMemoized() {
+        // SqlExpression.parameters() is final and empty, so a subclass bound needs no per-call rebuild.
+        final SqlExpression upper = new SqlExpression("CURRENT_DATE") {
+        };
+        final Between between = new Between("day", 1, upper);
+        assertEquals(List.of(1), between.parameters());
+        assertSame(between.parameters(), between.parameters());
+    }
 }

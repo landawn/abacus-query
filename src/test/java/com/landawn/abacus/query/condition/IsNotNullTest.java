@@ -252,4 +252,20 @@ public class IsNotNullTest extends TestBase {
         assertTrue(emailCheck.toSql(NamingPolicy.NO_CHANGE).contains("IS NOT NULL"));
     }
 
+    @Test
+    void testSentinelFastPathStillValidatesNameAndMatchesGenericIsNot() {
+        assertThrows(IllegalArgumentException.class, () -> new IsNotNull(null));
+        assertThrows(IllegalArgumentException.class, () -> new IsNotNull(" "));
+        assertThrows(IllegalArgumentException.class, () -> new IsNotNaN("a /*"));
+        assertThrows(IllegalArgumentException.class, () -> new IsNotInfinite("-- c"));
+
+        final IsNotNull isNotNull = new IsNotNull("x");
+        final IsNot generic = new IsNot("x", IsNull.NULL);
+        assertEquals(generic.toSql(NamingPolicy.NO_CHANGE), isNotNull.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals(generic.hashCode(), isNotNull.hashCode());
+        assertSame(IsNull.NULL, isNotNull.propValue());
+        assertTrue(isNotNull.parameters().isEmpty());
+        assertEquals("x IS NOT NAN", new IsNotNaN("x").toString());
+        assertEquals("x IS NOT INFINITE", new IsNotInfinite("x").toString());
+    }
 }

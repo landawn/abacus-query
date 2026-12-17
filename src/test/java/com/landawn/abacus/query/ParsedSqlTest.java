@@ -1891,16 +1891,20 @@ public class ParsedSqlTest extends TestBase {
         // Regression: a split "#" token from "##{" matched an earlier "#" line comment in locateToken, misaligning offsets.
         @Test
         void testSplitHashFromDoubleHashMybatisDoesNotMatchEarlierHashComment() {
-            final String positionalSql = "SELECT a # #{} AND b = ?\n##{} AND b = ?";
+            final String positionalSql = "SELECT a # x AND b = 1\n##{} AND b = ?";
             final ParsedSql positional = ParsedSql.parse(positionalSql);
             assertEquals(1, positional.parameterCount());
             assertArrayEquals(new int[] { positionalSql.lastIndexOf('?') }, positional.positionalParameterOffsets());
 
-            final String namedSql = "SELECT a # #{id} AND b = 1\n##{id}\nAND b = 1";
+            final String namedSql = "SELECT a # x AND b = 1\n##{id}\nAND b = 1";
             final ParsedSql named = ParsedSql.parse(namedSql);
             assertEquals(1, named.parameterCount());
             assertEquals(List.of("id"), named.namedParameters());
-            assertEquals("SELECT a #?\nAND b = 1", named.parameterizedSql());
+            // The '#' line after SQL is kept as written (PostgreSQL reads '#' as XOR).
+            assertEquals("SELECT a # x AND b = 1\n#?\nAND b = 1", named.parameterizedSql());
+            // A marker on that line would be bound under one reading only.
+            assertAmbiguousHashLine("SELECT a # #{} AND b = ?\n##{} AND b = ?");
+            assertAmbiguousHashLine("SELECT a # #{id} AND b = 1\n##{id}\nAND b = 1");
         }
 
         // Regression: splitIbatisBindingEnd stopped at the first '}' in a chained "}#{" token, leaking metadata '?' or ')'
@@ -2971,8 +2975,9 @@ public class ParsedSqlTest extends TestBase {
             assertEquals(1, lineParsed.parameterCount());
             assertArrayEquals(new int[] { line.lastIndexOf('?') }, lineParsed.positionalParameterOffsets());
 
-            final String hash = "SELECT 1 # ?\n -?";
+            final String hash = "SELECT 1 # x\n -?";
             assertArrayEquals(new int[] { hash.lastIndexOf('?') }, ParsedSql.parse(hash).positionalParameterOffsets());
+            assertAmbiguousHashLine("SELECT 1 # ?\n -?");
 
             // Several comments in a row, and a comment that is itself followed by another comment opener.
             final String chained = "SELECT ? /* ? */ /* ? */ / ? FROM t";
@@ -3647,13 +3652,14 @@ public class ParsedSqlTest extends TestBase {
             // #> path operator was read as the entry's VALUE keyword and the jsonb '?' counted as a placeholder.
             for (final String sql : List.of("SELECT JSON_OBJECT('k' VALUE doc #> value ? 'x') FROM t",
                     "SELECT JSON_OBJECT('k' VALUE doc #>> value ? 'x') FROM t", "SELECT JSON_OBJECT('k' VALUE doc #- value ? 'x') FROM t",
-                    "SELECT JSON_OBJECT('k' VALUE flags # value ? 'x') FROM t", "SELECT JSON_OBJECT('k' VALUE value ? 'x') FROM t",
-                    "SELECT JSON_OBJECT(KEY 'k' VALUE value ? 'x') FROM t", "SELECT JSON_OBJECT('k' VALUE key ? 'x') FROM t",
-                    "SELECT JSON_OBJECT(KEY 'k' VALUE key ?| array['x']) FROM t",
+                    "SELECT JSON_OBJECT('k' VALUE value ? 'x') FROM t", "SELECT JSON_OBJECT(KEY 'k' VALUE value ? 'x') FROM t",
+                    "SELECT JSON_OBJECT('k' VALUE key ? 'x') FROM t", "SELECT JSON_OBJECT(KEY 'k' VALUE key ?| array['x']) FROM t",
                     // The KEY keyword opening the entry, whose VALUE keyword still follows the marker in the same entry
                     "SELECT JSON_OBJECT(KEY value ? 'x' VALUE 1) FROM t", "SELECT JSON_OBJECT(KEY value ?| array['x'] VALUE 1, 'b' VALUE 2) FROM t")) {
                 assertEquals(0, ParsedSql.parse(sql).parameterCount(), sql);
             }
+            // A lone '#' (PostgreSQL XOR) opens a MySQL comment line, which here holds a '?'.
+            assertAmbiguousHashLine("SELECT JSON_OBJECT('k' VALUE flags # value ? 'x') FROM t");
 
             // A key column named value ("KEY value", or value opening the entry) is followed by the VALUE keyword, so the
             // marker after it is a placeholder; this was previously counted as zero.
@@ -4093,8 +4099,9 @@ public class ParsedSqlTest extends TestBase {
             assertEquals("UPDATE account SET a = ?# x /* y\nWHERE id = 1",
                     ParsedSql.parse("UPDATE account SET a = ?# x /* y\nWHERE id = 1").parameterizedSql());
 
-            // Unchanged: a spaced MySQL comment is removed with its line break, and a temp-table name keeps collapsing.
-            assertEquals("UPDATE account SET a = ? WHERE id = 1", ParsedSql.parse("UPDATE account SET a = ? # x\nWHERE id = 1").parameterizedSql());
+            // A spaced '#' line is kept as written with its line break (PostgreSQL reads '#' as XOR), and a temp-table name
+            // keeps collapsing.
+            assertEquals("UPDATE account SET a = ? # x\nWHERE id = 1", ParsedSql.parse("UPDATE account SET a = ? # x\nWHERE id = 1").parameterizedSql());
             assertEquals("SELECT * FROM #t WHERE id = ?", ParsedSql.parse("SELECT * FROM #t\nWHERE id = ?").parameterizedSql());
             assertEquals("SELECT a FROM t WHERE b ?# c AND d = ?", ParsedSql.parse("SELECT a FROM t WHERE b ?# c AND d = ?").parameterizedSql());
         }
@@ -4264,7 +4271,7 @@ public class ParsedSqlTest extends TestBase {
 
             // Comments in the gap.
             assertEquals("SELECT 'a'\n'b' FROM t WHERE id = ?", ParsedSql.parse("SELECT 'a' /* c */\n'b' FROM t WHERE id = ?").parameterizedSql());
-            assertEquals("SELECT 'a'\n'b' FROM t WHERE id = ?", ParsedSql.parse("SELECT 'a' # c\n'b' FROM t WHERE id = ?").parameterizedSql());
+            assertEquals("SELECT 'a' # c\n'b' FROM t WHERE id = ?", ParsedSql.parse("SELECT 'a' # c\n'b' FROM t WHERE id = ?").parameterizedSql());
             assertEquals("SELECT 'a' 'b' FROM t WHERE id = ?", ParsedSql.parse("SELECT 'a'/*c*/'b' FROM t WHERE id = ?").parameterizedSql());
 
             // A kept block comment between continued string literals must preserve the line break (SQL:2003).
@@ -4627,24 +4634,28 @@ public class ParsedSqlTest extends TestBase {
 
         @Test
         void testParse_withHashComments() {
-            String sql = "SELECT * FROM users WHERE id = :userId # ignore :fake ?";
+            String sql = "SELECT * FROM users WHERE id = :userId # ignore fake";
             ParsedSql parsed = ParsedSql.parse(sql);
 
             assertNotNull(parsed);
             List<String> namedParams = parsed.namedParameters();
             assertEquals(1, namedParams.size());
             assertEquals("userId", namedParams.get(0));
+            assertEquals("SELECT * FROM users WHERE id = ? # ignore fake", parsed.parameterizedSql());
+            assertAmbiguousHashLine("SELECT * FROM users WHERE id = :userId # ignore :fake ?");
         }
 
         @Test
         void testParse_withHashCommentsWithoutSpace() {
-            String sql = "SELECT * FROM users WHERE id = :userId#ignore :fake ?";
+            String sql = "SELECT * FROM users WHERE id = :userId#ignore fake";
             ParsedSql parsed = ParsedSql.parse(sql);
 
             assertNotNull(parsed);
             List<String> namedParams = parsed.namedParameters();
             assertEquals(1, namedParams.size());
             assertEquals("userId", namedParams.get(0));
+            assertEquals("SELECT * FROM users WHERE id = ?#ignore fake", parsed.parameterizedSql());
+            assertAmbiguousHashLine("SELECT * FROM users WHERE id = :userId#ignore :fake ?");
         }
 
         @Test
@@ -4722,8 +4733,9 @@ public class ParsedSqlTest extends TestBase {
                     assertEquals(sql.indexOf("WHERE"), SqlParser.indexOfToken(sql, "WHERE"), sql);
                     assertTrue(SqlParser.tokenize(sql).contains("#tmp"), sql);
                 }
-                final String sort = "SELECT * FROM a JOIN b ON a.id=b.id ORDER BY x = " + marker + ", #note #{ignored}\n #{other}";
+                final String sort = "SELECT * FROM a JOIN b ON a.id=b.id ORDER BY x = " + marker + ", #note ignored\n #{other}";
                 assertEquals(List.of(name, "other"), ParsedSql.parse(sort).namedParameters(), sort);
+                assertAmbiguousHashLine("SELECT * FROM a JOIN b ON a.id=b.id ORDER BY x = " + marker + ", #note #{ignored}\n #{other}");
             }
         }
 
@@ -4751,8 +4763,9 @@ public class ParsedSqlTest extends TestBase {
             // Equality tests in a result or sort list cannot introduce a table, even with an earlier JOIN in the query.
             for (final String prefix : List.of("SELECT a=b AND c=d", "SELECT * FROM a JOIN b ON a.id=b.id ORDER BY a=b AND c=d",
                     "SELECT * FROM a JOIN b ON a.id=b.id GROUP BY a=b", "SELECT 1 = :id")) {
-                final String sql = prefix + ", #note :ignore\n :keep";
+                final String sql = prefix + ", #note ignore\n :keep";
                 assertEquals(prefix.endsWith(":id") ? List.of("id", "keep") : List.of("keep"), ParsedSql.parse(sql).namedParameters(), sql);
+                assertAmbiguousHashLine(prefix + ", #note :ignore\n :keep");
             }
         }
 
@@ -6575,6 +6588,13 @@ public class ParsedSqlTest extends TestBase {
         assertArrayEquals(offsets, parsed.positionalParameterOffsets(), sql);
     }
 
+    // A '#' line after SQL text is a MySQL comment and a PostgreSQL XOR, so one holding a marker (or ended by a lone CR
+    // with text after it) is rejected rather than bound under one reading only.
+    static void assertAmbiguousHashLine(final String sql) {
+        final IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse(sql), sql);
+        assertTrue(e.getMessage().startsWith("Ambiguous '#' line"), e.getMessage());
+    }
+
     @Test
     void testReviewFixesForMyBatisSubscriptsBracketIdentifiersJsonOperatorsAndComments() {
         // Split/closed MyBatis markers with trailing glued positional subscript reject mixed parameter styles (not silently dropped).
@@ -6752,5 +6772,405 @@ public class ParsedSqlTest extends TestBase {
         assertOffsets(skipMinusOne, skipMinusOne.indexOf('?'));
         final String firstSkipMinusOne = "SELECT FIRST 10 SKIP ?-1 id FROM t";
         assertOffsets(firstSkipMinusOne, firstSkipMinusOne.indexOf('?'));
+    }
+
+    // PostgreSQL reads '#' as XOR. Dropping the '#' line as a MySQL comment removed the WHERE restriction.
+    @Test
+    void testHashLineAfterSqlIsKeptAsWritten() {
+        for (final String sql : List.of("UPDATE t SET flags = flags # 4 WHERE id = 5", "DELETE FROM t WHERE a = b # 1 AND id = 5",
+                "SELECT a # b, c FROM t WHERE id = 5", "UPDATE t SET a = 1 # note\nWHERE id = 5", "UPDATE t SET a = 1 # note\r\nWHERE id = 5",
+                "UPDATE t SET a = 1 #note\nWHERE id = 5", "UPDATE t SET a = 1 #\nWHERE id = 5",
+                // A '#' glued to text and ending the statement is kept too ("flags#4" is XOR to PostgreSQL).
+                "UPDATE t SET n = 1, flags = flags#4 WHERE id = 5", "SELECT a FROM t WHERE x = 1 #4", "SELECT a FROM t #c", "SELECT a FROM t #",
+                "UPDATE t SET a = 1 # c\r", "UPDATE t SET a = 1 # c\r \t")) {
+            final ParsedSql parsed = ParsedSql.parse(sql);
+            assertEquals(sql.strip(), parsed.parameterizedSql(), sql);
+            assertEquals(0, parsed.parameterCount(), sql);
+        }
+
+        // Bindings outside the kept line are converted.
+        ParsedSql parsed = ParsedSql.parse("UPDATE t SET a = :a # note\nWHERE id = :id");
+        assertEquals("UPDATE t SET a = ? # note\nWHERE id = ?", parsed.parameterizedSql());
+        assertEquals(List.of("a", "id"), parsed.namedParameters());
+
+        parsed = ParsedSql.parse("UPDATE t SET a = #{a}#4\nWHERE id = #{id}");
+        assertEquals("UPDATE t SET a = ?#4\nWHERE id = ?", parsed.parameterizedSql());
+        assertEquals(List.of("a", "id"), parsed.namedParameters());
+
+        final String positional = "UPDATE t SET a = ? # note\nWHERE id = ?";
+        assertOffsets(positional, positional.indexOf('?'), positional.lastIndexOf('?'));
+        assertEquals(positional, ParsedSql.parse(positional).parameterizedSql());
+        // A glued '#' line ending the SQL is aligned with the source (a line break elsewhere forces token alignment).
+        final String gluedTail = "SELECT a\nFROM t WHERE x = 'a\nb' AND id = ? #c";
+        assertOffsets(gluedTail, gluedTail.indexOf('?'));
+        assertEquals(gluedTail.replace("a\nFROM", "a FROM"), ParsedSql.parse(gluedTail).parameterizedSql());
+
+        // A marker on the kept line is bound by PostgreSQL and commented out by MySQL: rejected in every style.
+        for (final String sql : List.of("UPDATE t SET flags = flags # 4 WHERE id = :id", "UPDATE t SET flags = flags # 4 WHERE id = ?",
+                "UPDATE t SET flags = flags # 4 WHERE id = #{id}", "UPDATE t SET flags = flags#4 WHERE id = ?", "UPDATE t SET a = :a # :x note\nWHERE id = :id",
+                "UPDATE t SET a = #{a} # #{x}\nWHERE id = #{id}", "UPDATE t SET a = ? # ?\nWHERE id = ?", "SELECT a\n# ?\nFROM t",
+                "UPDATE t SET a = 1 # j ?| array['x']\nWHERE id = 5", "UPDATE t SET a = 1 #(:x)\nWHERE id = 5")) {
+            assertAmbiguousHashLine(sql);
+        }
+
+        // Neither a '::' cast, a time of day, nor a URL is a marker; nor is anything on a '#' line before any SQL.
+        for (final String sql : List.of("UPDATE t SET a = 1 # x::int\nWHERE id = 5", "UPDATE t SET a = 1 # at 10:30\nWHERE id = 5",
+                "UPDATE t SET a = 1 # see http://x\nWHERE id = 5")) {
+            assertEquals(sql, ParsedSql.parse(sql).parameterizedSql(), sql);
+        }
+        assertEquals("SELECT a FROM t WHERE id = ?", ParsedSql.parse("# leading :x ?\nSELECT a FROM t WHERE id = ?").parameterizedSql());
+        // Only the statements ParsedSql rebuilds are checked: other text is passed through as written.
+        assertEquals("CREATE TABLE t (a INT) # note :x", ParsedSql.parse("CREATE TABLE t (a INT) # note :x").parameterizedSql());
+
+        // Temp tables, MyBatis markers and hash operators are unchanged, and a '#' line before any SQL is still dropped.
+        assertEquals("SELECT * FROM #tmp WHERE id = ?", ParsedSql.parse("SELECT * FROM #tmp WHERE id = #{id}").parameterizedSql());
+        assertEquals("SELECT doc #> '{a}' FROM t WHERE id = ?", ParsedSql.parse("SELECT doc #> '{a}' FROM t WHERE id = :id").parameterizedSql());
+        assertEquals("SELECT 1", ParsedSql.parse("# leading\nSELECT 1").parameterizedSql());
+    }
+
+    // MySQL executes "/*! ... */" and "/*M! ... */", and "/*+ ... */" holds optimizer hints: none of them may be dropped.
+    @Test
+    void testExecutableCommentsAndOptimizerHintsAreKept() {
+        for (final String sql : List.of("UPDATE t SET a = 1 /*! WHERE id = 5 */", "INSERT /*! IGNORE */ INTO t (a) VALUES (1)",
+                "SELECT /*+ INDEX(t ix) */ a FROM t", "SELECT /*M! STRAIGHT_JOIN */ a FROM t", "SELECT /*!50000 SQL_NO_CACHE */ a FROM t",
+                "UPDATE t SET a = 1 /*! WHERE id = 5")) {
+            assertEquals(sql, ParsedSql.parse(sql).parameterizedSql(), sql);
+        }
+
+        ParsedSql parsed = ParsedSql.parse("UPDATE t SET a = :a /*!50000 WHERE id = :id */");
+        assertEquals("UPDATE t SET a = ? /*!50000 WHERE id = :id */", parsed.parameterizedSql());
+        assertEquals(List.of("a"), parsed.namedParameters());
+
+        final String append = "INSERT /*+ APPEND */ INTO t SELECT * FROM s WHERE d = ?";
+        assertOffsets(append, append.indexOf('?'));
+        assertEquals(append, ParsedSql.parse(append).parameterizedSql());
+
+        final String ignore = "INSERT /*! IGNORE */ INTO t (a) VALUES (?)";
+        assertOffsets(ignore, ignore.indexOf('?'));
+
+        // Ordinary block comments are still removed.
+        assertEquals("SELECT a FROM t WHERE id = ?", ParsedSql.parse("SELECT /* note */ a FROM t WHERE id = ?").parameterizedSql());
+    }
+
+    // The legacy SQL Server hint after an alias ("o (NOLOCK)") hid a following #temp table and the rest of its line.
+    @Test
+    void testLegacyTableHintAfterAliasKeepsFollowingTempTable() {
+        ParsedSql parsed = ParsedSql.parse("UPDATE o SET flag = :f FROM Orders o (NOLOCK), #ids i WHERE o.id = i.id");
+        assertEquals("UPDATE o SET flag = ? FROM Orders o (NOLOCK), #ids i WHERE o.id = i.id", parsed.parameterizedSql());
+
+        final String sql = "SELECT * FROM t1 o (NOLOCK), #t WHERE id = ?";
+        assertOffsets(sql, sql.indexOf('?'));
+        assertEquals(sql, ParsedSql.parse(sql).parameterizedSql());
+    }
+
+    // MySQL's BINARY takes a value on its right, so the '?' after it is a placeholder, whatever word follows.
+    @Test
+    void testPlaceholderAfterMySqlBinaryIsCounted() {
+        for (final String sql : List.of("SELECT * FROM a JOIN b ON a.k = b.k AND b.name = BINARY ? LEFT JOIN c ON c.id = a.id",
+                "SELECT * FROM a JOIN b ON b.name = BINARY ? INNER JOIN c ON c.id = a.id", "SELECT * FROM t WHERE name LIKE BINARY ? ESCAPE '|'",
+                "SELECT * FROM t WHERE name = BINARY ? COLLATE utf8mb4_bin", "SELECT BINARY ? INTO @v")) {
+            assertOffsets(sql, sql.indexOf('?'));
+        }
+    }
+
+    // Reserved words and a LIKE escape clause cannot start the right operand of a '?' operator.
+    @Test
+    void testPlaceholderBeforeReservedClauseWordIsCounted() {
+        for (final String sql : List.of("SELECT * FROM t WHERE name = _utf8mb4 ? COLLATE utf8mb4_bin", "SELECT _utf8mb4 ? COLLATE utf8mb4_bin AS n",
+                "SELECT * FROM t WHERE name LIKE _utf8mb4 ? ESCAPE '|'", "SELECT * FROM t WHERE name LIKE _utf8mb4 ? ESCAPE ?", "SELECT _utf8mb4 ? INTO @v",
+                "SELECT * FROM a WHERE x = _utf8mb4 ? CROSS JOIN b", "SELECT * FROM a WHERE x = _utf8mb4 ? NATURAL JOIN b",
+                "SELECT * FROM a WHERE x = _utf8mb4 ? FULL OUTER JOIN b ON 1 = 1")) {
+            assertEquals(sql.chars().filter(ch -> ch == '?').count(), ParsedSql.parse(sql).parameterCount(), sql);
+        }
+
+        // Genuine JSON tests keep their reading, LEFT/RIGHT included (they also name functions).
+        for (final String sql : List.of("SELECT * FROM t WHERE doc ? 'k' COLLATE \"C\"", "SELECT * FROM t WHERE doc ? left(name, 2)",
+                "SELECT * FROM t WHERE doc ? escape || 'x'", "SELECT * FROM t WHERE doc ? right(name, 2)")) {
+            assertEquals(0, ParsedSql.parse(sql).parameterCount(), sql);
+        }
+    }
+
+    // A row-limit prefix ends like DISTINCT ON (...): the '?' after it is the first select item.
+    @Test
+    void testPlaceholderAfterRowLimitPrefixIsCounted() {
+        for (final String sql : List.of("SELECT TOP 10 ? x FROM t", "SELECT TOP (10) ? x FROM t", "SELECT FIRST 10 ? x FROM t",
+                "SELECT DISTINCT TOP 5 ? x FROM t",
+                // PERCENT and WITH TIES end the row limit too.
+                "SELECT TOP (10) PERCENT ? x FROM t", "SELECT TOP 10 PERCENT ? x FROM t", "SELECT TOP (10) WITH TIES ? x FROM t ORDER BY id",
+                "SELECT TOP 10 PERCENT WITH TIES ? x FROM t ORDER BY id", "SELECT TOP (@n) WITH TIES ? x FROM t ORDER BY id",
+                "SELECT TOP (10) /* c */ PERCENT /* c */ ? x FROM t")) {
+            assertOffsets(sql, sql.indexOf('?'));
+        }
+
+        // A marker as the count: "TOP (?)" is a row limit as well.
+        for (final String sql : List.of("SELECT TOP (?) ? x FROM t", "SELECT TOP (?) PERCENT ? x FROM t",
+                "SELECT TOP ( ? ) WITH TIES ? x FROM t ORDER BY id")) {
+            assertOffsets(sql, sql.indexOf('?'), sql.lastIndexOf('?'));
+        }
+        final ParsedSql named = ParsedSql.parse("SELECT TOP (:n) PERCENT :v x FROM t");
+        assertEquals("SELECT TOP (?) PERCENT ? x FROM t", named.parameterizedSql());
+        assertEquals(List.of("n", "v"), named.namedParameters());
+        assertEquals(List.of("n", "v"), ParsedSql.parse("SELECT TOP (#{n}) WITH TIES #{v} x FROM t ORDER BY id").namedParameters());
+
+        // PERCENT and TIES elsewhere are ordinary words: "doc ? 'k'" after them is still a JSON operator.
+        for (final String sql : List.of("SELECT percent ? 'k' FROM t", "SELECT a, ties ? 'k' FROM t", "SELECT TOP (10) a, percent ? 'k' FROM t",
+                "SELECT TOP (10) PERCENT doc ? 'k' FROM t")) {
+            assertEquals(0, ParsedSql.parse(sql).parameterCount(), sql);
+        }
+    }
+
+    @Test
+    void testHashCommentProseAndUnmatchedDelimiters() {
+        for (final String comment : List.of("don't change", "it's ok", "why?", "backup /tmp/*.sql", "costs $$", "costs $price$")) {
+            final String sql = "SELECT * FROM t WHERE x = :id # " + comment + "\n AND y = 'z' AND b = :b";
+            final ParsedSql parsed = ParsedSql.parse(sql);
+            assertEquals(List.of("id", "b"), parsed.namedParameters(), comment);
+            assertTrue(parsed.parameterizedSql().contains("# " + comment + "\n"), comment);
+        }
+        assertEquals(List.of("id"), ParsedSql.parse("SELECT * FROM t WHERE id = :id # why?").namedParameters());
+        assertEquals(0, ParsedSql.parse("SELECT a\n# what?\nFROM t").parameterCount());
+        assertEquals(0, ParsedSql.parse("UPDATE t SET a = 1 # it's").parameterCount());
+        assertEquals(1, ParsedSql.parse("SELECT :id # it's\n FROM t WHERE x = 'z'").parameterCount());
+        assertEquals(0, ParsedSql.parse("SELECT flags # 4 -- it's\nFROM t WHERE x = 'a'").parameterCount());
+        assertEquals(1, ParsedSql.parse("SELECT flags # 4, E'it\\'s'\nFROM t WHERE x = ?").parameterCount());
+        assertAmbiguousHashLine("SELECT flags # 4, E't\n:literal' FROM t WHERE x = ?");
+        assertAmbiguousHashLine("SELECT flags # ?\nFROM t");
+        assertAmbiguousHashLine("SELECT flags # NOT?\nFROM t");
+        assertAmbiguousHashLine("SELECT flags # why? AND id = ?\nFROM t");
+        assertAmbiguousHashLine("SELECT flags # 4, text's\n:literal' FROM t");
+    }
+
+    @Test
+    void testHashCommentPunctuationInProse() {
+        for (final String comment : List.of("is it ok?", "we're done", "I don't know", "we'll see", "are we ready?\t", "time's up", "date's wrong",
+                "text's fine", "TEXT's value", "I'm done", "I'd wait", "IT'LL work", "they'VE left", "we'd agree", "it ISN'T ready")) {
+            final String sql = "SELECT :id # " + comment + "\n FROM t WHERE x = 'z' AND y = :y";
+            final ParsedSql parsed = ParsedSql.parse(sql);
+            assertEquals(List.of("id", "y"), parsed.namedParameters(), comment);
+            assertEquals("SELECT ? # " + comment + "\n FROM t WHERE x = 'z' AND y = ?", parsed.parameterizedSql(), comment);
+            final String positional = sql.replace(":id", "?").replace(":y", "?");
+            assertOffsets(positional, positional.indexOf('?'), positional.lastIndexOf('?'));
+        }
+
+        // A positional operand or an open SQL literal still makes the two readings disagree.
+        for (final String text : List.of("is it ok ?", "x AND?", "x WHERE?", "x AT TIME ZONE?", "x = ?", "x AND E'it", "x OR text's", "text'hello", "text'ab",
+                "x, we're done", "E's value", "N'd value", "B'll start", "x q're start", "text's :other", "it's ?")) {
+            assertAmbiguousHashLine("SELECT flags # " + text + "\n FROM t WHERE x = 'z' AND y = :y");
+        }
+    }
+
+    @Test
+    void testHashLineTypedLiteralIsNotAContraction() {
+        // A type name can be user-defined. Extra words must not turn arbitrary literal prefixes into contractions.
+        for (final String text : List.of("text'ab", "text'ab cd", "x date'ab cd", "x DaTe't today", "timestamp'ab cd", "x box'ab cd", "point'ab cd",
+                "x inet'ab cd", "name'ab cd", "x citext'ab cd", "customtype'ab cd", "customtype'z value", "customtype'red value")) {
+            assertAmbiguousHashLine("SELECT flags # " + text + "\n FROM t WHERE x = 'z' AND y = :y");
+            assertAmbiguousHashLine("SELECT flags # " + text + "\n:literal' FROM t WHERE y = ?");
+            // Without a later closing quote this cannot swallow a binding on the next line.
+            assertEquals(List.of("y"), ParsedSql.parse("SELECT flags # " + text + "\n FROM t WHERE y = :y").namedParameters());
+        }
+        assertEquals(List.of("y"), ParsedSql.parse("SELECT flags # text'ab cd'\n FROM t WHERE x = 'z' AND y = :y").namedParameters());
+    }
+
+    @Test
+    void testHashContractionCannotHideTheEndOfAMultilineLiteral() {
+        // If treating the apostrophe as punctuation leaves an unmatched quote, it can
+        // instead close a literal around the apparent binding on the next line.
+        for (final String text : List.of("TEXT's value", "customtype're here", "we'll see")) {
+            assertAmbiguousHashLine("SELECT flags # " + text + "\n:literal' FROM t WHERE y = ?");
+            assertAmbiguousHashLine("SELECT flags # " + text + "\n?' FROM t WHERE y = :y");
+            assertAmbiguousHashLine("SELECT flags # " + text + "\n:literal'");
+            assertEquals(List.of("x", "y"), ParsedSql.parse("SELECT :x # " + text + "\r\n FROM t WHERE y = :y AND z = 'it''s ok'").namedParameters());
+        }
+
+        // Apostrophes inside an opaque final token do not leave a string open.
+        for (final String tail : List.of("$$it's ok$$", "\"it's ok\"", "[it's ok]", "E'it\\'s ok'", "1 /* it's ok */", "1 # it's ok")) {
+            final String sql = "-- Keep comments\nSELECT :id # time's up\n FROM t WHERE x = " + tail;
+            assertEquals(List.of("id"), ParsedSql.parse(sql).namedParameters(), tail);
+        }
+    }
+
+    @Test
+    void testHashLineCannotChangeLexicalStateAcrossLines() {
+        // Reading the second line as SQL would bind :literal inside the string and miss the real id marker.
+        for (final String sql : List.of("UPDATE t SET flags=flags#4, note='first\n:literal' WHERE id=?",
+                "UPDATE t SET flags=flags#4, note='first\n/*keep*/' WHERE id=5", "SELECT flags # 4, \"a\nb\" FROM t WHERE id=:id",
+                "SELECT flags # 4, $q$first\n:literal$q$ FROM t", "SELECT flags # 4 /* open\n :literal */ FROM t")) {
+            assertAmbiguousHashLine(sql);
+        }
+        for (final String sql : List.of("SELECT flags #\n ? result FROM t", "SELECT flags # \r\n ? result FROM t",
+                "SELECT flags # 4, 'it''s ok'\nFROM t WHERE id=?", "SELECT flags # 4 /* closed */\nFROM t WHERE id=?",
+                "SELECT 'abc' # don't change\nFROM t WHERE id=?")) {
+            assertOffsets(sql, sql.indexOf('?'));
+        }
+    }
+
+    @Test
+    void testTopExpressionsAndCompactFirstSelectItem() {
+        for (final String sql : List.of("SELECT TOP (10.5) PERCENT ? x FROM t", "SELECT TOP (1 + 2 * (3 - 1)) ? x FROM t", "SELECT TOP 10 ?-1 FROM t",
+                "SELECT FIRST 10 ?-1 FROM t", "SELECT TOP (10) ?&1 FROM t", "SELECT TOP (10) ?|1 FROM t",
+                "SELECT TOP 10 PERCENT WITH TIES ?-1 FROM t ORDER BY id", "SELECT TOP ((SELECT count(*) FROM s)) ? x FROM t",
+                "SELECT TOP (SELECT count(*) FROM s) ? x FROM t", "SELECT FIRST (10) ? x FROM t", "SELECT TOP 10.5 PERCENT ? x FROM t",
+                "SELECT FIRST 10 SKIP 5 ? x FROM t", "SELECT SKIP 5 FIRST 10 ? x FROM t", "SELECT FIRST (2+1) SKIP (2) ? x FROM t",
+                "SELECT TOP (1) ? \"a.b\" FROM t", "SELECT TOP (1) ? [a.b] FROM t")) {
+            assertOffsets(sql, sql.indexOf('?'));
+        }
+        for (final String sql : List.of("SELECT TOP ((?)) ? x FROM t", "SELECT TOP (1 + ?) ? x FROM t", "SELECT TOP (?) ?-1 FROM t",
+                "SELECT TOP (1) ?-1 FROM t WHERE id=?", "SELECT TOP 1 ?-? FROM t", "SELECT TOP (CAST(? AS int)) ? x FROM t",
+                "SELECT TOP (CEILING(? * 0.1)) PERCENT ? x FROM t", "SELECT FIRST ? ? x FROM t", "SELECT FIRST (10) SKIP ? ? id FROM t")) {
+            assertOffsets(sql, sql.indexOf('?'), sql.lastIndexOf('?'));
+        }
+        final String skip = "SELECT FIRST ? SKIP ? ? id FROM t";
+        assertOffsets(skip, skip.indexOf('?'), skip.indexOf('?', skip.indexOf('?') + 1), skip.lastIndexOf('?'));
+        assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("SELECT TOP (1) ?-1 FROM t WHERE id=:id"));
+        assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("SELECT TOP (:n) ? x FROM t"));
+    }
+
+    @Test
+    void testTopFunctionWithParameterizedJsonOperands() {
+        final ParsedSql named = ParsedSql.parse("SELECT top(:n) ? :key FROM t");
+        assertEquals(List.of("n", "key"), named.namedParameters());
+        assertEquals("SELECT top(?) ? ? FROM t", named.parameterizedSql());
+        assertEquals(List.of("n"), ParsedSql.parse("SELECT top(:n) ? doc.key FROM t").namedParameters());
+        assertEquals(List.of("n", "key"), ParsedSql.parse("SELECT top(#{n}) ? lower(#{key}) FROM t").namedParameters());
+        for (final String sql : List.of("SELECT top(?) ? 'key' FROM t", "SELECT top(?) ?| ARRAY['a'] FROM t", "SELECT top(?) ?& ARRAY['a'] FROM t")) {
+            assertOffsets(sql, sql.indexOf('?'));
+        }
+        final String positional = "SELECT top(?) ? ? FROM t";
+        assertOffsets(positional, positional.indexOf('?'), positional.lastIndexOf('?'));
+    }
+
+    // "top(1)" can also be a PostgreSQL function, whose jsonb
+    // result a compact '?|' or '?&' tests.
+    @Test
+    void testCompactJsonOperatorAfterTopGroupIsNotAPlaceholder() {
+        for (final String sql : List.of("SELECT top(1) ?| ARRAY['a'] FROM t", "SELECT top(1) ?& ARRAY['a'] FROM t", "SELECT TOP (1) ?| ARRAY['a'] FROM t")) {
+            assertEquals(0, ParsedSql.parse(sql).parameterCount(), sql);
+            final ParsedSql named = ParsedSql.parse(sql + " WHERE id = :id");
+            assertEquals(List.of("id"), named.namedParameters(), sql);
+            assertTrue(named.parameterizedSql().contains("?| ARRAY") || named.parameterizedSql().contains("?& ARRAY"), sql);
+        }
+    }
+
+    // LEFT and RIGHT are reserved: outside a function call ("doc ? left(name, 2)") they start a join, never a '?' operand.
+    @Test
+    void testPlaceholderBeforeLeftOrRightJoinIsCounted() {
+        for (final String sql : List.of("SELECT * FROM t JOIN u ON u.k = _utf8mb4 ? LEFT JOIN w ON w.k = t.k",
+                "SELECT * FROM t JOIN u ON u.k = _utf8mb4 ? RIGHT JOIN w ON w.k = t.k",
+                "SELECT * FROM t JOIN u ON u.k = _utf8mb4 ? left outer join w ON w.k = t.k",
+                "SELECT * FROM t JOIN u ON u.k = _utf8mb4 ? LEFT /* c */ JOIN w ON w.k = t.k",
+                "SELECT * FROM t JOIN u ON u.k = _utf8mb4 ?\nRIGHT\nOUTER JOIN w ON 1 = 1",
+                "SELECT * FROM t JOIN u ON u.k = _utf8mb4 ? LEFT SEMI JOIN w ON w.k = t.k")) {
+            assertOffsets(sql, sql.indexOf('?'));
+        }
+
+        for (final String sql : List.of("SELECT * FROM t WHERE doc ? left(name, 2)", "SELECT * FROM t WHERE doc ? right (name, 2)",
+                "SELECT * FROM t WHERE doc ? LEFT /* c */ (name, 2)")) {
+            assertEquals(0, ParsedSql.parse(sql).parameterCount(), sql);
+        }
+    }
+
+    @Test
+    void testProjectionBindingsBeforeWindowAndJoinClauses() {
+        for (final String sql : List.of("SELECT * FROM t WHERE x = _utf8mb4 ? WINDOW w AS ()",
+                "SELECT * FROM t JOIN s ON s.x = _utf8mb4 ? INNER JOIN u ON t.id=u.id", "SELECT * FROM t JOIN s ON s.x = _utf8mb4 ? OUTER APPLY f(t.id) u")) {
+            assertOffsets(sql, sql.indexOf('?'));
+        }
+    }
+
+    @Test
+    void testNameSharingLimitKeepsEveryBindingInOrder() {
+        final StringBuilder sql = new StringBuilder("SELECT ");
+        for (int i = 0; i < 300; i++) {
+            sql.append(":p").append(i).append(", ");
+        }
+        final List<String> names = ParsedSql.parse(sql.append(":p0, :p255, :p256, :p299 FROM t").toString()).namedParameters();
+        assertEquals(304, names.size());
+        assertEquals(List.of("p0", "p255", "p256", "p299"), names.subList(300, 304));
+        assertTrue(names.get(0) == names.get(300));
+        assertTrue(names.get(255) == names.get(301));
+    }
+
+    // Repeated bindings share one String per distinct name, also when the repeat period exceeds a small sample.
+    @Test
+    void testRepeatedNamedParametersShareNameInstances() {
+        for (final String separator : List.of(", ", ",")) {
+            final StringBuilder sql = new StringBuilder("INSERT INTO t (");
+            for (int c = 0; c < 20; c++) {
+                sql.append(c == 0 ? "" : separator).append('c').append(c);
+            }
+            sql.append(") VALUES ");
+            for (int r = 0; r < 10; r++) {
+                sql.append(r == 0 ? "(" : ", (");
+                for (int c = 0; c < 20; c++) {
+                    sql.append(c == 0 ? "" : separator).append(":col").append(c);
+                }
+                sql.append(')');
+            }
+
+            final List<String> names = ParsedSql.parse(sql.toString()).namedParameters();
+            assertEquals(200, names.size());
+            final java.util.Set<String> distinct = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+            distinct.addAll(names);
+            assertEquals(20, distinct.size(), separator);
+        }
+    }
+
+    // Quoted metadata splits a MyBatis marker outside a bracket group; the message says why it is rejected.
+    @Test
+    void testQuotedMybatisAttributeOutsideBracketGroupHasAccurateMessage() {
+        for (final String sql : List.of("SELECT #{a, 'x'} FROM t", "SELECT #{r,label='x'} FROM t", "SELECT #{ r ,label=\"x\"} FROM t")) {
+            final IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse(sql), sql);
+            assertTrue(e.getMessage().contains("before quoted text"), e.getMessage());
+        }
+
+        assertEquals(List.of("a"), ParsedSql.parse("SELECT ARRAY[#{a, 'x'}]").namedParameters());
+        final IllegalArgumentException nested = assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("SELECT * FROM t WHERE c = #{a#{b}"));
+        assertFalse(nested.getMessage().contains("before quoted text"), nested.getMessage());
+    }
+
+    // MySQL ends a '#' comment only at LF, every other reading at a lone CR too. Keeping "# c\r" would hide the rest of the
+    // line from MySQL, and dropping it would drop a PostgreSQL XOR operand ("flags # 4\r WHERE id = 5" ran as
+    // "flags WHERE id = 5"), so a '#' line after SQL text ended by a lone CR with more text after it is rejected.
+    @Test
+    void testHashLineEndedByLoneCarriageReturnIsRejected() {
+        for (final String sql : List.of("DELETE FROM t WHERE x = 1 # c\r AND y = ?", "SELECT a FROM t WHERE x = ? # c\r AND y = ?",
+                "SELECT a FROM t WHERE x = :a # c\rAND y = :b", "UPDATE t SET flags = flags # 4\r WHERE id = 5", "UPDATE t SET flags = flags#4\rWHERE id = 5",
+                "UPDATE t SET a = 1 # c\r\r WHERE id = 5\nAND b = 2", "UPDATE t SET a = 1 # c\r WHERE id = 5\r\n")) {
+            assertAmbiguousHashLine(sql);
+        }
+
+        // Only whitespace between the CR and the next LF (or the end): both readings agree, and the line is kept.
+        ParsedSql parsed = ParsedSql.parse("UPDATE t SET a = 1 # c\r \nWHERE id = ?");
+        assertEquals("UPDATE t SET a = 1 # c\r \nWHERE id = ?", parsed.parameterizedSql());
+        assertEquals(1, parsed.parameterCount());
+        // A '#' line before any SQL text is dropped, so nothing of it reaches the database.
+        assertEquals("SELECT a FROM t WHERE id = ?", ParsedSql.parse("# c\rSELECT a FROM t WHERE id = ?").parameterizedSql());
+
+        // CRLF and LF still end the kept line where MySQL ends the comment.
+        for (final String sql : List.of("UPDATE t SET a = 1 # note\r\nWHERE id = ?", "UPDATE t SET a = 1 # note\nWHERE id = ?")) {
+            assertEquals(sql, ParsedSql.parse(sql).parameterizedSql(), sql);
+            assertEquals(1, ParsedSql.parse(sql).parameterCount(), sql);
+        }
+    }
+
+    // TOP and FIRST end a select prefix only right after SELECT, SELECT DISTINCT or SELECT ALL; elsewhere they can name
+    // a PostgreSQL function whose jsonb result is tested with '?'.
+    @Test
+    void testFunctionNamedTopOrFirstKeepsJsonQuestionOperator() {
+        assertEquals(List.of("id"), ParsedSql.parse("SELECT * FROM t WHERE top(doc) ? 'k' AND id = :id").namedParameters());
+        assertEquals(List.of("id"), ParsedSql.parse("SELECT * FROM t WHERE first(doc) ? 'k' AND id = :id").namedParameters());
+        // SQL Server's TOP (n) holds only a count, so a group with a column is a function call even right after SELECT.
+        assertEquals(List.of("id"), ParsedSql.parse("SELECT top(doc) ? 'k', a FROM t WHERE id = :id").namedParameters());
+        for (final String sql : List.of("SELECT top(doc) ? 'k' FROM t", "SELECT DISTINCT top (t.doc) ? 'k' FROM t", "SELECT * FROM t WHERE top(doc) ? 'k'",
+                "SELECT * FROM t WHERE top (doc) ?| ARRAY['a']", "SELECT count(DISTINCT top(doc) ? 'k') FROM t", "SELECT * FROM t WHERE x = first 10 ? 'k'",
+                "SELECT a, top (2) ? 'k' FROM t")) {
+            assertEquals(0, ParsedSql.parse(sql).parameterCount(), sql);
+        }
+
+        for (final String sql : List.of("SELECT ALL TOP 5 ? x FROM t", "SELECT DISTINCT TOP (5) ? x FROM t", "SELECT /* c */ TOP (5) ? x FROM t",
+                "SELECT TOP (@n) ? x FROM t", "SELECT TOP( 5 /* c */ ) ? x FROM t", "SELECT a FROM t WHERE x IN (SELECT TOP (1) ? FROM u)")) {
+            assertOffsets(sql, sql.indexOf('?'));
+        }
     }
 }

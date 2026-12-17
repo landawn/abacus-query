@@ -1,10 +1,10 @@
-# abacus-query API Index (v4.10.0)
-- Build: e8f42d029b99bd1c65f146da6df84c9a6feb7bc4
+# abacus-query API Index (v4.10.1)
+- Build: b989db878151b87f21710847c38e0aea8d1a11bc
 - Java: 21
-- Generated: 2026-12-08
+- Generated: 2026-12-16
 
 ## Packages
-- com.landawn.abacus.query — SQL generation and inspection: fluent query builders, a condition factory, and utilities for parsing, classifying, and externalizing SQL text.
+- com.landawn.abacus.query — Fluent query builders, condition factories, and utilities for parsing, classifying, and externalizing SQL text.
 - com.landawn.abacus.query.condition — An object model for the parts of a SQL query: comparisons, logical junctions, clauses, joins, and subqueries, which the query builders in com.landawn.abacus.query render into SQL.
 
 ## com.landawn.abacus.query
@@ -36,12 +36,14 @@ Base class for fluent SQL builders.
 - **Contract:**
   - Must be called after setting the columns/values via insert(...) or the columns to copy via select(...).
   - When chained after select(...), the eventual from(...) call appends the source query, producing INSERT INTO target (cols) SELECT cols FROM source.
+  - A calculation may reference a sub-entity column, as in devices.id + 1 AS nextId, when the source query includes the corresponding table.
+  - Each explicit AS must be followed by one column alias.
 - **Parameters:**
   - `tableName` (`String`) — the name of the target table (must not be null, empty, or blank)
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if the current operation is neither ADD nor QUERY, if columns/values have not been set, or if it is called after SQL has already been emitted (e.g., after from() or a second into()); or if a configured named-parameter handler emits an empty token under NAMED_SQL.
-  - `java.lang.IllegalArgumentException` — if tableName is null, empty, or blank, consists only of control or space characters, or contains an unterminated block comment, or if a staged column name contains a SQL comment token; or if, for a plain INSERT, a staged column names a sub-entity property of the entity mapping or one of its root.prop paths (its columns belong to the sub-entity's table, while VALUES has one value per staged name); or if, for INSERT ... SELECT, a wildcard select item (* or alias.*) is combined with other select items, or a select item names a sub-entity property of the entity mapping or one of its root.prop paths (sub-entity columns are rendered qualified with the sub-entity's table, so they cannot name target columns; not checked for a select(List<Selection>) projection); or if a rendered value contains an invalid condition or incompatible subquery, or, under RAW_SQL, a non-finite floating-point value or a Number whose text is not a decimal SQL literal.
+  - `java.lang.IllegalArgumentException` — if tableName is null, blank, contains only comments or control and space characters, or contains an unterminated block comment, or if a staged column name contains a SQL comment token, two staged columns (also of a column-only template) target the same rendered column, a value is a NamedProperty, or a structured value subquery selects multiple columns; or if, for a plain INSERT, a staged column names a sub-entity property of the entity mapping or one of its root.prop paths (its columns belong to the sub-entity's table, while VALUES has one value per staged name); or if, for INSERT ... SELECT, a wildcard select item (* or alias.*) is combined with other select items, or a select item names a sub-entity property of the entity mapping or one of its root.prop paths (sub-entity columns are rendered qualified with the sub-entity's table, so they cannot name target columns), a wildcard has an explicit alias, a map alias conflicts with an inline alias, multiple columns share one map alias, two items have the same destination, an inline AS lacks a single alias, or a computed item's alias is not a single target name; or if a rendered value contains an invalid condition or incompatible subquery, or, under RAW_SQL, a non-finite floating-point value or a Number whose text is not a decimal SQL literal.
   - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
   - `java.lang.RuntimeException` — if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception; or if rendering a raw value invokes a custom Number or object string conversion that throws an unchecked exception.
 - **Examples:**
@@ -65,7 +67,7 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if the current operation is neither ADD nor QUERY, if columns/values have not been set, or if it is called after SQL has already been emitted (e.g., after from() or a second into()); or if a configured named-parameter handler emits an empty token under NAMED_SQL.
-  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, if its mapped table name is blank, consists only of control or space characters, contains an unterminated block comment, or ends inside a line comment under this builder's dialect (for example t -- note, or #tmp on MySQL, where '#' opens a comment), or if a staged column name contains a SQL comment token; or if, for a plain INSERT, a staged column names a sub-entity property of entityClass or one of its root.prop paths (its columns belong to the sub-entity's table, while VALUES has one value per staged name); or if, for INSERT ... SELECT, a wildcard select item (* or alias.*) is combined with other select items, or a select item names a sub-entity property of entityClass or (except for a select(List<Selection>) projection) of the source entity, or one of its root.prop paths (sub-entity columns are rendered qualified with the sub-entity's table, so they cannot name target columns); or if a rendered value contains an invalid condition or incompatible subquery, or, under RAW_SQL, a non-finite floating-point value or a Number whose text is not a decimal SQL literal.
+  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, if its mapped table name is blank or comment-only, contains an unterminated block comment, or ends inside a line comment under this builder's dialect (for example t -- note, or #tmp on MySQL, where '#' opens a comment), or if a staged column name contains a SQL comment token, two staged columns (also of a column-only template) target the same rendered column, a value is a NamedProperty, or a structured value subquery selects multiple columns, or if, for a plain INSERT, a staged column names a sub-entity property of entityClass or one of its root.prop paths (its columns belong to the sub-entity's table, while VALUES has one value per staged name); or if, for INSERT ... SELECT, a wildcard select item (* or alias.*) is combined with other select items, a wildcard has an explicit alias, a map alias conflicts with an inline alias, multiple columns share one map alias, two items have the same destination, an inline AS lacks a single alias, a computed item's alias is not a single target name, or a select item names a sub-entity property or one of its root.prop paths in the target or its own source mapping; or if a rendered value contains an invalid condition or incompatible subquery, or, under RAW_SQL, a non-finite floating-point value or a Number whose text is not a decimal SQL literal.
   - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
   - `java.lang.RuntimeException` — if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception; or if rendering a raw value invokes a custom Number or object string conversion that throws an unchecked exception.
 - **Examples:**
@@ -88,7 +90,7 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if the current operation is neither ADD nor QUERY, if columns/values have not been set, or if it is called after SQL has already been emitted (e.g., after from() or a second into()); or if a configured named-parameter handler emits an empty token under NAMED_SQL.
-  - `java.lang.IllegalArgumentException` — if tableName is null, empty, or blank, consists only of control or space characters, or contains an unterminated block comment, or if entityClass is not null and not a valid entity bean class, or if a staged column name contains a SQL comment token; or if, for a plain INSERT, a staged column names a sub-entity property of the entity mapping or one of its root.prop paths (its columns belong to the sub-entity's table, while VALUES has one value per staged name); or if, for INSERT ... SELECT, a wildcard select item (* or alias.*) is combined with other select items, or a select item names a sub-entity property of entityClass or (except for a select(List<Selection>) projection) of the source entity, or one of its root.prop paths (sub-entity columns are rendered qualified with the sub-entity's table, so they cannot name target columns); or if a rendered value contains an invalid condition or incompatible subquery, or, under RAW_SQL, a non-finite floating-point value or a Number whose text is not a decimal SQL literal.
+  - `java.lang.IllegalArgumentException` — if tableName is null, blank, contains only comments or control and space characters, or contains an unterminated block comment, or if entityClass is not null and not a valid entity bean class, or if a staged column name contains a SQL comment token, two staged columns (also of a column-only template) target the same rendered column, a value is a NamedProperty, or a structured value subquery selects multiple columns, or if, for a plain INSERT, a staged column names a sub-entity property of the entity mapping or one of its root.prop paths (its columns belong to the sub-entity's table, while VALUES has one value per staged name); or if, for INSERT ... SELECT, a wildcard select item (* or alias.*) is combined with other select items, a wildcard has an explicit alias, a map alias conflicts with an inline alias, multiple columns share one map alias, two items have the same destination, an inline AS lacks a single alias, a computed item's alias is not a single target name, or a select item names a sub-entity property or one of its root.prop paths in the target or its own source mapping; or if a rendered value contains an invalid condition or incompatible subquery, or, under RAW_SQL, a non-finite floating-point value or a Number whose text is not a decimal SQL literal.
   - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
   - `java.lang.RuntimeException` — if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception; or if rendering a raw value invokes a custom Number or object string conversion that throws an unchecked exception.
 - **Examples:**
@@ -168,7 +170,7 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if the current operation is not QUERY, no columns have been set by select(), or from(...) was already called for this query segment
-  - `java.lang.IllegalArgumentException` — if tableNames is null or empty, contains a null, empty, or blank element, an element consisting only of control or space characters, or an element that contains an unterminated block comment, or if a staged select column name contains a SQL comment token or has an explicit top-level AS alias containing a quote character, line break, or SQL comment token, or if a staged Selection table alias contains H2's // comment token, or if a selected column is qualified with an included sub-entity's @Table alias that contains a line break or a SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block comment, or ends inside a line comment)
+  - `java.lang.IllegalArgumentException` — if tableNames is null or empty, contains a null, empty, or blank element, an element consisting only of comments or control and space characters, or an element that contains an unterminated block comment, if an INSERT ... SELECT projection names a sub-entity property (see #into(String)), or if a staged select column name contains a SQL comment token or has an explicit top-level AS alias containing a quote character, line break, or SQL comment token, or if a staged Selection table alias contains H2's // comment token, or if a selected column is qualified with an included sub-entity's @Table alias that contains a line break or a SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block comment, or ends inside a line comment)
   - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
 - **Examples:**
   - ```java
@@ -182,7 +184,7 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if the current operation is not QUERY, no columns have been set by select(), or from(...) was already called for this query segment
-  - `java.lang.IllegalArgumentException` — if tableNames is null or empty, contains a null, empty, or blank element, an element consisting only of control or space characters, or an element that contains an unterminated block comment, or if a staged select column name contains a SQL comment token or has an explicit top-level AS alias containing a quote character, line break, or SQL comment token, or if a staged Selection table alias contains H2's // comment token, or if a selected column is qualified with an included sub-entity's @Table alias that contains a line break or a SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block comment, or ends inside a line comment)
+  - `java.lang.IllegalArgumentException` — if tableNames is null or empty, contains a null, empty, or blank element, an element consisting only of comments or control and space characters, or an element that contains an unterminated block comment, if an INSERT ... SELECT projection names a sub-entity property (see #into(String)), or if a staged select column name contains a SQL comment token or has an explicit top-level AS alias containing a quote character, line break, or SQL comment token, or if a staged Selection table alias contains H2's // comment token, or if a selected column is qualified with an included sub-entity's @Table alias that contains a line break or a SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block comment, or ends inside a line comment)
   - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
 - **Examples:**
   - ```java
@@ -197,7 +199,7 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if the current operation is not QUERY, no columns have been set by select(), or from(...) was already called for this query segment
-  - `java.lang.IllegalArgumentException` — if expr is null, empty, or blank, consists only of control or space characters, or contains an unterminated block comment, or if a staged select column name contains a SQL comment token or has an explicit top-level AS alias containing a quote character, line break, or SQL comment token, or if a staged Selection table alias contains H2's // comment token, or if a selected column is qualified with an included sub-entity's @Table alias that contains a line break or a SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block comment, or ends inside a line comment)
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, or blank, consists only of control or space characters, contains only comments, or contains an unterminated block comment, if an INSERT ... SELECT projection names a sub-entity property (see #into(String)), or if a staged select column name contains a SQL comment token or has an explicit top-level AS alias containing a quote character, line break, or SQL comment token, or if a staged Selection table alias contains H2's // comment token, or if a selected column is qualified with an included sub-entity's @Table alias that contains a line break or a SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block comment, or ends inside a line comment)
   - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
 - **Examples:**
   - ```java
@@ -211,13 +213,15 @@ Base class for fluent SQL builders.
 - **Summary:** Uses a complete SELECT built by another builder as a derived table in this query's FROM clause.
 - **Contract:**
   - Child parameters are merged before parameters from subsequent outer clauses, and generated named parameters are renamed when necessary to avoid collisions with the parent query.
+  - Reference the child's result labels explicitly when they differ from its physical columns.
+  - For example, if the child projects first_name AS "firstName", use d."firstName" in the outer query.
 - **Parameters:**
   - `sqlBuilder` (`This`) — the child builder supplying a complete, lexically SELECT-only query (a syntactic SELECT candidate); consumed once child finalization begins
-  - `alias` (`String`) — the derived-table alias or trusted SQL beginning with that alias; if it includes additional comma-separated or joined table references, only the derived table's own alias qualifies entity properties. A trailing line comment is terminated with a line feed.
+  - `alias` (`String`) — the derived-table alias or trusted SQL beginning with that alias. A column list such as AS d (id, name) can follow the alias. If more table references follow, only the derived table's own alias qualifies entity properties. A trailing line comment is terminated with a line feed.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, is not building a SELECT, has no projection, or already has a FROM clause, or if the child is incomplete or was already consumed; or if a configured named-parameter handler emits an empty token under NAMED_SQL.
-  - `java.lang.IllegalArgumentException` — if sqlBuilder is null, is this builder, does not build a complete, lexically SELECT-only SELECT query without semicolons outside quoted text or comments, uses an incompatible parameter policy, or alias is null, empty, or blank, consists only of control or space characters, or contains an unterminated block comment (reported before the child is finalized), or if a staged select column name contains a SQL comment token or has an explicit top-level AS alias containing a quote character, line break, or SQL comment token, or if a staged Selection table alias contains H2's // comment token
+  - `java.lang.IllegalArgumentException` — if sqlBuilder is null, is this builder, does not build a complete, lexically SELECT-only SELECT query without semicolons outside quoted text or comments, uses an incompatible parameter policy, or alias is null, empty, or blank, consists only of control or space characters, lacks an identifier before a subsequent table reference or after a single optional AS, uses an unquoted reserved SQL keyword as the alias, repeats AS in the alias, has an empty or unterminated quoted alias, or contains an unterminated block comment (reported before the child is finalized), if an INSERT ... SELECT projection names a sub-entity property (see #into(String)), or if a staged select column name contains a SQL comment token or has an explicit top-level AS alias containing a quote character, line break, or SQL comment token, or if a staged Selection table alias contains H2's // comment token
   - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
   - `java.lang.RuntimeException` — if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
 - **Examples:**
@@ -225,18 +229,22 @@ Base class for fluent SQL builders.
     SqlBuilder activeUsers = PSC.select("id").from("users").where(Filters.eq("active", true));
     String sql = PSC.select("*").from(activeUsers, "u").build().query();
     // Output: SELECT * FROM (SELECT id FROM users WHERE active = ?) u
+    
+    SqlBuilder names = PSC.select("firstName").from("users");
+    String byLabel = PSC.select("d.\"firstName\"").from(names, "AS d").build().query();
+    // Output: SELECT d."firstName" FROM (SELECT first_name AS "firstName" FROM users) AS d
     ```
 - **Signature:** `public This from(final String expr, final Class<?> entityClass)`
 - **Summary:** Sets the FROM clause with an expression and associates it with an entity class.
 - **Contract:**
-  - Installing the optional entity mapping and rendering the SELECT/FROM text are atomic; if rendering fails, neither the mapping nor a partial clause is retained.
+  - If rendering fails, the builder discards both the mapping and the partial clause.
 - **Parameters:**
   - `expr` (`String`) — the FROM clause expression (must not be null, empty, or blank)
   - `entityClass` (`Class<?>`) — the entity class for property mapping (may be null, in which case no entity-class association is performed)
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if the current operation is not QUERY, no columns have been set by select(), or from(...) was already called for this query segment
-  - `java.lang.IllegalArgumentException` — if expr is null, empty, or blank, consists only of control or space characters, or contains an unterminated block comment, if entityClass is not a valid entity bean class, or if, for an INSERT ... SELECT (select(...).into(...)), a select item names a sub-entity property of entityClass or one of its root.prop paths (see #into(String)), or if a staged select column name contains a SQL comment token or has an explicit top-level AS alias containing a quote character, line break, or SQL comment token, or if a staged Selection table alias contains H2's // comment token, or if a selected column is qualified with an included sub-entity's @Table alias that contains a line break or a SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block comment, or ends inside a line comment)
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, or blank, consists only of control or space characters, contains only comments, or contains an unterminated block comment, if entityClass is not a valid entity bean class, or if, for an INSERT ... SELECT (select(...).into(...)), a select item names a sub-entity property of entityClass or one of its root.prop paths (see #into(String)), or if a staged select column name contains a SQL comment token or has an explicit top-level AS alias containing a quote character, line break, or SQL comment token, or if a staged Selection table alias contains H2's // comment token, or if a selected column is qualified with an included sub-entity's @Table alias that contains a line break or a SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block comment, or ends inside a line comment)
   - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
 - **Examples:**
   - ```java
@@ -252,7 +260,7 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if the current operation is not QUERY, no columns have been set by select(), or from(...) was already called for this query segment
-  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, if its mapped table name is blank, consists only of control or space characters, contains an unterminated block comment, or ends inside a line comment under this builder's dialect (for example t -- note, or #tmp on MySQL, where '#' opens a comment), if its @Table alias contains a line break or a SQL comment token, if, for an INSERT ... SELECT (select(...).into(...)), a select item names a sub-entity property of entityClass or one of its root.prop paths (see #into(String)), or if a staged select column name contains a SQL comment token or has an explicit top-level AS alias containing a quote character, line break, or SQL comment token, or if a staged Selection table alias contains H2's // comment token, or if a selected column is qualified with an included sub-entity's @Table alias that contains a line break or a SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block comment, or ends inside a line comment)
+  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, if its mapped table name is blank or comment-only, contains an unterminated block comment, or ends inside a line comment under this builder's dialect (for example t -- note, or #tmp on MySQL, where '#' opens a comment), if its @Table alias contains a line break, malformed AS prefix, invalid identifier quotes, a SQL comment token, an unquoted reserved SQL keyword, or multiple tokens beyond optional table or index hints, if, for an INSERT ... SELECT (select(...).into(...)), a select item names a sub-entity property of entityClass or one of its root.prop paths (see #into(String)), or if a staged select column name contains a SQL comment token or has an explicit top-level AS alias containing a quote character, line break, or SQL comment token, or if a staged Selection table alias contains H2's // comment token, or if a selected column is qualified with an included sub-entity's @Table alias that contains a line break or a SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block comment, or ends inside a line comment)
   - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
 - **Examples:**
   - ```java
@@ -265,11 +273,11 @@ Base class for fluent SQL builders.
   - Installing the entity mapping and rendering the SELECT/FROM text are atomic; if rendering fails, neither the mapping nor a partial clause is retained.
 - **Parameters:**
   - `entityClass` (`Class<?>`) — the entity class representing the table (must not be null)
-  - `alias` (`String`) — the table alias; null, empty, or blank (including Unicode space and ASCII control characters) renders the table without an alias (the entity's @Table alias is not applied, unlike #from(Class))
+  - `alias` (`String`) — the table alias; null, empty, or blank (including Unicode space and ASCII control characters other than line breaks, which are rejected) renders the table without an alias (the entity's @Table alias is not applied, unlike #from(Class))
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if the current operation is not QUERY, no columns have been set by select(), or from(...) was already called for this query segment
-  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, if its mapped table name is blank, consists only of control or space characters, contains an unterminated block comment, or ends inside a line comment under this builder's dialect (for example t -- note, or #tmp on MySQL, where '#' opens a comment), if alias contains a line break or a SQL comment token, if, for an INSERT ... SELECT (select(...).into(...)), a select item names a sub-entity property of entityClass or one of its root.prop paths (see #into(String)), or if a staged select column name contains a SQL comment token or has an explicit top-level AS alias containing a quote character, line break, or SQL comment token, or if a staged Selection table alias contains H2's // comment token, or if a selected column is qualified with an included sub-entity's @Table alias that contains a line break or a SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block comment, or ends inside a line comment)
+  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, if its mapped table name is blank or comment-only, contains an unterminated block comment, or ends inside a line comment under this builder's dialect (for example t -- note, or #tmp on MySQL, where '#' opens a comment), if alias contains a line break, malformed AS prefix, invalid identifier quotes, a SQL comment token, an unquoted reserved SQL keyword, or multiple tokens beyond optional table or index hints, if, for an INSERT ... SELECT (select(...).into(...)), a select item names a sub-entity property of entityClass or one of its root.prop paths (see #into(String)), or if a staged select column name contains a SQL comment token or has an explicit top-level AS alias containing a quote character, line break, or SQL comment token, or if a staged Selection table alias contains H2's // comment token, or if a selected column is qualified with an included sub-entity's @Table alias that contains a line break or a SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block comment, or ends inside a line comment)
   - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
 - **Examples:**
   - ```java
@@ -284,7 +292,7 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if the current SELECT segment has no FROM clause yet, a later SQL clause or a completed set-operation operand has already been emitted, or the preceding qualified JOIN has not been completed with on(...)/using(...)
-  - `java.lang.IllegalArgumentException` — if joinExpr is null, empty, or blank, consists only of control or space characters, contains an unterminated block comment, or holds nothing but comments (such as "-- c")
+  - `java.lang.IllegalArgumentException` — if joinExpr is null, empty, or blank, consists only of control or space characters, contains an unterminated block comment, holds nothing but comments (such as "-- c"), or has a top-level comma after a JOIN that still owes its ON/USING connector (such as "b, c" or "b JOIN c, d")
 - **Examples:**
   - ```java
     String sql = PSC.select("*")
@@ -300,7 +308,7 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if the current SELECT segment has no FROM clause yet, a later SQL clause or a completed set-operation operand has already been emitted, or the preceding qualified JOIN has not been completed with on(...)/using(...)
-  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, if its table name is blank, consists only of control or space characters, contains an unterminated block comment, or ends inside a line comment under this builder's dialect (for example t -- note, or #tmp on MySQL), or if its @Table alias contains a line break or a SQL comment token
+  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, if its table name is blank or comment-only, contains an unterminated block comment, or ends inside a line comment under this builder's dialect (for example t -- note, or #tmp on MySQL), or if its @Table alias contains a line break, malformed AS prefix, invalid identifier quotes, a SQL comment token, an unquoted reserved SQL keyword, or multiple tokens beyond optional table or index hints
   - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
 - **Examples:**
   - ```java
@@ -319,11 +327,11 @@ Base class for fluent SQL builders.
   - An unqualified property name in a later clause is therefore resolved against the FROM table, and when the FROM table was given as a plain string (which carries no entity mapping) such a name is only converted by the naming policy and left unqualified - ambiguous if both tables define it.
 - **Parameters:**
   - `entityClass` (`Class<?>`) — the entity class to join (must not be null)
-  - `alias` (`String`) — the table alias; null, empty, or blank (including Unicode space and ASCII control characters) renders the table without an alias (the entity's @Table alias is not applied, unlike #join(Class))
+  - `alias` (`String`) — the table alias; null, empty, or blank (including Unicode space and ASCII control characters other than line breaks, which are rejected) renders the table without an alias (the entity's @Table alias is not applied, unlike #join(Class))
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if the current SELECT segment has no FROM clause yet, a later SQL clause or a completed set-operation operand has already been emitted, or the preceding qualified JOIN has not been completed with on(...)/using(...)
-  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, if its table name is blank, consists only of control or space characters, contains an unterminated block comment, or ends inside a line comment under this builder's dialect (for example t -- note, or #tmp on MySQL), or if alias contains a line break or a SQL comment token
+  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, if its table name is blank or comment-only, contains an unterminated block comment, or ends inside a line comment under this builder's dialect (for example t -- note, or #tmp on MySQL), or if alias contains a line break, malformed AS prefix, invalid identifier quotes, a SQL comment token, an unquoted reserved SQL keyword, or multiple tokens beyond optional table or index hints
   - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
 - **Examples:**
   - ```java
@@ -344,7 +352,7 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if the current SELECT segment has no FROM clause yet, a later SQL clause or a completed set-operation operand has already been emitted, or the preceding qualified JOIN has not been completed with on(...)/using(...)
-  - `java.lang.IllegalArgumentException` — if joinExpr is null, empty, or blank, consists only of control or space characters, contains an unterminated block comment, or holds nothing but comments (such as "-- c")
+  - `java.lang.IllegalArgumentException` — if joinExpr is null, empty, or blank, consists only of control or space characters, contains an unterminated block comment, holds nothing but comments (such as "-- c"), or has a top-level comma after a JOIN that still owes its ON/USING connector (such as "b, c" or "b JOIN c, d")
 - **Examples:**
   - ```java
     String sql = PSC.select("*")
@@ -360,7 +368,7 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if the current SELECT segment has no FROM clause yet, a later SQL clause or a completed set-operation operand has already been emitted, or the preceding qualified JOIN has not been completed with on(...)/using(...)
-  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, if its table name is blank, consists only of control or space characters, contains an unterminated block comment, or ends inside a line comment under this builder's dialect (for example t -- note, or #tmp on MySQL), or if its @Table alias contains a line break or a SQL comment token
+  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, if its table name is blank or comment-only, contains an unterminated block comment, or ends inside a line comment under this builder's dialect (for example t -- note, or #tmp on MySQL), or if its @Table alias contains a line break, malformed AS prefix, invalid identifier quotes, a SQL comment token, an unquoted reserved SQL keyword, or multiple tokens beyond optional table or index hints
   - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
 - **Examples:**
   - ```java
@@ -373,11 +381,11 @@ Base class for fluent SQL builders.
 - **Summary:** Adds an INNER JOIN clause using an entity class with an alias.
 - **Parameters:**
   - `entityClass` (`Class<?>`) — the entity class to join
-  - `alias` (`String`) — the table alias; null, empty, or blank (including Unicode space and ASCII control characters) renders the table without an alias (the entity's @Table alias is not applied, unlike #innerJoin(Class))
+  - `alias` (`String`) — the table alias; null, empty, or blank (including Unicode space and ASCII control characters other than line breaks, which are rejected) renders the table without an alias (the entity's @Table alias is not applied, unlike #innerJoin(Class))
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if the current SELECT segment has no FROM clause yet, a later SQL clause or a completed set-operation operand has already been emitted, or the preceding qualified JOIN has not been completed with on(...)/using(...)
-  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, if its table name is blank, consists only of control or space characters, contains an unterminated block comment, or ends inside a line comment under this builder's dialect (for example t -- note, or #tmp on MySQL), or if alias contains a line break or a SQL comment token
+  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, if its table name is blank or comment-only, contains an unterminated block comment, or ends inside a line comment under this builder's dialect (for example t -- note, or #tmp on MySQL), or if alias contains a line break, malformed AS prefix, invalid identifier quotes, a SQL comment token, an unquoted reserved SQL keyword, or multiple tokens beyond optional table or index hints
   - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
 - **Examples:**
   - ```java
@@ -394,7 +402,7 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if the current SELECT segment has no FROM clause yet, a later SQL clause or a completed set-operation operand has already been emitted, or the preceding qualified JOIN has not been completed with on(...)/using(...)
-  - `java.lang.IllegalArgumentException` — if joinExpr is null, empty, or blank, consists only of control or space characters, contains an unterminated block comment, or holds nothing but comments (such as "-- c")
+  - `java.lang.IllegalArgumentException` — if joinExpr is null, empty, or blank, consists only of control or space characters, contains an unterminated block comment, holds nothing but comments (such as "-- c"), or has a top-level comma after a JOIN that still owes its ON/USING connector (such as "b, c" or "b JOIN c, d")
 - **Examples:**
   - ```java
     String sql = PSC.select("*")
@@ -410,7 +418,7 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if the current SELECT segment has no FROM clause yet, a later SQL clause or a completed set-operation operand has already been emitted, or the preceding qualified JOIN has not been completed with on(...)/using(...)
-  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, if its table name is blank, consists only of control or space characters, contains an unterminated block comment, or ends inside a line comment under this builder's dialect (for example t -- note, or #tmp on MySQL), or if its @Table alias contains a line break or a SQL comment token
+  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, if its table name is blank or comment-only, contains an unterminated block comment, or ends inside a line comment under this builder's dialect (for example t -- note, or #tmp on MySQL), or if its @Table alias contains a line break, malformed AS prefix, invalid identifier quotes, a SQL comment token, an unquoted reserved SQL keyword, or multiple tokens beyond optional table or index hints
   - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
 - **Examples:**
   - ```java
@@ -423,11 +431,11 @@ Base class for fluent SQL builders.
 - **Summary:** Adds a LEFT JOIN clause using an entity class with an alias.
 - **Parameters:**
   - `entityClass` (`Class<?>`) — the entity class to join
-  - `alias` (`String`) — the table alias; null, empty, or blank (including Unicode space and ASCII control characters) renders the table without an alias (the entity's @Table alias is not applied, unlike #leftJoin(Class))
+  - `alias` (`String`) — the table alias; null, empty, or blank (including Unicode space and ASCII control characters other than line breaks, which are rejected) renders the table without an alias (the entity's @Table alias is not applied, unlike #leftJoin(Class))
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if the current SELECT segment has no FROM clause yet, a later SQL clause or a completed set-operation operand has already been emitted, or the preceding qualified JOIN has not been completed with on(...)/using(...)
-  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, if its table name is blank, consists only of control or space characters, contains an unterminated block comment, or ends inside a line comment under this builder's dialect (for example t -- note, or #tmp on MySQL), or if alias contains a line break or a SQL comment token
+  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, if its table name is blank or comment-only, contains an unterminated block comment, or ends inside a line comment under this builder's dialect (for example t -- note, or #tmp on MySQL), or if alias contains a line break, malformed AS prefix, invalid identifier quotes, a SQL comment token, an unquoted reserved SQL keyword, or multiple tokens beyond optional table or index hints
   - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
 - **Examples:**
   - ```java
@@ -444,7 +452,7 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if the current SELECT segment has no FROM clause yet, a later SQL clause or a completed set-operation operand has already been emitted, or the preceding qualified JOIN has not been completed with on(...)/using(...)
-  - `java.lang.IllegalArgumentException` — if joinExpr is null, empty, or blank, consists only of control or space characters, contains an unterminated block comment, or holds nothing but comments (such as "-- c")
+  - `java.lang.IllegalArgumentException` — if joinExpr is null, empty, or blank, consists only of control or space characters, contains an unterminated block comment, holds nothing but comments (such as "-- c"), or has a top-level comma after a JOIN that still owes its ON/USING connector (such as "b, c" or "b JOIN c, d")
 - **Examples:**
   - ```java
     String sql = PSC.select("*")
@@ -460,7 +468,7 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if the current SELECT segment has no FROM clause yet, a later SQL clause or a completed set-operation operand has already been emitted, or the preceding qualified JOIN has not been completed with on(...)/using(...)
-  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, if its table name is blank, consists only of control or space characters, contains an unterminated block comment, or ends inside a line comment under this builder's dialect (for example t -- note, or #tmp on MySQL), or if its @Table alias contains a line break or a SQL comment token
+  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, if its table name is blank or comment-only, contains an unterminated block comment, or ends inside a line comment under this builder's dialect (for example t -- note, or #tmp on MySQL), or if its @Table alias contains a line break, malformed AS prefix, invalid identifier quotes, a SQL comment token, an unquoted reserved SQL keyword, or multiple tokens beyond optional table or index hints
   - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
 - **Examples:**
   - ```java
@@ -473,11 +481,11 @@ Base class for fluent SQL builders.
 - **Summary:** Adds a RIGHT JOIN clause using an entity class with an alias.
 - **Parameters:**
   - `entityClass` (`Class<?>`) — the entity class to join
-  - `alias` (`String`) — the table alias; null, empty, or blank (including Unicode space and ASCII control characters) renders the table without an alias (the entity's @Table alias is not applied, unlike #rightJoin(Class))
+  - `alias` (`String`) — the table alias; null, empty, or blank (including Unicode space and ASCII control characters other than line breaks, which are rejected) renders the table without an alias (the entity's @Table alias is not applied, unlike #rightJoin(Class))
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if the current SELECT segment has no FROM clause yet, a later SQL clause or a completed set-operation operand has already been emitted, or the preceding qualified JOIN has not been completed with on(...)/using(...)
-  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, if its table name is blank, consists only of control or space characters, contains an unterminated block comment, or ends inside a line comment under this builder's dialect (for example t -- note, or #tmp on MySQL), or if alias contains a line break or a SQL comment token
+  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, if its table name is blank or comment-only, contains an unterminated block comment, or ends inside a line comment under this builder's dialect (for example t -- note, or #tmp on MySQL), or if alias contains a line break, malformed AS prefix, invalid identifier quotes, a SQL comment token, an unquoted reserved SQL keyword, or multiple tokens beyond optional table or index hints
   - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
 - **Examples:**
   - ```java
@@ -494,7 +502,7 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if the current SELECT segment has no FROM clause yet, a later SQL clause or a completed set-operation operand has already been emitted, or the preceding qualified JOIN has not been completed with on(...)/using(...)
-  - `java.lang.IllegalArgumentException` — if joinExpr is null, empty, or blank, consists only of control or space characters, contains an unterminated block comment, or holds nothing but comments (such as "-- c")
+  - `java.lang.IllegalArgumentException` — if joinExpr is null, empty, or blank, consists only of control or space characters, contains an unterminated block comment, holds nothing but comments (such as "-- c"), or has a top-level comma after a JOIN that still owes its ON/USING connector (such as "b, c" or "b JOIN c, d")
 - **Examples:**
   - ```java
     String sql = PSC.select("*")
@@ -510,7 +518,7 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if the current SELECT segment has no FROM clause yet, a later SQL clause or a completed set-operation operand has already been emitted, or the preceding qualified JOIN has not been completed with on(...)/using(...)
-  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, if its table name is blank, consists only of control or space characters, contains an unterminated block comment, or ends inside a line comment under this builder's dialect (for example t -- note, or #tmp on MySQL), or if its @Table alias contains a line break or a SQL comment token
+  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, if its table name is blank or comment-only, contains an unterminated block comment, or ends inside a line comment under this builder's dialect (for example t -- note, or #tmp on MySQL), or if its @Table alias contains a line break, malformed AS prefix, invalid identifier quotes, a SQL comment token, an unquoted reserved SQL keyword, or multiple tokens beyond optional table or index hints
   - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
 - **Examples:**
   - ```java
@@ -523,11 +531,11 @@ Base class for fluent SQL builders.
 - **Summary:** Adds a FULL JOIN clause using an entity class with an alias.
 - **Parameters:**
   - `entityClass` (`Class<?>`) — the entity class to join
-  - `alias` (`String`) — the table alias; null, empty, or blank (including Unicode space and ASCII control characters) renders the table without an alias (the entity's @Table alias is not applied, unlike #fullJoin(Class))
+  - `alias` (`String`) — the table alias; null, empty, or blank (including Unicode space and ASCII control characters other than line breaks, which are rejected) renders the table without an alias (the entity's @Table alias is not applied, unlike #fullJoin(Class))
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if the current SELECT segment has no FROM clause yet, a later SQL clause or a completed set-operation operand has already been emitted, or the preceding qualified JOIN has not been completed with on(...)/using(...)
-  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, if its table name is blank, consists only of control or space characters, contains an unterminated block comment, or ends inside a line comment under this builder's dialect (for example t -- note, or #tmp on MySQL), or if alias contains a line break or a SQL comment token
+  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, if its table name is blank or comment-only, contains an unterminated block comment, or ends inside a line comment under this builder's dialect (for example t -- note, or #tmp on MySQL), or if alias contains a line break, malformed AS prefix, invalid identifier quotes, a SQL comment token, an unquoted reserved SQL keyword, or multiple tokens beyond optional table or index hints
   - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
 - **Examples:**
   - ```java
@@ -540,11 +548,11 @@ Base class for fluent SQL builders.
 - **Signature:** `public This crossJoin(final String joinExpr)`
 - **Summary:** Adds a CROSS JOIN clause to the SQL statement.
 - **Parameters:**
-  - `joinExpr` (`String`) — the join expression (a table reference, optionally with alias; a CROSS JOIN takes no ON clause) (must not be null, empty, or blank)
+  - `joinExpr` (`String`) — the join expression (a table reference, optionally with alias; a CROSS JOIN takes no ON clause, but a nested qualified JOIN such as "b JOIN c ON c.id = b.id" carries its own connector, or gets it from a following on(...)/using(...)) (must not be null, empty, or blank)
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if the current SELECT segment has no FROM clause yet, a later SQL clause or a completed set-operation operand has already been emitted, or the preceding qualified JOIN has not been completed with on(...)/using(...)
-  - `java.lang.IllegalArgumentException` — if joinExpr is null, empty, or blank, consists only of control or space characters, contains an unterminated block comment, holds nothing but comments (such as "-- c"), or contains a top-level ON/USING connector
+  - `java.lang.IllegalArgumentException` — if joinExpr is null, empty, or blank, consists only of control or space characters, contains an unterminated block comment, holds nothing but comments (such as "-- c"), contains a top-level ON/USING connector that no nested qualified JOIN of joinExpr owes, or has a top-level comma after a nested JOIN that still owes its connector (such as "b JOIN c, d")
 - **Examples:**
   - ```java
     String sql = PSC.select("*")
@@ -560,7 +568,7 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if the current SELECT segment has no FROM clause yet, a later SQL clause or a completed set-operation operand has already been emitted, or the preceding qualified JOIN has not been completed with on(...)/using(...)
-  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, if its table name is blank, consists only of control or space characters, contains an unterminated block comment, or ends inside a line comment under this builder's dialect (for example t -- note, or #tmp on MySQL), or if its @Table alias contains a line break or a SQL comment token
+  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, if its table name is blank or comment-only, contains an unterminated block comment, or ends inside a line comment under this builder's dialect (for example t -- note, or #tmp on MySQL), or if its @Table alias contains a line break, malformed AS prefix, invalid identifier quotes, a SQL comment token, an unquoted reserved SQL keyword, or multiple tokens beyond optional table or index hints
   - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
 - **Examples:**
   - ```java
@@ -573,11 +581,11 @@ Base class for fluent SQL builders.
 - **Summary:** Adds a CROSS JOIN clause using an entity class with an alias.
 - **Parameters:**
   - `entityClass` (`Class<?>`) — the entity class to join
-  - `alias` (`String`) — the table alias; null, empty, or blank (including Unicode space and ASCII control characters) renders the table without an alias (the entity's @Table alias is not applied, unlike #crossJoin(Class))
+  - `alias` (`String`) — the table alias; null, empty, or blank (including Unicode space and ASCII control characters other than line breaks, which are rejected) renders the table without an alias (the entity's @Table alias is not applied, unlike #crossJoin(Class))
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if the current SELECT segment has no FROM clause yet, a later SQL clause or a completed set-operation operand has already been emitted, or the preceding qualified JOIN has not been completed with on(...)/using(...)
-  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, if its table name is blank, consists only of control or space characters, contains an unterminated block comment, or ends inside a line comment under this builder's dialect (for example t -- note, or #tmp on MySQL), or if alias contains a line break or a SQL comment token
+  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, if its table name is blank or comment-only, contains an unterminated block comment, or ends inside a line comment under this builder's dialect (for example t -- note, or #tmp on MySQL), or if alias contains a line break, malformed AS prefix, invalid identifier quotes, a SQL comment token, an unquoted reserved SQL keyword, or multiple tokens beyond optional table or index hints
   - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
 - **Examples:**
   - ```java
@@ -590,11 +598,11 @@ Base class for fluent SQL builders.
 - **Signature:** `public This naturalJoin(final String joinExpr)`
 - **Summary:** Adds a NATURAL JOIN clause to the SQL statement.
 - **Parameters:**
-  - `joinExpr` (`String`) — the join expression (a table reference, optionally with alias; a NATURAL JOIN takes no ON clause) (must not be null, empty, or blank)
+  - `joinExpr` (`String`) — the join expression (a table reference, optionally with alias; a NATURAL JOIN takes no ON clause, but a nested qualified JOIN such as "b JOIN c ON c.id = b.id" carries its own connector, or gets it from a following on(...)/using(...)) (must not be null, empty, or blank)
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if the current SELECT segment has no FROM clause yet, a later SQL clause or a completed set-operation operand has already been emitted, or the preceding qualified JOIN has not been completed with on(...)/using(...)
-  - `java.lang.IllegalArgumentException` — if joinExpr is null, empty, or blank, consists only of control or space characters, contains an unterminated block comment, holds nothing but comments (such as "-- c"), or contains a top-level ON/USING connector
+  - `java.lang.IllegalArgumentException` — if joinExpr is null, empty, or blank, consists only of control or space characters, contains an unterminated block comment, holds nothing but comments (such as "-- c"), contains a top-level ON/USING connector that no nested qualified JOIN of joinExpr owes, or has a top-level comma after a nested JOIN that still owes its connector (such as "b JOIN c, d")
 - **Examples:**
   - ```java
     String sql = PSC.select("*")
@@ -610,7 +618,7 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if the current SELECT segment has no FROM clause yet, a later SQL clause or a completed set-operation operand has already been emitted, or the preceding qualified JOIN has not been completed with on(...)/using(...)
-  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, if its table name is blank, consists only of control or space characters, contains an unterminated block comment, or ends inside a line comment under this builder's dialect (for example t -- note, or #tmp on MySQL), or if its @Table alias contains a line break or a SQL comment token
+  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, if its table name is blank or comment-only, contains an unterminated block comment, or ends inside a line comment under this builder's dialect (for example t -- note, or #tmp on MySQL), or if its @Table alias contains a line break, malformed AS prefix, invalid identifier quotes, a SQL comment token, an unquoted reserved SQL keyword, or multiple tokens beyond optional table or index hints
   - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
 - **Examples:**
   - ```java
@@ -623,11 +631,11 @@ Base class for fluent SQL builders.
 - **Summary:** Adds a NATURAL JOIN clause using an entity class with an alias.
 - **Parameters:**
   - `entityClass` (`Class<?>`) — the entity class to join
-  - `alias` (`String`) — the table alias; null, empty, or blank (including Unicode space and ASCII control characters) renders the table without an alias (the entity's @Table alias is not applied, unlike #naturalJoin(Class))
+  - `alias` (`String`) — the table alias; null, empty, or blank (including Unicode space and ASCII control characters other than line breaks, which are rejected) renders the table without an alias (the entity's @Table alias is not applied, unlike #naturalJoin(Class))
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if the current SELECT segment has no FROM clause yet, a later SQL clause or a completed set-operation operand has already been emitted, or the preceding qualified JOIN has not been completed with on(...)/using(...)
-  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, if its table name is blank, consists only of control or space characters, contains an unterminated block comment, or ends inside a line comment under this builder's dialect (for example t -- note, or #tmp on MySQL), or if alias contains a line break or a SQL comment token
+  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, if its table name is blank or comment-only, contains an unterminated block comment, or ends inside a line comment under this builder's dialect (for example t -- note, or #tmp on MySQL), or if alias contains a line break, malformed AS prefix, invalid identifier quotes, a SQL comment token, an unquoted reserved SQL keyword, or multiple tokens beyond optional table or index hints
   - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
 - **Examples:**
   - ```java
@@ -644,7 +652,7 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if there is no immediately preceding JOIN that accepts an ON/USING connector, or if a completed set-operation operand or a later clause (WHERE, GROUP BY, HAVING, ORDER BY, pagination, FOR UPDATE) has already been emitted
-  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, or comment-only, or, on a SQL Server dialect, contains a temporary-table identifier (#name) together with a SQL comment token
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, comment-only or contains an unterminated block comment, or on SQL Server contains a temporary-table identifier (#name) together with a SQL comment token
 - **Examples:**
   - ```java
     String sql = PSC.select("*")
@@ -663,7 +671,7 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if there is no immediately preceding JOIN that accepts an ON/USING connector, or if a completed set-operation operand or a later clause (WHERE, GROUP BY, HAVING, ORDER BY, pagination, FOR UPDATE) has already been emitted
-  - `java.lang.IllegalArgumentException` — if exprs is null or empty, or contains a null, empty, blank, or comment-only element, or, on a SQL Server dialect, an element that contains a temporary-table identifier (#name) together with a SQL comment token
+  - `java.lang.IllegalArgumentException` — if exprs is null or empty, or contains a null, empty, blank, or comment-only element, an element with an unterminated block comment, or, on a SQL Server dialect, an element that contains a temporary-table identifier (#name) together with a SQL comment token
 - **Examples:**
   - ```java
     String sql = PSC.select("*")
@@ -680,7 +688,7 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if there is no immediately preceding JOIN that accepts an ON/USING connector, or if a completed set-operation operand or a later clause (WHERE, GROUP BY, HAVING, ORDER BY, pagination, FOR UPDATE) has already been emitted; or if a configured named-parameter handler emits an empty token under NAMED_SQL.
-  - `java.lang.IllegalArgumentException` — if condition is null, or if a condition other than an explicit On/Using has a null operator or is/contains a Criteria, standalone SubQuery, SQL clause, JOIN, ON/USING connector, quantified-subquery operand, or blank or comment-only SqlExpression. An empty com.landawn.abacus.query.condition.Junction is accepted and renders its Boolean identity (for example ON 1 = 1). A Using connector is rendered like #using(String), so it is also rejected when a column maps to a qualified name, which USING (...) does not accept; or if a rendered condition contains an unsupported condition type, an unsafe column fragment, a comment-only raw expression, an incompatible subquery parameter policy, or an invalid raw numeric literal; see #appendCondition(Condition).
+  - `java.lang.IllegalArgumentException` — if condition is null, if an explicit On/Using is uninitialized or has an invalid operator, or if any other condition has a null operator or is/contains a Criteria, standalone SubQuery, SQL clause, JOIN, ON/USING connector, quantified-subquery operand, or SqlExpression with no SQL tokens or an unterminated block comment. An empty com.landawn.abacus.query.condition.Junction is accepted and renders its Boolean identity (for example ON 1 = 1). A Using connector is rendered like #using(String), so it is also rejected when a column maps to a qualified name, which USING (...) does not accept; or if a rendered condition contains an unsupported condition type, a sub-entity where a scalar column is required, an unsafe column fragment, a comment-only raw expression, an incompatible subquery parameter policy, or an invalid raw numeric literal; see #appendCondition(Condition).
   - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
   - `java.lang.RuntimeException` — if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception; or if rendering a raw value invokes a custom Number or object string conversion that throws an unchecked exception.
 - **Examples:**
@@ -700,7 +708,8 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if there is no immediately preceding JOIN that accepts an ON/USING connector, or if a completed set-operation operand or a later clause (WHERE, GROUP BY, HAVING, ORDER BY, pagination, FOR UPDATE) has already been emitted
-  - `java.lang.IllegalArgumentException` — if expr is null, empty, or blank, contains a SQL comment token, is an empty parenthesized column list such as "( )", or renders a qualified column name (a dot outside a quoted identifier), which USING (...) does not accept
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, or blank, contains a SQL comment token, has an unmatched quote or bracket, a missing column or misplaced parentheses, an item that is not a single (optionally quoted) column name (such as a AS b, a b, a-b, ? or *), a single-quoted string literal ('a'), an unquoted name starting with a digit or a positional parameter marker such as $1, names a self-referencing or empty sub-entity property, or renders a qualified column name (a dot outside a quoted identifier), which USING (...) does not accept
+  - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
 - **Examples:**
   - ```java
     String sql = PSC.select("*")
@@ -717,7 +726,8 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if there is no immediately preceding JOIN that accepts an ON/USING connector, or if a completed set-operation operand or a later clause (WHERE, GROUP BY, HAVING, ORDER BY, pagination, FOR UPDATE) has already been emitted
-  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, contains a null, empty, or blank element or an element containing a SQL comment token, or renders a qualified column name (a dot outside a quoted identifier), which USING (...) does not accept
+  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, contains a null, empty, or blank element, a missing column, misplaced parentheses, a SQL comment token or an unmatched quote or bracket, an item that is not a single (optionally quoted) column name (such as a AS b, a b, a-b, ? or *), a single-quoted string literal ('a'), an unquoted name starting with a digit or a positional parameter marker such as $1, names a self-referencing or empty sub-entity property, or renders a qualified column name (a dot outside a quoted identifier), which USING (...) does not accept
+  - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
 - **Examples:**
   - ```java
     String sql = PSC.select("*")
@@ -734,7 +744,8 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if there is no immediately preceding JOIN that accepts an ON/USING connector, or if a completed set-operation operand or a later clause (WHERE, GROUP BY, HAVING, ORDER BY, pagination, FOR UPDATE) has already been emitted
-  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, contains a null, empty, or blank element or an element containing a SQL comment token, or renders a qualified column name (a dot outside a quoted identifier), which USING (...) does not accept
+  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, contains a null, empty, or blank element, a missing column, misplaced parentheses, a SQL comment token or an unmatched quote or bracket, an item that is not a single (optionally quoted) column name (such as a AS b, a b, a-b, ? or *), a single-quoted string literal ('a'), an unquoted name starting with a digit or a positional parameter marker such as $1, names a self-referencing or empty sub-entity property, or renders a qualified column name (a dot outside a quoted identifier), which USING (...) does not accept
+  - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
 - **Examples:**
   - ```java
     List<String> columns = Arrays.asList("order_id", "tenant_id");
@@ -753,7 +764,7 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if WHERE has already been set on this builder (or it is a condition-only builder that has already rendered its bare predicate), if a preceding qualified JOIN has not been completed with on(...)/using(...), if this is an INSERT VALUES statement or an UPDATE statement that has no SET columns, if the current SELECT segment has no FROM clause yet or a completed set-operation operand has already been emitted, or if a later clause (GROUP BY, HAVING, ORDER BY, pagination, FOR UPDATE) has already been emitted; or if a configured named-parameter handler emits an empty token under NAMED_SQL.
-  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, or comment-only, or, on a SQL Server dialect, contains a temporary-table identifier (#name) together with a SQL comment token; or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment.
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, comment-only or contains an unterminated block comment, or on SQL Server contains a temporary-table identifier (#name) together with a SQL comment token; or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment.
   - `java.lang.RuntimeException` — if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
 - **Examples:**
   - ```java
@@ -770,7 +781,7 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if WHERE has already been set on this builder (or it is a condition-only builder that has already rendered its bare predicate), if a preceding qualified JOIN has not been completed with on(...)/using(...), if this is an INSERT VALUES statement or an UPDATE statement that has no SET columns, if the current SELECT segment has no FROM clause yet or a completed set-operation operand has already been emitted, or if a later clause (GROUP BY, HAVING, ORDER BY, pagination, FOR UPDATE) has already been emitted; or if a configured named-parameter handler emits an empty token under NAMED_SQL.
-  - `java.lang.IllegalArgumentException` — if condition is null, has a null operator, or is/contains a Criteria, standalone SubQuery, SQL clause, JOIN, ON/USING connector, quantified-subquery operand, or blank or comment-only SqlExpression. An empty com.landawn.abacus.query.condition.Junction is accepted and renders its Boolean identity (for example WHERE 1 = 1); or if a rendered condition contains an unsupported condition type, an unsafe column fragment, a comment-only raw expression, an incompatible subquery parameter policy, or an invalid raw numeric literal; see #appendCondition(Condition); or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment.
+  - `java.lang.IllegalArgumentException` — if condition is null, has a null operator, or is/contains a Criteria, standalone SubQuery, SQL clause, JOIN, ON/USING connector, quantified-subquery operand, or SqlExpression with no SQL tokens or an unterminated block comment. An empty com.landawn.abacus.query.condition.Junction is accepted and renders its Boolean identity (for example WHERE 1 = 1); or if a rendered condition contains an unsupported condition type, a sub-entity where a scalar column is required, an unsafe column fragment, a comment-only raw expression, an incompatible subquery parameter policy, or an invalid raw numeric literal; see #appendCondition(Condition); or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment.
   - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
   - `java.lang.RuntimeException` — if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception; or if rendering a raw value invokes a custom Number or object string conversion that throws an unchecked exception.
 - **Examples:**
@@ -790,7 +801,8 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if GROUP BY has already been set on this builder, if a preceding qualified JOIN has not been completed with on(...)/using(...), if this is an INSERT VALUES, UPDATE, or DELETE statement, if the current SELECT segment has no FROM clause yet or a completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination, FOR UPDATE) has already been emitted
-  - `java.lang.IllegalArgumentException` — if propOrColumnName is null, empty, or blank, or contains a SQL comment token
+  - `java.lang.IllegalArgumentException` — if propOrColumnName is null, empty, or blank, contains a SQL comment token, or names a self-referencing or empty sub-entity property
+  - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
 - **Examples:**
   - ```java
     String sql = PSC.select("category", "COUNT(*)")
@@ -806,7 +818,8 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if GROUP BY has already been set on this builder, if a preceding qualified JOIN has not been completed with on(...)/using(...), if this is an INSERT VALUES, UPDATE, or DELETE statement, if the current SELECT segment has no FROM clause yet or a completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination, FOR UPDATE) has already been emitted
-  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, contains a null, empty, or blank element, or an element containing a SQL comment token
+  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, contains a null, empty, or blank element, an element containing a SQL comment token, a duplicate element, or names a self-referencing or empty sub-entity property
+  - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
 - **Examples:**
   - ```java
     String sql = PSC.select("category", "brand", "COUNT(*)")
@@ -822,7 +835,8 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if GROUP BY has already been set on this builder, if a preceding qualified JOIN has not been completed with on(...)/using(...), if this is an INSERT VALUES, UPDATE, or DELETE statement, if the current SELECT segment has no FROM clause yet or a completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination, FOR UPDATE) has already been emitted
-  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, contains a null, empty, or blank element, or an element containing a SQL comment token
+  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, contains a null, empty, or blank element, an element containing a SQL comment token, a duplicate element, or names a self-referencing or empty sub-entity property
+  - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
 - **Examples:**
   - ```java
     List<String> columns = Arrays.asList("category", "brand");
@@ -840,7 +854,8 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if GROUP BY has already been set on this builder, if a preceding qualified JOIN has not been completed with on(...)/using(...), if this is an INSERT VALUES, UPDATE, or DELETE statement, if the current SELECT segment has no FROM clause yet or a completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination, FOR UPDATE) has already been emitted
-  - `java.lang.IllegalArgumentException` — if propOrColumnName is null, empty, or blank, or contains a SQL comment token
+  - `java.lang.IllegalArgumentException` — if propOrColumnName is null, empty, or blank, contains a SQL comment token, or names a self-referencing or empty sub-entity property
+  - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
 - **Examples:**
   - ```java
     String sql = PSC.select("category", "COUNT(*)")
@@ -856,7 +871,8 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if GROUP BY has already been set on this builder, if a preceding qualified JOIN has not been completed with on(...)/using(...), if this is an INSERT VALUES, UPDATE, or DELETE statement, if the current SELECT segment has no FROM clause yet or a completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination, FOR UPDATE) has already been emitted
-  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, contains a null, empty, or blank element, or an element containing a SQL comment token
+  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, contains a null, empty, or blank element, an element containing a SQL comment token, a duplicate element, or names a self-referencing or empty sub-entity property
+  - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
 - **Examples:**
   - ```java
     String sql = PSC.select("category", "brand", "COUNT(*)")
@@ -872,7 +888,8 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if GROUP BY has already been set on this builder, if a preceding qualified JOIN has not been completed with on(...)/using(...), if this is an INSERT VALUES, UPDATE, or DELETE statement, if the current SELECT segment has no FROM clause yet or a completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination, FOR UPDATE) has already been emitted
-  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, contains a null, empty, or blank element, or an element containing a SQL comment token
+  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, contains a null, empty, or blank element, an element containing a SQL comment token, a duplicate element, or names a self-referencing or empty sub-entity property
+  - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
 - **Examples:**
   - ```java
     List<String> columns = Arrays.asList("category", "brand");
@@ -890,7 +907,8 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if GROUP BY has already been set on this builder, if a preceding qualified JOIN has not been completed with on(...)/using(...), if this is an INSERT VALUES, UPDATE, or DELETE statement, if the current SELECT segment has no FROM clause yet or a completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination, FOR UPDATE) has already been emitted
-  - `java.lang.IllegalArgumentException` — if propOrColumnName is null, empty, or blank, or contains a SQL comment token
+  - `java.lang.IllegalArgumentException` — if propOrColumnName is null, empty, or blank, contains a SQL comment token, or names a self-referencing or empty sub-entity property
+  - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
 - **Examples:**
   - ```java
     String sql = PSC.select("category", "COUNT(*)")
@@ -906,7 +924,8 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if GROUP BY has already been set on this builder, if a preceding qualified JOIN has not been completed with on(...)/using(...), if this is an INSERT VALUES, UPDATE, or DELETE statement, if the current SELECT segment has no FROM clause yet or a completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination, FOR UPDATE) has already been emitted
-  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, contains a null, empty, or blank element, or an element containing a SQL comment token
+  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, contains a null, empty, or blank element, an element containing a SQL comment token, a duplicate element, or names a self-referencing or empty sub-entity property
+  - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
 - **Examples:**
   - ```java
     String sql = PSC.select("category", "brand", "COUNT(*)")
@@ -923,7 +942,8 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if GROUP BY has already been set on this builder, if a preceding qualified JOIN has not been completed with on(...)/using(...), if this is an INSERT VALUES, UPDATE, or DELETE statement, if the current SELECT segment has no FROM clause yet or a completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination, FOR UPDATE) has already been emitted
-  - `java.lang.IllegalArgumentException` — if expr is null, empty, or blank, if expr contains a SQL comment token, or if direction is null
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, or blank, if expr contains a SQL comment token, if direction is null, or if expr names a self-referencing or empty sub-entity property
+  - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
 - **Examples:**
   - ```java
     String sql = PSC.select("category", "COUNT(*)")
@@ -939,7 +959,8 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if GROUP BY has already been set on this builder, if a preceding qualified JOIN has not been completed with on(...)/using(...), if this is an INSERT VALUES, UPDATE, or DELETE statement, if the current SELECT segment has no FROM clause yet or a completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination, FOR UPDATE) has already been emitted
-  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, contains a null, empty, or blank element, or an element containing a SQL comment token
+  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, contains a null, empty, or blank element, an element containing a SQL comment token, a duplicate element, or names a self-referencing or empty sub-entity property
+  - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
 - **Examples:**
   - ```java
     List<String> columns = Arrays.asList("category", "brand");
@@ -957,7 +978,8 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if GROUP BY has already been set on this builder, if a preceding qualified JOIN has not been completed with on(...)/using(...), if this is an INSERT VALUES, UPDATE, or DELETE statement, if the current SELECT segment has no FROM clause yet or a completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination, FOR UPDATE) has already been emitted
-  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, contains a null, empty, or blank element or an element containing a SQL comment token, or if direction is null
+  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, contains a null, empty, or blank element, an element containing a SQL comment token or a duplicate element, names a self-referencing or empty sub-entity property, or if direction is null
+  - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
 - **Examples:**
   - ```java
     List<String> columns = Arrays.asList("category", "brand");
@@ -974,7 +996,8 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if GROUP BY has already been set on this builder, if a preceding qualified JOIN has not been completed with on(...)/using(...), if this is an INSERT VALUES, UPDATE, or DELETE statement, if the current SELECT segment has no FROM clause yet or a completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination, FOR UPDATE) has already been emitted
-  - `java.lang.IllegalArgumentException` — if groupings is null or empty, contains a null, empty, or blank key, a key containing a SQL comment token, or maps any key to a null direction
+  - `java.lang.IllegalArgumentException` — if groupings is null or empty, any key is duplicated (including two distinct keys that are equal after trimming surrounding whitespace, such as "a" and "a "), non-string, null, blank or contains a SQL comment token, any value is null or not a SortDirection, or a key names a self-referencing or empty sub-entity property
+  - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
 - **Examples:**
   - ```java
     Map<String, SortDirection> orders = new LinkedHashMap<>();
@@ -994,7 +1017,7 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if HAVING has already been set on this builder, if a preceding qualified JOIN has not been completed with on(...)/using(...), if this is an INSERT VALUES, UPDATE, or DELETE statement, if the current SELECT segment has no FROM clause yet or a completed set-operation operand has already been emitted, or if a later clause (ORDER BY, pagination, FOR UPDATE) has already been emitted
-  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, or comment-only, or, on a SQL Server dialect, contains a temporary-table identifier (#name) together with a SQL comment token
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, comment-only or contains an unterminated block comment, or on SQL Server contains a temporary-table identifier (#name) together with a SQL comment token
 - **Examples:**
   - ```java
     String sql = PSC.select("category", "COUNT(*) as count")
@@ -1011,7 +1034,7 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if HAVING has already been set on this builder, if a preceding qualified JOIN has not been completed with on(...)/using(...), if this is an INSERT VALUES, UPDATE, or DELETE statement, if the current SELECT segment has no FROM clause yet or a completed set-operation operand has already been emitted, or if a later clause (ORDER BY, pagination, FOR UPDATE) has already been emitted; or if a configured named-parameter handler emits an empty token under NAMED_SQL.
-  - `java.lang.IllegalArgumentException` — if condition is null, has a null operator, or is/contains a Criteria, standalone SubQuery, SQL clause, JOIN, ON/USING connector, quantified-subquery operand, or blank or comment-only SqlExpression. An empty com.landawn.abacus.query.condition.Junction is accepted and renders its Boolean identity (for example HAVING 1 = 1); or if a rendered condition contains an unsupported condition type, an unsafe column fragment, a comment-only raw expression, an incompatible subquery parameter policy, or an invalid raw numeric literal; see #appendCondition(Condition).
+  - `java.lang.IllegalArgumentException` — if condition is null, has a null operator, or is/contains a Criteria, standalone SubQuery, SQL clause, JOIN, ON/USING connector, quantified-subquery operand, or SqlExpression with no SQL tokens or an unterminated block comment. An empty com.landawn.abacus.query.condition.Junction is accepted and renders its Boolean identity (for example HAVING 1 = 1); or if a rendered condition contains an unsupported condition type, a sub-entity where a scalar column is required, an unsafe column fragment, a comment-only raw expression, an incompatible subquery parameter policy, or an invalid raw numeric literal; see #appendCondition(Condition).
   - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
   - `java.lang.RuntimeException` — if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception; or if rendering a raw value invokes a custom Number or object string conversion that throws an unchecked exception.
 - **Examples:**
@@ -1032,7 +1055,8 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if ORDER BY has already been set on this builder, if a preceding qualified JOIN has not been completed with on(...)/using(...), if this is an INSERT VALUES statement or an UPDATE statement that has no SET columns, if the current SELECT segment has no FROM clause yet, or if pagination or FOR UPDATE has already been emitted; or if a configured named-parameter handler emits an empty token under NAMED_SQL.
-  - `java.lang.IllegalArgumentException` — if propOrColumnName is null, empty, or blank, or contains a SQL comment token; or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment.
+  - `java.lang.IllegalArgumentException` — if propOrColumnName is null, empty, or blank, contains a SQL comment token, or names a self-referencing, empty, or partially labelled compound-query sub-entity property; or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment.
+  - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
   - `java.lang.RuntimeException` — if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
 - **Examples:**
   - ```java
@@ -1049,7 +1073,8 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if ORDER BY has already been set on this builder, if a preceding qualified JOIN has not been completed with on(...)/using(...), if this is an INSERT VALUES statement or an UPDATE statement that has no SET columns, if the current SELECT segment has no FROM clause yet, or if pagination or FOR UPDATE has already been emitted; or if a configured named-parameter handler emits an empty token under NAMED_SQL.
-  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, contains a null, empty, or blank element, or an element containing a SQL comment token; or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment.
+  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, contains a null, empty, or blank element, an element containing a SQL comment token, a duplicate element, or names a self-referencing, empty, or partially labelled compound-query sub-entity property; or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment.
+  - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
   - `java.lang.RuntimeException` — if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
 - **Examples:**
   - ```java
@@ -1066,7 +1091,8 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if ORDER BY has already been set on this builder, if a preceding qualified JOIN has not been completed with on(...)/using(...), if this is an INSERT VALUES statement or an UPDATE statement that has no SET columns, if the current SELECT segment has no FROM clause yet, or if pagination or FOR UPDATE has already been emitted; or if a configured named-parameter handler emits an empty token under NAMED_SQL.
-  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, contains a null, empty, or blank element, or an element containing a SQL comment token; or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment.
+  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, contains a null, empty, or blank element, an element containing a SQL comment token, a duplicate element, or names a self-referencing, empty, or partially labelled compound-query sub-entity property; or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment.
+  - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
   - `java.lang.RuntimeException` — if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
 - **Examples:**
   - ```java
@@ -1085,7 +1111,8 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if ORDER BY has already been set on this builder, if a preceding qualified JOIN has not been completed with on(...)/using(...), if this is an INSERT VALUES statement or an UPDATE statement that has no SET columns, if the current SELECT segment has no FROM clause yet, or if pagination or FOR UPDATE has already been emitted; or if a configured named-parameter handler emits an empty token under NAMED_SQL.
-  - `java.lang.IllegalArgumentException` — if propOrColumnName is null, empty, or blank, or contains a SQL comment token; or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment.
+  - `java.lang.IllegalArgumentException` — if propOrColumnName is null, empty, or blank, contains a SQL comment token, or names a self-referencing, empty, or partially labelled compound-query sub-entity property; or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment.
+  - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
   - `java.lang.RuntimeException` — if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
 - **Examples:**
   - ```java
@@ -1102,7 +1129,8 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if ORDER BY has already been set on this builder, if a preceding qualified JOIN has not been completed with on(...)/using(...), if this is an INSERT VALUES statement or an UPDATE statement that has no SET columns, if the current SELECT segment has no FROM clause yet, or if pagination or FOR UPDATE has already been emitted; or if a configured named-parameter handler emits an empty token under NAMED_SQL.
-  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, contains a null, empty, or blank element, or an element containing a SQL comment token; or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment.
+  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, contains a null, empty, or blank element, an element containing a SQL comment token, a duplicate element, or names a self-referencing, empty, or partially labelled compound-query sub-entity property; or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment.
+  - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
   - `java.lang.RuntimeException` — if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
 - **Examples:**
   - ```java
@@ -1119,7 +1147,8 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if ORDER BY has already been set on this builder, if a preceding qualified JOIN has not been completed with on(...)/using(...), if this is an INSERT VALUES statement or an UPDATE statement that has no SET columns, if the current SELECT segment has no FROM clause yet, or if pagination or FOR UPDATE has already been emitted; or if a configured named-parameter handler emits an empty token under NAMED_SQL.
-  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, contains a null, empty, or blank element, or an element containing a SQL comment token; or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment.
+  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, contains a null, empty, or blank element, an element containing a SQL comment token, a duplicate element, or names a self-referencing, empty, or partially labelled compound-query sub-entity property; or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment.
+  - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
   - `java.lang.RuntimeException` — if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
 - **Examples:**
   - ```java
@@ -1138,7 +1167,8 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if ORDER BY has already been set on this builder, if a preceding qualified JOIN has not been completed with on(...)/using(...), if this is an INSERT VALUES statement or an UPDATE statement that has no SET columns, if the current SELECT segment has no FROM clause yet, or if pagination or FOR UPDATE has already been emitted; or if a configured named-parameter handler emits an empty token under NAMED_SQL.
-  - `java.lang.IllegalArgumentException` — if propOrColumnName is null, empty, or blank, or contains a SQL comment token; or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment.
+  - `java.lang.IllegalArgumentException` — if propOrColumnName is null, empty, or blank, contains a SQL comment token, or names a self-referencing, empty, or partially labelled compound-query sub-entity property; or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment.
+  - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
   - `java.lang.RuntimeException` — if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
 - **Examples:**
   - ```java
@@ -1155,7 +1185,8 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if ORDER BY has already been set on this builder, if a preceding qualified JOIN has not been completed with on(...)/using(...), if this is an INSERT VALUES statement or an UPDATE statement that has no SET columns, if the current SELECT segment has no FROM clause yet, or if pagination or FOR UPDATE has already been emitted; or if a configured named-parameter handler emits an empty token under NAMED_SQL.
-  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, contains a null, empty, or blank element, or an element containing a SQL comment token; or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment.
+  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, contains a null, empty, or blank element, an element containing a SQL comment token, a duplicate element, or names a self-referencing, empty, or partially labelled compound-query sub-entity property; or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment.
+  - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
   - `java.lang.RuntimeException` — if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
 - **Examples:**
   - ```java
@@ -1173,7 +1204,8 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if ORDER BY has already been set on this builder, if a preceding qualified JOIN has not been completed with on(...)/using(...), if this is an INSERT VALUES statement or an UPDATE statement that has no SET columns, if the current SELECT segment has no FROM clause yet, or if pagination or FOR UPDATE has already been emitted; or if a configured named-parameter handler emits an empty token under NAMED_SQL.
-  - `java.lang.IllegalArgumentException` — if expr is null, empty, or blank, if expr contains a SQL comment token, or if direction is null; or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment.
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, or blank, if expr contains a SQL comment token, if direction is null, or if expr names a self-referencing, empty, or partially labelled compound-query sub-entity property; or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment.
+  - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
   - `java.lang.RuntimeException` — if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
 - **Examples:**
   - ```java
@@ -1190,7 +1222,8 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if ORDER BY has already been set on this builder, if a preceding qualified JOIN has not been completed with on(...)/using(...), if this is an INSERT VALUES statement or an UPDATE statement that has no SET columns, if the current SELECT segment has no FROM clause yet, or if pagination or FOR UPDATE has already been emitted; or if a configured named-parameter handler emits an empty token under NAMED_SQL.
-  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, contains a null, empty, or blank element, or an element containing a SQL comment token; or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment.
+  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, contains a null, empty, or blank element, an element containing a SQL comment token, a duplicate element, or names a self-referencing, empty, or partially labelled compound-query sub-entity property; or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment.
+  - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
   - `java.lang.RuntimeException` — if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
 - **Examples:**
   - ```java
@@ -1209,7 +1242,8 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if ORDER BY has already been set on this builder, if a preceding qualified JOIN has not been completed with on(...)/using(...), if this is an INSERT VALUES statement or an UPDATE statement that has no SET columns, if the current SELECT segment has no FROM clause yet, or if pagination or FOR UPDATE has already been emitted; or if a configured named-parameter handler emits an empty token under NAMED_SQL.
-  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, contains a null, empty, or blank element or an element containing a SQL comment token, or if direction is null; or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment.
+  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, contains a null, empty, or blank element, an element containing a SQL comment token or a duplicate element, names a self-referencing, empty, or partially labelled compound-query sub-entity property, or if direction is null; or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment.
+  - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
   - `java.lang.RuntimeException` — if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
 - **Examples:**
   - ```java
@@ -1227,7 +1261,8 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, if ORDER BY has already been set on this builder, if a preceding qualified JOIN has not been completed with on(...)/using(...), if this is an INSERT VALUES statement or an UPDATE statement that has no SET columns, if the current SELECT segment has no FROM clause yet, or if pagination or FOR UPDATE has already been emitted; or if a configured named-parameter handler emits an empty token under NAMED_SQL.
-  - `java.lang.IllegalArgumentException` — if orders is null or empty, contains a null, empty, or blank key, a key containing a SQL comment token, or maps any key to a null direction; or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment.
+  - `java.lang.IllegalArgumentException` — if orders is null or empty, any key is duplicated (including two distinct keys that are equal after trimming surrounding whitespace, such as "a" and " a"), non-string, null, blank or contains a SQL comment token, any value is null or not a SortDirection, or a key names a self-referencing, empty, or partially labelled compound-query sub-entity property, or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment.
+  - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
   - `java.lang.RuntimeException` — if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
 - **Examples:**
   - ```java
@@ -1387,7 +1422,7 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed; if a clause emitted by condition (WHERE, GROUP BY, HAVING, ORDER BY, or pagination, including the implicit WHERE of a plain predicate) has already been set, would be emitted after a clause that must follow it, or cannot be placed at the builder's current position (as documented for #where(Condition), #groupBy(String), #having(Condition), #orderBy(String), and #limit(int)); if a Criteria carries JOINs that cannot be appended at the current position (see #join(String)); if a Criteria select modifier has no current SELECT segment or that segment already has a select modifier; or if a set-operation clause is appended to a builder that is not building a SELECT query (or is in condition-only mode), while a preceding qualified JOIN is incomplete, before the current SELECT segment has been completed by from(...), or after ORDER BY, pagination, or FOR UPDATE; if a plain predicate is appended to a condition-only builder (Dsl.renderCondition) that already rendered its condition, or a WHERE clause (directly or in a Criteria) after that rendered bare predicate; or if a configured named-parameter handler emits an empty token under NAMED_SQL.
-  - `java.lang.IllegalArgumentException` — if condition is null, if a predicate position contains a non-predicate condition, if a Criteria select modifier contains an unterminated block comment, if a Criteria join entity contains a top-level ON/USING connector, if a generic clause uses an operator that requires a dedicated builder method or condition type, or if a set-operation operand (standalone or carried by a Criteria; a structured SubQuery, or under RAW_SQL a raw one whose bindings are inlined, is also judged by the SQL this builder renders for it) is not a complete, lexically SELECT-only SELECT query, contains a semicolon outside quoted text or comments, or requires explicit branch isolation, or if a Criteria JOIN's Using connector renders a qualified column name, or if, on H2, a GROUP BY or ORDER BY clause (standalone or carried by a Criteria) holds a raw expression, such as the sort keys of Filters.orderBy(...), containing a // line comment outside quoted text (as #orderBy(String) rejects a SQL comment token in a sort key), or if such a raw sort list renders a comma-separated item of nothing but comments under this builder's dialect; or if a Limit (standalone or carried by a Criteria) has a row count of 0 on SQL Server; or if a rendered condition contains an unsupported condition type, an unsafe column fragment, a comment-only raw expression, a raw subquery operand with a semicolon outside quoted text or comments (checked fail-closed, so also one that only a PostgreSQL dollar-quoted string quotes, such as $$;$$; bind such a value as a parameter instead), an incompatible subquery parameter policy, or an invalid raw numeric literal; see #appendCondition(Condition).
+  - `java.lang.IllegalArgumentException` — if condition is null, if a predicate position contains a non-predicate condition, if a Criteria select modifier contains an unterminated block comment, if a Criteria join entity contains a top-level ON/USING connector, if a generic clause uses an operator that requires a dedicated builder method or condition type, or if a set-operation operand (standalone or carried by a Criteria; a structured SubQuery, or under RAW_SQL a raw one whose bindings are inlined, is also judged by the SQL this builder renders for it) is not a complete, lexically SELECT-only SELECT query, contains a semicolon outside quoted text or comments, or requires explicit branch isolation, or if a Criteria JOIN's Using connector renders a qualified column name, or if, on H2, a GROUP BY or ORDER BY clause (standalone or carried by a Criteria) holds a raw expression, such as the sort keys of Filters.orderBy(...), containing a // line comment outside quoted text (as #orderBy(String) rejects a SQL comment token in a sort key), or if such a raw sort list renders a comma-separated item of nothing but comments under this builder's dialect; or if a Limit (standalone or carried by a Criteria) has a row count of 0 on SQL Server; or if a rendered condition contains an unsupported condition type, a sub-entity where a scalar column is required, an unsafe column fragment, a comment-only raw expression, a raw subquery operand with a semicolon outside quoted text or comments (checked fail-closed, so also one that only a PostgreSQL dollar-quoted string quotes, such as $$;$$; bind such a value as a parameter instead), an incompatible subquery parameter policy, or an invalid raw numeric literal; see #appendCondition(Condition).
   - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
   - `java.lang.RuntimeException` — if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception; or if rendering a raw value invokes a custom Number or object string conversion that throws an unchecked exception.
 - **Examples:**
@@ -1815,7 +1850,8 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, does not represent an UPDATE, or a post-SET clause such as WHERE has already been emitted; or if a configured named-parameter handler emits an empty token under NAMED_SQL.
-  - `java.lang.IllegalArgumentException` — if expr is null, empty, or blank, or contains a SQL comment token, or names a sub-entity property of the UPDATE's entity (which expands to the sub-entity's columns); or if the UPDATE target table name contains an unterminated block comment (checked when the statement prefix is emitted).
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, or blank, or contains a SQL comment token, or names a sub-entity property or sub-entity column path of the UPDATE's entity (which belongs to the sub-entity's table); or if the UPDATE target table name contains an unterminated block comment (checked when the statement prefix is emitted).
+  - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
   - `java.lang.RuntimeException` — if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
 - **Examples:**
   - ```java
@@ -1842,7 +1878,8 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, does not represent an UPDATE, or a post-SET clause such as WHERE has already been emitted; or if a configured named-parameter handler emits an empty token under NAMED_SQL.
-  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, or contains a null, empty, or blank element, or an element containing a SQL comment token, or an element naming a sub-entity property of the UPDATE's entity (which expands to the sub-entity's columns); or if the UPDATE target table name contains an unterminated block comment (checked when the statement prefix is emitted).
+  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, or contains a null, empty, or blank element, or an element containing a SQL comment token, two column names generating assignments to the same rendered target, or a sub-entity property or sub-entity column path of the UPDATE's entity, or if the UPDATE target table name contains an unterminated block comment (checked when the statement prefix is emitted).
+  - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
   - `java.lang.RuntimeException` — if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
 - **Examples:**
   - ```java
@@ -1854,13 +1891,16 @@ Base class for fluent SQL builders.
     // Output: UPDATE users SET first_name = ?, last_name = ?, email = ? WHERE id = ?
     ```
 - **Signature:** `public This set(final Map<String, Object> props)`
-- **Summary:** Sets columns and values for UPDATE operation using a map.
+- **Summary:** Sets UPDATE columns to the supplied values in map iteration order.
+- **Contract:**
+  - A SubQuery value must select one column.
+  - Names in a single assignment list must render as distinct columns.
 - **Parameters:**
   - `props` (`Map<String, Object>`) — map of column names to values
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, does not represent an UPDATE, or a post-SET clause such as WHERE has already been emitted; or if a configured named-parameter handler emits an empty token under NAMED_SQL.
-  - `java.lang.IllegalArgumentException` — if props is null or empty, or contains a null, empty, or blank key, or a key containing a SQL comment token, or a key naming a sub-entity property of the UPDATE's entity (which expands to the sub-entity's columns); or if a rendered value contains an invalid condition or incompatible subquery, or, under RAW_SQL, a non-finite floating-point value or a Number whose text is not a decimal SQL literal; or if the UPDATE target table name contains an unterminated block comment (checked when the statement prefix is emitted).
+  - `java.lang.IllegalArgumentException` — if props is null or empty, contains a non-string, blank or duplicate key, two keys targeting the same rendered column, a NamedProperty or quantified operand value, a structured subquery with a known projection width other than one, or a key containing a SQL comment token, or a key naming a sub-entity property or sub-entity column path of the UPDATE's entity; or if a rendered value contains an invalid condition or incompatible subquery, or, under RAW_SQL, a non-finite floating-point value or a Number whose text is not a decimal SQL literal; or if the UPDATE target table name contains an unterminated block comment (checked when the statement prefix is emitted).
   - `java.lang.UnsupportedOperationException` — if a nested subquery's entity metadata configures a LocalDate or LocalTime property with date format long
   - `java.lang.RuntimeException` — if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception; or if rendering a raw value invokes a custom Number or object string conversion that throws an unchecked exception.
 - **Examples:**
@@ -1877,6 +1917,7 @@ Base class for fluent SQL builders.
 - **Signature:** `public This set(final String propOrColumnName, final Object value)`
 - **Summary:** Sets one UPDATE column to a supplied value.
 - **Contract:**
+  - A SubQuery must select one column.
   - A literal null value must be cast (set("status", (Object) null)): uncast, the call also matches #set(Object, Set) and does not compile.
 - **Parameters:**
   - `propOrColumnName` (`String`) — the property or column to assign
@@ -1884,7 +1925,7 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, does not represent an UPDATE, or a post-SET clause has already been emitted; or if a configured named-parameter handler emits an empty token under NAMED_SQL.
-  - `java.lang.IllegalArgumentException` — if propOrColumnName is null, empty, or blank, or contains a SQL comment token; or if a rendered value contains an invalid condition or incompatible subquery, or, under RAW_SQL, a non-finite floating-point value or a Number whose text is not a decimal SQL literal; or if the UPDATE target table name contains an unterminated block comment (checked when the statement prefix is emitted).
+  - `java.lang.IllegalArgumentException` — if propOrColumnName is null, empty, or blank, or contains a SQL comment token; or if a target is a sub-entity or one of its columns, a value is a NamedProperty or quantified operand, or a structured value subquery has a known column count other than one, or if a rendered value contains an invalid condition or incompatible subquery, or, under RAW_SQL, a non-finite floating-point value or a Number whose text is not a decimal SQL literal; or if the UPDATE target table name contains an unterminated block comment (checked when the statement prefix is emitted).
   - `java.lang.UnsupportedOperationException` — if a nested subquery's entity metadata configures a LocalDate or LocalTime property with date format long
   - `java.lang.RuntimeException` — if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception; or if rendering a raw value invokes a custom Number or object string conversion that throws an unchecked exception.
 - **Examples:**
@@ -1905,7 +1946,7 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, does not represent an UPDATE, or a post-SET clause has already been emitted; or if a configured named-parameter handler emits an empty token under NAMED_SQL.
-  - `java.lang.IllegalArgumentException` — if either property or column name is null, empty, or blank, contains a SQL comment token, or if the same name is given more than once; or if a rendered value contains an invalid condition or incompatible subquery, or, under RAW_SQL, a non-finite floating-point value or a Number whose text is not a decimal SQL literal; or if the UPDATE target table name contains an unterminated block comment (checked when the statement prefix is emitted).
+  - `java.lang.IllegalArgumentException` — if either property or column name is null, empty, or blank, contains a SQL comment token, or if the same name or rendered column is given more than once; or if a target is a sub-entity or one of its columns, a value is a NamedProperty or quantified operand, or a structured value subquery has a known column count other than one, or if a rendered value contains an invalid condition or incompatible subquery, or, under RAW_SQL, a non-finite floating-point value or a Number whose text is not a decimal SQL literal; or if the UPDATE target table name contains an unterminated block comment (checked when the statement prefix is emitted).
   - `java.lang.UnsupportedOperationException` — if a nested subquery's entity metadata configures a LocalDate or LocalTime property with date format long
   - `java.lang.RuntimeException` — if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception; or if rendering a raw value invokes a custom Number or object string conversion that throws an unchecked exception.
 - **Examples:**
@@ -1925,7 +1966,7 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, does not represent an UPDATE, or a post-SET clause has already been emitted; or if a configured named-parameter handler emits an empty token under NAMED_SQL.
-  - `java.lang.IllegalArgumentException` — if any property or column name is null, empty, or blank, contains a SQL comment token, or if the same name is given more than once; or if a rendered value contains an invalid condition or incompatible subquery, or, under RAW_SQL, a non-finite floating-point value or a Number whose text is not a decimal SQL literal; or if the UPDATE target table name contains an unterminated block comment (checked when the statement prefix is emitted).
+  - `java.lang.IllegalArgumentException` — if any property or column name is null, empty, or blank, contains a SQL comment token, or if the same name or rendered column is given more than once; or if a target is a sub-entity or one of its columns, a value is a NamedProperty or quantified operand, or a structured value subquery has a known column count other than one, or if a rendered value contains an invalid condition or incompatible subquery, or, under RAW_SQL, a non-finite floating-point value or a Number whose text is not a decimal SQL literal; or if the UPDATE target table name contains an unterminated block comment (checked when the statement prefix is emitted).
   - `java.lang.UnsupportedOperationException` — if a nested subquery's entity metadata configures a LocalDate or LocalTime property with date format long
   - `java.lang.RuntimeException` — if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception; or if rendering a raw value invokes a custom Number or object string conversion that throws an unchecked exception.
 - **Examples:**
@@ -1941,7 +1982,7 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, does not represent an UPDATE, or a post-SET clause such as WHERE has already been emitted; or if a configured named-parameter handler emits an empty token under NAMED_SQL.
-  - `java.lang.IllegalArgumentException` — if entity is null; if entity is a Collection or array (use #set(Collection) for column lists); if a String entity is empty or blank or contains a SQL comment token; if a Map entity is empty or has a null, empty, or blank key or a key containing a SQL comment token; or if any other entity is not an instance of an entity bean class or its bean has no updatable property; or if a rendered value contains an invalid condition or incompatible subquery, or, under RAW_SQL, a non-finite floating-point value or a Number whose text is not a decimal SQL literal; or if the UPDATE target table name contains an unterminated block comment (checked when the statement prefix is emitted).
+  - `java.lang.IllegalArgumentException` — if entity is null; if entity is a Collection or array (use #set(Collection) for column lists); if a String entity is empty or blank or contains a SQL comment token; if a Map entity is empty, has duplicate or non-string keys, or has a null, empty, or blank key or a key containing a SQL comment token; or if any other entity is not an instance of an entity bean class or its bean has no updatable property; or if two properties target the same rendered column, a target is a sub-entity or one of its columns, a value is a NamedProperty or quantified operand, or a structured value subquery has a known column count other than one, or if a rendered value contains an invalid condition or incompatible subquery, or, under RAW_SQL, a non-finite floating-point value or a Number whose text is not a decimal SQL literal; or if the UPDATE target table name contains an unterminated block comment (checked when the statement prefix is emitted).
   - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
   - `java.lang.RuntimeException` — if reading an entity property invokes a getter that throws, or reflective property access fails; or if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception; or if rendering a raw value invokes a custom Number or object string conversion that throws an unchecked exception.
 - **Examples:**
@@ -1961,7 +2002,7 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, does not represent an UPDATE, or a post-SET clause such as WHERE has already been emitted; or if a configured named-parameter handler emits an empty token under NAMED_SQL.
-  - `java.lang.IllegalArgumentException` — if entity is null; if entity is a Collection or array (use #set(Collection) for column lists); if a String entity is empty or blank or contains a SQL comment token; if a Map entity has a null, empty, or blank key or a key containing a SQL comment token, or has no entry remaining after exclusions are applied; or if any other entity is not an instance of an entity bean class or its bean has no updatable property remaining after exclusions are applied; or if a rendered value contains an invalid condition or incompatible subquery, or, under RAW_SQL, a non-finite floating-point value or a Number whose text is not a decimal SQL literal; or if the UPDATE target table name contains an unterminated block comment (checked when the statement prefix is emitted).
+  - `java.lang.IllegalArgumentException` — if entity is null; if entity is a Collection or array (use #set(Collection) for column lists); if a String entity is empty or blank or contains a SQL comment token; if a Map entity has non-string or duplicate keys, a retained key that is blank or contains a SQL comment token, or no entries left after exclusions; or if any other entity is not an instance of an entity bean class or its bean has no updatable property remaining after exclusions are applied; or if two properties target the same rendered column, a target is a sub-entity or one of its columns, a value is a NamedProperty or quantified operand, or a structured value subquery has a known column count other than one, or if a rendered value contains an invalid condition or incompatible subquery, or, under RAW_SQL, a non-finite floating-point value or a Number whose text is not a decimal SQL literal; or if the UPDATE target table name contains an unterminated block comment (checked when the statement prefix is emitted).
   - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
   - `java.lang.RuntimeException` — if reading an entity property invokes a getter that throws, or reflective property access fails; or if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception; or if rendering a raw value invokes a custom Number or object string conversion that throws an unchecked exception.
 - **Examples:**
@@ -1979,7 +2020,7 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, does not represent an UPDATE, or a post-SET clause such as WHERE has already been emitted; or if a configured named-parameter handler emits an empty token under NAMED_SQL.
-  - `java.lang.IllegalArgumentException` — if entityClass is null, is not an entity bean class, or declares no updatable property; or if the UPDATE target table name contains an unterminated block comment (checked when the statement prefix is emitted).
+  - `java.lang.IllegalArgumentException` — if entityClass is null, is not an entity bean class, declares no updatable property, or two properties generate assignments to the same column, or if the UPDATE target table name contains an unterminated block comment (checked when the statement prefix is emitted).
   - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
   - `java.lang.RuntimeException` — if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
 - **Examples:**
@@ -1999,7 +2040,7 @@ Base class for fluent SQL builders.
 - **Returns:** this SqlBuilder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder is closed, does not represent an UPDATE, or a post-SET clause such as WHERE has already been emitted; or if a configured named-parameter handler emits an empty token under NAMED_SQL.
-  - `java.lang.IllegalArgumentException` — if entityClass is null, is not an entity bean class, or no updatable property remains after exclusions are applied; or if the UPDATE target table name contains an unterminated block comment (checked when the statement prefix is emitted).
+  - `java.lang.IllegalArgumentException` — if entityClass is null, is not an entity bean class, or no updatable property remains after exclusions are applied, or two retained properties generate assignments to the same column, or if the UPDATE target table name contains an unterminated block comment (checked when the statement prefix is emitted).
   - `java.lang.UnsupportedOperationException` — if inspected entity metadata configures a LocalDate or LocalTime property with date format long
   - `java.lang.RuntimeException` — if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
 - **Examples:**
@@ -2020,7 +2061,7 @@ Base class for fluent SQL builders.
   - (none)
 - **Returns:** an SP (SQL-Parameters) pair containing the SQL string and parameter list
 - **Throws:**
-  - `java.lang.IllegalStateException` — if this method is called after the builder has already been closed by a prior call to build(), or if the statement is incomplete (e.g. a query segment staged columns or a select modifier that no from(...) rendered, an INSERT has no target table, or an UPDATE has no SET columns, or a qualified JOIN was appended without a following on(...)/using(...)); or if a configured named-parameter handler emits an empty token under NAMED_SQL.
+  - `java.lang.IllegalStateException` — if this method is called inside a mutation of this builder, after the builder has already been closed by a prior call to build(), or if the statement is incomplete (e.g. a query segment staged columns or a select modifier that no from(...) rendered, an INSERT has no target table, or an UPDATE has no SET columns, or a qualified JOIN was appended without a following on(...)/using(...)); or if a configured named-parameter handler emits an empty token under NAMED_SQL.
   - `java.lang.IllegalArgumentException` — if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment.
   - `java.lang.RuntimeException` — if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
 - **Examples:**
@@ -2128,11 +2169,12 @@ Base class for fluent SQL builders.
 - **Contract:**
   - Arrays (including nested arrays), Dates and Calendars are copied when captured and whenever bindings are returned or composed into a parent, so mutating a returned binding cannot alter the snapshot or another parent.
   - If the captured SQL contains generated placeholders, an enclosing builder must use the same SQL policy; compatibility is checked when the snapshot is composed.
+  - Snapshots can be reused across dialects, so the statement must pass the shared syntactic check even on a dialect-specific builder.
 - **Parameters:**
   - (none)
 - **Returns:** a reusable builder-backed subquery snapshot
 - **Throws:**
-  - `java.lang.IllegalStateException` — if this builder is incomplete or was already consumed; or if a configured named-parameter handler emits an empty token under NAMED_SQL.
+  - `java.lang.IllegalStateException` — if this builder is incomplete, has already been consumed, is in the middle of a mutation, or if a configured named-parameter handler emits an empty token under NAMED_SQL.
   - `java.lang.IllegalArgumentException` — if the built statement is blank, contains a semicolon outside quoted text or comments, or is not a complete syntactic SELECT query candidate; or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment.
   - `java.lang.RuntimeException` — if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
 - **Examples:**
@@ -2178,8 +2220,8 @@ Represents a SQL string and its associated parameters.
 - **Signature:** `public SP`
 - **Summary:** Creates an immutable SQL/parameter pair.
 - **Parameters:**
-  - `query` (`String`)
-  - `parameters` (`ImmutableList<Object>`)
+  - `query` (`String`) — the generated statement or SQL fragment
+  - `parameters` (`ImmutableList<Object>`) — supplied bind values in SQL order
 - **Throws:**
   - `java.lang.IllegalArgumentException` — if query or parameters is null
 
@@ -2187,7 +2229,11 @@ Represents a SQL string and its associated parameters.
 - (none)
 
 #### Public Instance Methods
-- (none)
+##### equals(...) -> boolean
+- **Signature:** `@Override public boolean equals(final Object obj)`
+- **Parameters:**
+  - `obj` (`Object`)
+- **Returns:** unspecified
 
 ### Class Dsl (com.landawn.abacus.query.Dsl)
 Entry point for building SQL statements with a fixed SqlDialect, including its naming, parameter, identifier-quoting, database-product, named-parameter-rendering, and tokenizer settings.
@@ -2262,7 +2308,7 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
   - `sqlDialect` (`SqlDialect`) — the complete immutable rendering and tokenizer configuration the DSL is bound to
 - **Returns:** a Dsl that produces SqlBuilder instances using the given dialect; a shared cached instance is returned for the predefined dialect combinations, otherwise a new instance
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if sqlDialect is null, or its naming policy is NamingPolicy#KEBAB_CASE
+  - `java.lang.IllegalArgumentException` — if sqlDialect is null
 - **Examples:**
   - ```java
     static final Dsl MY_DSL = Dsl.forDialect(SqlDialect.builder()
@@ -2300,6 +2346,8 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
 - **Summary:** Creates an INSERT statement for multiple columns.
 - **Contract:**
   - Values will be provided as parameters when executing the query.
+  - Every name must render to a distinct target column.
+  - A repeated target (such as insert("id", "id"), or two properties mapped to the same column) is rejected with an IllegalArgumentException when into(...) renders the column list.
 - **Parameters:**
   - `propOrColumnNames` (`String[]`) — the property or column names to insert
 - **Returns:** a new SqlBuilder instance configured for INSERT operation
@@ -2316,11 +2364,13 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
 - **Summary:** Creates an INSERT statement for a collection of columns.
 - **Contract:**
   - This method provides flexibility when column names are dynamically generated or come from a collection.
+  - Every name must render to a distinct target column.
+  - A repeated target (such as insert(List.of("id", "id")), or two properties mapped to the same column) is rejected with an IllegalArgumentException when into(...) renders the column list.
 - **Parameters:**
   - `propOrColumnNames` (`Collection<String>`) — collection of property or column names to insert
 - **Returns:** a new SqlBuilder instance configured for INSERT operation
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, or contains a null, empty, or blank element
+  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, or contains a non-string, null, empty, or blank element
 - **Examples:**
   - ```java
     List<String> columns = Arrays.asList("firstName", "lastName", "email");
@@ -2329,11 +2379,14 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
     ```
 - **Signature:** `public SqlBuilder insert(final Map<String, Object> props)`
 - **Summary:** Creates an INSERT statement from a map of property names and values.
+- **Contract:**
+  - A structured subquery must select one column.
+  - Assignment values are checked when SqlBuilder#into(String) renders the INSERT.
 - **Parameters:**
   - `props` (`Map<String, Object>`) — map of property names to their values
 - **Returns:** a new SqlBuilder instance configured for INSERT operation
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if props is null or empty, or contains a null, empty, or blank key
+  - `java.lang.IllegalArgumentException` — if props is null or empty, or contains a non-string, blank, or duplicate key
 - **Examples:**
   - ```java
     Map<String, Object> props = new LinkedHashMap<>();
@@ -2351,7 +2404,7 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
   - `entity` (`Object`) — the entity object to insert
 - **Returns:** a new SqlBuilder instance configured for INSERT operation
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if entity is null; if a String entity is blank; if a Map entity is empty or has a non-String or blank key; if any other entity is not a valid entity bean; or if a bean has no insertable value left after its null values and default-valued ID properties are skipped (a non-ID primitive still holding its default, such as 0, is kept)
+  - `java.lang.IllegalArgumentException` — if entity is null; if a String entity is blank; if a Map entity is empty or has a non-String, blank, or duplicate key; if any other entity is not a valid entity bean; or if a bean has no insertable value left after its null values and default-valued ID properties are skipped (a non-ID primitive still holding its default, such as 0, is kept)
   - `java.lang.UnsupportedOperationException` — if inspected bean metadata uses the long date format for a LocalDate or LocalTime property
   - `java.lang.RuntimeException` — if reading an inserted bean property or invoking its getter fails
 - **Examples:**
@@ -2376,7 +2429,7 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
   - `excludedPropNames` (`Set<String>`) — set of property names to exclude from the insert
 - **Returns:** a new SqlBuilder instance configured for INSERT operation
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if entity is null; if a String entity is blank; if a Map entity is empty, has a non-String or blank key, or has no entries left after exclusions are applied; if any other entity is not a valid entity bean; or if a bean has no insertable value left after exclusions are applied and its null values and default-valued ID properties are skipped (a non-ID primitive still holding its default, such as 0, is kept)
+  - `java.lang.IllegalArgumentException` — if entity is null; if a String entity is blank; if a Map entity is empty, has a non-String, blank, or duplicate key, or has no entries left after exclusions are applied; if any other entity is not a valid entity bean; or if a bean has no insertable value left after exclusions are applied and its null values and default-valued ID properties are skipped (a non-ID primitive still holding its default, such as 0, is kept)
   - `java.lang.UnsupportedOperationException` — if inspected bean metadata uses the long date format for a LocalDate or LocalTime property
   - `java.lang.RuntimeException` — if reading an inserted bean property or invoking its getter fails
 - **Examples:**
@@ -2427,7 +2480,7 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
   - `entityClass` (`Class<?>`) — the entity class to generate INSERT INTO for
 - **Returns:** a new SqlBuilder instance configured for INSERT operation
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if entityClass is null, is not a valid entity bean class, declares no insertable property, or resolves to a blank mapped table name (or one consisting only of control or space characters, or containing an unterminated block comment)
+  - `java.lang.IllegalArgumentException` — if entityClass is null, is not a valid entity bean class, declares no insertable property, or its mapped table name is blank, contains only comments, controls or spaces, contains an unterminated block comment, or ends inside a line comment
   - `java.lang.UnsupportedOperationException` — if inspected bean metadata uses the long date format for a LocalDate or LocalTime property
   - `java.lang.IllegalStateException` — if a named-parameter handler emits an empty token under NAMED_SQL
   - `java.lang.RuntimeException` — if the configured named-parameter handler throws an unchecked exception
@@ -2443,7 +2496,7 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
   - `excludedPropNames` (`Set<String>`) — set of property names to exclude from the insert
 - **Returns:** a new SqlBuilder instance configured for INSERT operation
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if entityClass is null, is not a valid entity bean class, no insertable property remains after exclusions are applied, or the class resolves to a blank mapped table name (or one consisting only of control or space characters, or containing an unterminated block comment)
+  - `java.lang.IllegalArgumentException` — if entityClass is null, is not a valid entity bean class, no insertable property remains after exclusions are applied, or the class resolves to a blank mapped table name (or one containing only comments, controls or spaces, containing an unterminated block comment, or ending inside a line comment)
   - `java.lang.UnsupportedOperationException` — if inspected bean metadata uses the long date format for a LocalDate or LocalTime property
   - `java.lang.IllegalStateException` — if a named-parameter handler emits an empty token under NAMED_SQL
   - `java.lang.RuntimeException` — if the configured named-parameter handler throws an unchecked exception
@@ -2456,13 +2509,17 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
 ##### batchInsert(...) -> SqlBuilder
 - **Signature:** `@Beta public SqlBuilder batchInsert(final Collection<?> entitiesOrPropMaps)`
 - **Summary:** Generates a MySQL-style batch INSERT statement.
+- **Contract:**
+  - All bean rows must have the same runtime class.
+  - A bean column is omitted if every value is null.
+  - Default ID values are omitted only when every row has a completely default ID, including any read-only components.
 - **Parameters:**
   - `entitiesOrPropMaps` (`Collection<?>`) — collection of entities or property maps to insert; null elements are skipped, and the first non-null row determines whether the batch contains maps or beans
 - **Returns:** a new SqlBuilder instance configured for batch INSERT operation
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if entitiesOrPropMaps is null or empty, if every element is null; if a map is empty, contains a non-string or blank key, or does not share the same key set as the other rows; if the first non-null element is neither a Map nor a valid entity bean; if elements have mixed types (some Map, some bean); if bean rows do not have the same runtime class; or if no bean column remains after columns that are null/default in every row are removed
+  - `java.lang.IllegalArgumentException` — if entitiesOrPropMaps is null or empty, if every element is null; if a map is empty, contains a non-string, blank, or duplicate key, or does not share the same key set as the other rows; if the first non-null element is neither a Map nor a valid entity bean; if elements have mixed types (some Map, some bean); if bean rows do not have the same runtime class; or if no bean column remains after columns that are null/default in every row are removed
   - `java.lang.UnsupportedOperationException` — if inspected bean metadata uses the long date format for a LocalDate or LocalTime property
-  - `java.lang.RuntimeException` — if reading an inserted bean property or invoking its getter fails
+  - `java.lang.RuntimeException` — if reading an inserted bean property or a component of its composite ID fails
 - **Examples:**
   - ```java
     List<Account> accounts = Arrays.asList(
@@ -2482,7 +2539,7 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
   - `tableName` (`String`) — the name of the table to update (emitted without its leading and trailing control and space characters, Unicode spaces such as U+00A0 included)
 - **Returns:** a new SqlBuilder instance configured for UPDATE operation
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if tableName is null, empty, or blank, consists only of control or space characters, or contains an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if tableName is null or empty, contains only comments, controls or spaces, or contains an unterminated block comment
 - **Examples:**
   - ```java
     String sql = PSC.update("account")
@@ -2498,7 +2555,7 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
   - `entityClass` (`Class<?>`) — the entity class for property mapping
 - **Returns:** a new SqlBuilder instance configured for UPDATE operation
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if tableName is null, empty, or blank, consists only of control or space characters, or contains an unterminated block comment, or entityClass is null or is not a valid entity bean class, or inspected entity metadata has invalid property mappings
+  - `java.lang.IllegalArgumentException` — if tableName is null or empty, contains only comments, controls or spaces, or contains an unterminated block comment, or entityClass is null or is not a valid entity bean class, or inspected entity metadata has invalid property mappings
   - `java.lang.UnsupportedOperationException` — if inspected bean metadata uses the long date format for a LocalDate or LocalTime property
 - **Examples:**
   - ```java
@@ -2516,7 +2573,7 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
   - `entityClass` (`Class<?>`) — the entity class to update
 - **Returns:** a new SqlBuilder instance configured for UPDATE operation
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if entityClass is null, is not a valid entity bean class, or declares no updatable property, or if its mapped table name is blank, consists only of control or space characters, or contains an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if entityClass is null, is not a valid entity bean class, or declares no updatable property, or if its mapped table name is blank, contains only comments, controls or spaces, contains an unterminated block comment, or ends inside a line comment
   - `java.lang.UnsupportedOperationException` — if inspected bean metadata uses the long date format for a LocalDate or LocalTime property
 - **Examples:**
   - ```java
@@ -2532,7 +2589,7 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
   - `excludedPropNames` (`Set<String>`) — set of property names to exclude from the update
 - **Returns:** a new SqlBuilder instance configured for UPDATE operation
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if entityClass is null, is not a valid entity bean class, or no updatable property remains after exclusions are applied, or if its mapped table name is blank, consists only of control or space characters, or contains an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if entityClass is null, is not a valid entity bean class, or no updatable property remains after exclusions are applied, or if its mapped table name is blank, contains only comments, controls or spaces, contains an unterminated block comment, or ends inside a line comment
   - `java.lang.UnsupportedOperationException` — if inspected bean metadata uses the long date format for a LocalDate or LocalTime property
 - **Examples:**
   - ```java
@@ -2551,7 +2608,7 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
   - `tableName` (`String`) — the name of the table to delete from (emitted without its leading and trailing control and space characters, Unicode spaces such as U+00A0 included)
 - **Returns:** a new SqlBuilder instance configured for DELETE operation
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if tableName is null, empty, or blank, consists only of control or space characters, or contains an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if tableName is null or empty, contains only comments, controls or spaces, or contains an unterminated block comment
 - **Examples:**
   - ```java
     String sql = PSC.deleteFrom("account")
@@ -2566,7 +2623,7 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
   - `entityClass` (`Class<?>`) — the entity class for property mapping
 - **Returns:** a new SqlBuilder instance configured for DELETE operation
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if tableName is null, empty, or blank, consists only of control or space characters, or contains an unterminated block comment, or entityClass is null or is not a valid entity bean class, or inspected entity metadata has invalid property mappings
+  - `java.lang.IllegalArgumentException` — if tableName is null or empty, contains only comments, controls or spaces, or contains an unterminated block comment, or entityClass is null or is not a valid entity bean class, or inspected entity metadata has invalid property mappings
   - `java.lang.UnsupportedOperationException` — if inspected bean metadata uses the long date format for a LocalDate or LocalTime property
 - **Examples:**
   - ```java
@@ -2581,7 +2638,7 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
   - `entityClass` (`Class<?>`) — the entity class to delete from
 - **Returns:** a new SqlBuilder instance configured for DELETE operation
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, or if its mapped table name is blank, consists only of control or space characters, or contains an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, or if its mapped table name is blank, contains only comments, controls or spaces, contains an unterminated block comment, or ends inside a line comment
   - `java.lang.UnsupportedOperationException` — if inspected bean metadata uses the long date format for a LocalDate or LocalTime property
 - **Examples:**
   - ```java
@@ -2596,6 +2653,8 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
 - **Contract:**
   - This method is useful for complex select expressions, aggregate functions, or when selecting computed values.
   - A comma-separated list is not split, and an alias must be introduced with AS: under a naming policy that changes the text (for example snake_case), an implicit alias such as "firstName fn" is treated as part of the expression and the whole text is aliased as a single column (rendering first_name fn AS "firstName fn"), a comma list such as "firstName, lastName" is aliased as one column, and identifiers after the first top-level AS are left unconverted.
+  - When into(...) derives INSERT target columns from a comma list, it renders the corresponding source items separately.
+  - The builder rejects p.* AS result when from(...) renders the projection.
 - **Parameters:**
   - `expr` (`String`) — the select expression
 - **Returns:** a new SqlBuilder instance configured for SELECT operation
@@ -2639,7 +2698,7 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
   - `propOrColumnNames` (`Collection<String>`) — collection of property or column names to select
 - **Returns:** a new SqlBuilder instance configured for SELECT operation
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, or contains a null, empty, or blank element
+  - `java.lang.IllegalArgumentException` — if propOrColumnNames is null or empty, or contains a non-string, null, empty, or blank element
 - **Examples:**
   - ```java
     List<String> columns = Arrays.asList("id", "firstName", "lastName");
@@ -2650,11 +2709,13 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
     ```
 - **Signature:** `public SqlBuilder select(final Map<String, String> propOrColumnNameAliases)`
 - **Summary:** Creates a SELECT statement with column aliases.
+- **Contract:**
+  - When from(...) renders the projection, it rejects wildcard keys and keys that already have a top-level AS alias.
 - **Parameters:**
   - `propOrColumnNameAliases` (`Map<String, String>`) — map of property/column names to their aliases
 - **Returns:** a new SqlBuilder instance configured for SELECT operation
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propOrColumnNameAliases is null or empty, if any key is null, empty, or blank, or if any alias is null or blank (including Unicode space and ASCII control characters), contains a quote character, a line break, or an SQL comment token
+  - `java.lang.IllegalArgumentException` — if propOrColumnNameAliases is null or empty, if any key is null, non-string, blank, or duplicated, or if any alias is null, non-string or blank (including Unicode space and ASCII control characters), contains a quote character, a line break, or an SQL comment token
 - **Examples:**
   - ```java
     Map<String, String> columnAliases = new LinkedHashMap<>();
@@ -2755,7 +2816,7 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
   - `classAliasB` (`String`) — property prefix for second entity results
 - **Returns:** a new SqlBuilder instance configured for SELECT operation
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if either entity class is null; if a non-empty table or class alias is blank (including Unicode space and ASCII control characters), quoted, or contains a line break or SQL comment token; if either entity class is not a valid entity bean class; or if the two selections together resolve to no selectable property
+  - `java.lang.IllegalArgumentException` — if either entity class is null; if a non-empty table or class alias is blank (including Unicode space and ASCII control characters), quoted, invalid as a qualifier, or contains a line break or SQL comment token; if either entity class is not a valid entity bean class; or if the two selections together resolve to no selectable property
   - `java.lang.UnsupportedOperationException` — if inspected bean metadata uses the long date format for a LocalDate or LocalTime property
 - **Examples:**
   - ```java
@@ -2781,7 +2842,7 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
   - `excludedPropNamesB` (`Set<String>`) — excluded properties for second entity
 - **Returns:** a new SqlBuilder instance configured for SELECT operation
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if either entity class is null; if a non-empty table or class alias is blank (including Unicode space and ASCII control characters), quoted, or contains a line break or SQL comment token; if either entity class is not a valid entity bean class; or if the two selections together resolve to no selectable property after exclusions are applied
+  - `java.lang.IllegalArgumentException` — if either entity class is null; if a non-empty table or class alias is blank (including Unicode space and ASCII control characters), quoted, invalid as a qualifier, or contains a line break or SQL comment token; if either entity class is not a valid entity bean class; or if the two selections together resolve to no selectable property after exclusions are applied
   - `java.lang.UnsupportedOperationException` — if inspected bean metadata uses the long date format for a LocalDate or LocalTime property
 - **Examples:**
   - ```java
@@ -2802,7 +2863,7 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
   - `selection` (`Selection`) — the selection descriptor defining the entity, aliases, and property filtering; must not be null
 - **Returns:** a new SqlBuilder instance configured for SELECT operation
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if selection is null, has a null, empty, or blank included property name, carries a blank (including Unicode space and ASCII control characters), quoted, or comment-bearing table or class alias, resolves to no selectable property, or has an entity class that is not a valid entity bean class and lists no included property names (or that is neither a bean nor a Map type and has a table alias; otherwise the included property names of a non-bean class are rendered as written); two included sub-entity properties that would read the same table reference (same table and alias), or a selected sub-entity property that references the entity's own class, are rejected by the from(...) call that renders the selection
+  - `java.lang.IllegalArgumentException` — if selection is null, has a null, empty, or blank included property name, carries a blank (including Unicode space and ASCII control characters), quoted, invalid as a qualifier, or comment-bearing table or class alias, resolves to no selectable property, or has an entity class that is not a valid entity bean class and lists no included property names (or that is neither a bean nor a Map type and has a table alias; otherwise the included property names of a non-bean class are rendered as written); two included sub-entity properties that would read the same table reference (same table and alias), or a selected sub-entity property that references the entity's own class, are rejected by the from(...) call that renders the selection
   - `java.lang.UnsupportedOperationException` — if inspected bean metadata uses the long date format for a LocalDate or LocalTime property
 - **Examples:**
   - ```java
@@ -2818,11 +2879,14 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
 - **See also:** #select(List), Selection
 - **Signature:** `public SqlBuilder select(final List<Selection> selections)`
 - **Summary:** Creates a SELECT statement for multiple entities using Selection descriptors.
+- **Contract:**
+  - The alias must identify one table.
+  - Include the device table in the FROM clause when using that path.
 - **Parameters:**
   - `selections` (`List<Selection>`) — list of Selection objects defining what to select from each entity
 - **Returns:** a new SqlBuilder instance configured for SELECT operation
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if selections is null or empty, contains a null element, a null, empty, or blank included property name, or a blank (including Unicode space and ASCII control characters), quoted, or comment-bearing table or class alias, resolves to no properties in total, or contains a selection whose entity class is not a valid entity bean class and that lists no included property names (or whose class is neither a bean nor a Map type and that has a table alias; otherwise the included property names of a non-bean class are rendered as written); two included sub-entity properties that would read the same table reference (same table and alias), or a selected sub-entity property that references the entity's own class, are rejected by the from(...) call that renders the selections
+  - `java.lang.IllegalArgumentException` — if selections is null or empty, contains a null or non-Selection element, a null, empty, or blank included property name, or a blank (including Unicode space and ASCII control characters), quoted, invalid as a qualifier, or comment-bearing table or class alias, resolves to no properties in total, or contains a selection whose entity class is not a valid entity bean class and that lists no included property names (or whose class is neither a bean nor a Map type and that has a table alias; otherwise the included property names of a non-bean class are rendered as written); two included sub-entity properties that would read the same table reference (same table and alias), or a selected sub-entity property that references the entity's own class, are rejected by the from(...) call that renders the selections
   - `java.lang.UnsupportedOperationException` — if inspected bean metadata uses the long date format for a LocalDate or LocalTime property
 - **Examples:**
   - ```java
@@ -2850,7 +2914,7 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
   - `entityClass` (`Class<?>`) — the entity class to select from
 - **Returns:** a new SqlBuilder instance configured for SELECT operation
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if entityClass is null, is not a valid entity bean class, declares no selectable property, or resolves to a blank mapped table name (or one consisting only of control or space characters, containing an unterminated block comment, or ending inside a line comment under this DSL's dialect, such as t -- note, or #tmp on MySQL), or if the entity's @Table alias contains a line break or a SQL comment token
+  - `java.lang.IllegalArgumentException` — if entityClass is null, is not a valid entity bean class, declares no selectable property, or resolves to a blank or comment-only mapped table name (or one consisting only of control or space characters, containing an unterminated block comment, or ending inside a line comment under this DSL's dialect, such as t -- note, or #tmp on MySQL), or if the entity's @Table alias has a line break, SQL comment, incomplete AS declaration or invalid quoted identifier
   - `java.lang.UnsupportedOperationException` — if inspected bean metadata uses the long date format for a LocalDate or LocalTime property
 - **Examples:**
   - ```java
@@ -2866,7 +2930,7 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
   - `tableAlias` (`String`) — the table alias to use; a null, empty, or blank alias (including Unicode space and ASCII control characters) renders the table without one (the entity's @Table alias is not applied, unlike #selectFrom(Class))
 - **Returns:** a new SqlBuilder instance configured for SELECT operation
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if entityClass is null, is not a valid entity bean class, declares no selectable property, or resolves to a blank mapped table name (or one consisting only of control or space characters, containing an unterminated block comment, or ending inside a line comment under this DSL's dialect, such as t -- note, or #tmp on MySQL), or if tableAlias contains a line break or a SQL comment token
+  - `java.lang.IllegalArgumentException` — if entityClass is null, is not a valid entity bean class, declares no selectable property, or resolves to a blank or comment-only mapped table name (or one consisting only of control or space characters, containing an unterminated block comment, or ending inside a line comment under this DSL's dialect, such as t -- note, or #tmp on MySQL), or if tableAlias has a line break, SQL comment, incomplete AS declaration or invalid quoted identifier
   - `java.lang.UnsupportedOperationException` — if inspected bean metadata uses the long date format for a LocalDate or LocalTime property
 - **Examples:**
   - ```java
@@ -2886,7 +2950,7 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
   - `includeSubEntityProperties` (`boolean`) — whether to include properties of nested entity objects
 - **Returns:** a new SqlBuilder instance configured for SELECT operation
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if entityClass is null, is not a valid entity bean class, declares no selectable property, or resolves to a blank mapped table name (or one consisting only of control or space characters, containing an unterminated block comment, or ending inside a line comment under this DSL's dialect, such as t -- note, or #tmp on MySQL; when includeSubEntityProperties is true and the entity declares a mapped sub-entity property, also t // note on any dialect, and each included sub-entity's mapped table name is checked the same way), or if the entity's or an included sub-entity's @Table alias contains a line break or a SQL comment token, or if two included sub-entity properties would read the same table reference (same table and alias; a self-referencing sub-entity property is not expanded)
+  - `java.lang.IllegalArgumentException` — if entityClass is null, is not a valid entity bean class, declares no selectable property, or resolves to a blank or comment-only mapped table name (or one consisting only of control or space characters, containing an unterminated block comment, or ending inside a line comment under this DSL's dialect, such as t -- note, or #tmp on MySQL; when includeSubEntityProperties is true and the entity declares a mapped sub-entity property, also t // note on any dialect, and each included sub-entity's mapped table name is checked the same way), or if the entity's or an included sub-entity's @Table alias has a line break, SQL comment, incomplete AS declaration or invalid quoted identifier, or if two included sub-entity properties would read the same table reference (same table and alias; a self-referencing sub-entity property is not expanded)
   - `java.lang.UnsupportedOperationException` — if inspected bean metadata uses the long date format for a LocalDate or LocalTime property
 - **Examples:**
   - ```java
@@ -2901,11 +2965,11 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
   - Use includeSubEntityProperties = false with explicit joins when further joins are needed.
 - **Parameters:**
   - `entityClass` (`Class<?>`) — the entity class to select from
-  - `tableAlias` (`String`) — the table alias to use (with includeSubEntityProperties, for an entity that declares a mapped sub-entity property, a null, empty, or blank alias falls back to the entity's @Table alias, keeping the parent columns qualified next to the sub-entity tables; if the entity declares no @Table alias either, the parent columns and the property references of later WHERE, ORDER BY and ON clauses are qualified with the bare mapped table name, as in FROM bfx_user, bfx_address WHERE bfx_user.id = ?)
+  - `tableAlias` (`String`) — the table alias to use (with includeSubEntityProperties, for an entity that declares a mapped sub-entity property, a null, empty, or blank alias falls back to the entity's @Table alias, keeping the parent columns qualified next to the sub-entity tables; if the entity declares no @Table alias either, the parent columns and the property references of later WHERE, ORDER BY and ON clauses are qualified with the bare mapped table name, as in FROM users, addresses WHERE users.id = ?)
   - `includeSubEntityProperties` (`boolean`) — whether to include properties of nested entity objects
 - **Returns:** a new SqlBuilder instance configured for SELECT operation
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if entityClass is null, is not a valid entity bean class, declares no selectable property, or resolves to a blank mapped table name (or one consisting only of control or space characters, containing an unterminated block comment, or ending inside a line comment under this DSL's dialect, such as t -- note, or #tmp on MySQL; when includeSubEntityProperties is true and the entity declares a mapped sub-entity property, also t // note on any dialect, and each included sub-entity's mapped table name is checked the same way), or if tableAlias (or the @Table alias it falls back to, or an included sub-entity's @Table alias) contains a line break or a SQL comment token, or if two included sub-entity properties would read the same table reference (same table and alias; a self-referencing sub-entity property is not expanded)
+  - `java.lang.IllegalArgumentException` — if entityClass is null, is not a valid entity bean class, declares no selectable property, or resolves to a blank or comment-only mapped table name (or one consisting only of control or space characters, containing an unterminated block comment, or ending inside a line comment under this DSL's dialect, such as t -- note, or #tmp on MySQL; when includeSubEntityProperties is true and the entity declares a mapped sub-entity property, also t // note on any dialect, and each included sub-entity's mapped table name is checked the same way), or if tableAlias (or the @Table alias it falls back to, or an included sub-entity's @Table alias) has a line break, SQL comment, incomplete AS declaration or invalid quoted identifier, or if two included sub-entity properties would read the same table reference (same table and alias; a self-referencing sub-entity property is not expanded)
   - `java.lang.UnsupportedOperationException` — if inspected bean metadata uses the long date format for a LocalDate or LocalTime property
 - **Examples:**
   - ```java
@@ -2923,7 +2987,7 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
   - `excludedPropNames` (`Set<String>`) — set of property names to exclude from selection
 - **Returns:** a new SqlBuilder instance configured for SELECT operation
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if entityClass is null, is not a valid entity bean class, no selectable property remains after exclusions are applied, or the class resolves to a blank mapped table name (or one consisting only of control or space characters, containing an unterminated block comment, or ending inside a line comment under this DSL's dialect, such as t -- note, or #tmp on MySQL), or if the entity's @Table alias contains a line break or a SQL comment token
+  - `java.lang.IllegalArgumentException` — if entityClass is null, is not a valid entity bean class, no selectable property remains after exclusions are applied, or the class resolves to a blank or comment-only mapped table name (or one consisting only of control or space characters, containing an unterminated block comment, or ending inside a line comment under this DSL's dialect, such as t -- note, or #tmp on MySQL), or if the entity's @Table alias has a line break, SQL comment, incomplete AS declaration or invalid quoted identifier
   - `java.lang.UnsupportedOperationException` — if inspected bean metadata uses the long date format for a LocalDate or LocalTime property
 - **Examples:**
   - ```java
@@ -2941,7 +3005,7 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
   - `excludedPropNames` (`Set<String>`) — set of property names to exclude from selection
 - **Returns:** a new SqlBuilder instance configured for SELECT operation
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if entityClass is null, is not a valid entity bean class, no selectable property remains after exclusions are applied, or the class resolves to a blank mapped table name (or one consisting only of control or space characters, containing an unterminated block comment, or ending inside a line comment under this DSL's dialect, such as t -- note, or #tmp on MySQL), or if tableAlias contains a line break or a SQL comment token
+  - `java.lang.IllegalArgumentException` — if entityClass is null, is not a valid entity bean class, no selectable property remains after exclusions are applied, or the class resolves to a blank or comment-only mapped table name (or one consisting only of control or space characters, containing an unterminated block comment, or ending inside a line comment under this DSL's dialect, such as t -- note, or #tmp on MySQL), or if tableAlias has a line break, SQL comment, incomplete AS declaration or invalid quoted identifier
   - `java.lang.UnsupportedOperationException` — if inspected bean metadata uses the long date format for a LocalDate or LocalTime property
 - **Examples:**
   - ```java
@@ -2962,7 +3026,7 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
   - `excludedPropNames` (`Set<String>`) — set of property names to exclude from selection
 - **Returns:** a new SqlBuilder instance configured for SELECT operation
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if entityClass is null, is not a valid entity bean class, no selectable property remains after exclusions are applied, or the class resolves to a blank mapped table name (or one consisting only of control or space characters, containing an unterminated block comment, or ending inside a line comment under this DSL's dialect, such as t -- note, or #tmp on MySQL; when includeSubEntityProperties is true and the entity declares a mapped sub-entity property, also t // note on any dialect, and each included sub-entity's mapped table name is checked the same way), or if the entity's or an included sub-entity's @Table alias contains a line break or a SQL comment token, or if two included sub-entity properties would read the same table reference (same table and alias; a self-referencing sub-entity property is not expanded)
+  - `java.lang.IllegalArgumentException` — if entityClass is null, is not a valid entity bean class, no selectable property remains after exclusions are applied, or the class resolves to a blank or comment-only mapped table name (or one consisting only of control or space characters, containing an unterminated block comment, or ending inside a line comment under this DSL's dialect, such as t -- note, or #tmp on MySQL; when includeSubEntityProperties is true and the entity declares a mapped sub-entity property, also t // note on any dialect, and each included sub-entity's mapped table name is checked the same way), or if the entity's or an included sub-entity's @Table alias has a line break, SQL comment, incomplete AS declaration or invalid quoted identifier, or if two included sub-entity properties would read the same table reference (same table and alias; a self-referencing sub-entity property is not expanded)
   - `java.lang.UnsupportedOperationException` — if inspected bean metadata uses the long date format for a LocalDate or LocalTime property
 - **Examples:**
   - ```java
@@ -2979,12 +3043,12 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
   - A sub-entity property is included only when the parent entity maps it: a @NonColumn or transient sub-entity, one listed in @Table(nonColumnFields), or one missing from a non-empty @Table(columnFields) list contributes neither nested columns nor a table reference.
 - **Parameters:**
   - `entityClass` (`Class<?>`) — the entity class to select from
-  - `tableAlias` (`String`) — the table alias to use (with includeSubEntityProperties, for an entity that declares a mapped sub-entity property, a null, empty, or blank alias falls back to the entity's @Table alias, keeping the parent columns qualified next to the sub-entity tables; if the entity declares no @Table alias either, the parent columns and the property references of later WHERE, ORDER BY and ON clauses are qualified with the bare mapped table name, as in FROM bfx_user, bfx_address WHERE bfx_user.id = ?)
+  - `tableAlias` (`String`) — the table alias to use (with includeSubEntityProperties, when the generated FROM clause lists at least one sub-entity table, a null, empty, or blank alias falls back to the entity's @Table alias, keeping the parent columns qualified next to the sub-entity tables; if the entity declares no @Table alias either, the parent columns and the property references of later WHERE, ORDER BY and ON clauses are qualified with the bare mapped table name, as in FROM users, addresses WHERE users.id = ?)
   - `includeSubEntityProperties` (`boolean`) — whether to include properties of nested entity objects
   - `excludedPropNames` (`Set<String>`) — set of property names to exclude from selection
 - **Returns:** a new SqlBuilder instance configured for SELECT operation
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if entityClass is null, is not a valid entity bean class, no selectable property remains after exclusions are applied, or the class resolves to a blank mapped table name (or one consisting only of control or space characters, containing an unterminated block comment, or ending inside a line comment under this DSL's dialect, such as t -- note, or #tmp on MySQL; when includeSubEntityProperties is true and the entity declares a mapped sub-entity property, also t // note on any dialect, and each included sub-entity's mapped table name is checked the same way), or if tableAlias (or the @Table alias it falls back to, or an included sub-entity's @Table alias) contains a line break or a SQL comment token, or if two included sub-entity properties would read the same table reference (same table and alias; a self-referencing sub-entity property is not expanded)
+  - `java.lang.IllegalArgumentException` — if entityClass is null, is not a valid entity bean class, no selectable property remains after exclusions are applied, or the class resolves to a blank or comment-only mapped table name (or one consisting only of control or space characters, containing an unterminated block comment, or ending inside a line comment under this DSL's dialect, such as t -- note, or #tmp on MySQL; when includeSubEntityProperties is true and the entity declares a mapped sub-entity property, also t // note on any dialect, and each included sub-entity's mapped table name is checked the same way), or if tableAlias (or the @Table alias it falls back to, which is checked only when the FROM clause lists a sub-entity table, or an included sub-entity's @Table alias) has a line break, SQL comment, incomplete AS declaration or invalid quoted identifier, or if two included sub-entity properties would read the same table reference (same table and alias; a self-referencing sub-entity property is not expanded)
   - `java.lang.UnsupportedOperationException` — if inspected bean metadata uses the long date format for a LocalDate or LocalTime property
 - **Examples:**
   - ```java
@@ -3006,7 +3070,7 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
   - `classAliasB` (`String`) — property prefix for second entity
 - **Returns:** a new SqlBuilder instance with SELECT and FROM configured
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if either entity class is null; if a non-empty table or class alias is blank (including Unicode space and ASCII control characters), quoted, or contains a line break or SQL comment token; if the two selections together resolve to no selectable property; if either entity class is not a valid entity bean class; or if the generated FROM clause is blank, or lists a mapped table name that contains an unterminated block comment or ends inside a line comment (such as t -- note, or t // note on any dialect) or inside one under this DSL's dialect (such as #tmp on MySQL)
+  - `java.lang.IllegalArgumentException` — if either entity class is null; if a non-empty table or class alias is blank (including Unicode space and ASCII control characters), quoted, invalid as a qualifier, or contains a line break or SQL comment token; if the two selections together resolve to no selectable property; if either entity class is not a valid entity bean class; if different tables share a qualifier; or if the generated FROM clause is blank, or lists a mapped table name that consists only of comments, contains an unterminated block comment or ends inside a line comment (such as t -- note, or t // note on any dialect) or inside one under this DSL's dialect (such as #tmp on MySQL)
   - `java.lang.UnsupportedOperationException` — if inspected bean metadata uses the long date format for a LocalDate or LocalTime property
 - **Examples:**
   - ```java
@@ -3030,7 +3094,7 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
   - `excludedPropNamesB` (`Set<String>`) — excluded properties for second entity
 - **Returns:** a new SqlBuilder instance with SELECT and FROM configured
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if either entity class is null; if a non-empty table or class alias is blank (including Unicode space and ASCII control characters), quoted, or contains a line break or SQL comment token; if the two selections together resolve to no selectable property after exclusions are applied; if either entity class is not a valid entity bean class; or if the generated FROM clause is blank, or lists a mapped table name that contains an unterminated block comment or ends inside a line comment (such as t -- note, or t // note on any dialect) or inside one under this DSL's dialect (such as #tmp on MySQL)
+  - `java.lang.IllegalArgumentException` — if either entity class is null; if a non-empty table or class alias is blank (including Unicode space and ASCII control characters), quoted, invalid as a qualifier, or contains a line break or SQL comment token; if the two selections together resolve to no selectable property after exclusions are applied; if either entity class is not a valid entity bean class; or if the generated FROM clause is blank, assigns one qualifier to different tables, or lists a mapped table name that consists only of comments, contains an unterminated block comment or ends inside a line comment (such as t -- note, or t // note on any dialect) or inside one under this DSL's dialect (such as #tmp on MySQL)
   - `java.lang.UnsupportedOperationException` — if inspected bean metadata uses the long date format for a LocalDate or LocalTime property
 - **Examples:**
   - ```java
@@ -3048,7 +3112,7 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
   - `selection` (`Selection`) — the selection descriptor defining the entity, aliases, and property filtering; must not be null
 - **Returns:** a new SqlBuilder instance with SELECT and FROM configured
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if selection is null, has a null, empty, or blank included property name, carries a blank (including Unicode space and ASCII control characters), quoted, or comment-bearing table or class alias, resolves to no selectable property, has an entity class that is not a valid entity bean class, or produces a blank generated FROM clause, or lists a mapped table name that contains an unterminated block comment or ends inside a line comment (such as t -- note, or t // note on any dialect) or inside one under this DSL's dialect (such as #tmp on MySQL), or an included sub-entity's @Table alias contains a line break or a SQL comment token, or if two included sub-entity properties would read the same table reference (same table and alias), or a selected sub-entity property references the entity's own class
+  - `java.lang.IllegalArgumentException` — if selection is null, has a null, empty, or blank included property name, carries a blank (including Unicode space and ASCII control characters), quoted, invalid as a qualifier, or comment-bearing table or class alias, resolves to no selectable property, has an entity class that is not a valid entity bean class, or produces a blank generated FROM clause, or lists a mapped table name that is comment-only, contains an unterminated block comment or ends inside a line comment (such as t -- note, or t // note on any dialect) or inside one under this DSL's dialect (such as #tmp on MySQL), or an included sub-entity's @Table alias has a line break, SQL comment, incomplete AS declaration or invalid quoted identifier, or if two included sub-entity properties would read the same table reference (same table and alias), or a selected sub-entity property references the entity's own class
   - `java.lang.UnsupportedOperationException` — if inspected bean metadata uses the long date format for a LocalDate or LocalTime property
 - **Examples:**
   - ```java
@@ -3067,13 +3131,19 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
 - **Contract:**
   - Use #select(List) with explicit join methods when an outer join or another specific join type is needed.
   - A sub-entity named explicitly in a selection's included property names is expanded and its table listed even when the parent's column mapping excludes it from default projections.
+  - Include a column of people as well if that intermediate table is needed for a relationship predicate.
+  - For example, if one selection declares a for Account, another can select MAX(a.devices.name) AS latest.
+  - Distinct child properties of the same entity cannot share a table reference, even when the properties appear in separate selections.
   - A selection without a table alias whose FROM entry lists a sub-entity table falls back to the entity's @Table alias (if it declares one) for both its columns and its FROM entry, exactly like #selectFrom(Class, String, boolean, Set); this keeps the parent columns qualified next to the sub-entity tables, so a column name shared by parent and sub-entity (e.g. id) is not ambiguous.
-  - If the entity declares no @Table alias either, its parent columns and the property references of later WHERE, ORDER BY and ON clauses are qualified with the bare mapped table name instead (SELECT bfx_user.id AS "id", ...
+  - If the entity declares no @Table alias either, its parent columns and the property references of later WHERE, ORDER BY and ON clauses are qualified with the bare mapped table name instead (SELECT users.id AS "id", ...
+  - The generated FROM clause keeps the first declaration when both account AS a and account a occur.
+  - Different tables must have distinct qualifiers.
+  - The optional AS may appear once and must be followed by one identifier.
 - **Parameters:**
   - `selections` (`List<Selection>`) — list of Selection objects defining what to select from each entity
 - **Returns:** a new SqlBuilder instance with SELECT and FROM configured
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if selections is null or empty, contains a null element, a null, empty, or blank included property name, or a blank (including Unicode space and ASCII control characters), quoted, or comment-bearing table or class alias, resolves to no properties in total, contains an entity class that is not a valid entity bean class, or produces a blank generated FROM clause, or lists a mapped table name that contains an unterminated block comment or ends inside a line comment (such as t -- note, or t // note on any dialect) or inside one under this DSL's dialect (such as #tmp on MySQL), or an included sub-entity's @Table alias contains a line break or a SQL comment token, or if two included sub-entity properties would read the same table reference (same table and alias), or a selected sub-entity property references the entity's own class
+  - `java.lang.IllegalArgumentException` — if selections is null or empty, contains a null or non-Selection element, a null, empty, or blank included property name, or a blank (including Unicode space and ASCII control characters), quoted, invalid as a qualifier, or comment-bearing table or class alias, resolves to no properties in total, contains an entity class that is not a valid entity bean class, or produces a blank generated FROM clause, assigns one qualifier to different tables, or lists a mapped table name that is comment-only, contains an unterminated block comment or ends inside a line comment (such as t -- note, or t // note on any dialect) or inside one under this DSL's dialect (such as #tmp on MySQL), or an included sub-entity's @Table alias has a line break, SQL comment, incomplete AS declaration or invalid quoted identifier, or if two included sub-entity properties would read the same table reference (same table and alias), or a selected sub-entity property references the entity's own class
   - `java.lang.UnsupportedOperationException` — if inspected bean metadata uses the long date format for a LocalDate or LocalTime property
 - **Examples:**
   - ```java
@@ -3096,7 +3166,7 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
   - `tableName` (`String`) — the table to count rows from
 - **Returns:** a new SqlBuilder instance configured for SELECT operation
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if tableName is null, empty, or blank, consists only of control or space characters, or contains an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if tableName is null or empty, contains only comments, controls or spaces, or contains an unterminated block comment
 - **Examples:**
   - ```java
     String sql = PSC.selectCountFrom("account")
@@ -3112,7 +3182,7 @@ Entry point for building SQL statements with a fixed SqlDialect, including its n
   - `entityClass` (`Class<?>`) — the entity class to count
 - **Returns:** a new SqlBuilder instance configured for SELECT operation
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if entityClass is null, is not a valid entity bean class, or resolves to a blank mapped table name (or one consisting only of control or space characters, containing an unterminated block comment, or ending inside a line comment under this DSL's dialect, such as t -- note, or #tmp on MySQL), or if its @Table alias contains a line break or a SQL comment token
+  - `java.lang.IllegalArgumentException` — if entityClass is null, is not a valid entity bean class, or resolves to a blank or comment-only mapped table name (or one consisting only of control or space characters, containing an unterminated block comment, or ending inside a line comment under this DSL's dialect, such as t -- note, or #tmp on MySQL), or if its @Table alias has a line break, SQL comment, incomplete AS declaration or invalid quoted identifier
   - `java.lang.UnsupportedOperationException` — if inspected bean metadata uses the long date format for a LocalDate or LocalTime property
 - **Examples:**
   - ```java
@@ -3404,7 +3474,7 @@ Builder for constructing dynamic SQL queries clause by clause.
 - **Returns:** this builder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder has already been closed by a prior call to #build()
-  - `java.lang.IllegalArgumentException` — if query is null, empty, or blank
+  - `java.lang.IllegalArgumentException` — if query is null, empty, blank, or contains an unterminated block comment
 - **Examples:**
   - ```java
     builder.union("SELECT id, name FROM archived_users");
@@ -3418,7 +3488,7 @@ Builder for constructing dynamic SQL queries clause by clause.
 - **Returns:** this builder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder has already been closed by a prior call to #build()
-  - `java.lang.IllegalArgumentException` — if query is null, empty, or blank
+  - `java.lang.IllegalArgumentException` — if query is null, empty, blank, or contains an unterminated block comment
 - **Examples:**
   - ```java
     builder.unionAll("SELECT id, name FROM temp_users");
@@ -3432,7 +3502,7 @@ Builder for constructing dynamic SQL queries clause by clause.
 - **Returns:** this builder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder has already been closed by a prior call to #build()
-  - `java.lang.IllegalArgumentException` — if query is null, empty, or blank
+  - `java.lang.IllegalArgumentException` — if query is null, empty, blank, or contains an unterminated block comment
 - **Examples:**
   - ```java
     builder.intersect("SELECT user_id FROM premium_users");
@@ -3446,7 +3516,7 @@ Builder for constructing dynamic SQL queries clause by clause.
 - **Returns:** this builder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder has already been closed by a prior call to #build()
-  - `java.lang.IllegalArgumentException` — if query is null, empty, or blank
+  - `java.lang.IllegalArgumentException` — if query is null, empty, blank, or contains an unterminated block comment
 - **Examples:**
   - ```java
     builder.except("SELECT user_id FROM blocked_users");
@@ -3460,7 +3530,7 @@ Builder for constructing dynamic SQL queries clause by clause.
 - **Returns:** this builder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder has already been closed by a prior call to #build()
-  - `java.lang.IllegalArgumentException` — if query is null, empty, or blank
+  - `java.lang.IllegalArgumentException` — if query is null, empty, blank, or contains an unterminated block comment
 - **Examples:**
   - ```java
     builder.minus("SELECT user_id FROM inactive_users");
@@ -3470,34 +3540,32 @@ Builder for constructing dynamic SQL queries clause by clause.
 - **Signature:** `public Builder append(final String textToAppend)`
 - **Summary:** Appends a raw, database-specific SQL clause or fragment verbatim to the end of the query.
 - **Contract:**
-  - The supplied text is emitted unchanged (preceded by a separating space when needed, see below, and followed by a line feed if it ends inside a -- or # line comment) and is not parsed, escaped, or interpreted after non-blank validation — whatever you pass becomes the literal tail of the generated SQL.
-  - Use it for any trailing clause that has no typed builder method, such as locking hints (for example "FOR UPDATE") or other vendor-specific suffixes, or for raw pagination/row-limiting syntax when the typed methods do not fit the dialect.
-  - A single separating space is inserted before textToAppend when, and only when, it is needed: that is, when this builder's trailing buffer is empty or does not already end with a space, and textToAppend does not already begin with one.
+  - The supplied text is emitted unchanged (preceded by a separating space when needed, see below, and followed by a line feed if it ends inside a detected --, # or H2 // line comment).
+  - Use this method for any trailing clause that has no typed builder method, such as locking hints (for example "FOR UPDATE") or other vendor-specific suffixes, or for raw pagination/row-limiting syntax when the typed methods do not fit the dialect.
+  - A single separating space is inserted before textToAppend when, and only when, it is needed: when the statement before it is empty, no space is inserted (and a single leading space on textToAppend is stripped); when the statement is non-empty, a space is inserted before the first trailing fragment if textToAppend does not already begin with one, and before later trailing fragments when neither the previous fragment ends with a space nor textToAppend begins with one.
   - Consequently, either orderBy().append(...) or a trailing append("ORDER BY ...") can order a combined set-operation result; prefer the typed form when it is sufficient.
 - **Parameters:**
   - `textToAppend` (`String`) — the complete raw SQL clause to append verbatim, e.g. "LIMIT 10 OFFSET 20" (must not be null, empty, or blank)
 - **Returns:** this builder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder has already been closed by a prior call to #build()
-  - `java.lang.IllegalArgumentException` — if textToAppend is null, empty, or blank
+  - `java.lang.IllegalArgumentException` — if textToAppend is null, empty, blank, or contains an unterminated block comment
 - **Examples:**
   - ```java
     builder.append("FOR UPDATE");
-    // Or a raw pagination fragment when the typed limit/offset methods do not fit the dialect
-    builder.append("LIMIT 10 OFFSET 20");
     ```
 ##### appendIf(...) -> Builder
 - **Signature:** `public Builder appendIf(final boolean b, final String textToAppend)`
 - **Summary:** Conditionally appends a raw SQL clause or fragment verbatim to the end of the query.
 - **Contract:**
-  - When b is true this behaves exactly like #append(String) (a single separating space is inserted only when needed, then the text is emitted unchanged after non-blank validation, without escaping or interpretation); when b is false the builder is left unchanged and textToAppend is not inspected.
+  - When b is true this behaves exactly like #append(String) (a single separating space is inserted only when needed, then the text is emitted unchanged after fragment validation, without escaping or interpretation); when b is false the builder is left unchanged and textToAppend is not inspected.
 - **Parameters:**
   - `b` (`boolean`) — the condition to check
   - `textToAppend` (`String`) — the raw SQL clause to append verbatim if b is true (must not be null, empty, or blank when b is true)
 - **Returns:** this builder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder has already been closed by a prior call to #build()
-  - `java.lang.IllegalArgumentException` — if b is true and textToAppend is null, empty, or blank
+  - `java.lang.IllegalArgumentException` — if b is true and textToAppend is null, empty, or blank, or contains an unterminated block comment
 - **Examples:**
   - ```java
     builder.appendIf(paged, "LIMIT 10 OFFSET 20")
@@ -3517,7 +3585,7 @@ Builder for constructing dynamic SQL queries clause by clause.
 - **Returns:** this builder instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder has already been closed by a prior call to #build()
-  - `java.lang.IllegalArgumentException` — if textToAppendWhenTrue or textToAppendWhenFalse is null, empty, or blank
+  - `java.lang.IllegalArgumentException` — if textToAppendWhenTrue or textToAppendWhenFalse is null, empty, or blank, or contains an unterminated block comment
 - **Examples:**
   - ```java
     builder.appendIfOrElse(smallPage, "LIMIT 10", "LIMIT 100");
@@ -3527,13 +3595,14 @@ Builder for constructing dynamic SQL queries clause by clause.
 - **Signature:** `public String build()`
 - **Summary:** Builds the final SQL string from all the components and releases resources.
 - **Contract:**
-  - This method MUST be called to get the SQL.
   - After calling build(), this builder is closed and must not be reused: any subsequent call to a builder method (including build() itself) throws IllegalStateException.
+  - When an earlier clause changes how the next one is quoted, the builder rechecks internal fragment boundaries as well as clause ends.
 - **Parameters:**
   - (none)
 - **Returns:** the assembled SQL text; an empty builder returns an empty string, and partial clause builders return their fragments without checking statement completeness
 - **Throws:**
   - `java.lang.IllegalStateException` — if this builder has already been closed by a prior call to build()
+  - `java.lang.IllegalArgumentException` — if combining the fragments exposes an unterminated block comment
 - **Examples:**
   - ```java
     Builder builder = DynamicQuery.builder();
@@ -3568,7 +3637,7 @@ Builder class for constructing the SELECT clause of a SQL query.
 - **Returns:** this SelectClause instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this clause builder has already been closed by build()
-  - `java.lang.IllegalArgumentException` — if column is null, empty, or blank
+  - `java.lang.IllegalArgumentException` — if column is null, empty, blank, or contains an unterminated block comment
 - **Examples:**
   - ```java
     select.append("user_id").append("username");
@@ -3582,7 +3651,7 @@ Builder class for constructing the SELECT clause of a SQL query.
 - **Returns:** this SelectClause instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this clause builder has already been closed by build()
-  - `java.lang.IllegalArgumentException` — if column or alias is null, empty, or blank
+  - `java.lang.IllegalArgumentException` — if column or alias is null, empty, or blank, or contains an unterminated block comment
 - **Examples:**
   - ```java
     select.append("first_name", "fname").append("last_name", "lname");
@@ -3592,13 +3661,13 @@ Builder class for constructing the SELECT clause of a SQL query.
 - **Summary:** Appends multiple columns to the SELECT clause.
 - **Contract:**
   - If the collection is empty, this method does nothing.
-  - A non-empty collection is snapshotted before validation and rendering, so both phases observe the same elements even if the supplied collection is live or mutable.
+  - An empty snapshot adds no columns, even if the collection grows later.
 - **Parameters:**
   - `columns` (`Collection<String>`) — collection of column names to select (may be null or empty; individual elements must not be null, empty, or blank)
 - **Returns:** this SelectClause instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this clause builder has already been closed by build()
-  - `java.lang.IllegalArgumentException` — if a non-empty input yields an empty snapshot, or any snapshotted element is null, empty, or blank
+  - `java.lang.IllegalArgumentException` — if any captured element is not a string, is null, empty or blank, or contains an unterminated block comment
 - **Examples:**
   - ```java
     select.append(Arrays.asList("id", "name", "email"));
@@ -3614,7 +3683,7 @@ Builder class for constructing the SELECT clause of a SQL query.
 - **Returns:** this SelectClause instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this clause builder has already been closed by build()
-  - `java.lang.IllegalArgumentException` — if a non-empty input yields an empty snapshot, or any snapshotted key or value is null, empty, or blank
+  - `java.lang.IllegalArgumentException` — if a non-empty input yields an empty snapshot, or any snapshotted key or value is not a string (a raw Map), is null, empty, blank, or contains an unterminated block comment
 - **Examples:**
   - ```java
     Map<String, String> cols = new LinkedHashMap<>();
@@ -3634,7 +3703,7 @@ Builder class for constructing the SELECT clause of a SQL query.
 - **Returns:** this SelectClause instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this clause builder has already been closed by build()
-  - `java.lang.IllegalArgumentException` — if b is true and textToAppend is null, empty, or blank
+  - `java.lang.IllegalArgumentException` — if b is true and textToAppend is null, empty, or blank, or contains an unterminated block comment
 - **Examples:**
   - ```java
     select.appendIf(includeSalary, "salary")
@@ -3650,7 +3719,7 @@ Builder class for constructing the SELECT clause of a SQL query.
 - **Returns:** this SelectClause instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this clause builder has already been closed by build()
-  - `java.lang.IllegalArgumentException` — if textToAppendWhenTrue or textToAppendWhenFalse is null, empty, or blank
+  - `java.lang.IllegalArgumentException` — if textToAppendWhenTrue or textToAppendWhenFalse is null, empty, or blank, or contains an unterminated block comment
 - **Examples:**
   - ```java
     select.appendIfOrElse(showFullName,
@@ -3690,13 +3759,15 @@ Builder class for constructing the FROM clause of a SQL query.
     ```
 - **Signature:** `public FromClause append(final String table, final String alias)`
 - **Summary:** Appends a table with an alias to the FROM clause.
+- **Contract:**
+  - The table must stand on its own before the alias is appended.
 - **Parameters:**
   - `table` (`String`) — the table name to add (must not be null, empty, or blank)
   - `alias` (`String`) — the alias for the table (must not be null, empty, or blank)
 - **Returns:** this FromClause instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this clause builder has already been closed by build()
-  - `java.lang.IllegalArgumentException` — if table or alias is null, empty, or blank, or contains an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if table or alias is null, empty, or blank, or contains an unterminated block comment, consists only of comments, lacks an identifier with or without an optional AS, repeats the optional AS in the alias, has an empty or unterminated quoted alias, or ends with an incomplete qualifier
 - **Examples:**
   - ```java
     from.append("users", "u").append("orders", "o");
@@ -3706,12 +3777,13 @@ Builder class for constructing the FROM clause of a SQL query.
 - **Summary:** Appends multiple tables to the FROM clause.
 - **Contract:**
   - If the collection is empty, this method does nothing.
+  - An empty snapshot adds no fragments, even if the collection grows later.
 - **Parameters:**
   - `tables` (`Collection<String>`) — collection of table names to add (may be null or empty; individual elements must not be null, empty, or blank)
 - **Returns:** this FromClause instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this clause builder has already been closed by build()
-  - `java.lang.IllegalArgumentException` — if a non-empty input yields an empty snapshot, or any snapshotted element is null, empty, or blank, or contains an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if any captured element is not a string, is null, empty or blank, or contains an unterminated block comment
 - **Examples:**
   - ```java
     from.append(Arrays.asList("users", "departments"));
@@ -3953,7 +4025,7 @@ Builder class for constructing the WHERE clause of a SQL query.
 - **Returns:** this WhereClause instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this clause builder has already been closed by build()
-  - `java.lang.IllegalArgumentException` — if expr is null, empty, or blank
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, or contains an unterminated block comment
 - **Examples:**
   - ```java
     where.append("active = true").append("AND deleted = false");
@@ -3970,7 +4042,7 @@ Builder class for constructing the WHERE clause of a SQL query.
 - **Returns:** this WhereClause instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this clause builder has already been closed by build(), or if the WHERE clause has not been initialized by a prior call that actually appended a condition (e.g. append(...), and(...), or or(...))
-  - `java.lang.IllegalArgumentException` — if placeholderCount is negative
+  - `java.lang.IllegalArgumentException` — if placeholderCount is negative, if a nonzero count follows an unterminated block comment opened by earlier fragments in this clause, or if the resulting clause would exceed the conservative limit of Integer.MAX_VALUE - 8 characters
 - **Examples:**
   - ```java
     where.append("id IN (").appendPlaceholders(3).append(")");
@@ -3990,7 +4062,7 @@ Builder class for constructing the WHERE clause of a SQL query.
 - **Returns:** this WhereClause instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this clause builder has already been closed by build(), or if the WHERE clause has not been initialized by a prior call that actually appended a condition (e.g. append(...), and(...), or or(...))
-  - `java.lang.IllegalArgumentException` — if placeholderCount is negative, or if prefix or postfix is null
+  - `java.lang.IllegalArgumentException` — if placeholderCount is negative, either surrounding fragment is null, a nonzero count follows or opens an unterminated block comment, or the clause including space for possible line breaks would exceed Integer.MAX_VALUE - 8 characters
 - **Examples:**
   - ```java
     where.append("status IN ").appendPlaceholders(3, "(", ")");
@@ -4006,7 +4078,7 @@ Builder class for constructing the WHERE clause of a SQL query.
 - **Returns:** this WhereClause instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this clause builder has already been closed by build()
-  - `java.lang.IllegalArgumentException` — if expr is null, empty, or blank
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, or contains an unterminated block comment
 - **Examples:**
   - ```java
     where.append("active = true").and("age >= 18").and("country = ?");
@@ -4022,7 +4094,7 @@ Builder class for constructing the WHERE clause of a SQL query.
 - **Returns:** this WhereClause instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this clause builder has already been closed by build()
-  - `java.lang.IllegalArgumentException` — if expr is null, empty, or blank
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, or contains an unterminated block comment
 - **Examples:**
   - ```java
     where.append("role = 'admin'").or("role = 'moderator'");
@@ -4039,7 +4111,7 @@ Builder class for constructing the WHERE clause of a SQL query.
 - **Returns:** this WhereClause instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this clause builder has already been closed by build()
-  - `java.lang.IllegalArgumentException` — if b is true and textToAppend is null, empty, or blank
+  - `java.lang.IllegalArgumentException` — if b is true and textToAppend is null, empty, or blank, or contains an unterminated block comment
 - **Examples:**
   - ```java
     where.append("active = true")
@@ -4055,7 +4127,7 @@ Builder class for constructing the WHERE clause of a SQL query.
 - **Returns:** this WhereClause instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this clause builder has already been closed by build()
-  - `java.lang.IllegalArgumentException` — if textToAppendWhenTrue or textToAppendWhenFalse is null, empty, or blank
+  - `java.lang.IllegalArgumentException` — if textToAppendWhenTrue or textToAppendWhenFalse is null, empty, or blank, or contains an unterminated block comment
 - **Examples:**
   - ```java
     where.appendIfOrElse(includeDeleted,
@@ -4087,7 +4159,7 @@ Builder class for constructing the GROUP BY clause of a SQL query.
 - **Returns:** this GroupByClause instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this clause builder has already been closed by build()
-  - `java.lang.IllegalArgumentException` — if propOrColumnName is null, empty, or blank
+  - `java.lang.IllegalArgumentException` — if propOrColumnName is null, empty, blank, or contains an unterminated block comment
 - **Examples:**
   - ```java
     groupBy.append("category").append("subcategory");
@@ -4097,12 +4169,13 @@ Builder class for constructing the GROUP BY clause of a SQL query.
 - **Summary:** Appends multiple columns to the GROUP BY clause.
 - **Contract:**
   - If the collection is empty, this method does nothing.
+  - An empty snapshot adds no fragments, even if the collection grows later.
 - **Parameters:**
   - `columns` (`Collection<String>`) — collection of column names to group by (may be null or empty; individual elements must not be null, empty, or blank)
 - **Returns:** this GroupByClause instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this clause builder has already been closed by build()
-  - `java.lang.IllegalArgumentException` — if a non-empty input yields an empty snapshot, or any snapshotted element is null, empty, or blank
+  - `java.lang.IllegalArgumentException` — if any captured element is not a string, is null, empty or blank, or contains an unterminated block comment
 - **Examples:**
   - ```java
     groupBy.append(Arrays.asList("year", "quarter", "region"));
@@ -4119,7 +4192,7 @@ Builder class for constructing the GROUP BY clause of a SQL query.
 - **Returns:** this GroupByClause instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this clause builder has already been closed by build()
-  - `java.lang.IllegalArgumentException` — if b is true and textToAppend is null, empty, or blank
+  - `java.lang.IllegalArgumentException` — if b is true and textToAppend is null, empty, or blank, or contains an unterminated block comment
 - **Examples:**
   - ```java
     groupBy.append("product_id")
@@ -4135,7 +4208,7 @@ Builder class for constructing the GROUP BY clause of a SQL query.
 - **Returns:** this GroupByClause instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this clause builder has already been closed by build()
-  - `java.lang.IllegalArgumentException` — if textToAppendWhenTrue or textToAppendWhenFalse is null, empty, or blank
+  - `java.lang.IllegalArgumentException` — if textToAppendWhenTrue or textToAppendWhenFalse is null, empty, or blank, or contains an unterminated block comment
 - **Examples:**
   - ```java
     groupBy.appendIfOrElse(detailedReport,
@@ -4169,7 +4242,7 @@ Builder class for constructing the HAVING clause of a SQL query.
 - **Returns:** this HavingClause instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this clause builder has already been closed by build()
-  - `java.lang.IllegalArgumentException` — if expr is null, empty, or blank
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, or contains an unterminated block comment
 - **Examples:**
   - ```java
     having.append("SUM(amount) > 1000");
@@ -4186,7 +4259,7 @@ Builder class for constructing the HAVING clause of a SQL query.
 - **Returns:** this HavingClause instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this clause builder has already been closed by build(), or if the HAVING clause has not been initialized by a prior call that actually appended a condition (e.g. append(...), and(...), or or(...))
-  - `java.lang.IllegalArgumentException` — if placeholderCount is negative
+  - `java.lang.IllegalArgumentException` — if placeholderCount is negative, if a nonzero count follows an unterminated block comment opened by earlier fragments in this clause, or if the resulting clause would exceed the conservative limit of Integer.MAX_VALUE - 8 characters
 - **Examples:**
   - ```java
     having.append("MAX(score) IN (").appendPlaceholders(3).append(")");
@@ -4206,7 +4279,7 @@ Builder class for constructing the HAVING clause of a SQL query.
 - **Returns:** this HavingClause instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this clause builder has already been closed by build(), or if the HAVING clause has not been initialized by a prior call that actually appended a condition (e.g. append(...), and(...), or or(...))
-  - `java.lang.IllegalArgumentException` — if placeholderCount is negative, or if prefix or postfix is null
+  - `java.lang.IllegalArgumentException` — if placeholderCount is negative, either surrounding fragment is null, a nonzero count follows or opens an unterminated block comment, or the clause including space for possible line breaks would exceed Integer.MAX_VALUE - 8 characters
 - **Examples:**
   - ```java
     having.append("MAX(score) IN ").appendPlaceholders(3, "(", ")");
@@ -4222,7 +4295,7 @@ Builder class for constructing the HAVING clause of a SQL query.
 - **Returns:** this HavingClause instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this clause builder has already been closed by build()
-  - `java.lang.IllegalArgumentException` — if expr is null, empty, or blank
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, or contains an unterminated block comment
 - **Examples:**
   - ```java
     having.append("COUNT(*) > 5").and("MAX(price) < 1000");
@@ -4238,7 +4311,7 @@ Builder class for constructing the HAVING clause of a SQL query.
 - **Returns:** this HavingClause instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this clause builder has already been closed by build()
-  - `java.lang.IllegalArgumentException` — if expr is null, empty, or blank
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, or contains an unterminated block comment
 - **Examples:**
   - ```java
     having.append("MIN(score) > 80").or("AVG(score) > 90");
@@ -4255,7 +4328,7 @@ Builder class for constructing the HAVING clause of a SQL query.
 - **Returns:** this HavingClause instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this clause builder has already been closed by build()
-  - `java.lang.IllegalArgumentException` — if b is true and textToAppend is null, empty, or blank
+  - `java.lang.IllegalArgumentException` — if b is true and textToAppend is null, empty, or blank, or contains an unterminated block comment
 - **Examples:**
   - ```java
     having.append("COUNT(*) > 0")
@@ -4271,7 +4344,7 @@ Builder class for constructing the HAVING clause of a SQL query.
 - **Returns:** this HavingClause instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this clause builder has already been closed by build()
-  - `java.lang.IllegalArgumentException` — if textToAppendWhenTrue or textToAppendWhenFalse is null, empty, or blank
+  - `java.lang.IllegalArgumentException` — if textToAppendWhenTrue or textToAppendWhenFalse is null, empty, or blank, or contains an unterminated block comment
 - **Examples:**
   - ```java
     having.appendIfOrElse(strictFilter,
@@ -4303,7 +4376,7 @@ Builder class for constructing the ORDER BY clause of a SQL query.
 - **Returns:** this OrderByClause instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this clause builder has already been closed by build()
-  - `java.lang.IllegalArgumentException` — if propOrColumnName is null, empty, or blank
+  - `java.lang.IllegalArgumentException` — if propOrColumnName is null, empty, blank, or contains an unterminated block comment
 - **Examples:**
   - ```java
     orderBy.append("created_date DESC").append("name ASC");
@@ -4313,12 +4386,13 @@ Builder class for constructing the ORDER BY clause of a SQL query.
 - **Summary:** Appends multiple columns to the ORDER BY clause.
 - **Contract:**
   - If the collection is empty, this method does nothing.
+  - An empty snapshot adds no fragments, even if the collection grows later.
 - **Parameters:**
   - `columns` (`Collection<String>`) — collection of column names with optional sort directions (may be null or empty; individual elements must not be null, empty, or blank)
 - **Returns:** this OrderByClause instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this clause builder has already been closed by build()
-  - `java.lang.IllegalArgumentException` — if a non-empty input yields an empty snapshot, or any snapshotted element is null, empty, or blank
+  - `java.lang.IllegalArgumentException` — if any captured element is not a string, is null, empty or blank, or contains an unterminated block comment
 - **Examples:**
   - ```java
     orderBy.append(Arrays.asList("year DESC", "month DESC", "day DESC"));
@@ -4335,7 +4409,7 @@ Builder class for constructing the ORDER BY clause of a SQL query.
 - **Returns:** this OrderByClause instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this clause builder has already been closed by build()
-  - `java.lang.IllegalArgumentException` — if b is true and textToAppend is null, empty, or blank
+  - `java.lang.IllegalArgumentException` — if b is true and textToAppend is null, empty, or blank, or contains an unterminated block comment
 - **Examples:**
   - ```java
     orderBy.append("priority DESC")
@@ -4351,7 +4425,7 @@ Builder class for constructing the ORDER BY clause of a SQL query.
 - **Returns:** this OrderByClause instance for method chaining
 - **Throws:**
   - `java.lang.IllegalStateException` — if this clause builder has already been closed by build()
-  - `java.lang.IllegalArgumentException` — if textToAppendWhenTrue or textToAppendWhenFalse is null, empty, or blank
+  - `java.lang.IllegalArgumentException` — if textToAppendWhenTrue or textToAppendWhenFalse is null, empty, or blank, or contains an unterminated block comment
 - **Examples:**
   - ```java
     orderBy.appendIfOrElse(newestFirst,
@@ -4429,11 +4503,13 @@ Factory class for creating SQL Condition objects used in query construction.
 ##### not(...) -> Not
 - **Signature:** `public static Not not(final Condition condition)`
 - **Summary:** Creates a negation condition that represents the logical NOT of the provided condition.
+- **Contract:**
+  - The operand must be a predicate, such as an Equal, Like, In or Between.
 - **Parameters:**
   - `condition` (`Condition`) — the condition to negate (must not be null and must be a composable condition)
 - **Returns:** a Not condition that wraps and negates the provided condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if condition is null, or is or contains a non-composable component — a condition with a null operator, a Criteria, a clause (for example WHERE, HAVING, or ORDER BY), an ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if the operand is null or uninitialized, or its predicate tree includes a clause, criteria, a join connector, a standalone subquery or a standalone quantified operand. Raw predicates must contain SQL tokens and cannot start with a clause or join connector or contain an unterminated block comment
 - **Examples:**
   - ```java
     // Create a NOT LIKE condition
@@ -4467,10 +4543,10 @@ Factory class for creating SQL Condition objects used in query construction.
 - **Parameters:**
   - `propName` (`String`) — the property/column name (must not be null, empty, blank, comment-only, or contain an unterminated block comment)
   - `operator` (`Operator`) — the binary comparison or membership operator to use (must not be null; structural operators are rejected)
-  - `propValue` (`Object`) — the value to compare against: a literal, an SqlExpression, or a scalar SubQuery. null is accepted only for EQUAL, NOT_EQUAL, NOT_EQUAL_ANSI, IS and IS_NOT (rendering IS NULL/IS NOT NULL); IS/IS_NOT otherwise accept only a Boolean (normalized to the TRUE/FALSE keyword, never a bind parameter) or an SqlExpression — the SqlExpression is rendered verbatim, so this overload (unlike #binary(String, Operator)) still lets Filters.QME through and produces the unbindable propName IS ?; for IN/NOT_IN a non-empty Collection or array without null elements (copied defensively), an SqlExpression, or a single-column SubQuery
+  - `propValue` (`Object`) — a literal, an explicit scalar SqlExpression or a scalar SubQuery. Equality, inequality and IS/IS NOT accept null and produce IS NULL or IS NOT NULL. A direct All, Any or Some operand requires an equality, inequality or ordering comparison. For IS/IS NOT, a non-null operand must be a Boolean (rendered as TRUE or FALSE) or a SQL expression. Use an expression only for SQL the target accepts. In particular, #QME would produce IS ?. For IN/NOT IN, pass a nonempty collection or array of non-null scalar values, a single-column subquery or an expression that supplies its own parentheses.
 - **Returns:** a Binary condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if operator is null; if a scalar subquery operand has a known, non-wildcard projection with more than one column; if propName is null, empty, blank, comment-only, or contains an unterminated block comment; if operator is not a valid binary comparison/membership operator (e.g. a structural operator); if propValue is null for any operator other than EQUAL, NOT_EQUAL, NOT_EQUAL_ANSI, IS or IS_NOT; if an IS/IS_NOT operand is not null, a Boolean, or an SqlExpression; if, for an IN/NOT_IN operator, propValue is not a non-empty Collection, a non-empty array, or a Condition, or the collection or array contains a null element; if a condition-valued operand is any other Condition (an ordinary predicate, Criteria, clause, JOIN or ON/USING connector) or a blank or comment-only SqlExpression; or if an All/Any/Some operand is used anywhere other than the direct RHS of a compatible scalar comparison; or if propValue, or an element of an IN/NOT_IN collection or array, is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if the name is null, blank, comment-only or has an unterminated block comment, if the operator is null or unsupported, or if the operand violates the operator's requirements. A value cannot be a predicate, clause, NamedProperty or cyclic array. Scalar expressions cannot be blank, comment-only, begin a clause or join connector, or have an unterminated block comment. A known scalar projection must have exactly one column
 - **Examples:**
   - ```java
     Binary condition = Filters.binary("price", Operator.GREATER_THAN, 100);
@@ -4500,7 +4576,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `propValue` (`Object`) — the value to compare for equality: a literal, null (renders as IS NULL), an SqlExpression, a scalar SubQuery, or a direct All/Any/Some operand
 - **Returns:** an Equal condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a scalar subquery operand has a known, non-wildcard projection with more than one column; if propName is null, empty, blank, comment-only, or contains an unterminated block comment, if propValue is a blank or comment-only SqlExpression, or if propValue is any other Condition (an ordinary predicate, Criteria, clause, JOIN or ON/USING connector, or a nested All/Any/Some operand); or if propValue is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if propName is null, blank, comment-only or contains an unterminated block comment, or if propValue is a cyclic array, a NamedProperty, an invalid scalar expression, a subquery of known width other than one, or another unsupported operand. See #binary(String, Operator, Object)
 - **Examples:**
   - ```java
     Equal condition = Filters.equal("username", "john_doe");
@@ -4527,7 +4603,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `propValue` (`Object`) — the value to compare for equality: a literal, null (renders as IS NULL), an SqlExpression, a scalar SubQuery, or a direct All/Any/Some operand
 - **Returns:** an Equal condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a scalar subquery operand has a known, non-wildcard projection with more than one column; if propName is null, empty, blank, comment-only, or contains an unterminated block comment, if propValue is a blank or comment-only SqlExpression, or if propValue is any other Condition (an ordinary predicate, Criteria, clause, JOIN or ON/USING connector, or a nested All/Any/Some operand); or if propValue is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if propName is null, blank, comment-only or contains an unterminated block comment, or if propValue is a cyclic array, a NamedProperty, an invalid scalar expression, a subquery of known width other than one, or another unsupported operand. See #binary(String, Operator, Object)
 - **Examples:**
   - ```java
     Equal condition = Filters.eq("status", "active");
@@ -4550,7 +4626,7 @@ Factory class for creating SQL Condition objects used in query construction.
 - **Signature:** `public static Or anyEqual(final Map<String, ?> props)`
 - **Summary:** Creates an OR condition from a map where each entry represents a property-value equality check across different columns/properties.
 - **Parameters:**
-  - `props` (`Map<String, ?>`) — map of property names to values (must not be empty). Entries are consumed once during this call; later additions, removals, and value replacements in the map do not affect the returned condition. Mutable value objects follow Binary's copying rules
+  - `props` (`Map<String, ?>`) — nonempty map of property names to values. The entries are captured in iteration order before validating any condition-valued operands. Later changes to the map do not affect the result. Mutable values follow Binary's copying rules
 - **Returns:** an Or condition
 - **Throws:**
   - `java.lang.IllegalArgumentException` — if props is null or empty, or any property name key is null, empty, blank, comment-only, or contains an unterminated block comment; if a condition-valued entry is invalid as a scalar operand, including a structured SubQuery whose known, non-wildcard projection contains more than one column; or if a value is a cyclic object array
@@ -4586,7 +4662,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `includedPropNames` (`Collection<String>`) — the property names to include (must not be empty). Names are consumed once during this call; subsequent mutations do not affect the returned condition
 - **Returns:** an Or condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if entity is null or is a map, or if includedPropNames is null, empty, or contains a null, empty, blank, or unreadable name; if the class of entity is not a bean class (declares no bean property); if a condition-valued entry is invalid as a scalar operand, including a structured SubQuery whose known, non-wildcard projection contains more than one column; or if a value is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if entity is null or is a map, or if includedPropNames is null, empty, or contains a non-string, null, blank, unreadable or non-scalar property path, or if the class of entity is not a bean class (declares no bean property); if a condition-valued entry is invalid as a scalar operand, including a structured SubQuery whose known, non-wildcard projection contains more than one column; or if a value is a cyclic object array
   - `java.lang.UnsupportedOperationException` — if inspected bean metadata uses the long date format for a LocalDate or LocalTime property
   - `java.lang.RuntimeException` — if reading a selected bean property or invoking its getter fails
 - **Examples:**
@@ -4631,7 +4707,7 @@ Factory class for creating SQL Condition objects used in query construction.
 - **Signature:** `public static And allEqual(final Map<String, ?> props)`
 - **Summary:** Creates an AND condition from a map where each entry represents a property-value equality check across different columns/properties.
 - **Parameters:**
-  - `props` (`Map<String, ?>`) — map of property names to values (must not be empty). Entries are consumed once during this call; later additions, removals, and value replacements in the map do not affect the returned condition. Mutable value objects follow Binary's copying rules
+  - `props` (`Map<String, ?>`) — nonempty map of property names to values. The entries are captured in iteration order before validating any condition-valued operands. Later changes to the map do not affect the result. Mutable values follow Binary's copying rules
 - **Returns:** an And condition
 - **Throws:**
   - `java.lang.IllegalArgumentException` — if props is null or empty, or any property name key is null, empty, blank, comment-only, or contains an unterminated block comment; if a condition-valued entry is invalid as a scalar operand, including a structured SubQuery whose known, non-wildcard projection contains more than one column; or if a value is a cyclic object array
@@ -4661,12 +4737,16 @@ Factory class for creating SQL Condition objects used in query construction.
     ```
 - **Signature:** `public static And allEqual(final Object entity, final Collection<String> includedPropNames)`
 - **Summary:** Creates an AND condition from an entity object using only the specified properties.
+- **Contract:**
+  - The condition uses each resolved bean property name, so an entity-aware builder can apply its column mapping even when a supplied name has a different spelling.
+  - A nested path must follow sub-entities and end at a scalar property, for example "child.age".
+  - The query must include the tables referenced by the selected properties.
 - **Parameters:**
   - `entity` (`Object`) — the entity object
   - `includedPropNames` (`Collection<String>`) — the property names to include (must not be empty). Names are consumed once during this call; subsequent mutations do not affect the returned condition
 - **Returns:** an And condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if entity is null or is a map, or if includedPropNames is null, empty, or contains a null, empty, blank, or unreadable name; if the class of entity is not a bean class (declares no bean property); if a condition-valued entry is invalid as a scalar operand, including a structured SubQuery whose known, non-wildcard projection contains more than one column; or if a value is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if entity is null or is a map, or if includedPropNames is null, empty, or contains a non-string, null, blank, unreadable or non-scalar property path, or if the class of entity is not a bean class (declares no bean property); if a condition-valued entry is invalid as a scalar operand, including a structured SubQuery whose known, non-wildcard projection contains more than one column; or if a value is a cyclic object array
   - `java.lang.UnsupportedOperationException` — if inspected bean metadata uses the long date format for a LocalDate or LocalTime property
   - `java.lang.RuntimeException` — if reading a selected bean property or invoking its getter fails
 - **Examples:**
@@ -4712,7 +4792,7 @@ Factory class for creating SQL Condition objects used in query construction.
 - **Summary:** Creates an OR of per-row AND-of-equals conditions — i.e. a "match any row" filter, where a row matches when all of its columns equal the given values.
 - **Contract:**
   - If the first non-null element is a Map, all non-null elements must be maps with non-null String keys.
-  - Otherwise, every non-null element must be an entity rather than a map, and all properties selected from the first entity's class are used; as with #allEqual(Object), a null property value renders as propName IS NULL and an unset primitive property contributes its default value, so every selected property constrains its row.
+  - Otherwise, every non-null element must be an entity.
 - **Parameters:**
   - `entitiesOrPropMaps` (`Collection<?>`) — collection of property maps or entity objects (must not be empty)
 - **Returns:** an Or condition
@@ -4750,7 +4830,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `includedPropNames` (`Collection<String>`) — the property names to include (must not be empty). Both input collections are snapshotted during the call
 - **Returns:** an Or condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if entities or includedPropNames is null or empty, all entities are null, an element is a map, an entity's class is not a bean class, or a property name is null, empty, blank, or not readable; if a condition-valued entry is invalid as a scalar operand, including a structured SubQuery whose known, non-wildcard projection contains more than one column; or if a value is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if entities or includedPropNames is null or empty, all entities are null, an element is a map, an entity's class is not a bean class, or a property path is null, non-string, blank, unreadable, crosses a scalar column or ends at a sub-entity, if a condition-valued entry is invalid as a scalar operand, including a structured SubQuery whose known, non-wildcard projection contains more than one column; or if a value is a cyclic object array
   - `java.lang.UnsupportedOperationException` — if inspected bean metadata uses the long date format for a LocalDate or LocalTime property
   - `java.lang.RuntimeException` — if reading a selected bean property or invoking its getter fails
 - **Examples:**
@@ -4770,7 +4850,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `maxValue` (`Object`) — the maximum value (exclusive, must not be null)
 - **Returns:** an And condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a scalar subquery operand has a known, non-wildcard projection with more than one column; if propName is null, empty, blank, comment-only, or contains an unterminated block comment, if minValue or maxValue is null or a blank or comment-only SqlExpression, or if either is any other Condition (an ordinary predicate, Criteria, clause, JOIN or ON/USING connector, or a nested All/Any/Some operand); or if either is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if the property name is null, blank, comment-only or contains an unterminated block comment, or either bound is null, a cyclic array, a NamedProperty, an invalid scalar expression, a subquery of known width other than one, or an unsupported condition. Each bound follows the comparison rules of #binary(String, Operator, Object)
 - **Examples:**
   - ```java
     And condition = Filters.gtAndLt("age", 18, 65);
@@ -4797,7 +4877,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `maxValue` (`Object`) — the maximum value (exclusive, must not be null)
 - **Returns:** an And condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a scalar subquery operand has a known, non-wildcard projection with more than one column; if propName is null, empty, blank, comment-only, or contains an unterminated block comment, if minValue or maxValue is null or a blank or comment-only SqlExpression, or if either is any other Condition (an ordinary predicate, Criteria, clause, JOIN or ON/USING connector, or a nested All/Any/Some operand); or if either is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if the property name is null, blank, comment-only or contains an unterminated block comment, or either bound is null, a cyclic array, a NamedProperty, an invalid scalar expression, a subquery of known width other than one, or an unsupported condition. Each bound follows the comparison rules of #binary(String, Operator, Object)
 - **Examples:**
   - ```java
     And condition = Filters.geAndLt("price", 100, 500);
@@ -4824,7 +4904,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `maxValue` (`Object`) — the maximum value (inclusive, must not be null)
 - **Returns:** an And condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a scalar subquery operand has a known, non-wildcard projection with more than one column; if propName is null, empty, blank, comment-only, or contains an unterminated block comment, if minValue or maxValue is null or a blank or comment-only SqlExpression, or if either is any other Condition (an ordinary predicate, Criteria, clause, JOIN or ON/USING connector, or a nested All/Any/Some operand); or if either is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if the property name is null, blank, comment-only or contains an unterminated block comment, or either bound is null, a cyclic array, a NamedProperty, an invalid scalar expression, a subquery of known width other than one, or an unsupported condition. Each bound follows the comparison rules of #binary(String, Operator, Object)
 - **Examples:**
   - ```java
     And condition = Filters.geAndLe("date", "2023-01-01", "2023-12-31");
@@ -4851,7 +4931,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `maxValue` (`Object`) — the maximum value (inclusive, must not be null)
 - **Returns:** an And condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a scalar subquery operand has a known, non-wildcard projection with more than one column; if propName is null, empty, blank, comment-only, or contains an unterminated block comment, if minValue or maxValue is null or a blank or comment-only SqlExpression, or if either is any other Condition (an ordinary predicate, Criteria, clause, JOIN or ON/USING connector, or a nested All/Any/Some operand); or if either is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if the property name is null, blank, comment-only or contains an unterminated block comment, or either bound is null, a cyclic array, a NamedProperty, an invalid scalar expression, a subquery of known width other than one, or an unsupported condition. Each bound follows the comparison rules of #binary(String, Operator, Object)
 - **Examples:**
   - ```java
     And condition = Filters.gtAndLe("score", 0, 100);
@@ -4873,24 +4953,24 @@ Factory class for creating SQL Condition objects used in query construction.
 - **Signature:** `public static And idToCond(final EntityId entityId)`
 - **Summary:** Converts an EntityId to an And condition where each key-value pair becomes an equality check.
 - **Parameters:**
-  - `entityId` (`EntityId`) — the EntityId containing key-value pairs (must not be null). Entries are consumed once as key/value pairs during this call
+  - `entityId` (`EntityId`) — the EntityId containing key-value pairs (must not be null). Entries are consumed once in the iteration order of EntityId#entrySet()
 - **Returns:** an And condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if entityId is null or contains no keys, or if a key/value pair is rejected by #equal(String, Object) (for example an empty or blank key, or a value that is invalid as a scalar operand or is a cyclic object array)
+  - `java.lang.IllegalArgumentException` — if entityId is null, has no keys, contains a null entry or a non-string key, or has a key/value pair rejected by #equal(String, Object) (for example an empty or blank key, or a value that is invalid as a scalar operand or is a cyclic object array)
 - **Examples:**
   - ```java
     EntityId id = EntityId.of("companyId", 1, "userId", 100);
     And condition = Filters.idToCond(id);
     // SQL fragment: ((companyId = 1) AND (userId = 100))
-    // (EntityId orders its keys by natural, case-sensitive String order, regardless of insertion order)
+    // EntityId.of orders its keys by natural, case-sensitive String order.
     ```
 - **Signature:** `public static Or idToCond(final Collection<? extends EntityId> entityIds)`
-- **Summary:** Converts a collection of EntityIds to an Or condition where each EntityId becomes an And condition.
+- **Summary:** Combines each ID's key comparisons with AND and joins the resulting groups with OR.
 - **Parameters:**
   - `entityIds` (`Collection<? extends EntityId>`) — collection of EntityIds (must not be null, empty, or contain null)
 - **Returns:** an Or condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if entityIds is null, empty, contains null, or contains an EntityId with no keys or with a key/value pair rejected by #equal(String, Object)
+  - `java.lang.IllegalArgumentException` — if entityIds is null or empty, an element is null or is not an EntityId, or an ID is rejected by #idToCond(EntityId)
 - **Examples:**
   - ```java
     List<EntityId> ids = Arrays.asList(
@@ -4925,7 +5005,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `propValue` (`Object`) — the value to compare for inequality: a literal, null (renders as IS NOT NULL), an SqlExpression, a scalar SubQuery, or a direct All/Any/Some operand
 - **Returns:** a NotEqual condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a scalar subquery operand has a known, non-wildcard projection with more than one column; if propName is null, empty, blank, comment-only, or contains an unterminated block comment, if propValue is a blank or comment-only SqlExpression, or if propValue is any other Condition (an ordinary predicate, Criteria, clause, JOIN or ON/USING connector, or a nested All/Any/Some operand); or if propValue is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if propName is null, blank, comment-only or contains an unterminated block comment, or if propValue is a cyclic array, a NamedProperty, an invalid scalar expression, a subquery of known width other than one, or another unsupported operand. See #binary(String, Operator, Object)
 - **Examples:**
   - ```java
     NotEqual condition = Filters.notEqual("status", "deleted");
@@ -4952,7 +5032,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `propValue` (`Object`) — the value to compare for inequality: a literal, null (renders as IS NOT NULL), an SqlExpression, a scalar SubQuery, or a direct All/Any/Some operand
 - **Returns:** a NotEqual condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a scalar subquery operand has a known, non-wildcard projection with more than one column; if propName is null, empty, blank, comment-only, or contains an unterminated block comment, if propValue is a blank or comment-only SqlExpression, or if propValue is any other Condition (an ordinary predicate, Criteria, clause, JOIN or ON/USING connector, or a nested All/Any/Some operand); or if propValue is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if propName is null, blank, comment-only or contains an unterminated block comment, or if propValue is a cyclic array, a NamedProperty, an invalid scalar expression, a subquery of known width other than one, or another unsupported operand. See #binary(String, Operator, Object)
 - **Examples:**
   - ```java
     NotEqual condition = Filters.ne("status", "inactive");
@@ -4979,7 +5059,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `propValue` (`Object`) — the value to compare against: a literal, an SqlExpression, a scalar SubQuery, or a direct All/Any/Some operand (must not be null; use #isNull(String) / #isNotNull(String) for null tests)
 - **Returns:** a GreaterThan condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a scalar subquery operand has a known, non-wildcard projection with more than one column; if propName is null, empty, blank, comment-only, or contains an unterminated block comment, if propValue is null or a blank or comment-only SqlExpression, or if propValue is any other Condition (an ordinary predicate, Criteria, clause, JOIN or ON/USING connector, or a nested All/Any/Some operand); or if propValue is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if propName is null, blank, comment-only or contains an unterminated block comment, or if propValue is null, a cyclic array, a NamedProperty, an invalid scalar expression, a subquery of known width other than one, or another unsupported operand. See #binary(String, Operator, Object)
 - **Examples:**
   - ```java
     GreaterThan condition = Filters.greaterThan("age", 18);
@@ -5006,7 +5086,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `propValue` (`Object`) — the value to compare against: a literal, an SqlExpression, a scalar SubQuery, or a direct All/Any/Some operand (must not be null; use #isNull(String) / #isNotNull(String) for null tests)
 - **Returns:** a GreaterThan condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a scalar subquery operand has a known, non-wildcard projection with more than one column; if propName is null, empty, blank, comment-only, or contains an unterminated block comment, if propValue is null or a blank or comment-only SqlExpression, or if propValue is any other Condition (an ordinary predicate, Criteria, clause, JOIN or ON/USING connector, or a nested All/Any/Some operand); or if propValue is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if propName is null, blank, comment-only or contains an unterminated block comment, or if propValue is null, a cyclic array, a NamedProperty, an invalid scalar expression, a subquery of known width other than one, or another unsupported operand. See #binary(String, Operator, Object)
 - **Examples:**
   - ```java
     GreaterThan condition = Filters.gt("price", 100);
@@ -5033,7 +5113,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `propValue` (`Object`) — the value to compare against: a literal, an SqlExpression, a scalar SubQuery, or a direct All/Any/Some operand (must not be null; use #isNull(String) / #isNotNull(String) for null tests)
 - **Returns:** a GreaterThanOrEqual condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a scalar subquery operand has a known, non-wildcard projection with more than one column; if propName is null, empty, blank, comment-only, or contains an unterminated block comment, if propValue is null or a blank or comment-only SqlExpression, or if propValue is any other Condition (an ordinary predicate, Criteria, clause, JOIN or ON/USING connector, or a nested All/Any/Some operand); or if propValue is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if propName is null, blank, comment-only or contains an unterminated block comment, or if propValue is null, a cyclic array, a NamedProperty, an invalid scalar expression, a subquery of known width other than one, or another unsupported operand. See #binary(String, Operator, Object)
 - **Examples:**
   - ```java
     GreaterThanOrEqual condition = Filters.greaterThanOrEqual("score", 60);
@@ -5060,7 +5140,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `propValue` (`Object`) — the value to compare against: a literal, an SqlExpression, a scalar SubQuery, or a direct All/Any/Some operand (must not be null; use #isNull(String) / #isNotNull(String) for null tests)
 - **Returns:** a GreaterThanOrEqual condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a scalar subquery operand has a known, non-wildcard projection with more than one column; if propName is null, empty, blank, comment-only, or contains an unterminated block comment, if propValue is null or a blank or comment-only SqlExpression, or if propValue is any other Condition (an ordinary predicate, Criteria, clause, JOIN or ON/USING connector, or a nested All/Any/Some operand); or if propValue is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if propName is null, blank, comment-only or contains an unterminated block comment, or if propValue is null, a cyclic array, a NamedProperty, an invalid scalar expression, a subquery of known width other than one, or another unsupported operand. See #binary(String, Operator, Object)
 - **Examples:**
   - ```java
     GreaterThanOrEqual condition = Filters.ge("level", 5);
@@ -5087,7 +5167,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `propValue` (`Object`) — the value to compare against: a literal, an SqlExpression, a scalar SubQuery, or a direct All/Any/Some operand (must not be null; use #isNull(String) / #isNotNull(String) for null tests)
 - **Returns:** a LessThan condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a scalar subquery operand has a known, non-wildcard projection with more than one column; if propName is null, empty, blank, comment-only, or contains an unterminated block comment, if propValue is null or a blank or comment-only SqlExpression, or if propValue is any other Condition (an ordinary predicate, Criteria, clause, JOIN or ON/USING connector, or a nested All/Any/Some operand); or if propValue is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if propName is null, blank, comment-only or contains an unterminated block comment, or if propValue is null, a cyclic array, a NamedProperty, an invalid scalar expression, a subquery of known width other than one, or another unsupported operand. See #binary(String, Operator, Object)
 - **Examples:**
   - ```java
     LessThan condition = Filters.lessThan("age", 65);
@@ -5114,7 +5194,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `propValue` (`Object`) — the value to compare against: a literal, an SqlExpression, a scalar SubQuery, or a direct All/Any/Some operand (must not be null; use #isNull(String) / #isNotNull(String) for null tests)
 - **Returns:** a LessThan condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a scalar subquery operand has a known, non-wildcard projection with more than one column; if propName is null, empty, blank, comment-only, or contains an unterminated block comment, if propValue is null or a blank or comment-only SqlExpression, or if propValue is any other Condition (an ordinary predicate, Criteria, clause, JOIN or ON/USING connector, or a nested All/Any/Some operand); or if propValue is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if propName is null, blank, comment-only or contains an unterminated block comment, or if propValue is null, a cyclic array, a NamedProperty, an invalid scalar expression, a subquery of known width other than one, or another unsupported operand. See #binary(String, Operator, Object)
 - **Examples:**
   - ```java
     LessThan condition = Filters.lt("stock", 10);
@@ -5141,7 +5221,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `propValue` (`Object`) — the value to compare against: a literal, an SqlExpression, a scalar SubQuery, or a direct All/Any/Some operand (must not be null; use #isNull(String) / #isNotNull(String) for null tests)
 - **Returns:** a LessThanOrEqual condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a scalar subquery operand has a known, non-wildcard projection with more than one column; if propName is null, empty, blank, comment-only, or contains an unterminated block comment, if propValue is null or a blank or comment-only SqlExpression, or if propValue is any other Condition (an ordinary predicate, Criteria, clause, JOIN or ON/USING connector, or a nested All/Any/Some operand); or if propValue is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if propName is null, blank, comment-only or contains an unterminated block comment, or if propValue is null, a cyclic array, a NamedProperty, an invalid scalar expression, a subquery of known width other than one, or another unsupported operand. See #binary(String, Operator, Object)
 - **Examples:**
   - ```java
     LessThanOrEqual condition = Filters.lessThanOrEqual("discount", 50);
@@ -5168,7 +5248,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `propValue` (`Object`) — the value to compare against: a literal, an SqlExpression, a scalar SubQuery, or a direct All/Any/Some operand (must not be null; use #isNull(String) / #isNotNull(String) for null tests)
 - **Returns:** a LessThanOrEqual condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a scalar subquery operand has a known, non-wildcard projection with more than one column; if propName is null, empty, blank, comment-only, or contains an unterminated block comment, if propValue is null or a blank or comment-only SqlExpression, or if propValue is any other Condition (an ordinary predicate, Criteria, clause, JOIN or ON/USING connector, or a nested All/Any/Some operand); or if propValue is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if propName is null, blank, comment-only or contains an unterminated block comment, or if propValue is null, a cyclic array, a NamedProperty, an invalid scalar expression, a subquery of known width other than one, or another unsupported operand. See #binary(String, Operator, Object)
 - **Examples:**
   - ```java
     LessThanOrEqual condition = Filters.le("priority", 3);
@@ -5196,7 +5276,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `maxValue` (`Object`) — the maximum value (inclusive, must not be null)
 - **Returns:** a Between condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a scalar subquery operand has a known, non-wildcard projection with more than one column; if propName is null, empty, blank, comment-only, or contains an unterminated block comment, if either bound is null or a blank or comment-only SqlExpression, or if either bound is any other Condition than an SqlExpression or a scalar SubQuery (an ordinary predicate, Criteria, clause, JOIN or ON/USING connector, or an All/Any/Some operand); or if either bound is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if the property name is null, blank, comment-only or contains an unterminated block comment, or either bound is null, a cyclic array, a NamedProperty, an invalid scalar expression, a subquery of known width other than one, or an unsupported condition. Quantified operands are not valid bounds
 - **Examples:**
   - ```java
     Between condition = Filters.between("age", 18, 65);
@@ -5224,7 +5304,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `maxValue` (`Object`) — the maximum value of the excluded range (inclusive, must not be null)
 - **Returns:** a NotBetween condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a scalar subquery operand has a known, non-wildcard projection with more than one column; if propName is null, empty, blank, comment-only, or contains an unterminated block comment, if either bound is null or a blank or comment-only SqlExpression, or if either bound is any other Condition than an SqlExpression or a scalar SubQuery (an ordinary predicate, Criteria, clause, JOIN or ON/USING connector, or an All/Any/Some operand); or if either bound is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if the property name is null, blank, comment-only or contains an unterminated block comment, or either bound is null, a cyclic array, a NamedProperty, an invalid scalar expression, a subquery of known width other than one, or an unsupported condition. Quantified operands are not valid bounds
 - **Examples:**
   - ```java
     NotBetween condition = Filters.notBetween("temperature", -10, 40);
@@ -5265,7 +5345,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `propValue` (`Object`) — the operand to compare with LIKE: a literal, an SqlExpression, or a scalar SubQuery (must not be null)
 - **Returns:** a Like condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a scalar subquery operand has a known, non-wildcard projection with more than one column; if propName is null, empty, blank, comment-only, or contains an unterminated block comment, if propValue is null, a blank or comment-only SqlExpression, or an All/Any/Some operand, or if propValue is any other Condition (an ordinary predicate, Criteria, clause, JOIN or ON/USING connector); or if propValue is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if the property name is null, blank, comment-only or contains an unterminated block comment, or propValue is null, a cyclic array, a NamedProperty, an invalid scalar expression, a subquery of known width other than one, or a condition other than a scalar expression or subquery
 - **Examples:**
   - ```java
     Like condition = Filters.like("email", Filters.expr("CONCAT(domain, '%')"));
@@ -5305,7 +5385,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `propValue` (`Object`) — the operand to compare with NOT LIKE: a literal, an SqlExpression, or a scalar SubQuery (must not be null)
 - **Returns:** a NotLike condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a scalar subquery operand has a known, non-wildcard projection with more than one column; if propName is null, empty, blank, comment-only, or contains an unterminated block comment, if propValue is null, a blank or comment-only SqlExpression, or an All/Any/Some operand, or if propValue is any other Condition (an ordinary predicate, Criteria, clause, JOIN or ON/USING connector); or if propValue is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if the property name is null, blank, comment-only or contains an unterminated block comment, or propValue is null, a cyclic array, a NamedProperty, an invalid scalar expression, a subquery of known width other than one, or a condition other than a scalar expression or subquery
 - **Examples:**
   - ```java
     NotLike condition = Filters.notLike("email", Filters.expr("CONCAT('%', blocked_domain)"));
@@ -5549,7 +5629,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `propValue` (`Object`) — the right-hand value; must be null (renders as IS NULL), a Boolean (normalized to IS TRUE/IS FALSE, no bind parameter), or an SqlExpression naming the SQL keyword
 - **Returns:** an Is condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propName is null, empty, blank, comment-only, or contains an unterminated block comment, or if propValue is a blank or comment-only SqlExpression or is not null, a Boolean, or an SqlExpression
+  - `java.lang.IllegalArgumentException` — if the property name is null, blank, comment-only or contains an unterminated block comment, or if a non-null value is neither a Boolean nor a valid scalar SqlExpression as described by #binary(String, Operator, Object)
 - **Examples:**
   - ```java
     Is condition = Filters.is("status", Filters.expr("UNKNOWN"));
@@ -5596,7 +5676,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `propValue` (`Object`) — the right-hand value; must be null (renders as IS NOT NULL), a Boolean (normalized to IS NOT TRUE/IS NOT FALSE, no bind parameter), or an SqlExpression naming the SQL keyword
 - **Returns:** an IsNot condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propName is null, empty, blank, comment-only, or contains an unterminated block comment, or if propValue is a blank or comment-only SqlExpression or is not null, a Boolean, or an SqlExpression
+  - `java.lang.IllegalArgumentException` — if the property name is null, blank, comment-only or contains an unterminated block comment, or if a non-null value is neither a Boolean nor a valid scalar SqlExpression as described by #binary(String, Operator, Object)
 - **Examples:**
   - ```java
     IsNot condition = Filters.isNot("status", Filters.expr("UNKNOWN"));
@@ -5611,7 +5691,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `conditions` (`Condition[]`) — the array of conditions to combine with OR; null or empty is permitted and yields the false identity 1 = 0
 - **Returns:** an Or junction
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if any element of conditions is null, or is or contains a Criteria, a condition with a null operator, a clause (WHERE, JOIN variants, ORDER BY, etc.), an ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if an element is null, uninitialized or contains a component that cannot serve as a predicate, as described by #not(Condition)
 - **Examples:**
   - ```java
     Or condition = Filters.or(
@@ -5629,7 +5709,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `conditions` (`Collection<? extends Condition>`) — the collection of conditions to combine with OR; null or empty is permitted and yields the false identity 1 = 0
 - **Returns:** an Or junction
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if any element of conditions is null, or is or contains a Criteria, a condition with a null operator, a clause (WHERE, JOIN variants, ORDER BY, etc.), an ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if an element is null, uninitialized or contains a component that cannot serve as a predicate, as described by #not(Condition)
 - **Examples:**
   - ```java
     List<Condition> conditions = Arrays.asList(
@@ -5648,7 +5728,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `conditions` (`Condition[]`) — the array of conditions to combine with AND; null or empty is permitted and yields the true identity 1 = 1
 - **Returns:** an And junction
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if any element of conditions is null, or is or contains a Criteria, a condition with a null operator, a clause (WHERE, JOIN variants, ORDER BY, etc.), an ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if an element is null, uninitialized or contains a component that cannot serve as a predicate, as described by #not(Condition)
 - **Examples:**
   - ```java
     And condition = Filters.and(
@@ -5666,7 +5746,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `conditions` (`Collection<? extends Condition>`) — the collection of conditions to combine with AND; null or empty is permitted and yields the true identity 1 = 1
 - **Returns:** an And junction
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if any element of conditions is null, or is or contains a Criteria, a condition with a null operator, a clause (WHERE, JOIN variants, ORDER BY, etc.), an ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if an element is null, uninitialized or contains a component that cannot serve as a predicate, as described by #not(Condition)
 - **Examples:**
   - ```java
     List<Condition> conditions = Arrays.asList(
@@ -5677,7 +5757,7 @@ Factory class for creating SQL Condition objects used in query construction.
     // Results in: ((price BETWEEN 10 AND 100) AND (in_stock = true))
     ```
 ##### junction(...) -> Junction
-- **Signature:** `@Beta public static Junction junction(final Operator operator, final Condition... conditions)`
+- **Signature:** `public static Junction junction(final Operator operator, final Condition... conditions)`
 - **Summary:** Creates a Junction combining multiple conditions with the given operator, which must be Operator#AND or Operator#OR.
 - **Contract:**
   - This is useful when the operator is chosen at runtime; for a fixed operator prefer #and(Condition...) or #or(Condition...).
@@ -5686,7 +5766,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `conditions` (`Condition[]`) — the array of conditions to combine; null or empty is permitted and yields 1 = 1 for AND or 1 = 0 for OR
 - **Returns:** a Junction with the specified operator
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if operator is null or is not Operator#AND or Operator#OR, or if any element of conditions is null, or is or contains a Criteria, a condition with a null operator, a clause (WHERE, JOIN variants, ORDER BY, etc.), an ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if the operator is neither Operator#AND nor Operator#OR, or an element is null, uninitialized or contains a component that cannot serve as a predicate, as described by #not(Condition)
 - **Examples:**
   - ```java
     Junction condition = Filters.junction(Operator.OR,
@@ -5695,7 +5775,7 @@ Factory class for creating SQL Condition objects used in query construction.
     );
     // Results in: ((flag1 = true) OR (flag2 = true))
     ```
-- **Signature:** `@Beta public static Junction junction(final Operator operator, final Collection<? extends Condition> conditions)`
+- **Signature:** `public static Junction junction(final Operator operator, final Collection<? extends Condition> conditions)`
 - **Summary:** Creates a Junction combining conditions from a collection with the given operator, which must be Operator#AND or Operator#OR.
 - **Contract:**
   - This is useful when the operator is chosen at runtime; for a fixed operator prefer #and(Collection) or #or(Collection).
@@ -5704,7 +5784,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `conditions` (`Collection<? extends Condition>`) — the collection of conditions to combine; null or empty is permitted and yields 1 = 1 for AND or 1 = 0 for OR
 - **Returns:** a Junction with the specified operator
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if operator is null or is not Operator#AND or Operator#OR, or if any element of conditions is null, or is or contains a Criteria, a condition with a null operator, a clause (WHERE, JOIN variants, ORDER BY, etc.), an ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if the operator is neither Operator#AND nor Operator#OR, or an element is null, uninitialized or contains a component that cannot serve as a predicate, as described by #not(Condition)
 - **Examples:**
   - ```java
     List<Condition> conditionsList = Arrays.asList(Filters.equal("flag1", true), Filters.equal("flag2", true));
@@ -5718,7 +5798,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `condition` (`Condition`) — the condition for the WHERE clause (must not be null)
 - **Returns:** a Where clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if condition is null, has a null operator, is or contains a Criteria, is a standalone SubQuery or another clause, contains an ON/USING condition or an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), or is a blank or comment-only SqlExpression — none of which can be nested inside a clause
+  - `java.lang.IllegalArgumentException` — if the condition is null, uninitialized or includes a nested clause, criteria, join connector, standalone subquery or standalone quantified operand. A raw predicate must contain SQL tokens and cannot start with a clause or join connector or contain an unterminated block comment
 - **Examples:**
   - ```java
     Where where = Filters.where(Filters.equal("active", true));
@@ -5732,7 +5812,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `expr` (`String`) — the SQL expression as a string (must not be null, empty, or blank)
 - **Returns:** a Where clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if expr is null, empty, or blank (rejected up front, with the same 'expr' cannot be null or empty or blank message as Criteria.Builder.where(String)), if expr contains only SQL comments, or if expr begins with a SQL clause keyword (for example WHERE, ORDER BY, LEFT \[OUTER\] JOIN, UNION) or an ON/USING connector, which cannot be nested inside a clause
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, or blank (including Unicode spaces and control characters, rejected up front with the same 'expr' cannot be null or empty or blank message as Criteria.Builder.where(String)), if expr contains only SQL comments or an unterminated block comment, or if expr begins with a SQL clause keyword (for example WHERE, ORDER BY, LEFT \[OUTER\] JOIN, UNION) or an ON/USING connector, which cannot be nested inside a clause
 - **Examples:**
   - ```java
     Where where = Filters.where("YEAR(created_date) = 2023");
@@ -5757,7 +5837,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `propNames` (`String[]`) — the property/column names to group by ascending
 - **Returns:** a GroupBy clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null or empty, or if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment)
+  - `java.lang.IllegalArgumentException` — if propNames is null or empty, if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment), or if a property name is repeated
 - **Examples:**
   - ```java
     GroupBy groupBy = Filters.groupByAsc("department", "role");
@@ -5769,7 +5849,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `propNames` (`Collection<String>`) — collection of property/column names to group by ascending
 - **Returns:** a GroupBy clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or yields an empty snapshot, or if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment)
+  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or yields an empty snapshot, if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment), or if a property name is repeated
 - **Examples:**
   - ```java
     List<String> columns = Arrays.asList("department", "role");
@@ -5795,7 +5875,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `propNames` (`String[]`) — the property/column names to group by descending
 - **Returns:** a GroupBy clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null or empty, or if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment)
+  - `java.lang.IllegalArgumentException` — if propNames is null or empty, if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment), or if a property name is repeated
 - **Examples:**
   - ```java
     GroupBy groupBy = Filters.groupByDesc("sales", "region");
@@ -5807,7 +5887,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `propNames` (`Collection<String>`) — collection of property/column names to group by descending
 - **Returns:** a GroupBy clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or yields an empty snapshot, or if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment)
+  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or yields an empty snapshot, if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment), or if a property name is repeated
 - **Examples:**
   - ```java
     List<String> columns = Arrays.asList("sales", "region");
@@ -5823,7 +5903,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `propNames` (`String[]`) — the property/column names to group by
 - **Returns:** a GroupBy clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null or empty, or if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment)
+  - `java.lang.IllegalArgumentException` — if propNames is null or empty, if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment), or if a property name is repeated
 - **Examples:**
   - ```java
     GroupBy groupBy = Filters.groupBy("department", "role");
@@ -5837,7 +5917,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `propNames` (`Collection<String>`) — collection of property/column names to group by
 - **Returns:** a GroupBy clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or yields an empty snapshot, or if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment)
+  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or yields an empty snapshot, if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment), or if a property name is repeated
 - **Examples:**
   - ```java
     List<String> columns = Arrays.asList("country", "city");
@@ -5851,7 +5931,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `direction` (`SortDirection`) — the sort direction (ASC or DESC)
 - **Returns:** a GroupBy clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or yields an empty snapshot, if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment), or if direction is null
+  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or yields an empty snapshot, if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment), if a property name is repeated, or if direction is null
 - **Examples:**
   - ```java
     GroupBy groupBy = Filters.groupBy(Arrays.asList("sales", "region"), SortDirection.DESC);
@@ -5879,7 +5959,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `direction2` (`SortDirection`) — second property sort direction
 - **Returns:** a GroupBy clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment), or its direction is null (names and directions are checked pair by pair in signature order, before distinctness), or if the property names are not distinct: each pair assigns that property's direction, so a name may appear only once (names are compared exactly and case-sensitively)
+  - `java.lang.IllegalArgumentException` — if a property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment), or its direction is null (names and directions are checked pair by pair in signature order, before distinctness), or if the property names are not distinct: each pair assigns that property's direction, so a name may appear only once (names are compared case-sensitively, ignoring surrounding whitespace padding, so "a" and " a" are the same name)
 - **Examples:**
   - ```java
     GroupBy groupBy = Filters.groupBy("year", SortDirection.DESC, "month", SortDirection.ASC);
@@ -5896,7 +5976,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `direction3` (`SortDirection`) — third property sort direction
 - **Returns:** a GroupBy clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment), or its direction is null (names and directions are checked pair by pair in signature order, before distinctness), or if the property names are not distinct: each pair assigns that property's direction, so a name may appear only once (names are compared exactly and case-sensitively)
+  - `java.lang.IllegalArgumentException` — if a property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment), or its direction is null (names and directions are checked pair by pair in signature order, before distinctness), or if the property names are not distinct: each pair assigns that property's direction, so a name may appear only once (names are compared case-sensitively, ignoring surrounding whitespace padding, so "a" and " a" are the same name)
 - **Examples:**
   - ```java
     GroupBy groupBy = Filters.groupBy("country", SortDirection.ASC, "state", SortDirection.ASC, "city", SortDirection.DESC);
@@ -5910,7 +5990,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `groupings` (`Map<String, SortDirection>`) — map of property names to sort directions (should be a java.util.LinkedHashMap to preserve order)
 - **Returns:** a GroupBy clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if groupings is null or empty, if any map entry is null, if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment), or if any sort direction is null
+  - `java.lang.IllegalArgumentException` — if groupings is null or empty, if any map entry is null, if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment), if any sort direction is null, or if two distinct keys are equal once surrounding whitespace padding is ignored (such as "a" and " a")
 - **Examples:**
   - ```java
     Map<String, SortDirection> orders = new LinkedHashMap<>();
@@ -5925,7 +6005,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `condition` (`Condition`) — the grouping condition (must not be null)
 - **Returns:** a GroupBy clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if condition is null, has a null operator, is or contains a Criteria, is a standalone SubQuery or another clause, contains an ON/USING condition or an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), or is a blank or comment-only SqlExpression — none of which can be nested inside a clause
+  - `java.lang.IllegalArgumentException` — if the condition is null, uninitialized or includes a nested clause, criteria, join connector, standalone subquery or standalone quantified operand. A raw sort key must contain SQL tokens and cannot start with a clause or join connector or contain an unterminated block comment
 - **Examples:**
   - ```java
     GroupBy groupBy = Filters.groupBy(
@@ -5940,7 +6020,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `condition` (`Condition`) — the condition for the HAVING clause (must not be null)
 - **Returns:** a Having clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if condition is null, has a null operator, is or contains a Criteria, is a standalone SubQuery or another clause, contains an ON/USING condition or an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), or is a blank or comment-only SqlExpression — none of which can be nested inside a clause
+  - `java.lang.IllegalArgumentException` — if the condition is null, uninitialized or includes a nested clause, criteria, join connector, standalone subquery or standalone quantified operand. A raw predicate must contain SQL tokens and cannot start with a clause or join connector or contain an unterminated block comment
 - **Examples:**
   - ```java
     Having having = Filters.having(Filters.greaterThan("COUNT(*)", 5));
@@ -5954,7 +6034,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `expr` (`String`) — the SQL expression as a string (must not be null, empty, or blank)
 - **Returns:** a Having clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if expr is null, empty, or blank (rejected up front, with the same 'expr' cannot be null or empty or blank message as Criteria.Builder.having(String)), if expr contains only SQL comments, or if expr begins with a SQL clause keyword (for example WHERE, ORDER BY, LEFT \[OUTER\] JOIN, UNION) or an ON/USING connector, which cannot be nested inside a clause
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, or blank (including Unicode spaces and control characters, rejected up front with the same 'expr' cannot be null or empty or blank message as Criteria.Builder.having(String)), if expr contains only SQL comments or an unterminated block comment, or if expr begins with a SQL clause keyword (for example WHERE, ORDER BY, LEFT \[OUTER\] JOIN, UNION) or an ON/USING connector, which cannot be nested inside a clause
 - **Examples:**
   - ```java
     Having having = Filters.having("SUM(amount) > 1000");
@@ -5979,7 +6059,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `propNames` (`String[]`) — the property/column names to order by ascending
 - **Returns:** an OrderBy clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null or empty, or if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment)
+  - `java.lang.IllegalArgumentException` — if propNames is null or empty, if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment), or if a property name is repeated
 - **Examples:**
   - ```java
     OrderBy orderBy = Filters.orderByAsc("created_date", "id");
@@ -5991,7 +6071,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `propNames` (`Collection<String>`) — collection of property/column names to order by ascending
 - **Returns:** an OrderBy clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or yields an empty snapshot, or if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment)
+  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or yields an empty snapshot, if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment), or if a property name is repeated
 - **Examples:**
   - ```java
     List<String> columns = Arrays.asList("priority", "created_date");
@@ -6017,7 +6097,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `propNames` (`String[]`) — the property/column names to order by descending
 - **Returns:** an OrderBy clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null or empty, or if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment)
+  - `java.lang.IllegalArgumentException` — if propNames is null or empty, if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment), or if a property name is repeated
 - **Examples:**
   - ```java
     OrderBy orderBy = Filters.orderByDesc("score", "timestamp");
@@ -6029,7 +6109,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `propNames` (`Collection<String>`) — collection of property/column names to order by descending
 - **Returns:** an OrderBy clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or yields an empty snapshot, or if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment)
+  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or yields an empty snapshot, if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment), or if a property name is repeated
 - **Examples:**
   - ```java
     List<String> columns = Arrays.asList("amount", "date");
@@ -6043,7 +6123,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `propNames` (`String[]`) — the property/column names to order by
 - **Returns:** an OrderBy clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null or empty, or if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment)
+  - `java.lang.IllegalArgumentException` — if propNames is null or empty, if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment), or if a property name is repeated
 - **Examples:**
   - ```java
     OrderBy orderBy = Filters.orderBy("last_name", "first_name");
@@ -6055,7 +6135,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `propNames` (`Collection<String>`) — collection of property/column names to order by
 - **Returns:** an OrderBy clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or yields an empty snapshot, or if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment)
+  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or yields an empty snapshot, if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment), or if a property name is repeated
 - **Examples:**
   - ```java
     List<String> columns = Arrays.asList("name", "age");
@@ -6069,7 +6149,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `direction` (`SortDirection`) — the sort direction (ASC or DESC)
 - **Returns:** an OrderBy clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or yields an empty snapshot, if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment), or if direction is null
+  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or yields an empty snapshot, if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment), if a property name is repeated, or if direction is null
 - **Examples:**
   - ```java
     OrderBy orderBy = Filters.orderBy(Arrays.asList("price", "rating"), SortDirection.DESC);
@@ -6097,7 +6177,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `direction2` (`SortDirection`) — second property sort direction
 - **Returns:** an OrderBy clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment), or its direction is null (names and directions are checked pair by pair in signature order, before distinctness), or if the property names are not distinct: each pair assigns that property's direction, so a name may appear only once (names are compared exactly and case-sensitively)
+  - `java.lang.IllegalArgumentException` — if a property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment), or its direction is null (names and directions are checked pair by pair in signature order, before distinctness), or if the property names are not distinct: each pair assigns that property's direction, so a name may appear only once (names are compared case-sensitively, ignoring surrounding whitespace padding, so "a" and " a" are the same name)
 - **Examples:**
   - ```java
     OrderBy orderBy = Filters.orderBy("status", SortDirection.ASC, "priority", SortDirection.DESC);
@@ -6114,7 +6194,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `direction3` (`SortDirection`) — third property sort direction
 - **Returns:** an OrderBy clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment), or its direction is null (names and directions are checked pair by pair in signature order, before distinctness), or if the property names are not distinct: each pair assigns that property's direction, so a name may appear only once (names are compared exactly and case-sensitively)
+  - `java.lang.IllegalArgumentException` — if a property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment), or its direction is null (names and directions are checked pair by pair in signature order, before distinctness), or if the property names are not distinct: each pair assigns that property's direction, so a name may appear only once (names are compared case-sensitively, ignoring surrounding whitespace padding, so "a" and " a" are the same name)
 - **Examples:**
   - ```java
     OrderBy orderBy = Filters.orderBy("year", SortDirection.DESC, "month", SortDirection.DESC, "day", SortDirection.ASC);
@@ -6128,7 +6208,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `orders` (`Map<String, SortDirection>`) — map of property names to sort directions (should be a java.util.LinkedHashMap to preserve order)
 - **Returns:** an OrderBy clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if orders is null or empty, if any map entry is null, if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment), or if any sort direction is null
+  - `java.lang.IllegalArgumentException` — if orders is null or empty, if any map entry is null, if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment), if any sort direction is null, or if two distinct keys are equal once surrounding whitespace padding is ignored (such as "a" and " a")
 - **Examples:**
   - ```java
     Map<String, SortDirection> orders = new LinkedHashMap<>();
@@ -6144,7 +6224,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `condition` (`Condition`) — the ordering condition (must not be null)
 - **Returns:** an OrderBy clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if condition is null, has a null operator, is or contains a Criteria, is a standalone SubQuery or another clause, contains an ON/USING condition or an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), or is a blank or comment-only SqlExpression — none of which can be nested inside a clause
+  - `java.lang.IllegalArgumentException` — if the condition is null, uninitialized or includes a nested clause, criteria, join connector, standalone subquery or standalone quantified operand. A raw sort key must contain SQL tokens and cannot start with a clause or join connector or contain an unterminated block comment
 - **Examples:**
   - ```java
     OrderBy orderBy = Filters.orderBy(
@@ -6159,7 +6239,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `condition` (`Condition`) — the join condition (must not be null)
 - **Returns:** an On clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if condition is null, has a null operator, or is/contains a Criteria, another clause, an ON/USING condition, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if the condition is null, uninitialized or includes a nested clause, criteria, join connector, standalone subquery or standalone quantified operand. A raw predicate must contain SQL tokens and cannot start with a clause or join connector or contain an unterminated block comment
 - **Examples:**
   - ```java
     On on = Filters.on(Filters.expr("users.id = orders.user_id"));
@@ -6173,7 +6253,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `expr` (`String`) — the join condition as a string (must not be null, empty, or blank)
 - **Returns:** an On clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if expr is null, empty, or blank (rejected up front, with the same 'expr' cannot be null or empty or blank message as #where(String)), if expr contains only SQL comments, or if expr begins with a SQL clause keyword (for example WHERE, ORDER BY, LEFT \[OUTER\] JOIN, UNION) or an ON/USING connector, which is not a predicate and cannot be used as a join condition
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, or blank (including Unicode spaces and control characters, rejected up front with the same 'expr' cannot be null or empty or blank message as #where(String)), if expr contains only SQL comments or an unterminated block comment, or if expr begins with a SQL clause keyword (for example WHERE, ORDER BY, LEFT \[OUTER\] JOIN, UNION) or an ON/USING connector, which is not a predicate and cannot be used as a join condition
 - **Examples:**
   - ```java
     On on = Filters.on("users.department_id = departments.id AND users.active = true");
@@ -6186,7 +6266,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `rightPropName` (`String`) — the second column name to join with
 - **Returns:** an On clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if leftPropName or rightPropName is null, empty, or blank, consists only of SQL comments, or contains an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if either column name is null, blank, comment-only or contains an unterminated block comment, or if rightPropName begins a SQL clause or join connector
 - **Examples:**
   - ```java
     On on = Filters.on("user_id", "id");
@@ -6198,7 +6278,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `propNamePairs` (`Map<String, String>`) — map of column name pairs for joining (should be a java.util.LinkedHashMap to preserve order; must not be null or empty)
 - **Returns:** an On clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNamePairs is null, empty, or contains a null entry, a null, empty, or blank column name, or a column name consisting only of SQL comments or containing an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if the map is null or empty, an entry is null, either name is null, blank, comment-only or contains an unterminated block comment, or a right-hand name begins a SQL clause or join connector
 - **Examples:**
   - ```java
     Map<String, String> joinPairs = new LinkedHashMap<>();
@@ -6209,26 +6289,24 @@ Factory class for creating SQL Condition objects used in query construction.
     ```
 ##### using(...) -> Using
 - **Signature:** `@Beta public static Using using(final String... columnNames)`
-- **Summary:** Creates a USING clause for JOIN operations with the specified columns.
-- **Contract:**
-  - USING is an alternative to ON when joining tables on columns with the same name.
+- **Summary:** Creates a USING clause for columns with the same name in both joined tables.
 - **Parameters:**
   - `columnNames` (`String[]`) — the column names used for joining
 - **Returns:** a Using clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if columnNames is null, empty, contains a null, empty, or blank element, a qualified (dotted) column name, or a name containing ,, (, or ), or an unquoted name containing a SQL comment token (--, #, or /*)
+  - `java.lang.IllegalArgumentException` — if the array is null or empty or any element is null, blank, qualified, or contains a comma or parenthesis. Quotes and brackets must delimit the whole name and must close unambiguously. Unquoted SQL comment tokens, dollar-quote delimiters, non-whitespace control characters, and an unquoted name of several tokens ("a AS b") or with a non-identifier character (;, ?, *, :) are rejected. See Using#Using(String...)
 - **Examples:**
   - ```java
     Using usingClause = Filters.using("user_id", "department_id");
     // Results in SQL like: USING (user_id, department_id)
     ```
 - **Signature:** `@Beta public static Using using(final Collection<String> columnNames)`
-- **Summary:** Creates a USING clause from a collection of column names for JOIN operations.
+- **Summary:** Creates a USING clause with one unqualified column name per element, in iteration order.
 - **Parameters:**
   - `columnNames` (`Collection<String>`) — collection of column names used for joining
 - **Returns:** a Using clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if columnNames is null, empty, contains a null, empty, or blank element, a qualified (dotted) column name, or a name containing ,, (, or ), or an unquoted name containing a SQL comment token (--, #, or /*)
+  - `java.lang.IllegalArgumentException` — if the collection is null, yields no elements, or any element violates the single-column rules of #using(String...)
 - **Examples:**
   - ```java
     List<String> cols = Arrays.asList("user_id", "department_id");
@@ -6243,7 +6321,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `joinCondition` (`Condition`) — the join condition (must not be null); a plain predicate is rendered with an ON prefix, an On/Using supplies its own keyword — use #crossJoin(String) / #naturalJoin(String) for a join without an explicit condition
 - **Returns:** a Join clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if joinEntity is null, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if joinEntity is null, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment
 - **Examples:**
   - ```java
     Join join = Filters.join("orders",
@@ -6257,7 +6335,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `joinCondition` (`Condition`) — the join condition (must not be null); a plain predicate is rendered with an ON prefix, an On/Using supplies its own keyword — use #crossJoin(String) / #naturalJoin(String) for a join without an explicit condition
 - **Returns:** a Join clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if joinEntities is null or empty, or contains null, empty, blank, or comment-only elements, an element containing an unterminated block comment, or an element containing a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if joinEntities is null or empty, or contains null, empty, blank, or comment-only elements, an element containing an unterminated block comment, or an element containing a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment
 - **Examples:**
   - ```java
     Join join = Filters.join(Arrays.asList("orders", "products"),
@@ -6272,7 +6350,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `joinCondition` (`Condition`) — the join condition (must not be null); a plain predicate is rendered with an ON prefix, an On/Using supplies its own keyword — use #crossJoin(String) / #naturalJoin(String) for a join without an explicit condition
 - **Returns:** a LeftJoin clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if joinEntity is null, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if joinEntity is null, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment
 - **Examples:**
   - ```java
     LeftJoin join = Filters.leftJoin("orders",
@@ -6286,7 +6364,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `joinCondition` (`Condition`) — the join condition (must not be null); a plain predicate is rendered with an ON prefix, an On/Using supplies its own keyword — use #crossJoin(String) / #naturalJoin(String) for a join without an explicit condition
 - **Returns:** a LeftJoin clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if joinEntities is null or empty, or contains null, empty, blank, or comment-only elements, an element containing an unterminated block comment, or an element containing a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if joinEntities is null or empty, or contains null, empty, blank, or comment-only elements, an element containing an unterminated block comment, or an element containing a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment
 - **Examples:**
   - ```java
     LeftJoin join = Filters.leftJoin(Arrays.asList("orders", "order_items"),
@@ -6301,7 +6379,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `joinCondition` (`Condition`) — the join condition (must not be null); a plain predicate is rendered with an ON prefix, an On/Using supplies its own keyword — use #crossJoin(String) / #naturalJoin(String) for a join without an explicit condition
 - **Returns:** a RightJoin clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if joinEntity is null, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if joinEntity is null, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment
 - **Examples:**
   - ```java
     RightJoin join = Filters.rightJoin("users",
@@ -6315,7 +6393,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `joinCondition` (`Condition`) — the join condition (must not be null); a plain predicate is rendered with an ON prefix, an On/Using supplies its own keyword — use #crossJoin(String) / #naturalJoin(String) for a join without an explicit condition
 - **Returns:** a RightJoin clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if joinEntities is null or empty, or contains null, empty, blank, or comment-only elements, an element containing an unterminated block comment, or an element containing a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if joinEntities is null or empty, or contains null, empty, blank, or comment-only elements, an element containing an unterminated block comment, or an element containing a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment
 - **Examples:**
   - ```java
     RightJoin join = Filters.rightJoin(Arrays.asList("departments", "locations"),
@@ -6355,7 +6433,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `joinCondition` (`Condition`) — the join condition (must not be null); a plain predicate is rendered with an ON prefix, an On/Using supplies its own keyword — use #crossJoin(String) / #naturalJoin(String) for a join without an explicit condition
 - **Returns:** a FullJoin clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if joinEntity is null, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if joinEntity is null, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment
 - **Examples:**
   - ```java
     FullJoin join = Filters.fullJoin("employees",
@@ -6369,7 +6447,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `joinCondition` (`Condition`) — the join condition (must not be null); a plain predicate is rendered with an ON prefix, an On/Using supplies its own keyword — use #crossJoin(String) / #naturalJoin(String) for a join without an explicit condition
 - **Returns:** a FullJoin clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if joinEntities is null or empty, or contains null, empty, blank, or comment-only elements, an element containing an unterminated block comment, or an element containing a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if joinEntities is null or empty, or contains null, empty, blank, or comment-only elements, an element containing an unterminated block comment, or an element containing a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment
 - **Examples:**
   - ```java
     FullJoin join = Filters.fullJoin(Arrays.asList("employees", "contractors"),
@@ -6384,7 +6462,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `joinCondition` (`Condition`) — the join condition (must not be null); a plain predicate is rendered with an ON prefix, an On/Using supplies its own keyword — use #crossJoin(String) / #naturalJoin(String) for a join without an explicit condition
 - **Returns:** an InnerJoin clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if joinEntity is null, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if joinEntity is null, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment
 - **Examples:**
   - ```java
     InnerJoin join = Filters.innerJoin("products",
@@ -6398,7 +6476,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `joinCondition` (`Condition`) — the join condition (must not be null); a plain predicate is rendered with an ON prefix, an On/Using supplies its own keyword — use #crossJoin(String) / #naturalJoin(String) for a join without an explicit condition
 - **Returns:** an InnerJoin clause
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if joinEntities is null or empty, or contains null, empty, blank, or comment-only elements, an element containing an unterminated block comment, or an element containing a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if joinEntities is null or empty, or contains null, empty, blank, or comment-only elements, an element containing an unterminated block comment, or an element containing a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment
 - **Examples:**
   - ```java
     InnerJoin join = Filters.innerJoin(Arrays.asList("orders", "order_details"),
@@ -6539,13 +6617,13 @@ Factory class for creating SQL Condition objects used in query construction.
 - **Summary:** Creates an IN condition with an array of object values.
 - **Parameters:**
   - `propName` (`String`) — the property/column name
-  - `values` (`Object[]`) — array of non-null values; a single Collection or array argument (other than byte\[\], which stays one binary value) is treated as the value list itself, so in(p, (Object) List.of(1, 2)) renders p IN (1, 2); to compare against a single collection-valued value, wrap it: in(p, List.of(list)). An Object\[\] holding exactly one array or collection is unpacked the same way. A lone SubQuery is not unpacked: it stays one scalar-subquery value (p IN ((subquery))); use #in(String, SubQuery) for subquery membership
+  - `values` (`Object[]`) — non-null values. This overload expands a single array or collection by one level, so in("id", (Object) List.of(1, 2)) supplies two values. Use a collection such as List.of(list) to supply one collection-valued operand. A byte\[\] passed as Object stays one binary value, while #in(String, byte\[\]) expands the individual bytes. A SubQuery passed as Object stays one scalar value. Passing it as SubQuery selects #in(String, SubQuery) instead.
 - **Returns:** an In condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a scalar subquery operand has a known, non-wildcard projection with more than one column; if propName is null, empty, blank, comment-only, or contains an unterminated block comment, if values is null, empty, or contains null, or if any element is a Condition other than a SqlExpression containing a SQL token or a scalar SubQuery (predicates, clauses, JOIN/ON/USING connectors and All/Any/Some operands are all rejected); or if an element of values is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if the name is null, blank, comment-only or contains an unterminated block comment, if the value list is null, empty or contains null, or if an element is a cyclic array, a NamedProperty, an invalid scalar expression, a subquery of known width other than one or any other unsupported condition
 - **Examples:**
   - ```java
-    In condition = Filters.in("status", new String[] {"active", "pending", "approved"});
+    In condition = Filters.in("status", new Object[] {"active", "pending", "approved"});
     // SQL fragment: status IN ('active', 'pending', 'approved')
     ```
 - **Signature:** `public static In in(final String propName, final Collection<?> values)`
@@ -6555,7 +6633,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `values` (`Collection<?>`) — collection of non-null values
 - **Returns:** an In condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a scalar subquery operand has a known, non-wildcard projection with more than one column; if propName is null, empty, blank, comment-only, or contains an unterminated block comment, if values is null, empty, or contains null, or if any element is a Condition other than a SqlExpression containing a SQL token or a scalar SubQuery (predicates, clauses, JOIN/ON/USING connectors and All/Any/Some operands are all rejected); or if an element of values is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if the name is null, blank, comment-only or contains an unterminated block comment, if the value list is null, empty or contains null, or if an element is a cyclic array, a NamedProperty, an invalid scalar expression, a subquery of known width other than one or any other unsupported condition
 - **Examples:**
   - ```java
     List<String> categories = Arrays.asList("electronics", "books", "toys");
@@ -6566,13 +6644,14 @@ Factory class for creating SQL Condition objects used in query construction.
 - **Summary:** Creates a row value constructor IN condition.
 - **Contract:**
   - The tuple of property values must match one of the supplied value rows.
-  - Every requested map key or bean property must exist, and every resolved tuple element must be non-null.
+  - Map keys and bean properties are read by name and must exist.
+  - Every tuple element must be non-null.
 - **Parameters:**
   - `propNames` (`Collection<String>`) — the property/column names (must not be null or empty and must not contain null/blank names)
-  - `valueRows` (`Collection<?>`) — collection of value rows; each row must resolve to exactly propNames.size() non-null values. A row may be a Collection, Iterable, object array, Map or bean
+  - `valueRows` (`Collection<?>`) — collection of value rows; each row must resolve to exactly propNames.size() non-null values. A row may be a Collection, Iterable, object or primitive array, Map or bean
 - **Returns:** an In condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a scalar subquery operand has a known, non-wildcard projection with more than one column; if propNames is null/empty or contains any null/blank name, if valueRows is null or empty, if any row is null or of an unsupported type, if a positional row's width does not match propNames.size(), if a map key or bean property is missing/unreadable, or if a row element is null, or if any row element is a Condition other than a SqlExpression containing a SQL token or a scalar SubQuery (predicates, clauses, JOIN/ON/USING connectors and All/Any/Some operands are all rejected); or if a row element is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if either collection is null or empty, a name is null, blank, comment-only or contains an unterminated block comment, a row is null, unsupported or has the wrong width, or a requested key or property is missing or unreadable. Tuple elements cannot be null, cyclic arrays, NamedProperty instances, invalid scalar expressions, subqueries of known width other than one, or other conditions
   - `java.lang.UnsupportedOperationException` — if inspected bean metadata uses the long date format for a LocalDate or LocalTime property
   - `java.lang.RuntimeException` — if reading a selected bean property or invoking its getter fails
 - **Examples:**
@@ -6720,13 +6799,13 @@ Factory class for creating SQL Condition objects used in query construction.
 - **Summary:** Creates a NOT IN condition with an array of object values.
 - **Parameters:**
   - `propName` (`String`) — the property/column name
-  - `values` (`Object[]`) — array of non-null values to exclude; a single Collection or array argument (other than byte\[\], which stays one binary value) is treated as the value list itself, so notIn(p, (Object) List.of(1, 2)) renders p NOT IN (1, 2); to compare against a single collection-valued value, wrap it: notIn(p, List.of(list)). An Object\[\] holding exactly one array or collection is unpacked the same way. A lone SubQuery is not unpacked: it stays one scalar-subquery value (p NOT IN ((subquery))); use #notIn(String, SubQuery) for subquery membership
+  - `values` (`Object[]`) — non-null values. This overload expands a single array or collection by one level, so notIn("id", (Object) List.of(1, 2)) supplies two values. Use a collection such as List.of(list) to supply one collection-valued operand. A byte\[\] passed as Object stays one binary value, while #notIn(String, byte\[\]) expands the individual bytes. A SubQuery passed as Object stays one scalar value. Passing it as SubQuery selects #notIn(String, SubQuery) instead.
 - **Returns:** a NotIn condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a scalar subquery operand has a known, non-wildcard projection with more than one column; if propName is null, empty, blank, comment-only, or contains an unterminated block comment, if values is null, empty, or contains null, or if any element is a Condition other than a SqlExpression containing a SQL token or a scalar SubQuery (predicates, clauses, JOIN/ON/USING connectors and All/Any/Some operands are all rejected); or if an element of values is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if the name is null, blank, comment-only or contains an unterminated block comment, if the value list is null, empty or contains null, or if an element is a cyclic array, a NamedProperty, an invalid scalar expression, a subquery of known width other than one or any other unsupported condition
 - **Examples:**
   - ```java
-    NotIn condition = Filters.notIn("role", new String[] {"guest", "banned"});
+    NotIn condition = Filters.notIn("role", new Object[] {"guest", "banned"});
     // SQL fragment: role NOT IN ('guest', 'banned')
     ```
 - **Signature:** `public static NotIn notIn(final String propName, final Collection<?> values)`
@@ -6736,7 +6815,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `values` (`Collection<?>`) — collection of non-null values to exclude
 - **Returns:** a NotIn condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a scalar subquery operand has a known, non-wildcard projection with more than one column; if propName is null, empty, blank, comment-only, or contains an unterminated block comment, if values is null, empty, or contains null, or if any element is a Condition other than a SqlExpression containing a SQL token or a scalar SubQuery (predicates, clauses, JOIN/ON/USING connectors and All/Any/Some operands are all rejected); or if an element of values is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if the name is null, blank, comment-only or contains an unterminated block comment, if the value list is null, empty or contains null, or if an element is a cyclic array, a NamedProperty, an invalid scalar expression, a subquery of known width other than one or any other unsupported condition
 - **Examples:**
   - ```java
     List<String> excludedCountries = Arrays.asList("XX", "YY");
@@ -6747,13 +6826,14 @@ Factory class for creating SQL Condition objects used in query construction.
 - **Summary:** Creates a row value constructor NOT IN condition.
 - **Contract:**
   - The tuple of property values must not match any of the supplied value rows.
-  - Every requested map key or bean property must exist, and every resolved tuple element must be non-null.
+  - Map keys and bean properties are read by name and must exist.
+  - Every tuple element must be non-null.
 - **Parameters:**
   - `propNames` (`Collection<String>`) — the property/column names (must not be null or empty and must not contain null/blank names)
-  - `valueRows` (`Collection<?>`) — collection of value rows to exclude; each row must resolve to exactly propNames.size() non-null values. A row may be a Collection, Iterable, object array, Map or bean
+  - `valueRows` (`Collection<?>`) — collection of value rows to exclude; each row must resolve to exactly propNames.size() non-null values. A row may be a Collection, Iterable, object or primitive array, Map or bean
 - **Returns:** a NotIn condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a scalar subquery operand has a known, non-wildcard projection with more than one column; if propNames is null/empty or contains any null/blank name, if valueRows is null or empty, if any row is null or of an unsupported type, if a positional row's width does not match propNames.size(), if a map key or bean property is missing/unreadable, or if a row element is null, or if any row element is a Condition other than a SqlExpression containing a SQL token or a scalar SubQuery (predicates, clauses, JOIN/ON/USING connectors and All/Any/Some operands are all rejected); or if a row element is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if either collection is null or empty, a name is null, blank, comment-only or contains an unterminated block comment, a row is null, unsupported or has the wrong width, or a requested key or property is missing or unreadable. Tuple elements cannot be null, cyclic arrays, NamedProperty instances, invalid scalar expressions, subqueries of known width other than one, or other conditions
   - `java.lang.UnsupportedOperationException` — if inspected bean metadata uses the long date format for a LocalDate or LocalTime property
   - `java.lang.RuntimeException` — if reading a selected bean property or invoking its getter fails
 - **Examples:**
@@ -6944,16 +7024,14 @@ Factory class for creating SQL Condition objects used in query construction.
     ```
 ##### subQuery(...) -> SubQuery
 - **Signature:** `public static SubQuery subQuery(final Class<?> entityClass, final Collection<String> propNames, final Condition condition)`
-- **Summary:** Creates a SubQuery from an entity class with selected properties and condition.
-- **Contract:**
-  - If condition is not already a Criteria or a clause (such as Where), it is automatically wrapped in a WHERE clause at construction time; condition() on the returned subquery returns the wrapping Where.
+- **Summary:** Creates a structured subquery for an entity class with the supplied projection.
 - **Parameters:**
   - `entityClass` (`Class<?>`) — the entity class representing the table (must not be null)
-  - `propNames` (`Collection<String>`) — collection of property names to select (must not be null or empty, and must not contain null, empty, or blank elements)
-  - `condition` (`Condition`) — the WHERE condition for the subquery; may be null for no WHERE clause. A blank SqlExpression or an empty Criteria is likewise treated as no filter; an empty Junction is preserved as its Boolean identity (for example WHERE 1 = 1)
+  - `propNames` (`Collection<String>`) — nonempty collection of property names or SQL expressions. The subquery separates unambiguous top-level comma lists. Supply one item per entry for dialect-specific quoting.
+  - `condition` (`Condition`) — optional predicate, clause or criteria. Use (Condition) null to omit the trailing condition and distinguish this overload from the one that takes a String. A blank SqlExpression or an empty Criteria also omits the filter. An empty Junction retains its Boolean identity, such as WHERE 1 = 1
 - **Returns:** a SubQuery
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if entityClass is null, if propNames is null or empty, contains a null, empty, or blank element, if condition uses an ON/USING operator, if condition is a Criteria carrying a SELECT modifier (e.g. DISTINCT), or if condition is an ANY/ALL/SOME quantified-subquery operand or a standalone SubQuery (neither of which can be nested inside the generated WHERE clause), or if a nonblank condition expression contains only SQL comments
+  - `java.lang.IllegalArgumentException` — if entityClass is null, if propNames is null or empty, if a projection item is null, blank, comment-only or contains an unterminated block comment, if condition uses an ON/USING operator, if condition is a Criteria carrying a SELECT modifier (e.g. DISTINCT), or if condition is an ANY/ALL/SOME quantified-subquery operand or a standalone SubQuery (neither of which can be nested inside the generated WHERE clause), or if a nonblank condition expression contains only SQL comments or an unterminated block comment
 - **Examples:**
   - ```java
     SubQuery subQuery = Filters.subQuery(User.class,
@@ -6962,14 +7040,14 @@ Factory class for creating SQL Condition objects used in query construction.
     // Generates: SELECT id, name FROM User WHERE active = true
     ```
 - **Signature:** `public static SubQuery subQuery(final Class<?> entityClass, final String propName, final Condition condition)`
-- **Summary:** Creates a structured single-property subquery for an entity class.
+- **Summary:** Creates a structured subquery for an entity class with a single expression or a projection list.
 - **Parameters:**
   - `entityClass` (`Class<?>`) — the entity class (must not be null)
-  - `propName` (`String`) — the property to select (must not be null, empty, or blank)
+  - `propName` (`String`) — the projection, for example "id, name AS displayName". The subquery separates unambiguous top-level items and preserves commas inside expressions such as function calls.
   - `condition` (`Condition`) — the optional query condition; may be null (a blank SqlExpression or an empty Criteria is likewise treated as no filter)
 - **Returns:** a structured subquery
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if entityClass is null, if propName is null, empty, or blank, if condition uses an ON/USING operator, if condition is a Criteria carrying a SELECT modifier (e.g. DISTINCT), or if condition is an ANY/ALL/SOME quantified-subquery operand or a standalone SubQuery (neither of which can be nested inside the generated WHERE clause), or if a nonblank condition expression contains only SQL comments
+  - `java.lang.IllegalArgumentException` — if entityClass is null, if a projection item is null, blank, comment-only or contains an unterminated block comment, if condition uses an ON/USING operator, if condition is a Criteria carrying a SELECT modifier (e.g. DISTINCT), or if condition is an ANY/ALL/SOME quantified-subquery operand or a standalone SubQuery (neither of which can be nested inside the generated WHERE clause), or if a nonblank condition expression contains only SQL comments or an unterminated block comment
 - **Examples:**
   - ```java
     SubQuery subQuery = Filters.subQuery(User.class, "id", Filters.equal("active", true));
@@ -6981,11 +7059,11 @@ Factory class for creating SQL Condition objects used in query construction.
   - When rendered by a configured SqlBuilder, detected identifiers may still be converted according to its naming policy.
 - **Parameters:**
   - `entityClass` (`Class<?>`) — the entity class representing the table (must not be null)
-  - `propNames` (`Collection<String>`) — collection of property names to select (must not be null or empty, and must not contain null, empty, or blank elements)
-  - `expr` (`String`) — the WHERE condition as a raw SQL string (must not be null; may be empty or blank for no filter condition; text that itself begins with a clause keyword such as WHERE ... or ORDER BY ... is appended verbatim rather than wrapped in WHERE)
+  - `propNames` (`Collection<String>`) — nonempty collection of property names or SQL expressions. The subquery separates unambiguous top-level comma lists. Supply one item per entry for dialect-specific quoting.
+  - `expr` (`String`) — non-null raw SQL. Blank text omits the filter. A predicate receives a WHERE prefix. For text that already starts with a clause such as WHERE or ORDER BY, a nested query builder preserves the clause and requires it to have no parameter markers. Standalone SubQuery#toSql(com.landawn.abacus.util.NamingPolicy) can still convert identifiers. Use typed clauses or Criteria for set-operation operands
 - **Returns:** a SubQuery
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if entityClass is null, if propNames is null or empty, contains a null, empty, or blank element, or if expr is null, or if expr begins with an ON/USING keyword (not a valid subquery filter), or if a nonblank expr contains only SQL comments
+  - `java.lang.IllegalArgumentException` — if entityClass is null, if propNames is null or empty, if a projection item is null, blank, comment-only or contains an unterminated block comment, or if expr is null, or if expr begins with an ON/USING keyword (not a valid subquery filter), or if a nonblank expr contains only SQL comments or an unterminated block comment
 - **Examples:**
   - ```java
     SubQuery subQuery = Filters.subQuery(Product.class,
@@ -6995,16 +7073,14 @@ Factory class for creating SQL Condition objects used in query construction.
     ```
 - **See also:** #subQuery(String, Collection, String)
 - **Signature:** `public static SubQuery subQuery(final String entityName, final Collection<String> propNames, final Condition condition)`
-- **Summary:** Creates a SubQuery from an entity name with selected properties and condition.
-- **Contract:**
-  - If condition is not already a Criteria or a clause (such as Where), it is automatically wrapped in a WHERE clause at construction time; condition() on the returned subquery returns the wrapping Where.
+- **Summary:** Creates a structured subquery for an entity name with the supplied projection.
 - **Parameters:**
   - `entityName` (`String`) — the entity/table name (must not be null, empty, or blank)
-  - `propNames` (`Collection<String>`) — collection of property names to select (must not be null or empty, and must not contain null, empty, or blank elements)
-  - `condition` (`Condition`) — the WHERE condition for the subquery; may be null for no WHERE clause. A blank SqlExpression or an empty Criteria is likewise treated as no filter; an empty Junction is preserved as its Boolean identity (for example WHERE 1 = 1)
+  - `propNames` (`Collection<String>`) — nonempty collection of property names or SQL expressions. The subquery separates unambiguous top-level comma lists. Supply one item per entry for dialect-specific quoting.
+  - `condition` (`Condition`) — optional predicate, clause or criteria. Use (Condition) null to omit the trailing condition and distinguish this overload from the one that takes a String. A blank SqlExpression or an empty Criteria also omits the filter. An empty Junction retains its Boolean identity, such as WHERE 1 = 1
 - **Returns:** a SubQuery
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if entityName is null, empty, or blank, if propNames is null or empty, contains a null, empty, or blank element, if condition uses an ON/USING operator, if condition is a Criteria carrying a SELECT modifier (e.g. DISTINCT), or if condition is an ANY/ALL/SOME quantified-subquery operand or a standalone SubQuery (neither of which can be nested inside the generated WHERE clause), or if a nonblank condition expression contains only SQL comments
+  - `java.lang.IllegalArgumentException` — if propNames is null or empty, if the entity name or a projection item is null, blank, comment-only or contains an unterminated block comment, if condition uses an ON/USING operator, if condition is a Criteria carrying a SELECT modifier (e.g. DISTINCT), or if condition is an ANY/ALL/SOME quantified-subquery operand or a standalone SubQuery (neither of which can be nested inside the generated WHERE clause), or if a nonblank condition expression contains only SQL comments or an unterminated block comment
 - **Examples:**
   - ```java
     SubQuery subQuery = Filters.subQuery("users",
@@ -7013,14 +7089,14 @@ Factory class for creating SQL Condition objects used in query construction.
     // Generates: SELECT id, email FROM users WHERE email LIKE '%@company.com'
     ```
 - **Signature:** `public static SubQuery subQuery(final String entityName, final String propName, final Condition condition)`
-- **Summary:** Creates a structured single-property subquery for an entity name.
+- **Summary:** Creates a structured subquery for an entity name with a single expression or a projection list.
 - **Parameters:**
   - `entityName` (`String`) — the entity/table name (must not be null, empty, or blank)
-  - `propName` (`String`) — the property to select (must not be null, empty, or blank)
+  - `propName` (`String`) — the projection, for example "id, name AS displayName". The subquery separates unambiguous top-level items and preserves commas inside expressions such as function calls.
   - `condition` (`Condition`) — the optional query condition; may be null (a blank SqlExpression or an empty Criteria is likewise treated as no filter)
 - **Returns:** a structured subquery
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if entityName or propName is null, empty, or blank, if condition uses an ON/USING operator, if condition is a Criteria carrying a SELECT modifier (e.g. DISTINCT), or if condition is an ANY/ALL/SOME quantified-subquery operand or a standalone SubQuery (neither of which can be nested inside the generated WHERE clause), or if a nonblank condition expression contains only SQL comments
+  - `java.lang.IllegalArgumentException` — if the entity name or a projection item is null, blank, comment-only or contains an unterminated block comment, if condition uses an ON/USING operator, if condition is a Criteria carrying a SELECT modifier (e.g. DISTINCT), or if condition is an ANY/ALL/SOME quantified-subquery operand or a standalone SubQuery (neither of which can be nested inside the generated WHERE clause), or if a nonblank condition expression contains only SQL comments or an unterminated block comment
 - **Examples:**
   - ```java
     SubQuery subQuery = Filters.subQuery("users", "id", Filters.equal("active", true));
@@ -7032,11 +7108,11 @@ Factory class for creating SQL Condition objects used in query construction.
   - When rendered by a configured SqlBuilder, detected identifiers may still be converted according to its naming policy.
 - **Parameters:**
   - `entityName` (`String`) — the entity/table name (must not be null, empty, or blank)
-  - `propNames` (`Collection<String>`) — collection of property names to select (must not be null or empty, and must not contain null, empty, or blank elements)
-  - `expr` (`String`) — the WHERE condition as a raw SQL string (must not be null; may be empty or blank for no filter condition; text that itself begins with a clause keyword such as WHERE ... or ORDER BY ... is appended verbatim rather than wrapped in WHERE)
+  - `propNames` (`Collection<String>`) — nonempty collection of property names or SQL expressions. The subquery separates unambiguous top-level comma lists. Supply one item per entry for dialect-specific quoting.
+  - `expr` (`String`) — non-null raw SQL. Blank text omits the filter. A predicate receives a WHERE prefix. For text that already starts with a clause such as WHERE or ORDER BY, a nested query builder preserves the clause and requires it to have no parameter markers. Standalone SubQuery#toSql(com.landawn.abacus.util.NamingPolicy) can still convert identifiers. Use typed clauses or Criteria for set-operation operands
 - **Returns:** a SubQuery
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if entityName is null, empty, or blank, if propNames is null or empty, contains a null, empty, or blank element, or if expr is null, or if expr begins with an ON/USING keyword (not a valid subquery filter), or if a nonblank expr contains only SQL comments
+  - `java.lang.IllegalArgumentException` — if propNames is null or empty, if the entity name or a projection item is null, blank, comment-only or contains an unterminated block comment, or if expr is null, or if expr begins with an ON/USING keyword (not a valid subquery filter), or if a nonblank expr contains only SQL comments or an unterminated block comment
 - **Examples:**
   - ```java
     SubQuery subQuery = Filters.subQuery("products",
@@ -7052,7 +7128,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `sql` (`String`) — the complete SQL for the subquery (must not be null, empty, or blank)
 - **Returns:** a SubQuery
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if sql is null, empty, or blank; contains malformed placeholder text such as an unclosed #{...} marker; contains a named (:name) or MyBatis #{...} placeholder; contains a positional ? placeholder (this overload carries no bindings); or contains an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if the SQL is null, blank, comment-only, has an unterminated block comment, contains malformed, named, MyBatis or positional placeholders, or the visibility of a question mark depends on whether block comments nest
 - **Examples:**
   - ```java
     SubQuery subQuery = Filters.subQuery("orders",
@@ -7069,7 +7145,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - `sql` (`String`) — the complete SQL for the subquery (must not be null, empty, or blank)
 - **Returns:** a SubQuery
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if sql is null, empty, or blank; contains malformed placeholder text such as an unclosed #{...} marker; contains a named (:name) or MyBatis #{...} placeholder; contains a positional ? placeholder (this overload carries no bindings); or contains an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if the SQL is null, blank, comment-only, has an unterminated block comment, contains malformed, named, MyBatis or positional placeholders, or the visibility of a question mark depends on whether block comments nest
 - **Examples:**
   - ```java
     SubQuery subQuery = Filters.subQuery(
@@ -7078,17 +7154,17 @@ Factory class for creating SQL Condition objects used in query construction.
     // Generates: SELECT user_id FROM orders WHERE total > 1000 GROUP BY user_id
     ```
 - **Signature:** `public static SubQuery subQuery(final String sql, final Collection<?> parameters)`
-- **Summary:** Creates a raw SubQuery with positional JDBC bindings.
+- **Summary:** Creates a raw SubQuery with positional JDBC bindings in encounter order.
 - **Contract:**
-  - The complete SQL is retained verbatim; parameters is defensively copied and must have exactly one value for each positional ?
   - When this subquery is embedded in a SqlBuilder, those placeholders are converted to the builder's named or MyBatis parameter style, or their values are inlined for a raw-SQL policy.
   - As with every raw SQL API, the SQL structure itself must not come from untrusted input.
+  - The remaining markers must still correspond to their bindings after substitution.
 - **Parameters:**
   - `sql` (`String`) — complete raw query-expression text (must not be null, empty, or blank)
   - `parameters` (`Collection<?>`) — positional binding values in placeholder encounter order (must not be null); individual values may be null
 - **Returns:** a raw SubQuery carrying an immutable binding snapshot
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if sql is null, empty, or blank; parameters is null; the SQL contains malformed placeholder text such as an unclosed #{...} marker; contains an unterminated block comment; a named (:name) or MyBatis #{...} marker is present; the placeholder and binding counts differ; the SQL is not a statement ParsedSql recognizes (a query such as SELECT, WITH, VALUES or TABLE, or a DML statement) but contains a ? outside quoted text and comments; an object-array binding contains a direct or indirect cycle; a binding is a SqlExpression that is blank, comment-only, or contains parameter markers of its own (such as #QME); or a binding is any other Condition (a predicate, or a structured or builder-backed subquery)
+  - `java.lang.IllegalArgumentException` — if the SQL is null, blank, comment-only, has an unterminated block comment, contains malformed, named or MyBatis markers, or uses a question mark whose meaning depends on comment nesting or cannot be determined by ParsedSql. The bindings must be present and match the positional markers. Cyclic arrays, NamedProperty instances, predicates, structured subqueries and builder snapshots cannot serve as bindings. A bound SQL expression cannot be blank, comment-only, start with a clause or join connector, or contain an unterminated block comment or its own parameter markers. Substitution must preserve the remaining placeholders and leave block comments closed
 - **Examples:**
   - ```java
     SubQuery subQuery = Filters.subQuery(
@@ -7136,6 +7212,7 @@ Factory class for creating SQL Condition objects used in query construction.
   - The expression is trimmed, its internal whitespace collapsed and its SQL keywords upper-cased; a "LIMIT " prefix is prepended when it begins with a digit.
   - It must be one of LIMIT count, LIMIT count OFFSET offset, MySQL's LIMIT offset, count, or the SQL:2008 \[OFFSET offset ROW\[S\]\] FETCH FIRST|NEXT count ROW\[S\] ONLY forms, where every number is a non-negative integer literal.
   - When rendered by a SQL builder, a resolved expression is emitted in the target dialect's pagination syntax (so MySQL's comma form and the FETCH forms are re-rendered per dialect).
+  - On UPDATE and DELETE, an explicit zero offset is treated as absent even when the count exceeds the int range.
 - **Parameters:**
   - `expr` (`String`) — the limit expression as a string (must not be null, empty, or blank, and must match one of the accepted forms)
 - **Returns:** a Limit clause
@@ -7172,7 +7249,7 @@ Represents a parsed SQL statement with support for named parameters and paramete
   - `sql` (`String`) — the SQL string to parse (must not be null, empty, or blank)
 - **Returns:** a ParsedSql instance for the given SQL (typically a cached instance, unless the SQL is longer than 4096 characters or the JVM is shutting down, which closes the cache)
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if sql is null, empty, or blank (including SQL made up only of characters that String#trim() removes, such as control characters); or if parameter detection in a recognized data-operation statement finds mixed styles (?, :propName, #{propName}), an iBatis/MyBatis parameter missing its closing brace or with an empty property name before its ':' or ',' (#{:id}), an invisible identifier-ignorable character (such as U+200B or a control character; U+200C/U+200D are allowed) inside a colon-style or iBatis/MyBatis parameter name, an unpaired UTF-16 surrogate in, immediately before, or immediately after a prospective colon-style name, or an unpaired surrogate directly after a '?' opening the content of a standalone bracket group
+  - `java.lang.IllegalArgumentException` — if sql is null, empty, or blank (including SQL made up only of characters that String#trim() removes, such as control characters); or if parameter detection in a recognized data-operation statement finds mixed styles (?, :propName, #{propName}), an iBatis/MyBatis parameter missing its closing brace or with an empty property name before its ':' or ',' (#{:id}), an invisible identifier-ignorable character (such as U+200B or a control character; U+200C/U+200D are allowed) inside a colon-style or iBatis/MyBatis parameter name, an unpaired UTF-16 surrogate inside a parameter name or immediately before or after a prospective colon-style name, or an unpaired surrogate directly after a '?' opening the content of a standalone bracket group
 - **Examples:**
   - ```java
     // Using named parameters
@@ -7187,6 +7264,16 @@ Represents a parsed SQL statement with support for named parameters and paramete
     ParsedSql ps3 = ParsedSql.parse("UPDATE users SET status = ? WHERE id = ?");
     System.out.println(ps3.parameterCount());   // 2
     ```
+##### canFollowJsonQuestionOperator(...) -> boolean
+- **Signature:** `@Internal public static boolean canFollowJsonQuestionOperator(final String word)`
+- **Summary:** Checks whether a token can be the right operand of a JSON question-mark operator after a value.
+- **Contract:**
+  - Callers must distinguish a pagination marker such as OFFSET ?
+- **Parameters:**
+  - `word` (`String`) — the first token after the question mark
+- **Returns:** whether the token can start the key expression
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if the colon at the start of word is immediately followed by an unpaired UTF-16 surrogate
 
 #### Public Instance Methods
 ##### originalSql(...) -> String
@@ -7216,9 +7303,11 @@ Represents a parsed SQL statement with support for named parameters and paramete
     // Returns: "SELECT * FROM users WHERE id = ? AND status = ?"
     
     // Use with PreparedStatement
-    PreparedStatement stmt = connection.prepareStatement(parsed.parameterizedSql());
-    stmt.setLong(1, userId);
-    stmt.setString(2, status);
+    try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+        stmt.setLong(1, userId);
+        stmt.setString(2, status);
+        // Execute the query and read its rows here.
+    }
     ```
 ##### namedParameters(...) -> ImmutableList<String>
 - **Signature:** `public ImmutableList<String> namedParameters()`
@@ -7326,6 +7415,28 @@ Utility class for handling database query operations, entity-column mappings, an
 - (none)
 
 #### Public Static Methods
+##### sqlKeywords(...) -> Set<String>
+- **Signature:** `@Internal public static Set<String> sqlKeywords()`
+- **Summary:** Returns the immutable set of tokens excluded from SQL identifier conversion.
+- **Parameters:**
+  - (none)
+- **Returns:** case-sensitive SQL tokens shared by the expression and query renderers
+- **Examples:**
+  - ```java
+    QueryUtil.sqlKeywords().contains("CURRENT_USER");   // true
+    QueryUtil.sqlKeywords().contains("current_user");   // false
+    ```
+##### isSqlLiteralKeyword(...) -> boolean
+- **Signature:** `@Internal public static boolean isSqlLiteralKeyword(final String token)`
+- **Summary:** Tests for a null or truth-value literal or the DEFAULT assignment keyword.
+- **Parameters:**
+  - `token` (`String`) — a single unquoted token, possibly null
+- **Returns:** whether the token spells NULL, TRUE, FALSE, UNKNOWN or DEFAULT, ignoring ASCII case
+- **Examples:**
+  - ```java
+    QueryUtil.isSqlLiteralKeyword("TrUe");        // true
+    QueryUtil.isSqlLiteralKeyword("trueValue");   // false
+    ```
 ##### propToColumnInfoMap(...) -> ImmutableMap<String, ColumnInfo>
 - **Signature:** `@Beta @Internal public static ImmutableMap<String, ColumnInfo> propToColumnInfoMap(final Class<?> entityClass, final NamingPolicy namingPolicy)`
 - **Summary:** Returns column information keyed by both property names and mapped column names.
@@ -7356,12 +7467,38 @@ Utility class for handling database query operations, entity-column mappings, an
 - **See also:** #propToColumnNameMap(Class, NamingPolicy)
 ##### hasUnterminatedBlockComment(...) -> boolean
 - **Signature:** `@Internal public static boolean hasUnterminatedBlockComment(final String sql)`
-- **Summary:** Reports whether sql opens a /* block comment that is never closed under any of its plausible lexical readings: string literals with or without backslash escapes, a -- comment ended by any line break or, as in MySQL and SQLite, only by '\\n', a # that starts a line comment (MySQL) or not, \[...\] as a quoted identifier (SQL Server) or not, block comments that nest (PostgreSQL, SQL Server, H2) or not, a -- that starts a comment wherever it occurs or, as in MySQL and MariaDB, only before whitespace, a control character or the end of the text (there the /* of t --/* opens a block comment), and PostgreSQL dollar-quoted strings ($$...$$, $tag$...$tag$) or none (in $$'$$ /* x ' only the dollar-quote reading leaves the comment open).
+- **Summary:** Reports whether at least one plausible lexical reading of sql leaves a /* block comment open.
 - **Parameters:**
   - `sql` (`String`) — the text to scan (must not be null)
 - **Returns:** true if text appended after sql could continue an open block comment
 - **Throws:**
   - `java.lang.IllegalArgumentException` — if sql is null
+- **Examples:**
+  - ```java
+    String close = "*" + "/";
+    QueryUtil.hasUnterminatedBlockComment("/* outer /* inner " + close);   // true
+    QueryUtil.hasUnterminatedBlockComment("SELECT '/*'");                  // false
+    ```
+##### withExecutableCommentDelimitersBlanked(...) -> String
+- **Signature:** `@Internal public static String withExecutableCommentDelimitersBlanked(final String sql)`
+- **Summary:** Returns sql with the delimiters of every MySQL/MariaDB executable comment (/*!, /*M! and an optional version number, and the closing */) replaced by spaces, or null if it has none.
+- **Contract:**
+  - and an optional version number, and the closing */) replaced by spaces, or null if it has none.
+- **Parameters:**
+  - `sql` (`String`) — the SQL text (must not be null)
+- **Returns:** the text with executable-comment delimiters blanked, or null if sql has no executable comment
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if sql is null
+##### mayStartArrayAccess(...) -> boolean
+- **Signature:** `@Internal public static boolean mayStartArrayAccess(final String sql, final int bracket)`
+- **Summary:** Reports whether the '\[' at bracket can open a PostgreSQL/standard array subscript or ARRAY\[...\] constructor rather than a SQL Server/SQLite bracket-quoted identifier.
+- **Parameters:**
+  - `sql` (`String`) — the SQL text to inspect (must not be null)
+  - `bracket` (`int`) — the index of '\[' in sql
+- **Returns:** true if the preceding token indicates an array subscript or constructor
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if sql is null
+  - `java.lang.IndexOutOfBoundsException` — if bracket is negative or not less than sql.length()
 ##### dollarQuoteEnd(...) -> int
 - **Signature:** `@Internal public static int dollarQuoteEnd(final String sql, final int index)`
 - **Summary:** Returns the index just past the PostgreSQL dollar-quoted string ($$...$$ or $tag$...$tag$) that opens at index, 0 if none opens there, or -1 if it is never closed.
@@ -7372,6 +7509,24 @@ Utility class for handling database query operations, entity-column mappings, an
 - **Throws:**
   - `java.lang.IllegalArgumentException` — if sql is null
   - `java.lang.IndexOutOfBoundsException` — if index is negative or not less than sql.length()
+- **Signature:** `@Internal public static int dollarQuoteEnd(final String sql, final int index, final boolean h2)`
+- **Summary:** Returns the index just past the closing tag of a dollar-quoted literal starting at index, 0 if no dollar quote opens there, or -1 if unterminated.
+- **Parameters:**
+  - `sql` (`String`) — the text to scan (must not be null)
+  - `index` (`int`) — an index of sql
+  - `h2` (`boolean`) — if true, only bare $$ opens a dollar-quoted literal (H2 rules); if false, tagged $tag$ delimiters are also recognized (PostgreSQL rules)
+- **Returns:** the index just past the closing tag, 0, or -1
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if sql is null
+  - `java.lang.IndexOutOfBoundsException` — if index is negative or not less than sql.length()
+##### hashPrefixedIdentifierMatcher(...) -> java.util.function.IntPredicate
+- **Signature:** `@Internal public static java.util.function.IntPredicate hashPrefixedIdentifierMatcher(final String sql)`
+- **Summary:** Returns a predicate matching '#' positions in sql that SqlParser classifies as SQL Server temporary-table identifiers (evaluated in synthetic FROM context) rather than MySQL hash comments.
+- **Parameters:**
+  - `sql` (`String`) — the SQL fragment to inspect (must not be null)
+- **Returns:** predicate accepting a zero-based index into sql
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if sql is null
 ##### nestedBlockCommentEnd(...) -> int
 - **Signature:** `@Internal public static int nestedBlockCommentEnd(final String sql, final int fromIndex)`
 - **Summary:** Returns the index of the closing star-slash of a block comment whose body starts at fromIndex, counting each nested /* as another level (PostgreSQL, SQL Server and H2 nest block comments), or -1 if the comment never closes.
@@ -7390,6 +7545,11 @@ Utility class for handling database query operations, entity-column mappings, an
 - **Returns:** sql, or sql followed by a newline when it ends inside a -- or # comment
 - **Throws:**
   - `java.lang.IllegalArgumentException` — if sql is null
+- **Examples:**
+  - ```java
+    QueryUtil.terminateLineComment("id -- key");   // "id -- key\n"
+    QueryUtil.terminateLineComment("'--'");        // "'--'"
+    ```
 ##### positionalParameterOffsets(...) -> int\[\]
 - **Signature:** `@Internal public static int[] positionalParameterOffsets(final String sql)`
 - **Summary:** Returns the character offsets, in sql itself, of exactly the positional ? placeholders that ParsedSql#parameterCount() counts, in ascending order: a ? inside a quoted literal, a quoted identifier or a comment, and a PostgreSQL JSON ? operator, is never listed; text that ParsedSql does not recognize as a data operation statement carries none.
@@ -7505,7 +7665,7 @@ Utility class for handling database query operations, entity-column mappings, an
 - **Parameters:**
   - `entityClass` (`Class<?>`) — the entity class to analyze (must not be null)
   - `includeSubEntityProperties` (`boolean`) — true to include nested entity properties, false for top-level only
-  - `excludedPropNames` (`Set<String>`) — set of property names to exclude (nullable). When sub-entity properties are included, excluding a root such as "address" also excludes descendants such as "address.street". When includeSubEntityProperties is true, null entries in this set are ignored.
+  - `excludedPropNames` (`Set<String>`) — set of property names to exclude (nullable). When sub-entity properties are included, excluding a root such as "address" also excludes descendants such as "address.street". A SortedSet applies its ordering to both complete names and their ancestors. Other sets match nested paths by exact spelling and ignore null entries. Top-level-only selection uses the supplied set's Set#contains(Object) semantics.
 - **Returns:** an immutable list of property names suitable for SELECT operations
 - **Throws:**
   - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class
@@ -7640,7 +7800,7 @@ Utility class for handling database query operations, entity-column mappings, an
   - `placeholderCount` (`int`) — the number of question marks to generate (must not be negative)
 - **Returns:** a string containing placeholderCount question marks separated by ", ", or empty string if placeholderCount is 0
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if placeholderCount is negative
+  - `java.lang.IllegalArgumentException` — if placeholderCount is negative or the result would exceed the conservative array length limit of Integer.MAX_VALUE - 8 characters
 - **Examples:**
   - ```java
     String placeholders = QueryUtil.placeholders(3);
@@ -7648,13 +7808,21 @@ Utility class for handling database query operations, entity-column mappings, an
     String sql = "INSERT INTO users (name, email, age) VALUES (" + placeholders + ")";
     // Result: "INSERT INTO users (name, email, age) VALUES (?, ?, ?)"
     ```
+##### appendBindings(...) -> void
+- **Signature:** `@Internal public static void appendBindings(final List<Object> target, final Collection<?> bindings)`
+- **Summary:** Appends a snapshot of already prepared bind values in iteration order.
+- **Parameters:**
+  - `target` (`List<Object>`) — the destination parameter buffer (must not be null)
+  - `bindings` (`Collection<?>`) — the bindings to append, possibly containing nulls (must not be null)
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if target or bindings is null
 ##### convertIdentifier(...) -> String
 - **Signature:** `public static String convertIdentifier(final String identifier, final NamingPolicy namingPolicy)`
 - **Summary:** Converts a SQL identifier (a column or property name, optionally qualified such as t.firstName) with the given naming policy while preserving the leading and trailing underscore runs of every dot-separated segment.
 - **Contract:**
-  - The text must be an identifier: each segment is handed to the naming policy as a whole, so expression text is rewritten, not tokenized.
+  - The text must be an identifier.
   - A property name that may be an expression must go through #convertPropName(String, NamingPolicy) instead, which renders such text with the raw-expression token loop (#appendRawExpression), as SqlExpression and the builders do.
-  - Usage Examples: Qualified names consisting only of lowercase ASCII letters, non-adjacent underscores, and dots are reused under SNAKE_CASE, avoiding temporary segment strings when rendering common join predicates such as u.id = a.user_id.
+  - Usage Examples: Qualified names consisting only of lowercase ASCII letters, digits, non-adjacent underscores, and dots are reused under SNAKE_CASE, avoiding temporary segment strings when rendering common join predicates such as u.id = a.user_id.
 - **Parameters:**
   - `identifier` (`String`) — the identifier to convert; null and empty strings are returned as-is
   - `namingPolicy` (`NamingPolicy`) — the naming policy to apply to the parts between the underscore runs; null and NamingPolicy#NO_CHANGE return identifier as-is
@@ -7679,6 +7847,8 @@ Utility class for handling database query operations, entity-column mappings, an
 ##### convertPropName(...) -> String
 - **Signature:** `@Internal public static String convertPropName(final String propName, final NamingPolicy namingPolicy)`
 - **Summary:** Converts the property name of a structured condition (such as Binary, In or Between) with the given naming policy.
+- **Contract:**
+  - Complete dollar-quoted literals, hexadecimal literals such as 0xDeadBeef and registered SQL keywords such as CURRENT_USER keep their original text even when every character could occur in an identifier.
 - **Parameters:**
   - `propName` (`String`) — the property name or expression to convert; null and empty strings are returned as-is
   - `namingPolicy` (`NamingPolicy`) — the naming policy to apply; null and NamingPolicy#NO_CHANGE return propName as-is
@@ -7690,8 +7860,11 @@ Utility class for handling database query operations, entity-column mappings, an
     QueryUtil.convertPropName("t.\"First Name\"", NamingPolicy.SNAKE_CASE);          // "t.\"First Name\""
     QueryUtil.convertPropName("COUNT(DISTINCT userId)", NamingPolicy.SNAKE_CASE);    // "COUNT(DISTINCT user_id)"
     QueryUtil.convertPropName("COALESCE(nickName, 'N/A')", NamingPolicy.SNAKE_CASE); // "COALESCE(nick_name, 'N/A')"
+    QueryUtil.convertPropName("$$HelloWorld$$", NamingPolicy.SNAKE_CASE);            // "$$HelloWorld$$"
     QueryUtil.convertPropName("price-tax", NamingPolicy.SNAKE_CASE);                 // "price-tax" (a subtraction)
     QueryUtil.convertPropName("COUNT(user#id)", NamingPolicy.SNAKE_CASE);            // "count(user#id)" (as convertIdentifier)
+    QueryUtil.convertPropName("@rowNum", NamingPolicy.SNAKE_CASE);                   // "@rowNum" (a variable, kept)
+    QueryUtil.convertPropName("CURRENT_USER", NamingPolicy.CAMEL_CASE);              // "CURRENT_USER" (a keyword, kept)
     QueryUtil.convertPropName("COUNT(DISTINCT userId)", NamingPolicy.NO_CHANGE);     // "COUNT(DISTINCT userId)"
     ```
 - **See also:** #convertIdentifier(String, NamingPolicy)
@@ -7699,7 +7872,8 @@ Utility class for handling database query operations, entity-column mappings, an
 - **Signature:** `@Internal public static int appendRawExpression(final StringBuilder sb, final String expr, final List<String> tokens, final SqlParser.Tokenizer tokenizer, final boolean backslashEscapesOnly, final UnaryOperator<String> wordConverter, final UnaryOperator<String> qualifiedPartConverter)`
 - **Summary:** Renders the tokens of a raw SQL expression, converting the identifiers in it.
 - **Contract:**
-  - When a token glues more than a name together, for example scores\[idx + 1\], ARRAY\[1, 2\], unitPrice::numeric or log_${month}, only its leading name is converted, together with a column after a glued marker and a dot (the createdAt in log_${month}.createdAt) and, inside a subscript, the upper bound of a slice (the hi in arr\[lo:hi\]).
+  - When a token glues more than a name together, for example scores\[idx + 1\], ARRAY\[1, 2\], unitPrice::numeric or log_${month}, only its leading name is converted, together with a column after a marker and a dot (the createdAt in ${table}.createdAt or log_${month}.createdAt), the upper bound of a slice (arr\[lo:hi\] or arr\[(lo):hi\]) and a value after a compact key separator in JSON_OBJECT or JSON_OBJECTAGG (JSON_OBJECT('k':firstName)).
+  - A bracketed alias after a scalar function also keeps its spelling when the last argument is an array, as in CARDINALITY(ARRAY\[firstName\])\[ResultAlias\].
   - The caller must terminate a trailing line comment in that text before it appends more SQL.
 - **Parameters:**
   - `sb` (`StringBuilder`) — the builder to append to
@@ -7708,21 +7882,31 @@ Utility class for handling database query operations, entity-column mappings, an
   - `tokenizer` (`SqlParser.Tokenizer`) — the tokenizer that produced tokens; it also tokenizes the interior of array subscripts
   - `backslashEscapesOnly` (`boolean`) — true if the target server reads a backslash before a quote in a string literal as an escape and has no dollar-quoted strings (MySQL), so the tokenizer's reading is taken as authoritative and conversion never stops early. It matches MySQL only for string literals: MySQL applies no backslash escapes inside backtick identifiers, inside "..." identifiers under ANSI_QUOTES, or anywhere under NO_BACKSLASH_ESCAPES
   - `wordConverter` (`UnaryOperator<String>`) — converts an identifier; it applies any SQL keyword exemption itself
-  - `qualifiedPartConverter` (`UnaryOperator<String>`) — converts a name that follows a delimited qualifier (the firstName in "T".firstName) or a glued marker (the createdAt in log_${month}.createdAt)
+  - `qualifiedPartConverter` (`UnaryOperator<String>`) — converts a name following a delimited qualifier, a spaced qualification dot or a glued marker, such as "T".firstName, t . firstName or log_${month}.createdAt
 - **Returns:** the index in expr from which it was appended verbatim, or -1 if every token was rendered
 - **Throws:**
   - `java.lang.IllegalArgumentException` — if any argument is null
+- **Examples:**
+  - ```java
+    StringBuilder output = new StringBuilder();
+    String expression = "cost+tax";
+    SqlParser.Tokenizer tokenizer = SqlParser.tokenizer();
+    int from = QueryUtil.appendRawExpression(output, expression, tokenizer.tokenize(expression), tokenizer,
+            false, String::toUpperCase, String::toUpperCase);   // -1, all tokens rendered
+    output.toString();   // "COST+TAX"
+    ```
 ##### tableAlias(...) -> String
 - **Signature:** `@Internal public static String tableAlias(final Class<?> entityClass)`
-- **Summary:** Returns the table alias from the @Table annotation on the entity class.
+- **Summary:** Returns the column qualifier from the entity's @Table alias.
 - **Contract:**
+  - A line break anywhere in the declaration is invalid, and an unquoted AS must be followed by an identifier.
   - If no @Table annotation exists, this method returns null.
   - If @Table is present but the alias attribute is not specified, or is blank (whitespace only), this method returns an empty string, as #tableNameAndAlias(Class) and the builders treat a blank alias as no alias.
 - **Parameters:**
   - `entityClass` (`Class<?>`) — the entity class to check (must not be null)
 - **Returns:** the table alias if defined in @Table annotation, empty string if @Table is present but alias is not set (or is blank), or null if no @Table annotation exists
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if entityClass is null
+  - `java.lang.IllegalArgumentException` — if entityClass is null, or its alias contains a line break or lacks an identifier after a single optional AS
 - **Examples:**
   - ```java
     // Given: @Table(name = "users", alias = "u") on User class
@@ -7737,26 +7921,88 @@ Utility class for handling database query operations, entity-column mappings, an
     String alias3 = QueryUtil.tableAlias(LogEntry.class);
     // Returns: null
     ```
+##### stripControlAndSpacePadding(...) -> String
+- **Signature:** `@Internal public static String stripControlAndSpacePadding(final String str)`
+- **Summary:** Removes leading and trailing characters that #isBlankOrControlOrSpaceOnly(String) treats as blank, including ASCII controls, DEL and nonbreaking spaces.
+- **Parameters:**
+  - `str` (`String`) — the text to strip, possibly null
+- **Returns:** the stripped text, or the original reference if it is null or has no padding
+- **Examples:**
+  - ```java
+    QueryUtil.stripControlAndSpacePadding(" AS t\t");   // "AS t"
+    QueryUtil.stripControlAndSpacePadding(null);             // null
+    ```
 ##### isBlankOrControlOrSpaceOnly(...) -> boolean
 - **Signature:** `@Internal public static boolean isBlankOrControlOrSpaceOnly(final String str)`
 - **Summary:** Returns whether str is null, empty, or consists solely of ASCII control characters (<= ' ' and DEL, U+007F), Java whitespace (Character#isWhitespace(char)), or Unicode space characters (Character#isSpaceChar(char), including U+00A0, U+2007, and U+202F).
 - **Parameters:**
   - `str` (`String`) — the text to inspect; may be null
 - **Returns:** true if str is null, empty, or contains only such characters
+- **Examples:**
+  - ```java
+    QueryUtil.isBlankOrControlOrSpaceOnly("  \t");   // true
+    QueryUtil.isBlankOrControlOrSpaceOnly(" id ");        // false
+    ```
+##### tokenizeExpression(...) -> List<String>
+- **Signature:** `@Internal public static List<String> tokenizeExpression(final String sql)`
+- **Summary:** Tokenizes a condition for rendering with the default separators, keeping nested block comments intact so an internal quote or line comment cannot hide the following predicate.
+- **Parameters:**
+  - `sql` (`String`) — the expression to render
+- **Returns:** tokens in source order
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if sql is null
+- **Examples:**
+  - ```java
+    QueryUtil.tokenizeExpression("price+tax");   // ["price", "+", "tax"]
+    ```
 ##### hasSqlTokenOutsideComments(...) -> boolean
 - **Signature:** `@Internal public static boolean hasSqlTokenOutsideComments(final String sql)`
-- **Summary:** Returns whether sql contains at least one non-whitespace, non-Unicode-space SQL token outside line, hash, and block comments (including under the "-- Keep comments" marker), using the default tokenizer.
+- **Summary:** Returns whether sql contains at least one non-whitespace, non-Unicode-space SQL token outside line, hash, and block comments (including nested comments and the "-- Keep comments" marker), using the default tokenizer.
 - **Parameters:**
   - `sql` (`String`) — the SQL text to inspect; may be null
 - **Returns:** true if sql has a token outside comments; false if it is null, blank, control/space-only, comment-only, or contains only an unterminated block comment
+- **Examples:**
+  - ```java
+    String close = "*" + "/";
+    String comment = "/* outer /* inner " + close + " ignored " + close;
+    QueryUtil.hasSqlTokenOutsideComments(comment);           // false
+    QueryUtil.hasSqlTokenOutsideComments(comment + " id");   // true
+    ```
 - **Signature:** `@Internal public static boolean hasSqlTokenOutsideComments(final SqlParser.Tokenizer tokenizer, final String sql)`
-- **Summary:** Returns whether sql contains at least one non-whitespace, non-Unicode-space SQL token outside line, hash, and block comments (including under the "-- Keep comments" marker), using tokenizer.
+- **Summary:** Returns whether sql contains at least one non-whitespace, non-Unicode-space SQL token outside line, hash, and block comments (including nested comments and the "-- Keep comments" marker), using tokenizer.
 - **Parameters:**
   - `tokenizer` (`SqlParser.Tokenizer`) — the tokenizer whose comment rules apply (must not be null)
   - `sql` (`String`) — the SQL text to inspect; may be null
 - **Returns:** true if sql has a token outside comments; false if it is null, blank, control/space-only, comment-only, or contains only an unterminated block comment
 - **Throws:**
   - `java.lang.IllegalArgumentException` — if tokenizer is null
+- **Examples:**
+  - ```java
+    SqlParser.Tokenizer tokenizer = SqlParser.tokenizer();
+    QueryUtil.hasSqlTokenOutsideComments(tokenizer, "'--'");     // true
+    QueryUtil.hasSqlTokenOutsideComments(tokenizer, "-- old");   // false
+    ```
+##### checkRenderedSortItems(...) -> void
+- **Signature:** `@Internal public static void checkRenderedSortItems(final String rendered)`
+- **Summary:** Checks that stripping comments did not leave an empty item or a direction without a sort key.
+- **Parameters:**
+  - `rendered` (`String`) — the rendered sort or grouping expression
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if rendered is null or any top-level item has no key
+- **Examples:**
+  - ```java
+    QueryUtil.checkRenderedSortItems("COALESCE(a, b), id");   // two valid sort items
+    QueryUtil.checkRenderedSortItems("a, ,b");                // throws IllegalArgumentException
+    ```
+- **Signature:** `@Internal public static void checkRenderedSortItems(final String source, final String rendered)`
+- **Summary:** Validates sort items affected by hash comment removal.
+- **Contract:**
+  - A direction-like column in a different item must keep its meaning when a literal or an operator contains a hash.
+- **Parameters:**
+  - `source` (`String`) — original sort list, or null to check every item
+  - `rendered` (`String`) — sort list after comment removal
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if rendered is null or if a checked item has no key
 ##### startsWithTemporaryTableName(...) -> boolean
 - **Signature:** `@Internal public static boolean startsWithTemporaryTableName(final String text)`
 - **Summary:** Returns whether text, after leading whitespace, Unicode spaces and control characters, starts with a SQL Server #name/##name temporary-table reference: a '#' (or "##") directly followed by a name character.
@@ -7772,7 +8018,7 @@ Utility class for handling database query operations, entity-column mappings, an
   - `entityClass` (`Class<?>`) — the entity class to analyze (must not be null)
 - **Returns:** the table name, optionally followed by space and alias
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class
+  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, or its alias contains a line break or lacks an identifier after a single optional AS
   - `java.lang.UnsupportedOperationException` — if inspected bean metadata uses the long date format for a LocalDate or LocalTime property
 - **Examples:**
   - ```java
@@ -7793,13 +8039,12 @@ Utility class for handling database query operations, entity-column mappings, an
 - **Summary:** Returns the table name and optional alias for the entity class using the specified naming policy.
 - **Contract:**
   - The table name is resolved the same way the query builders resolve it: from the @Table annotation (name or its deprecated value() alias) or a JPA javax.persistence/jakarta.persistence @Table annotation; only when no annotated name exists is the table name derived from the class name using the provided naming policy.
-  - The alias comes from Table#alias() and is appended after a space when present.
 - **Parameters:**
   - `entityClass` (`Class<?>`) — the entity class to analyze (must not be null)
   - `namingPolicy` (`NamingPolicy`) — the naming policy used when no annotated table name exists. If null, defaults to NamingPolicy.SNAKE_CASE.
 - **Returns:** the table name, optionally followed by space and alias
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class
+  - `java.lang.IllegalArgumentException` — if entityClass is null or is not a valid entity bean class, or its alias contains a line break or lacks an identifier after a single optional AS
   - `java.lang.UnsupportedOperationException` — if inspected bean metadata uses the long date format for a LocalDate or LocalTime property
 - **Examples:**
   - ```java
@@ -7836,10 +8081,49 @@ Describes the database column associated with a property or column lookup key.
 #### Public Instance Methods
 - (none)
 
+### Class QuotedRegions (com.landawn.abacus.query.QueryUtil.QuotedRegions)
+Quote boundaries for one subquery fragment.
+
+**Thread-safety:** unspecified
+**Nullability:** unspecified
+
+#### Public Fields
+- (none)
+
+#### Public Constructors
+- **Signature:** `public QuotedRegions(final String sql)`
+- **Summary:** Starts a scan of sql.
+- **Parameters:**
+  - `sql` (`String`) — the text to scan
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if sql is null
+
+#### Public Static Methods
+- (none)
+
+#### Public Instance Methods
+##### closingIndex(...) -> int
+- **Signature:** `public int closingIndex(final int open, final boolean backslashEscapes, final boolean oracleQuotes)`
+- **Summary:** Finds the inclusive end of a quoted region.
+- **Parameters:**
+  - `open` (`int`) — the index of an apostrophe, double quote or backtick following any prefix
+  - `backslashEscapes` (`boolean`) — whether to honor backslash escapes in ordinary quoted text
+  - `oracleQuotes` (`boolean`) — whether to recognize Oracle alternative quoting as in ParsedSql
+- **Returns:** the closing quote index, or sql.length() for an unterminated region
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if the indexed character is not a supported quote
+  - `java.lang.IndexOutOfBoundsException` — if open is outside the string
+- **Examples:**
+  - ```java
+    QueryUtil.QuotedRegions quotes = new QueryUtil.QuotedRegions("q'[it's]'");
+    quotes.closingIndex(1, false, true);    // 8, the end of the Oracle literal
+    quotes.closingIndex(1, false, false);   // 5, the apostrophe in it's
+    ```
+
 ### Class Selection (com.landawn.abacus.query.Selection)
 Immutable selection specification for SQL queries, particularly useful for complex multi-table selections.
 
-**Thread-safety:** unspecified
+**Thread-safety:** thread-safe
 **Nullability:** unspecified
 
 #### Public Fields
@@ -7867,18 +8151,23 @@ Immutable selection specification for SQL queries, particularly useful for compl
 - **Returns:** the entity class, never null
 ##### tableAlias(...) -> String
 - **Signature:** `public String tableAlias()`
-- **Summary:** Returns the table alias.
+- **Summary:** Returns the table alias declaration as supplied to the builder.
 - **Contract:**
   - When no alias is specified and Dsl.selectFrom(List) / Dsl.selectFrom(Selection) list a sub-entity table for this selection, the entity's @Table alias (if any) is used instead, so the parent columns stay qualified next to the sub-entity columns.
 - **Parameters:**
   - (none)
-- **Returns:** the table alias, or null if none was specified
+- **Returns:** the table alias, or null if none (or an empty string) was specified
+- **Examples:**
+  - ```java
+    Selection account = Selection.builder(Account.class).tableAlias("AS a").build();
+    account.tableAlias();   // "AS a"
+    ```
 ##### classAlias(...) -> String
 - **Signature:** `public String classAlias()`
 - **Summary:** Returns the result class alias.
 - **Parameters:**
   - (none)
-- **Returns:** the class alias, or null if none was specified
+- **Returns:** the class alias, or null if none (or an empty string) was specified
 ##### includedPropNames(...) -> Collection<String>
 - **Signature:** `public Collection<String> includedPropNames()`
 - **Summary:** Returns the property names to include in this selection.
@@ -7950,26 +8239,39 @@ Builder for immutable Selection instances.
 #### Public Instance Methods
 ##### tableAlias(...) -> SelectionBuilder
 - **Signature:** `public SelectionBuilder tableAlias(final String tableAlias)`
-- **Summary:** Sets the table alias.
+- **Summary:** Sets the table alias, optionally starting with the keyword AS.
 - **Contract:**
-  - null or an empty string means no alias; a non-empty alias is validated when the selection is rendered and must not be blank, quoted, or contain a line break or SQL comment tokens (it is prefixed verbatim to every rendered column).
+  - A non-empty alias is validated when the selection is rendered and must name one identifier after a single optional AS.
 - **Parameters:**
   - `tableAlias` (`String`) — the table alias
 - **Returns:** this builder
+- **Examples:**
+  - ```java
+    Selection account = Selection.builder(Account.class).tableAlias("AS a").includedPropNames(List.of("id")).build();
+    Dsl.PSC.selectFrom(account).build().query();   // SELECT a.id AS "id" FROM account AS a
+    ```
 ##### classAlias(...) -> SelectionBuilder
 - **Signature:** `public SelectionBuilder classAlias(final String classAlias)`
 - **Summary:** Sets the result class alias.
-- **Contract:**
-  - null or an empty string means no alias; a non-empty alias is validated when the selection is rendered and must not be blank, quoted, or contain a line break or SQL comment tokens (it prefixes every rendered column alias, e.g. "acc.id").
 - **Parameters:**
   - `classAlias` (`String`) — the class alias
 - **Returns:** this builder
 ##### includedPropNames(...) -> SelectionBuilder
 - **Signature:** `public SelectionBuilder includedPropNames(final Collection<String> includedPropNames)`
 - **Summary:** Sets the property names to include.
+- **Contract:**
+  - When Dsl#selectFrom(Selection) renders a mapped sub-entity path inside an expression, it also lists the sub-entity table in FROM.
+  - SELECT, each selection supplies its own column mapping when the target is a table name.
 - **Parameters:**
   - `includedPropNames` (`Collection<String>`) — the included property names
 - **Returns:** this builder
+- **Examples:**
+  - ```java
+    Selection selection = Selection.builder(Account.class).tableAlias("a")
+        .includedPropNames(List.of("MAX(a.devices.name) AS latest")).build();   // selects the aggregate as latest
+    // If Account.devices maps to device, the projection uses MAX(device.name).
+    String sql = Dsl.PSC.selectFrom(selection).where("device.account_id = a.id").build().query();
+    ```
 ##### includeSubEntityProperties(...) -> SelectionBuilder
 - **Signature:** `public SelectionBuilder includeSubEntityProperties(final boolean includeSubEntityProperties)`
 - **Summary:** Sets whether properties from sub-entities are included.
@@ -7984,12 +8286,21 @@ Builder for immutable Selection instances.
 - **Parameters:**
   - `excludedPropNames` (`Set<String>`) — the excluded property names
 - **Returns:** this builder
+- **Examples:**
+  - ```java
+    Set<String> excluded = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+    excluded.add("FIRSTNAME");   // matches firstName under the set's comparator
+    Selection fields = Selection.builder(Account.class).excludedPropNames(excluded).build();
+    fields.excludedPropNames().contains("firstName");   // true
+    ```
 ##### build(...) -> Selection
 - **Signature:** `public Selection build()`
 - **Summary:** Builds an immutable selection, defensively copying its property collections, including immutable wrappers over mutable backing collections.
 - **Parameters:**
   - (none)
 - **Returns:** the new selection
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if either collection contains a non-null element other than a String
 
 ### Enum SortDirection (com.landawn.abacus.query.SortDirection)
 Enumeration representing the sort direction for database queries and collections.
@@ -8195,53 +8506,54 @@ Immutable descriptor of a database product, holding the product name and version
 - **Summary:** Returns whether this descriptor names MySQL.
 - **Parameters:**
   - (none)
-- **Returns:** true if #name() contains "mysql" (case-insensitively)
+- **Returns:** true if #name() contains "mysql" (ASCII case-insensitively)
 ##### isMariaDB(...) -> boolean
 - **Signature:** `public boolean isMariaDB()`
 - **Summary:** Returns whether this descriptor names MariaDB.
 - **Parameters:**
   - (none)
-- **Returns:** true if #name() contains "mariadb" (case-insensitively)
+- **Returns:** true if #name() contains "mariadb" (ASCII case-insensitively)
 ##### isPostgreSQL(...) -> boolean
 - **Signature:** `public boolean isPostgreSQL()`
 - **Summary:** Returns whether this descriptor names PostgreSQL.
 - **Parameters:**
   - (none)
-- **Returns:** true if #name() contains "postgres" (case-insensitively)
+- **Returns:** true if #name() contains "postgres" (ASCII case-insensitively)
 ##### isSQLServer(...) -> boolean
 - **Signature:** `public boolean isSQLServer()`
 - **Summary:** Returns whether this descriptor names Microsoft SQL Server.
 - **Parameters:**
   - (none)
-- **Returns:** true if #name() contains "sql server" or "sqlserver" (case-insensitively)
+- **Returns:** true if #name() contains "sql server" or "sqlserver" (ASCII case-insensitively)
 ##### isOracle(...) -> boolean
 - **Signature:** `public boolean isOracle()`
 - **Summary:** Returns whether this descriptor names Oracle Database.
 - **Parameters:**
   - (none)
-- **Returns:** true if #name() contains "oracle" (case-insensitively)
+- **Returns:** true if #name() contains "oracle" (ASCII case-insensitively)
 ##### isDB2(...) -> boolean
 - **Signature:** `public boolean isDB2()`
 - **Summary:** Returns whether this descriptor names IBM DB2.
 - **Parameters:**
   - (none)
-- **Returns:** true if #name() contains "db2" (case-insensitively)
+- **Returns:** true if #name() contains "db2" as a standalone ASCII token (case-insensitively)
 ##### isH2(...) -> boolean
 - **Signature:** `public boolean isH2()`
 - **Summary:** Returns whether this descriptor names H2 Database.
 - **Parameters:**
   - (none)
-- **Returns:** true if #name() contains "h2" (case-insensitively)
+- **Returns:** true if #name() contains "h2" as a standalone ASCII token (case-insensitively)
 ##### isSQLite(...) -> boolean
 - **Signature:** `public boolean isSQLite()`
 - **Summary:** Returns whether this descriptor names SQLite.
 - **Parameters:**
   - (none)
-- **Returns:** true if #name() contains "sqlite" (case-insensitively)
+- **Returns:** true if #name() contains "sqlite" (ASCII case-insensitively)
 ##### isVersionAtLeast(...) -> boolean
 - **Signature:** `public boolean isVersionAtLeast(final String minVersion)`
 - **Summary:** Returns whether this product's #version() is greater than or equal to the given version.
 - **Contract:**
+  - A suffix starting immediately after a complete component is ignored if it begins with neither a dot nor an ASCII digit.
   - Returns false (not comparable) when either this #version() or minVersion is null, blank, does not begin with an integer component (leading space and control characters are skipped), has an empty or non-numeric component after a dot (for example "8.", "8..0" or "8.x"), or has a component that overflows long.
 - **Parameters:**
   - `minVersion` (`String`) — the minimum version to compare against, such as "8.0" or "19"
@@ -8266,7 +8578,7 @@ Immutable descriptor of a database product, holding the product name and version
 ### Class SqlMapper (com.landawn.abacus.query.SqlMapper)
 A utility class for managing SQL scripts stored in XML files and mapping them to short identifiers.
 
-**Thread-safety:** not-thread-safe
+**Thread-safety:** unspecified
 **Nullability:** unspecified
 
 #### Public Fields
@@ -8295,7 +8607,7 @@ A utility class for managing SQL scripts stored in XML files and mapping them to
   - **Summary:** XML attribute name for query timeout configuration.
   - **Nullability:** unspecified
 - **Declaration:** `public static final int MAX_ID_LENGTH`
-  - **Summary:** Maximum allowed length for SQL identifiers (128).
+  - **Summary:** Maximum allowed SQL identifier length in UTF-16 code units, as measured by String#length().
   - **Nullability:** unspecified
 
 #### Public Constructors
@@ -8312,20 +8624,20 @@ A utility class for managing SQL scripts stored in XML files and mapping them to
   - `filePaths` (`String`) — one or more file paths separated by ',' or ';' (must not be null or empty). Each path is resolved against the literal location first; when no file exists there, the common configuration directories and the working directory are searched recursively (case-insensitively) as a fallback, see PropertiesUtil#findFile(String)
 - **Returns:** a new SqlMapper instance loaded with SQL definitions from the specified files
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if filePaths is null, empty, or resolves to no non-empty paths after splitting, if no file can be found for one of the paths, or if a loaded <sql> element has an invalid id (missing, empty, containing whitespace, exceeding #MAX_ID_LENGTH characters, or duplicated), a SQL body that ParsedSql#parse(String) rejects (blank, mixed parameter styles, or a malformed #{...} marker), a <sql> attribute whose name is not a valid non-namespace XML name or whose value is null, or (in a document whose XML version is not 1.0) an id, SQL body, or attribute value containing a character that XML 1.0 cannot represent; the message names the offending definition and file
+  - `java.lang.IllegalArgumentException` — if filePaths is null, empty, or resolves to no non-blank paths after splitting, if no file can be found for one of the paths, or if a loaded <sql> element has an invalid id (missing, empty, containing whitespace, exceeding #MAX_ID_LENGTH UTF-16 code units, or duplicated), a SQL body that ParsedSql#parse(String) rejects (blank, mixed parameter styles, or a malformed #{...} marker), a <sql> attribute whose name is not a valid non-namespace XML name or whose value is null, or (in a document whose XML version is not 1.0) an id, SQL body, or attribute value containing a character that XML 1.0 cannot represent; the message names the offending definition and file
   - `java.lang.SecurityException` — if access to a mapper file or a searched configuration directory is denied
   - `com.landawn.abacus.exception.UncheckedIOException` — if a mapper file cannot be opened, read, or closed
   - `com.landawn.abacus.exception.UncheckedException` — if the XML parser cannot be configured to load or validate a mapper document
-  - `com.landawn.abacus.exception.ParsingException` — if the XML content is invalid, or if any loaded document does not have <sqlMapper> as its root element, has a child element other than <sql> or non-whitespace text under the root, or has an element nested inside a <sql>
+  - `com.landawn.abacus.exception.ParsingException` — if the XML content is invalid, or if any loaded document does not have an unnamespaced <sqlMapper> as its root element, has a child element other than an unnamespaced <sql> or non-whitespace text under the root, or has an element nested inside a <sql>
 - **Examples:**
   - ```java
     // Single file
     SqlMapper mapper = SqlMapper.loadFrom("config/sql-mapper.xml");
     
     // Multiple files
-    SqlMapper mapper = SqlMapper.loadFrom("sql/users.xml,sql/orders.xml,sql/products.xml");
+    SqlMapper commaSeparated = SqlMapper.loadFrom("sql/users.xml,sql/orders.xml,sql/products.xml");
     // or
-    SqlMapper mapper = SqlMapper.loadFrom("sql/users.xml;sql/orders.xml;sql/products.xml");
+    SqlMapper semicolonSeparated = SqlMapper.loadFrom("sql/users.xml;sql/orders.xml;sql/products.xml");
     ```
 - **Signature:** `public static SqlMapper loadFrom(final String firstFilePath, final String... additionalFilePaths)`
 - **Summary:** Creates a SqlMapper by loading separately supplied file paths.
@@ -8336,11 +8648,11 @@ A utility class for managing SQL scripts stored in XML files and mapping them to
   - `additionalFilePaths` (`String[]`) — additional XML mapper paths; no element may be null, empty, or blank
 - **Returns:** a new mapper containing definitions from every supplied path
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if firstFilePath is null, empty, or blank, if additionalFilePaths is null or contains a null, empty, or blank element, if no file can be found for one of the paths, or if a loaded <sql> element has an invalid id (missing, empty, containing whitespace, exceeding #MAX_ID_LENGTH characters, or duplicated), a SQL body that ParsedSql#parse(String) rejects (blank, mixed parameter styles, or a malformed #{...} marker), a <sql> attribute whose name is not a valid non-namespace XML name or whose value is null, or (in a document whose XML version is not 1.0) an id, SQL body, or attribute value containing a character that XML 1.0 cannot represent; the message names the offending definition and file
+  - `java.lang.IllegalArgumentException` — if firstFilePath is null, empty, or blank, if additionalFilePaths is null or contains a null, empty, or blank element, if no file can be found for one of the paths, or if a loaded <sql> element has an invalid id (missing, empty, containing whitespace, exceeding #MAX_ID_LENGTH UTF-16 code units, or duplicated), a SQL body that ParsedSql#parse(String) rejects (blank, mixed parameter styles, or a malformed #{...} marker), a <sql> attribute whose name is not a valid non-namespace XML name or whose value is null, or (in a document whose XML version is not 1.0) an id, SQL body, or attribute value containing a character that XML 1.0 cannot represent; the message names the offending definition and file
   - `java.lang.SecurityException` — if access to a mapper file or a searched configuration directory is denied
   - `com.landawn.abacus.exception.UncheckedIOException` — if a mapper file cannot be opened, read, or closed
   - `com.landawn.abacus.exception.UncheckedException` — if the XML parser cannot be configured to load or validate a mapper document
-  - `com.landawn.abacus.exception.ParsingException` — if any XML document is invalid, does not have <sqlMapper> as its root element, has a child element other than <sql> or non-whitespace text under the root, or has an element nested inside a <sql>
+  - `com.landawn.abacus.exception.ParsingException` — if any XML document is invalid, does not have an unnamespaced <sqlMapper> as its root element, has a child element other than an unnamespaced <sql> or non-whitespace text under the root, or has an element nested inside a <sql>
 - **Examples:**
   - ```java
     SqlMapper mapper = SqlMapper.loadFrom("sql/users.xml", "sql/orders.xml");
@@ -8353,11 +8665,11 @@ A utility class for managing SQL scripts stored in XML files and mapping them to
   - `files` (`File[]`) — one or more XML files to load (must not be null or empty, and no element may be null)
 - **Returns:** a new SqlMapper instance loaded with SQL definitions from the specified files
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if files is null or empty, if any element of files is null, or if a loaded <sql> element has an invalid id (missing, empty, containing whitespace, exceeding #MAX_ID_LENGTH characters, or duplicated), a SQL body that ParsedSql#parse(String) rejects (blank, mixed parameter styles, or a malformed #{...} marker), an attribute whose name is not a valid non-namespace XML name or whose value is null, or (in a document whose XML version is not 1.0) an id, SQL body, or attribute value containing a character that XML 1.0 cannot represent; the message names the offending definition and file
+  - `java.lang.IllegalArgumentException` — if files is null or empty, if any element of files is null, or if a loaded <sql> element has an invalid id (missing, empty, containing whitespace, exceeding #MAX_ID_LENGTH UTF-16 code units, or duplicated), a SQL body that ParsedSql#parse(String) rejects (blank, mixed parameter styles, or a malformed #{...} marker), an attribute whose name is not a valid non-namespace XML name or whose value is null, or (in a document whose XML version is not 1.0) an id, SQL body, or attribute value containing a character that XML 1.0 cannot represent; the message names the offending definition and file
   - `java.lang.SecurityException` — if access to a supplied mapper file is denied
   - `com.landawn.abacus.exception.UncheckedIOException` — if a file does not exist, is not a regular file, or cannot be opened, read, or closed (unlike #loadFrom(String), a missing file is not an IllegalArgumentException here)
   - `com.landawn.abacus.exception.UncheckedException` — if the XML parser cannot be configured to load or validate a mapper document
-  - `com.landawn.abacus.exception.ParsingException` — if the XML content is invalid, or if any loaded document does not have <sqlMapper> as its root element, has a child element other than <sql> or non-whitespace text under the root, or has an element nested inside a <sql>
+  - `com.landawn.abacus.exception.ParsingException` — if the XML content is invalid, or if any loaded document does not have an unnamespaced <sqlMapper> as its root element, has a child element other than an unnamespaced <sql> or non-whitespace text under the root, or has an element nested inside a <sql>
 - **Examples:**
   - ```java
     SqlMapper mapper = SqlMapper.loadFrom(new File("sql/users.xml"), new File("sql/orders.xml"));
@@ -8366,15 +8678,14 @@ A utility class for managing SQL scripts stored in XML files and mapping them to
 - **Summary:** Creates a SqlMapper instance by loading SQL definitions from the supplied input stream.
 - **Contract:**
   - The stream content must contain a <sqlMapper> root element.
-  - The stream is consumed and must not be reused after this call returns.
 - **Parameters:**
   - `inputStream` (`InputStream`) — the input stream to read the XML SQL definitions from (must not be null)
 - **Returns:** a new SqlMapper instance loaded with SQL definitions from the stream
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if inputStream is null, or if a loaded <sql> element has an invalid id (missing, empty, containing whitespace, exceeding #MAX_ID_LENGTH characters, or duplicated), a SQL body that ParsedSql#parse(String) rejects (blank, mixed parameter styles, or a malformed #{...} marker), an attribute whose name is not a valid non-namespace XML name or whose value is null, or (in a document whose XML version is not 1.0) an id, SQL body, or attribute value containing a character that XML 1.0 cannot represent; the message names the offending definition
+  - `java.lang.IllegalArgumentException` — if inputStream is null, or if a loaded <sql> element has an invalid id (missing, empty, containing whitespace, exceeding #MAX_ID_LENGTH UTF-16 code units, or duplicated), a SQL body that ParsedSql#parse(String) rejects (blank, mixed parameter styles, or a malformed #{...} marker), an attribute whose name is not a valid non-namespace XML name or whose value is null, or (in a document whose XML version is not 1.0) an id, SQL body, or attribute value containing a character that XML 1.0 cannot represent; the message names the offending definition
   - `com.landawn.abacus.exception.UncheckedException` — if the XML parser cannot be configured to load or validate the mapper document
   - `com.landawn.abacus.exception.UncheckedIOException` — if the XML parser cannot read inputStream
-  - `com.landawn.abacus.exception.ParsingException` — if the XML content is invalid, does not have <sqlMapper> as its root element, has a child element other than <sql> or non-whitespace text under the root, or has an element nested inside a <sql>
+  - `com.landawn.abacus.exception.ParsingException` — if the XML content is invalid, does not have an unnamespaced <sqlMapper> as its root element, has a child element other than an unnamespaced <sql> or non-whitespace text under the root, or has an element nested inside a <sql>
 - **Examples:**
   - ```java
     try (InputStream is = new FileInputStream("sql/queries.xml")) {
@@ -8400,7 +8711,7 @@ A utility class for managing SQL scripts stored in XML files and mapping them to
 - **Summary:** Retrieves the parsed SQL associated with the specified identifier.
 - **Parameters:**
   - `id` (`String`) — the SQL identifier to look up
-- **Returns:** the ParsedSql object, or null if the id is null, empty, exceeds #MAX_ID_LENGTH characters, or is not found
+- **Returns:** the ParsedSql object, or null if the id is null, empty, exceeds #MAX_ID_LENGTH UTF-16 code units, or is not found
 - **Examples:**
   - ```java
     SqlMapper mapper = SqlMapper.loadFrom("sql/queries.xml");
@@ -8408,8 +8719,12 @@ A utility class for managing SQL scripts stored in XML files and mapping them to
     ParsedSql sql = mapper.get("findAccountById");
     if (sql != null) {
         String parameterizedSql = sql.parameterizedSql();
-        // Use with PreparedStatement
-        PreparedStatement stmt = connection.prepareStatement(parameterizedSql);
+        try (PreparedStatement stmt = connection.prepareStatement(parameterizedSql)) {
+            stmt.setLong(1, 42L);   // binds the account id
+            try (ResultSet rows = stmt.executeQuery()) {
+                // Read the matching account here.
+            }
+        }
     }
     
     // Returns null for unknown ids
@@ -8421,7 +8736,7 @@ A utility class for managing SQL scripts stored in XML files and mapping them to
 - **Summary:** Returns true if this mapper contains an SQL registered under the specified identifier.
 - **Parameters:**
   - `id` (`String`) — the SQL identifier to test
-- **Returns:** true if a matching SQL is registered; false if the id is null, empty, exceeds #MAX_ID_LENGTH characters, or is not found
+- **Returns:** true if a matching SQL is registered; false if the id is null, empty, exceeds #MAX_ID_LENGTH UTF-16 code units, or is not found
 - **Examples:**
   - ```java
     SqlMapper mapper = SqlMapper.loadFrom("sql/queries.xml");
@@ -8434,7 +8749,7 @@ A utility class for managing SQL scripts stored in XML files and mapping them to
 - **Summary:** Retrieves the attributes associated with the specified SQL identifier.
 - **Parameters:**
   - `id` (`String`) — the SQL identifier to look up
-- **Returns:** an immutable map of attribute names to values, or null if the id is null, empty, exceeds #MAX_ID_LENGTH characters, or is not found
+- **Returns:** an immutable map of attribute names to values, or null if the id is null, empty, exceeds #MAX_ID_LENGTH UTF-16 code units, or is not found
 - **Examples:**
   - ```java
     // Given XML: <sql id="batchInsert" batchSize="100" timeout="30">...</sql>
@@ -8456,10 +8771,10 @@ A utility class for managing SQL scripts stored in XML files and mapping them to
 - **Contract:**
   - This method validates the ID and throws an exception if an SQL with the same ID already exists.
 - **Parameters:**
-  - `id` (`String`) — the SQL identifier (must not be null or empty, must not contain whitespace, and must not exceed #MAX_ID_LENGTH characters)
+  - `id` (`String`) — the SQL identifier (must not be null or empty, must not contain whitespace, and must not exceed #MAX_ID_LENGTH UTF-16 code units)
   - `sql` (`ParsedSql`) — the parsed SQL to associate with the identifier (must not be null)
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if id is null/empty, contains whitespace, exceeds #MAX_ID_LENGTH characters, or already exists, or if sql is null
+  - `java.lang.IllegalArgumentException` — if id is null/empty, contains whitespace, exceeds #MAX_ID_LENGTH UTF-16 code units, or already exists, or if sql is null
 - **Examples:**
   - ```java
     SqlMapper mapper = new SqlMapper();
@@ -8470,15 +8785,15 @@ A utility class for managing SQL scripts stored in XML files and mapping them to
     ParsedSql retrieved = mapper.get("findUserById");   // returns the same parsedSql instance just added
     ```
 - **Signature:** `public void add(final String id, final ParsedSql sql, final Map<String, String> attributes)`
-- **Summary:** Adds a parsed SQL with the specified identifier and attributes.
+- **Summary:** Registers parsed SQL under a unique identifier with a snapshot of the supplied attributes.
 - **Contract:**
-  - This method validates the ID and throws an exception if an SQL with the same ID already exists.
+  - XML 1.0 character checks on the identifier, SQL text and attribute values take place when saving the mapper.
 - **Parameters:**
-  - `id` (`String`) — the SQL identifier (must not be null or empty, must not contain whitespace, and must not exceed #MAX_ID_LENGTH characters)
+  - `id` (`String`) — the SQL identifier (must not be null or empty, must not contain whitespace, and must not exceed #MAX_ID_LENGTH UTF-16 code units)
   - `sql` (`ParsedSql`) — the parsed SQL to associate with the identifier (must not be null)
-  - `attributes` (`Map<String, String>`) — additional XML attributes for the SQL (e.g., batchSize, fetchSize, resultSetType, timeout); may be null or empty, but keys must be valid non-namespace XML attribute names and values must be non-null. The key "id" (#ID) is reserved for the identifier and must not be supplied
+  - `attributes` (`Map<String, String>`) — additional XML attributes for the SQL (e.g., batchSize, fetchSize, resultSetType, timeout); may be null or empty. Keys must be distinct by string value and valid non-namespace XML attribute names. Values must be non-null strings. The key "id" (#ID) is reserved for the identifier and must not be supplied
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if id is null/empty, contains whitespace, exceeds #MAX_ID_LENGTH characters, or already exists; if sql is null; or if attributes contains a null/empty/invalid or namespace-qualified XML attribute name, the reserved name "id", or a null value
+  - `java.lang.IllegalArgumentException` — if id is null/empty, contains whitespace, exceeds #MAX_ID_LENGTH UTF-16 code units, or already exists; if sql is null; or if attributes contains a null/empty/invalid or namespace-qualified XML attribute name, a duplicate name, the reserved name "id", or a null or non-string value
   - `com.landawn.abacus.exception.UncheckedException` — if attributes contains a name requiring DOM fallback validation and the XML parser cannot be configured
 - **Examples:**
   - ```java
@@ -8491,23 +8806,25 @@ A utility class for managing SQL scripts stored in XML files and mapping them to
 - **Signature:** `public void add(final String id, final String sql)`
 - **Summary:** Adds a SQL string with the specified identifier and no attributes.
 - **Parameters:**
-  - `id` (`String`) — the SQL identifier (must not be null or empty, must not contain whitespace, and must not exceed #MAX_ID_LENGTH characters)
+  - `id` (`String`) — the SQL identifier (must not be null or empty, must not contain whitespace, and must not exceed #MAX_ID_LENGTH UTF-16 code units)
   - `sql` (`String`) — the SQL string to parse and store (must not be null or blank)
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if id is null/empty, contains whitespace, exceeds #MAX_ID_LENGTH characters, or already exists, or if sql is null or is rejected by ParsedSql#parse(String) (blank SQL, mixed parameter styles, or malformed parameters)
+  - `java.lang.IllegalArgumentException` — if id is null/empty, contains whitespace, exceeds #MAX_ID_LENGTH UTF-16 code units, or already exists, or if sql is null or is rejected by ParsedSql#parse(String) (blank SQL, mixed parameter styles, or malformed parameters)
 - **Examples:**
   - ```java
     SqlMapper mapper = new SqlMapper();
     mapper.add("findAll", "select * from users");
     ```
 - **Signature:** `public void add(final String id, final String sql, final Map<String, String> attributes)`
-- **Summary:** Adds a SQL string with the specified identifier and attributes.
+- **Summary:** Parses the SQL using ParsedSql#parse(String) and registers it under a unique identifier with a snapshot of the supplied attributes.
+- **Contract:**
+  - XML 1.0 character checks on the identifier, SQL text and attribute values take place when saving the mapper.
 - **Parameters:**
-  - `id` (`String`) — the SQL identifier (must not be null or empty, must not contain whitespace, and must not exceed #MAX_ID_LENGTH characters)
+  - `id` (`String`) — the SQL identifier (must not be null or empty, must not contain whitespace, and must not exceed #MAX_ID_LENGTH UTF-16 code units)
   - `sql` (`String`) — the SQL string to parse and store (must not be null or blank)
-  - `attributes` (`Map<String, String>`) — additional XML attributes for the SQL (e.g., batchSize, fetchSize, resultSetType, timeout); may be null or empty, but keys must be valid non-namespace XML attribute names and values must be non-null. The key "id" (#ID) is reserved for the identifier and must not be supplied
+  - `attributes` (`Map<String, String>`) — additional XML attributes for the SQL (e.g., batchSize, fetchSize, resultSetType, timeout); may be null or empty. Keys must be distinct by string value and valid non-namespace XML attribute names. Values must be non-null strings. The key "id" (#ID) is reserved for the identifier and must not be supplied
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if id is null/empty, contains whitespace, exceeds #MAX_ID_LENGTH characters, or already exists; if sql is null or is rejected by ParsedSql#parse(String) (blank SQL, mixed parameter styles, or malformed parameters); or if attributes contains a null/empty/invalid or namespace-qualified XML attribute name, the reserved name "id", or a null value
+  - `java.lang.IllegalArgumentException` — if id is null/empty, contains whitespace, exceeds #MAX_ID_LENGTH UTF-16 code units, or already exists; if sql is null or is rejected by ParsedSql#parse(String) (blank SQL, mixed parameter styles, or malformed parameters); or if attributes contains a null/empty/invalid or namespace-qualified XML attribute name, a duplicate name, the reserved name "id", or a null or non-string value
   - `com.landawn.abacus.exception.UncheckedException` — if attributes contains a name requiring DOM fallback validation and the XML parser cannot be configured
 - **Examples:**
   - ```java
@@ -8521,7 +8838,7 @@ A utility class for managing SQL scripts stored in XML files and mapping them to
 - **Signature:** `public void remove(final String id)`
 - **Summary:** Removes the SQL and its attributes associated with the specified identifier.
 - **Contract:**
-  - If the id is null, empty, exceeds #MAX_ID_LENGTH characters, or is not found, this method does nothing.
+  - If the id is null, empty, exceeds #MAX_ID_LENGTH UTF-16 code units, or is not found, this method does nothing.
 - **Parameters:**
   - `id` (`String`) — the SQL identifier to remove
 - **Examples:**
@@ -8548,7 +8865,7 @@ A utility class for managing SQL scripts stored in XML files and mapping them to
     boolean copyHasIt = copy.get("newQuery") != null;          // true
     ```
 ##### saveTo(...) -> void
-- **Signature:** `@SuppressFBWarnings("RV_RETURN_VALUE_IGNORED_BAD_PRACTICE") public void saveTo(final File file)`
+- **Signature:** `public void saveTo(final File file)`
 - **Summary:** Saves all SQL definitions in this mapper to an XML file.
 - **Contract:**
   - If the file already exists, it will be overwritten.
@@ -8559,7 +8876,6 @@ A utility class for managing SQL scripts stored in XML files and mapping them to
   - `java.lang.IllegalStateException` — if a stored identifier, SQL body, or emitted attribute value contains an unpaired surrogate or an XML 1.0-invalid character; checked before creating directories or opening the file
   - `java.lang.SecurityException` — if creating parent directories or opening file for writing is denied
   - `com.landawn.abacus.exception.UncheckedIOException` — if creating, opening, writing, flushing, or closing the file fails
-  - `com.landawn.abacus.exception.UncheckedException` — if the XML parser or transformer cannot be configured or XML serialization fails
 - **Examples:**
   - ```java
     <sqlMapper>
@@ -8569,19 +8885,19 @@ A utility class for managing SQL scripts stored in XML files and mapping them to
     ```
   - ```java
     SqlMapper mapper = new SqlMapper();
-    mapper.add("findUser", "select * from users where id = ?", Collections.emptyMap());
+    mapper.add("findUser", "select * from users where id = ?", Map.of("fetchSize", "100"));
+    mapper.add("updateUser", "update users set name = ? where id = ?");
     mapper.saveTo(new File("sql/queries.xml"));
     ```
 - **Signature:** `public void saveTo(final String filePath)`
 - **Summary:** Writes this mapper to the specified file path.
 - **Parameters:**
-  - `filePath` (`String`) — the target file path; must not be null, empty, or blank
+  - `filePath` (`String`) — the target file path
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if filePath is null, empty, or blank
+  - `java.lang.IllegalArgumentException` — if filePath is null, empty or consists only of whitespace, Unicode space characters or ASCII control characters (including DEL)
   - `java.lang.IllegalStateException` — if a stored identifier, SQL body, or emitted attribute value contains an unpaired surrogate or an XML 1.0-invalid character; checked before creating directories or opening the file
   - `java.lang.SecurityException` — if creating parent directories or opening filePath for writing is denied
   - `com.landawn.abacus.exception.UncheckedIOException` — if creating, opening, writing, flushing, or closing the file fails
-  - `com.landawn.abacus.exception.UncheckedException` — if the XML parser or transformer cannot be configured or XML serialization fails
 - **Examples:**
   - ```java
     SqlMapper mapper = new SqlMapper();
@@ -8595,7 +8911,7 @@ A utility class for managing SQL scripts stored in XML files and mapping them to
 - **Throws:**
   - `java.lang.IllegalArgumentException` — if outputStream is null
   - `java.lang.IllegalStateException` — if a stored identifier, SQL body, or emitted attribute value contains an unpaired surrogate or an XML 1.0-invalid character; checked before writing or flushing the stream
-  - `com.landawn.abacus.exception.UncheckedException` — if the XML parser or transformer cannot be configured or XML serialization fails
+  - `com.landawn.abacus.exception.UncheckedException` — if the destination fails with a runtime exception while serializing the XML
   - `com.landawn.abacus.exception.UncheckedIOException` — if an I/O error occurs while writing to or flushing the stream
 - **Examples:**
   - ```java
@@ -8862,6 +9178,14 @@ A utility class for parsing SQL statements into lexical SQL tokens.
 - **Returns:** a new cursor positioned before the first token
 - **Throws:**
   - `java.lang.IllegalArgumentException` — if sql is null
+- **Examples:**
+  - ```java
+    String sql = "SELECT value -- tail\nFROM #temp";
+    SqlParser.TokenCursor cursor = SqlParser.cursor(sql);
+    while (cursor.next()) {
+        System.out.append(sql, cursor.startIndex(), cursor.endIndex()).println();   // SELECT, value, FROM and #temp on separate lines
+    }
+    ```
 - **See also:** Tokenizer#cursor(String)
 ##### tokenize(...) -> List<String>
 - **Signature:** `public static List<String> tokenize(final String sql)`
@@ -8908,6 +9232,8 @@ A utility class for parsing SQL statements into lexical SQL tokens.
 - **See also:** #indexOfToken(String, String, int, boolean)
 - **Signature:** `public static int indexOfToken(final String sql, final String token, final int fromIndex, final boolean caseSensitive)`
 - **Summary:** Finds the index of a specific token within a SQL statement starting from a given position.
+- **Contract:**
+  - When multiple such separators occur, each may independently appear as one token or as separate words.
 - **Parameters:**
   - `sql` (`String`) — the SQL statement to search within (must not be null)
   - `token` (`String`) — the token or composite keyword to find (must not be null)
@@ -8968,11 +9294,11 @@ A utility class for parsing SQL statements into lexical SQL tokens.
 - **Signature:** `public static boolean isFunctionName(final List<String> tokens, final int index)`
 - **Summary:** Determines if a token at a specific position in a parsed token list represents a function name.
 - **Contract:**
-  - A token is considered a function name if it is followed by the opening parenthesis token, either immediately or after whitespace (or block-comment tokens retained by "-- Keep comments").
+  - A token is considered a function name if it is followed by the opening parenthesis token, either immediately or after whitespace (including custom separators made entirely of SQL whitespace), block-comment tokens retained by "-- Keep comments", or retained # or -- line-comment tokens with a line break.
 - **Parameters:**
   - `tokens` (`List<String>`) — the parsed SQL tokens (typically the result of #tokenize(String)); must not be null
   - `index` (`int`) — the index of the token to check; invalid indices return false
-- **Returns:** true if the token at index is followed (after zero or more space or block-comment tokens) by the "(" token; false otherwise
+- **Returns:** true if the token at index is not empty, whitespace, a comment, or delimiter punctuation and is followed (after zero or more whitespace or retained comment tokens) by the "(" token; false otherwise
 - **Throws:**
   - `java.lang.IllegalArgumentException` — if tokens is null
 - **Examples:**
@@ -8985,7 +9311,7 @@ A utility class for parsing SQL statements into lexical SQL tokens.
 - **Signature:** `public static boolean isSelectQuery(final String sql)`
 - **Summary:** Checks if the given SQL statement is a SELECT query.
 - **Contract:**
-  - If leading comments, parentheses or a WITH clause read differently under the supported quote and line-comment conventions, so that lexically valid readings find different leading keywords, false is returned.
+  - If leading comments, parentheses or a WITH clause read differently under the supported quotation (including Oracle q/nq), nested block comment and line-comment conventions, so that lexically valid readings find different leading keywords, false is returned.
 - **Parameters:**
   - `sql` (`String`) — the SQL statement to check; may be empty or null
 - **Returns:** true if the SQL is a SELECT query, false otherwise
@@ -9016,12 +9342,17 @@ A utility class for parsing SQL statements into lexical SQL tokens.
   - A statement is accepted only if its leading keyword is SELECT (see #isSelectQuery(String)) and it contains no top-level mutation or DDL keyword (INSERT, UPDATE, DELETE, MERGE, UPSERT, REPLACE, TRUNCATE, CREATE, ALTER or DROP), no data-change statement nested in parentheses (a DB2/H2 delta table such as SELECT * FROM FINAL TABLE (INSERT ...) or ...
   - For ;-separated multi-statement SQL, a later statement is permitted only when it also resolves to a SELECT; a later statement with any other leading verb (including an unrecognized or vendor-specific command) is rejected.
   - Because dollar quoting is also read as off (MySQL and SQL Server read $ as a name character), a ; inside a dollar-quoted literal ends the statement in that reading, and the text after it must then itself be an accepted statement: SELECT $$;$$ FROM t is rejected (fail closed).
-  - In addition, the SQL is read, only to reject it, as these dialects read it: as MySQL/MariaDB, with every # (except a MyBatis #{...} marker) starting a line comment, with # and -- comments ending only at \\n, and with the statements before an unterminated quote or comment still executing; as H2, with // line comments, nesting block comments and only $$...$$ dollar quotes, and with \[...\] read both as punctuation and (MSSQLServer mode) as a quoted name; as SQLite, with every -- comment ending only at \\n, an unterminated /* commenting out the rest of the text, #name as a parameter rather than a comment, a parameter's Tcl-style (...) suffix (:a(...), @a(...)) swallowing everything up to its ), a parameter that starts a statement being a syntax error, and the statements before a lexing error still executing; as Oracle, when the text contains an alternative-quoted literal such as q'\[...\]', with that literal (which may contain ') read as one; and as SQL Server, with no # comments at all, so #name and a lone # are names and the rest of their line is SQL (a # that opens a statement keeps its comment reading, since no T-SQL statement can start with it, unless it names a T-SQL label such as #x: or #:, after which the rest of its line is read as the statement; so a MySQL comment line such as #TODO: delete later that opens a statement is rejected, while # TODO: delete later, with a space after the #, stays a comment).
+  - In addition, the SQL is read, only to reject it, as these dialects read it: as MySQL/MariaDB, with every # (except a MyBatis #{...} marker) starting a line comment, with # and -- comments ending only at \\n, and with the statements before an unterminated quote or comment still executing; as H2, with // line comments, nesting block comments and only $$...$$ dollar quotes, and with \[...\] read both as punctuation and (MSSQLServer mode) as a quoted name; as SQLite, with every -- comment ending only at \\n, an unterminated /* commenting out the rest of the text, #name as a parameter rather than a comment, a parameter's Tcl-style (...) suffix (:a(...), @a(...)) swallowing everything up to its ), a parameter that starts a statement being a syntax error, and the statements before a lexing error still executing; as Oracle, when the text contains an alternative-quoted literal such as q'\[...\]', with that literal (which may contain ') read as one; and as SQL Server, with no # comments at all, so #name and a lone # are names and the rest of their line is SQL (a leading # is still read as a MySQL comment by default, even when it could name a temporary procedure.
   - The SQL is also read as PostgreSQL, CockroachDB and Redshift read it, where # is an operator, never a comment, in every quote combination above (so a # that the other readings take for a comment cannot hide a dollar-quoted or E'...' literal, as in SELECT 1 # length($a$'$a$) AS a INTO t), and, when the text contains both a -- and a carriage return, as CockroachDB reads it, with every -- comment ending only at \\n, nesting block comments and # an operator, again in every quote combination above.
   - Every lexically valid interpretation must have the accepted shape, so an ambiguous quote or comment cannot hide a mutation clause.
 - **Parameters:**
   - `sql` (`String`) — the SQL statement to check; may be empty or null
 - **Returns:** true if the SQL text has an accepted SELECT-only shape, false otherwise
+- **Examples:**
+  - ```java
+    SqlParser.isSyntacticallyReadQuery("SELECT id FROM users");                // true
+    SqlParser.isSyntacticallyReadQuery("SELECT id INTO archive FROM users");   // false
+    ```
 - **See also:** #isSelectQuery(String), #isInsertQuery(String), #isUpdateQuery(String), #isDeleteQuery(String), #isInsertOrReplaceQuery(String), #isReadOrInsertQuery(String)
 ##### isReadOnlyQuery(...) -> boolean
 - **Signature:** `@Deprecated public static boolean isReadOnlyQuery(final String sql)`
@@ -9034,7 +9365,7 @@ A utility class for parsing SQL statements into lexical SQL tokens.
 - **Signature:** `public static boolean isInsertQuery(final String sql)`
 - **Summary:** Checks if the given SQL statement is an INSERT query.
 - **Contract:**
-  - If leading comments, parentheses or a WITH clause read differently under the supported quote and line-comment conventions, so that lexically valid readings find different leading keywords, false is returned.
+  - If leading comments, parentheses or a WITH clause read differently under the supported quoting (including Oracle q/nq), nested block and line comment rules, so that lexically valid readings find different leading keywords, false is returned.
 - **Parameters:**
   - `sql` (`String`) — the SQL statement to check; may be empty or null
 - **Returns:** true if the SQL is an INSERT query, false otherwise
@@ -9062,7 +9393,7 @@ A utility class for parsing SQL statements into lexical SQL tokens.
 - **Signature:** `public static boolean isUpdateQuery(final String sql)`
 - **Summary:** Checks if the given SQL statement is an UPDATE query.
 - **Contract:**
-  - If leading comments, parentheses or a WITH clause read differently under the supported quote and line-comment conventions, so that lexically valid readings find different leading keywords, false is returned.
+  - If leading comments, parentheses or a WITH clause read differently under the supported quoting (including Oracle q/nq), nested block and line comment rules, so that lexically valid readings find different leading keywords, false is returned.
 - **Parameters:**
   - `sql` (`String`) — the SQL statement to check; may be empty or null
 - **Returns:** true if the SQL is an UPDATE query, false otherwise
@@ -9087,7 +9418,7 @@ A utility class for parsing SQL statements into lexical SQL tokens.
 - **Signature:** `public static boolean isDeleteQuery(final String sql)`
 - **Summary:** Checks if the given SQL statement is a DELETE query.
 - **Contract:**
-  - If leading comments, parentheses or a WITH clause read differently under the supported quote and line-comment conventions, so that lexically valid readings find different leading keywords, false is returned.
+  - If leading comments, parentheses or a WITH clause read differently under the supported quoting (including Oracle q/nq), nested block and line comment rules, so that lexically valid readings find different leading keywords, false is returned.
 - **Parameters:**
   - `sql` (`String`) — the SQL statement to check; may be empty or null
 - **Returns:** true if the SQL is a DELETE query, false otherwise
@@ -9113,7 +9444,7 @@ A utility class for parsing SQL statements into lexical SQL tokens.
 - **Summary:** Checks whether the given SQL statement begins with an INSERT OR REPLACE clause (the SQLite upsert form that overwrites an existing row when a uniqueness constraint is violated).
 - **Contract:**
   - */), any leading parentheses and any leading WITH clause; the three keywords INSERT, OR and REPLACE must appear consecutively (case-insensitively, separated only by whitespace or comments) in that order at the start of the actual statement.
-  - Like #isInsertQuery(String), the leading keywords are resolved under every supported combination of quote and line-comment rules, and all of them must agree, so a quote that one convention closes and another does not (which moves where the actual statement starts) makes the result false.
+  - Like #isInsertQuery(String), the leading keywords are resolved under the same quotation (including Oracle q/nq), line-comment and nested-comment rules, and all of them must agree, so a quote that one convention closes and another does not (which moves where the actual statement starts) makes the result false.
 - **Parameters:**
   - `sql` (`String`) — the SQL statement to check; may be empty or null
 - **Returns:** true if the SQL begins with INSERT OR REPLACE, false otherwise
@@ -9133,12 +9464,17 @@ A utility class for parsing SQL statements into lexical SQL tokens.
   - A statement qualifies as read-or-insert only if its leading keyword is SELECT or INSERT and it contains none of the following (matching outside of quoted string literals and SQL comments): a top-level UPDATE, DELETE, MERGE, UPSERT, REPLACE, TRUNCATE, CREATE, ALTER or DROP keyword (matched only at statement-start positions, so e.g. SELECT ...
   - More generally, every top-level statement must resolve to either SELECT or INSERT; an unrecognized or vendor-specific command is rejected rather than assumed to be safe.
   - A # that the temp-table heuristic cannot anchor is a MySQL line comment, but if a ; follows it later on its line (#name, ##name or a lone #) the statement is rejected outright, because SQL Server reads that # as a name and would execute what follows that semicolon; with semicolon-less batches enabled an identifier-shaped #name is read as a temp table and the rest of its line is scanned as SQL.
-  - In addition, the SQL is read, only to reject it, as these dialects read it: as MySQL/MariaDB, with every # (except a MyBatis #{...} marker) starting a line comment, with # and -- comments ending only at \\n, and with the statements before an unterminated quote or comment still executing; as H2, with // line comments, nesting block comments and only $$...$$ dollar quotes, and with \[...\] read both as punctuation and (MSSQLServer mode) as a quoted name; as SQLite, with every -- comment ending only at \\n, an unterminated /* commenting out the rest of the text, #name as a parameter rather than a comment, a parameter's Tcl-style (...) suffix (:a(...), @a(...)) swallowing everything up to its ), a parameter that starts a statement being a syntax error, and the statements before a lexing error still executing; as Oracle, when the text contains an alternative-quoted literal such as q'\[...\]', with that literal (which may contain ') read as one; and as SQL Server, with no # comments at all, so #name and a lone # are names and the rest of their line is SQL (a # that opens a statement keeps its comment reading, since no T-SQL statement can start with it, unless it names a T-SQL label such as #x: or #:, after which the rest of its line is read as the statement; so a MySQL comment line such as #TODO: delete later that opens a statement is rejected, while # TODO: delete later, with a space after the #, stays a comment).
+  - In addition, the SQL is read, only to reject it, as these dialects read it: as MySQL/MariaDB, with every # (except a MyBatis #{...} marker) starting a line comment, with # and -- comments ending only at \\n, and with the statements before an unterminated quote or comment still executing; as H2, with // line comments, nesting block comments and only $$...$$ dollar quotes, and with \[...\] read both as punctuation and (MSSQLServer mode) as a quoted name; as SQLite, with every -- comment ending only at \\n, an unterminated /* commenting out the rest of the text, #name as a parameter rather than a comment, a parameter's Tcl-style (...) suffix (:a(...), @a(...)) swallowing everything up to its ), a parameter that starts a statement being a syntax error, and the statements before a lexing error still executing; as Oracle, when the text contains an alternative-quoted literal such as q'\[...\]', with that literal (which may contain ') read as one; and as SQL Server, with no # comments at all, so #name and a lone # are names and the rest of their line is SQL (a leading # is still read as a MySQL comment by default, even when it could name a temporary procedure.
   - The SQL is also read as PostgreSQL, CockroachDB and Redshift read it, where # is an operator, never a comment, in every quote combination above, and, when the text contains both a -- and a carriage return, as CockroachDB reads it, with every -- comment ending only at \\n, nesting block comments and # an operator, again in every quote combination above.
   - Every lexically valid interpretation must have the accepted shape, so an ambiguous quote or comment cannot hide an upsert or overwrite clause.
 - **Parameters:**
   - `sql` (`String`) — the SQL statement to check; may be empty or null
 - **Returns:** true for an accepted SELECT/plain-INSERT lexical shape; false otherwise, including for a null or empty statement
+- **Examples:**
+  - ```java
+    SqlParser.isReadOrInsertQuery("INSERT INTO archive SELECT id FROM users");   // true
+    SqlParser.isReadOrInsertQuery("UPDATE archive SET id = 1");                  // false
+    ```
 - **See also:** #isSelectQuery(String), #isInsertQuery(String), #isUpdateQuery(String), #isDeleteQuery(String), #isInsertOrReplaceQuery(String), #isSyntacticallyReadQuery(String)
 
 #### Public Instance Methods
@@ -9225,7 +9561,7 @@ Builder for immutable TokenizerConfig instances.
 - **Signature:** `public Builder withSemicolonlessBatches(final boolean enabled)`
 - **Summary:** Enables or disables splitting of SQL Server-style batches by the read gates (Tokenizer#isSyntacticallyReadQuery(String) and Tokenizer#isReadOrInsertQuery(String)).
 - **Contract:**
-  - When enabled, a top-level DELETE, UPDATE, INSERT, MERGE, TRUNCATE, DROP, ALTER, CREATE, CALL, EXEC or EXECUTE token, or one of the reserved T-SQL statement verbs GRANT, REVOKE, DENY, KILL, SHUTDOWN, DBCC, BACKUP, RESTORE, BULK, WRITETEXT, UPDATETEXT, RECONFIGURE, CHECKPOINT, SETUSER, ADD, BEGIN, IF, WHILE, WAITFOR, COMMIT or ROLLBACK (or DISABLE/ENABLE before TRIGGER, END before CONVERSATION, and the Service Broker RECEIVE, SEND or MOVE right after a T-SQL label), that follows a statement's own verb (outside parentheses, quotes, brackets and comments, and other than the UPDATE of a FOR UPDATE clause) starts a new statement that is classified like one after a ;.
+  - When enabled, a top-level DELETE, UPDATE, INSERT, MERGE, TRUNCATE, DROP, ALTER, CREATE, CALL, EXEC or EXECUTE token, or one of the reserved T-SQL statement verbs GRANT, REVOKE, DENY, KILL, SHUTDOWN, DBCC, BACKUP, RESTORE, BULK, WRITETEXT, UPDATETEXT, RECONFIGURE, CHECKPOINT, SETUSER, ADD, BEGIN, IF, WHILE, WAITFOR, COMMIT or ROLLBACK (or DISABLE/ENABLE before TRIGGER, COPY before INTO, RENAME before OBJECT or DATABASE, END before CONVERSATION, and the Service Broker RECEIVE, SEND or MOVE right after a T-SQL label), that follows a statement's own verb (outside parentheses, quotes, brackets and comments, and other than the UPDATE of a FOR UPDATE clause) starts a new statement that is classified like one after a ;.
   - Clauses such as ON DUPLICATE KEY UPDATE, ON CONFLICT DO UPDATE and WHEN MATCHED THEN DELETE are split as well; they only occur in statements (upserts, MERGE) that the read gates reject anyway.
 - **Parameters:**
   - `enabled` (`boolean`) — true to split semicolon-less batches at their statement verbs
@@ -9446,6 +9782,12 @@ Internal constants container providing the standardized parameter-name string li
 - **Declaration:** `public static final String appendColumns`
   - **Summary:** Parameter name for the callback that appends the column list of a USING clause.
   - **Nullability:** unspecified
+- **Declaration:** `public static final String attributes`
+  - **Summary:** Parameter name for the map of XML attributes attached to a SQL mapper definition.
+  - **Nullability:** unspecified
+- **Declaration:** `public static final String bindings`
+  - **Summary:** Parameter name for the list of bind values to append.
+  - **Nullability:** unspecified
 - **Declaration:** `public static final String childBuilder`
   - **Summary:** Parameter name for a child (sub-query) builder whose named parameters are merged into its parent.
   - **Nullability:** unspecified
@@ -9494,6 +9836,9 @@ Internal constants container providing the standardized parameter-name string li
 - **Declaration:** `public static final String expr`
   - **Summary:** Parameter name for a raw SQL expression fragment.
   - **Nullability:** unspecified
+- **Declaration:** `public static final String exprs`
+  - **Summary:** Parameter name for an array or collection of raw SQL expression fragments.
+  - **Nullability:** unspecified
 - **Declaration:** `public static final String file`
   - **Summary:** Parameter name for a file to read from or write to.
   - **Nullability:** unspecified
@@ -9511,6 +9856,9 @@ Internal constants container providing the standardized parameter-name string li
   - **Nullability:** unspecified
 - **Declaration:** `public static final String function`
   - **Summary:** Parameter name for a Function callback applied to the builder.
+  - **Nullability:** unspecified
+- **Declaration:** `public static final String generatedNamedParameterNames`
+  - **Summary:** Parameter name for the set of named-parameter names generated by a builder.
   - **Nullability:** unspecified
 - **Declaration:** `public static final String groupings`
   - **Summary:** Parameter name for the map of property names to sort directions to group by.
@@ -9551,8 +9899,8 @@ Internal constants container providing the standardized parameter-name string li
 - **Declaration:** `public static final String mutation`
   - **Summary:** Parameter name for a builder-state mutation executed atomically.
   - **Nullability:** unspecified
-- **Declaration:** `public static final String namingPolicy`
-  - **Summary:** Parameter name for the policy used to convert property and column names.
+- **Declaration:** `public static final String namedParameterNameOccurrences`
+  - **Summary:** Parameter name for the map of named-parameter names to their occurrence counts.
   - **Nullability:** unspecified
 - **Declaration:** `public static final String offset`
   - **Summary:** Parameter name for the number of rows to skip before returning results.
@@ -9582,13 +9930,13 @@ Internal constants container providing the standardized parameter-name string li
   - **Summary:** Parameter name for the property metadata descriptor.
   - **Nullability:** unspecified
 - **Declaration:** `public static final String propName`
-  - **Summary:** Parameter name for a single property or column name.
+  - **Summary:** Parameter name for a single property name, which is mapped or converted to its column name.
   - **Nullability:** unspecified
 - **Declaration:** `public static final String propNames`
   - **Summary:** Parameter name for the collection or array of property names.
   - **Nullability:** unspecified
-- **Declaration:** `public static final String propValue`
-  - **Summary:** Parameter name for the value compared against a property.
+- **Declaration:** `public static final String propOrColumnName`
+  - **Summary:** Parameter name for a single name that may be either an entity property name or a raw column name.
   - **Nullability:** unspecified
 - **Declaration:** `public static final String propOrColumnNameAliases`
   - **Summary:** Parameter name for the map of property or column names to aliases.
@@ -9602,6 +9950,9 @@ Internal constants container providing the standardized parameter-name string li
 - **Declaration:** `public static final String propsList`
   - **Summary:** Parameter name for the list of entities or property maps to insert.
   - **Nullability:** unspecified
+- **Declaration:** `public static final String propValue`
+  - **Summary:** Parameter name for the value compared against a property.
+  - **Nullability:** unspecified
 - **Declaration:** `public static final String qualifiedPartConverter`
   - **Summary:** Parameter name for the converter applied to a name that follows a delimited qualifier in a raw SQL expression.
   - **Nullability:** unspecified
@@ -9610,6 +9961,9 @@ Internal constants container providing the standardized parameter-name string li
   - **Nullability:** unspecified
 - **Declaration:** `public static final String rawSql`
   - **Summary:** Parameter name for raw SQL text, such as the SQL of a raw subquery.
+  - **Nullability:** unspecified
+- **Declaration:** `public static final String renderedNamedParameterTokens`
+  - **Summary:** Parameter name for the map of generated named-parameter names to their rendered placeholder tokens.
   - **Nullability:** unspecified
 - **Declaration:** `public static final String sb`
   - **Summary:** Parameter name for the string builder that rendered SQL is appended to.
@@ -9632,6 +9986,9 @@ Internal constants container providing the standardized parameter-name string li
 - **Declaration:** `public static final String sqlDialect`
   - **Summary:** Parameter name for the SQL dialect that controls naming, parameter rendering, identifier quoting, and pagination syntax.
   - **Nullability:** unspecified
+- **Declaration:** `public static final String sqlPolicy`
+  - **Summary:** Parameter name for the SQL policy that controls how parameters are rendered.
+  - **Nullability:** unspecified
 - **Declaration:** `public static final String subQuery`
   - **Summary:** Parameter name for a sub-query embedded in the generated SQL.
   - **Nullability:** unspecified
@@ -9640,6 +9997,12 @@ Internal constants container providing the standardized parameter-name string li
   - **Nullability:** unspecified
 - **Declaration:** `public static final String tableNames`
   - **Summary:** Parameter name for the collection or array of table names.
+  - **Nullability:** unspecified
+- **Declaration:** `public static final String target`
+  - **Summary:** Parameter name for the target collection that receives appended values.
+  - **Nullability:** unspecified
+- **Declaration:** `public static final String test`
+  - **Summary:** Parameter name for a predicate applied to a SQL fragment.
   - **Nullability:** unspecified
 - **Declaration:** `public static final String token`
   - **Summary:** Parameter name for a SQL token to search for.
@@ -9706,28 +10069,70 @@ Abstract base class for BETWEEN and NOT BETWEEN conditions in SQL queries.
     Between between = new Between("age", 18, 65);
     String prop = between.propName();   // "age"
     ```
-##### minValue(...) -> T
-- **Signature:** `@SuppressWarnings("unchecked") public <T> T minValue()`
-- **Summary:** Returns the lower bound of the range.
+##### minValue(...) -> Object
+- **Signature:** `public Object minValue()`
+- **Summary:** Returns the lower bound of the range without an unchecked generic cast.
 - **Parameters:**
   - (none)
 - **Returns:** the configured minimum value, which may be a literal, a SqlExpression, or a scalar SubQuery; known mutable JDK values are returned as defensive copies; null is returned only for an uninitialized serialization-framework instance
 - **Examples:**
   - ```java
     Between between = new Between("age", 18, 65);
-    Integer min = between.minValue();   // 18
+    Object min = between.minValue();   // 18
     ```
-##### maxValue(...) -> T
-- **Signature:** `@SuppressWarnings("unchecked") public <T> T maxValue()`
-- **Summary:** Returns the upper bound of the range.
+- **See also:** #minValueAs(Class)
+##### minValueAs(...) -> T
+- **Signature:** `public <T> T minValueAs(final Class<T> valueType)`
+- **Summary:** Returns the lower bound of the range converted to valueType via N#convert(Object, Class).
+- **Contract:**
+  - If the stored bound is already an instance of valueType, it is returned directly (with known mutable JDK values defensively copied).
+  - If the stored bound is null (an uninitialized serialization-framework instance), the default value of valueType is returned (null for reference types, or 0/false/etc.
+- **Parameters:**
+  - `valueType` (`Class<T>`) — the target class to convert the minimum value to (must not be null)
+- **Returns:** the minimum value converted to valueType, or the default value of valueType for an uninitialized instance; known mutable JDK values are returned as defensive copies
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if valueType is null or the minimum value cannot be converted to valueType
+  - `java.lang.NumberFormatException` — if the minimum value cannot be parsed into a numeric valueType
+- **Examples:**
+  - ```java
+    Between between = new Between("age", 18, 65);
+    Integer min = between.minValueAs(Integer.class);   // 18
+    Long minLong = between.minValueAs(Long.class);     // 18L
+    String minStr = between.minValueAs(String.class);  // "18"
+    ```
+- **See also:** #minValue(), N#convert(Object, Class)
+##### maxValue(...) -> Object
+- **Signature:** `public Object maxValue()`
+- **Summary:** Returns the upper bound of the range without an unchecked generic cast.
 - **Parameters:**
   - (none)
 - **Returns:** the configured maximum value, which may be a literal, a SqlExpression, or a scalar SubQuery; known mutable JDK values are returned as defensive copies; null is returned only for an uninitialized serialization-framework instance
 - **Examples:**
   - ```java
     Between between = new Between("age", 18, 65);
-    Integer max = between.maxValue();   // 65
+    Object max = between.maxValue();   // 65
     ```
+- **See also:** #maxValueAs(Class)
+##### maxValueAs(...) -> T
+- **Signature:** `public <T> T maxValueAs(final Class<T> valueType)`
+- **Summary:** Returns the upper bound of the range converted to valueType via N#convert(Object, Class).
+- **Contract:**
+  - If the stored bound is already an instance of valueType, it is returned directly (with known mutable JDK values defensively copied).
+  - If the stored bound is null (an uninitialized serialization-framework instance), the default value of valueType is returned (null for reference types, or 0/false/etc.
+- **Parameters:**
+  - `valueType` (`Class<T>`) — the target class to convert the maximum value to (must not be null)
+- **Returns:** the maximum value converted to valueType, or the default value of valueType for an uninitialized instance; known mutable JDK values are returned as defensive copies
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if valueType is null or the maximum value cannot be converted to valueType
+  - `java.lang.NumberFormatException` — if the maximum value cannot be parsed into a numeric valueType
+- **Examples:**
+  - ```java
+    Between between = new Between("age", 18, 65);
+    Integer max = between.maxValueAs(Integer.class);   // 65
+    Long maxLong = between.maxValueAs(Long.class);     // 65L
+    String maxStr = between.maxValueAs(String.class);  // "65"
+    ```
+- **See also:** #maxValue(), N#convert(Object, Class)
 ##### parameters(...) -> ImmutableList<Object>
 - **Signature:** `@Override public ImmutableList<Object> parameters()`
 - **Summary:** Returns the parameters for this condition.
@@ -9736,7 +10141,7 @@ Abstract base class for BETWEEN and NOT BETWEEN conditions in SQL queries.
   - Usage Examples: The result is memoized only when each bound is a plain scalar (neither an array, Date, Calendar nor a nested Condition) or exactly a SqlExpression, which has no parameters; otherwise a fresh list, holding fresh defensive copies of any array/Date/Calendar values (including those spliced in from a nested condition), is built on every call.
 - **Parameters:**
   - (none)
-- **Returns:** an immutable list containing \[minValue, maxValue\], or their respective parameters spliced in where a bound is itself a Condition; known mutable JDK bounds are returned as defensive copies
+- **Returns:** an immutable list containing \[minValue, maxValue\], or their respective parameters spliced in where a bound is itself a Condition, or an empty immutable list for an uninitialized instance; known mutable JDK bounds are returned as defensive copies
 - **Examples:**
   - ```java
     // Literal bounds -> [min, max]
@@ -9824,6 +10229,62 @@ Abstract base class for all condition implementations.
 - (none)
 
 #### Public Static Methods
+##### snapshotPredicate(...) -> Condition
+- **Signature:** `@Internal public static Condition snapshotPredicate(final Condition condition, final String clauseName, final UnaryOperator<String> prepare)`
+- **Summary:** Validates a predicate and captures overridable literals and wrapper operands for one render, leaving the caller's predicate reusable.
+- **Parameters:**
+  - `condition` (`Condition`) — the predicate to capture
+  - `clauseName` (`String`) — the clause name for diagnostics
+  - `prepare` (`UnaryOperator<String>`) — prepares operators and comments for validation, or null for the default rules
+- **Returns:** the checked predicate, with any dynamic expressions replaced by their validated values
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if the condition is not a predicate
+##### snapshotSortOperand(...) -> Condition
+- **Signature:** `@Internal public static Condition snapshotSortOperand(final Clause clause, final Operator operator, final UnaryOperator<String> prepare)`
+- **Summary:** Captures the operand of a GROUP BY or ORDER BY clause for one render.
+- **Parameters:**
+  - `clause` (`Clause`) — the sort clause being rendered
+  - `operator` (`Operator`) — the captured sort operator
+  - `prepare` (`UnaryOperator<String>`) — dialect-specific preparation for validation, or null for the default rules
+- **Returns:** the validated sort operand
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if the operand is missing or invalid
+##### validateScalarExpression(...) -> String
+- **Signature:** `@Internal public static String validateScalarExpression(final SqlExpression expr, final String argumentName)`
+- **Summary:** Validates an expression for a scalar value position and returns the exact literal that passed validation.
+- **Contract:**
+  - Callers rendering a custom expression should use that result directly because a second call to SqlExpression#literal() can expose a different value.
+- **Parameters:**
+  - `expr` (`SqlExpression`) — the expression to validate
+  - `argumentName` (`String`) — the value argument's name for diagnostics
+- **Returns:** the original, unmodified SQL text
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if the expression is null or uninitialized, its operator is structural or quantified, or its text is blank, contains only comments, starts with a clause or join connector, or includes an unterminated block comment
+- **Signature:** `@Internal public static String validateScalarExpression(final SqlExpression expr, final String argumentName, final UnaryOperator<String> prepare)`
+- **Summary:** Applies the target dialect's lexical rules to the validation text only.
+- **Parameters:**
+  - `expr` (`SqlExpression`) — the scalar expression to capture
+  - `argumentName` (`String`) — the value argument's name for diagnostics
+  - `prepare` (`UnaryOperator<String>`) — prepares operators and comments for validation, or null for the default rules
+- **Returns:** the original literal for rendering
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if the expression is invalid in a scalar position
+##### validateNonQuantifiedValueOperand(...) -> T
+- **Signature:** `@Internal public static <T> T validateNonQuantifiedValueOperand(final T operand, final String argumentName)`
+- **Summary:** Validates a value-position operand and additionally rejects an ALL/ANY/SOME quantified operand.
+- **Contract:**
+  - As in #validateValueOperand(Object, String), every rejection here applies to a Condition or NamedProperty operand only: the list validators skip every other element (see isRejectableValueOperand), which must be widened if a check on another kind of value is ever added.
+- **Parameters:**
+  - `operand` (`T`) — the operand to validate
+  - `argumentName` (`String`) — the argument name used in an exception message
+- **Returns:** operand, unchanged
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if operand is a NamedProperty, or a condition other than a SqlExpression or SubQuery (including an ALL/ANY/SOME quantified operand), is a SqlExpression with no SQL token, a leading clause or join connector, or an unterminated block comment, or is a structured subquery whose known projection arity is not one
+- **Examples:**
+  - ```java
+    AbstractCondition.validateNonQuantifiedValueOperand(7, "value");                     // returns 7
+    AbstractCondition.validateNonQuantifiedValueOperand(Filters.eq("id", 1), "value");   // throws IllegalArgumentException
+    ```
 ##### checkPropName(...) -> void
 - **Signature:** `@Internal public static void checkPropName(final String propName)`
 - **Summary:** Validates that the given property name is non-null, non-empty, not blank or control/space-only, does not consist solely of SQL comments (while preserving a leading SQL Server #name/##name temporary-table reference), and does not contain an unterminated /* block comment.
@@ -9831,6 +10292,12 @@ Abstract base class for all condition implementations.
   - `propName` (`String`) — the property name to validate
 - **Throws:**
   - `java.lang.IllegalArgumentException` — if propName is null, empty, blank, comment-only, or contains an unterminated block comment
+##### hasPlainMembershipValues(...) -> boolean
+- **Signature:** `@Internal public static boolean hasPlainMembershipValues(final Condition condition)`
+- **Summary:** Checks whether every scalar value or tuple cell contributes one ordinary binding without a nested condition or defensive copy.
+- **Parameters:**
+  - `condition` (`Condition`) — the membership condition
+- **Returns:** true if the builder can skip scanning individual values for nested conditions
 
 #### Public Instance Methods
 ##### operator(...) -> Operator
@@ -9914,14 +10381,14 @@ Abstract base class for IN and NOT IN conditions in SQL queries.
 - **Summary:** Returns the values used by this IN or NOT IN condition.
 - **Parameters:**
   - (none)
-- **Returns:** an immutable list of the values (or value tuples), or an empty immutable list for an uninitialized instance; array, Date and Calendar elements in the list are defensive copies (a fresh list is built on every call when any element is an array, Date, Calendar or nested Condition; the stored immutable list is returned only when every element is a plain scalar), so mutating one of these defensive copies never affects this condition. Other mutable values remain shared by reference
+- **Returns:** an immutable list of the values (or value tuples), or an empty immutable list for an uninitialized instance; arrays, Dates and Calendars are copied on every read, including inside tuples. Other values, including nested conditions, are shared by reference. Their bindings are obtained separately by #parameters().
 - **Examples:**
   - ```java
     In inCond = new In("status", Arrays.asList("active", "pending"));
     List<?> values = inCond.values();   // ["active", "pending"]
     ```
 ##### usesRowValueConstructor(...) -> boolean
-- **Signature:** `public boolean usesRowValueConstructor()`
+- **Signature:** `public final boolean usesRowValueConstructor()`
 - **Summary:** Checks whether this condition was created in row value constructor form, i.e. via #AbstractIn(Collection, Operator, Collection), where each value is a tuple matched positionally against the property names and rendered as (p1, p2) IN ((v1a, v1b), ...).
 - **Parameters:**
   - (none)
@@ -9938,8 +10405,6 @@ Abstract base class for IN and NOT IN conditions in SQL queries.
 ##### parameters(...) -> ImmutableList<Object>
 - **Signature:** `@Override public ImmutableList<Object> parameters()`
 - **Summary:** Returns the parameter values for this condition, flattened in declaration order.
-- **Contract:**
-  - Usage Examples: The result is memoized only when every membership value is a plain scalar (neither an array, Date, Calendar nor a nested Condition); otherwise a fresh list, holding fresh defensive copies of any array/Date/Calendar values (including those spliced in from a nested condition), is built on every call.
 - **Parameters:**
   - (none)
 - **Returns:** an immutable list of parameter values, or an empty immutable list for an uninitialized instance (e.g. created via the no-arg constructor for deserialization); array, Date and Calendar values in the list are defensive copies (the list is rebuilt on every call in that case rather than memoized), so mutating one of these defensive copies never affects this condition or a later call. Other mutable values remain shared by reference
@@ -10168,7 +10633,7 @@ Represents the SQL ALL operator for use with subqueries.
 - **Signature:** `public All(final SubQuery subQuery)`
 - **Summary:** Creates a new ALL condition with the specified subquery.
 - **Parameters:**
-  - `subQuery` (`SubQuery`) — the subquery that returns values to compare against (must not be null); a structured subquery with an explicit, non-wildcard projection must select exactly one property
+  - `subQuery` (`SubQuery`) — the non-null subquery that returns values to compare against. A structured subquery with a known projection must select exactly one column.
 - **Throws:**
   - `java.lang.IllegalArgumentException` — if subQuery is null, reports a null operator, or is a structured subquery with a known, non-wildcard projection arity other than one
 
@@ -10182,6 +10647,8 @@ Represents the SQL ALL operator for use with subqueries.
 - **Parameters:**
   - (none)
 - **Returns:** the SubQuery supplied at construction time, or null for an uninitialized serialization-framework instance
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if an overridden #condition() returns a non-subquery operand
 - **Examples:**
   - ```java
     // Retrieve the wrapped subquery
@@ -10210,26 +10677,33 @@ Represents a composable AND condition that combines multiple conditions.
 - **Parameters:**
   - `conditions` (`Condition[]`) — the conditions to combine with AND logic; may be null or empty
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if any element in conditions is null, or if any element is or contains a Criteria, a null or clause operator (WHERE, JOIN variants, ORDER_BY, etc.), an ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if any element in conditions is null, or if any element is or contains a Criteria, a null or clause operator (WHERE, JOIN variants, ORDER_BY, etc.), an ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, or a SqlExpression with no SQL tokens or an unterminated block comment
 - **Signature:** `public And(final Collection<? extends Condition> conditions)`
 - **Summary:** Creates a new AND condition with the specified collection of conditions.
 - **Parameters:**
   - `conditions` (`Collection<? extends Condition>`) — the collection of conditions to combine with AND logic; may be null or empty
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if any element in conditions is null, or if any element is or contains a Criteria, a null or clause operator (WHERE, JOIN variants, ORDER_BY, etc.), an ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if any element in conditions is null, or if any element is or contains a Criteria, a null or clause operator (WHERE, JOIN variants, ORDER_BY, etc.), an ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, or a SqlExpression with no SQL tokens or an unterminated block comment
 
 #### Public Static Methods
-- (none)
+##### ofValidated(...) -> And
+- **Signature:** `@Internal public static And ofValidated(final List<? extends Condition> validatedConditions)`
+- **Summary:** Internal factory used by framework helpers (such as com.landawn.abacus.query.Filters) that have already constructed and validated an owned list of composable conditions, avoiding redundant list copies and subtree re-validation.
+- **Parameters:**
+  - `validatedConditions` (`List<? extends Condition>`) — an already-validated, caller-owned list of conditions (must not be null or contain null elements) that will not be mutated afterwards
+- **Returns:** a new And wrapping validatedConditions directly
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if validatedConditions is null, contains a null element, or contains a SqlExpression that is not a predicate (one whose text begins with a SQL clause keyword or with ON/USING, has no SQL tokens, or has an unterminated block comment)
 
 #### Public Instance Methods
 ##### and(...) -> And
 - **Signature:** `@Override public And and(final Condition condition)`
 - **Summary:** Creates a new AND condition by adding another condition to this AND.
 - **Parameters:**
-  - `condition` (`Condition`) — the condition to add to this AND. Must not be null and must be composable (i.e. must not be or contain a Criteria, a Clause, an ON/USING connector, a bare ANY/ALL/SOME quantified-subquery operand, a standalone SubQuery, or a blank or comment-only expression).
+  - `condition` (`Condition`) — the condition to add to this AND. Must not be null and must be composable (i.e. must not be or contain a Criteria, a Clause, an ON/USING connector, a bare ANY/ALL/SOME quantified-subquery operand, a standalone SubQuery, or an expression with no SQL tokens or an unterminated block comment).
 - **Returns:** a new And condition containing all existing conditions plus the new one
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if this is non-composable, if condition is null, or if condition is or contains a non-composable component — a condition with a null operator, a Criteria, a Clause condition (such as Where or OrderBy), an ON/USING connector, a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if this is non-composable, if condition is null, or if condition is or contains a non-composable component — a condition with a null operator, a Criteria, a Clause condition (such as Where or OrderBy), an ON/USING connector, a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment
 - **Examples:**
   - ```java
     // Start with a basic AND
@@ -10259,7 +10733,7 @@ Represents the SQL ANY operator for use with subqueries.
 - **Signature:** `public Any(final SubQuery subQuery)`
 - **Summary:** Creates a new ANY condition with the specified subquery.
 - **Parameters:**
-  - `subQuery` (`SubQuery`) — the subquery that returns values to compare against (must not be null); a structured subquery with an explicit, non-wildcard projection must select exactly one property
+  - `subQuery` (`SubQuery`) — the non-null subquery that returns values to compare against. A structured subquery with a known projection must select exactly one column.
 - **Throws:**
   - `java.lang.IllegalArgumentException` — if subQuery is null, reports a null operator, or is a structured subquery with a known, non-wildcard projection arity other than one
 
@@ -10273,6 +10747,8 @@ Represents the SQL ANY operator for use with subqueries.
 - **Parameters:**
   - (none)
 - **Returns:** the SubQuery supplied at construction time, or null for an uninitialized serialization-framework instance
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if an overridden #condition() returns a non-subquery operand
 - **Examples:**
   - ```java
     // Retrieve the wrapped subquery
@@ -10303,7 +10779,7 @@ Represents a BETWEEN condition in SQL queries.
   - `minValue` (`Object`) — the non-null minimum value (inclusive); a literal value, explicit SqlExpression, or scalar SubQuery
   - `maxValue` (`Object`) — the non-null maximum value (inclusive); a literal value, explicit SqlExpression, or scalar SubQuery
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propName is null, empty, blank, comment-only, or contains an unterminated block comment; either bound is null; or a bound is a NamedProperty, another predicate, query clause, JOIN, ON/USING connector, blank or comment-only SqlExpression, or quantified All/Any/Some operand; or if a structured subquery bound has a known, non-wildcard projection with a column count other than one; or if either bound is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if propName is null, empty, blank, comment-only, or contains an unterminated block comment; either bound is null; or a bound is a NamedProperty, another predicate, query clause, JOIN, ON/USING connector, or quantified All/Any/Some operand, or a SqlExpression with no SQL tokens, that starts with a SQL clause or join connector, or that contains an unterminated block comment; or if a structured subquery bound has a known, non-wildcard projection with a column count other than one; or if either bound is a cyclic object array
 
 #### Public Static Methods
 - (none)
@@ -10328,7 +10804,7 @@ Base class for binary conditions that compare a property with a value.
   - `operator` (`Operator`) — the comparison operator (must not be null); must be an operator valid for a binary propName OP value condition, i.e. one of Operator#EQUAL, Operator#NOT_EQUAL, Operator#NOT_EQUAL_ANSI, Operator#GREATER_THAN, Operator#GREATER_THAN_OR_EQUAL, Operator#LESS_THAN, Operator#LESS_THAN_OR_EQUAL, Operator#LIKE, Operator#NOT_LIKE, Operator#IS, Operator#IS_NOT, Operator#IN, or Operator#NOT_IN
   - `propValue` (`Object`) — the value to compare against; may be a literal value, null only for the =, !=, <>, IS and IS NOT operators (rendering as IS NULL / IS NOT NULL), an explicit SqlExpression, or a scalar SubQuery. An All, Any, or Some operand is accepted only as the direct right-hand side of =, !=, <>, <, <=, >, or >=. For an IN/NOT_IN operator, a Collection or array value is copied defensively and must be non-empty; elements must be non-null scalar values, explicit scalar expressions, or scalar sub-queries. A SqlExpression or a SubQuery is also accepted as the whole right-hand side of IN/NOT IN: a SubQuery is parenthesized automatically (id IN (SELECT ...)), while a SqlExpression is rendered verbatim and must supply its own parentheses (Filters.expr("(1, 2)") renders id IN (1, 2), but Filters.expr("1, 2") renders the invalid id IN 1, 2). Every structured subquery with a known, non-wildcard projection must select exactly one column; raw SQL and wildcard projection arity are left to the database. For IS/IS NOT, the value must be null, a Boolean, or an explicit SqlExpression such as NULL, TRUE, or UNKNOWN. A Boolean is normalized at construction to the SQL keyword expression TRUE / FALSE (the same literals Filters.isTrue/Filters.isFalse use), so it is always rendered inline (x IS TRUE) and never bound as a parameter; consequently new Is("x", true) equals Filters.isTrue("x").
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if operator is null or is not one of the operators listed above (checked first); if propName is null, empty, blank, comment-only, or contains an unterminated block comment; if propValue, or an element of an IN/NOT IN membership list, is a NamedProperty (use Filters.expr("col") for a column reference); or if, for an IN/NOT_IN operator, propValue is not a non-empty Collection, a non-empty array, a SqlExpression, or a SubQuery; if propValue is null for an operator other than =, !=, <>, IS, or IS NOT, or an IN/NOT IN element is null; if IS/IS NOT receives a value other than null, a Boolean, or a SqlExpression; if a condition-valued operand is an ordinary predicate or query clause or a blank or comment-only SqlExpression; or if an All/Any/Some operand is used anywhere other than the direct RHS of a compatible scalar comparison; if a scalar SubQuery has a known, non-wildcard projection with multiple columns; or if propValue, or an element of an IN/NOT IN membership list, is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if operator is null or is not one of the operators listed above (checked first); if propName is null, empty, blank, comment-only, or contains an unterminated block comment; if propValue, or an element of an IN/NOT IN membership list, is a NamedProperty (use Filters.expr("col") for a column reference); or if, for an IN/NOT_IN operator, propValue is not a non-empty Collection, a non-empty array, a SqlExpression, or a SubQuery; if propValue is null for an operator other than =, !=, <>, IS, or IS NOT, or an IN/NOT IN element is null; if IS/IS NOT receives a value other than null, a Boolean, or a SqlExpression. A predicate or query clause cannot serve as a value. A SqlExpression cannot start with a clause or connector, lack SQL tokens or include an unterminated block comment. An All/Any/Some operand cannot be used anywhere other than the direct RHS of a compatible scalar comparison; if a scalar SubQuery has a known, non-wildcard projection with a column count other than one; or if propValue, or an element of an IN/NOT IN membership list, is a cyclic object array
 
 #### Public Static Methods
 - (none)
@@ -10352,8 +10828,6 @@ Base class for binary conditions that compare a property with a value.
 - **Signature:** `public Object propValue()`
 - **Summary:** Returns the property value without an unchecked generic cast.
 - **Contract:**
-  - The owned list may be reused only when none of its elements is an array, date, calendar, or nested Condition.
-  - Nested conditions themselves are retained by reference even when the outer list is copied.
   - A collection used as a scalar value by another operator retains its concrete type and identity; callers must not mutate that collection while the condition is in use.
 - **Parameters:**
   - (none)
@@ -10365,30 +10839,33 @@ Base class for binary conditions that compare a property with a value.
     ```
 ##### propValueAs(...) -> T
 - **Signature:** `public <T> T propValueAs(final Class<T> valueType)`
-- **Summary:** Returns the property value cast to the supplied runtime type.
+- **Summary:** Returns the property value converted to valueType via N#convert(Object, Class).
 - **Contract:**
-  - This is the type-safe companion to #propValue() when the expected value type is known, with the same defensive-copy and membership-list reuse rules.
+  - This is the typed companion to #propValue() when a specific target type is desired, with the same defensive-copy and membership-list reuse rules when the stored value is already assignable to valueType.
+  - If the stored value is null, the default value of valueType is returned (null for reference types, or 0/false/etc.
 - **Parameters:**
-  - `valueType` (`Class<T>`) — the requested value type; must not be null
-- **Returns:** the property value cast to valueType, or null when the stored value is null; known mutable JDK values are returned as defensive copies
+  - `valueType` (`Class<T>`) — the target class to convert the property value to; must not be null
+- **Returns:** the property value converted to valueType, or the default value of valueType when the stored value is null; known mutable JDK values are returned as defensive copies
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if valueType is null
-  - `java.lang.ClassCastException` — if the stored value is not assignable to valueType
+  - `java.lang.IllegalArgumentException` — if valueType is null or the stored value cannot be converted to valueType
+  - `java.lang.NumberFormatException` — if the stored value cannot be parsed into a numeric valueType
 - **Examples:**
   - ```java
-    Equal cond = new Equal("status", "active");
-    String status = cond.propValueAs(String.class);   // "active"
+    Equal cond = new Equal("age", 30);
+    Integer age = cond.propValueAs(Integer.class);   // 30
+    Long ageLong = cond.propValueAs(Long.class);     // 30L
+    String ageStr = cond.propValueAs(String.class);  // "30"
     ```
+- **See also:** #propValue(), N#convert(Object, Class)
 ##### parameters(...) -> ImmutableList<Object>
 - **Signature:** `@Override public ImmutableList<Object> parameters()`
 - **Summary:** Returns the parameters for this condition.
 - **Contract:**
   - If the value is null and the operator is =, !=, <>, IS, or IS NOT, an empty list is returned because the SQL is rendered as IS NULL / IS NOT NULL with no bind parameter.
-  - If the operator is null (only possible for an uninitialized instance), an empty list is returned.
+  - If the operator is null, as on an uninitialized instance, an empty list is returned.
   - If the operator is IN or NOT IN and the value is a Collection, each element is added as a parameter; any element that is itself a Condition has its own parameters spliced in.
   - If the value is a Condition (e.g., a subquery), the subquery's own parameters are returned.
-  - Usage Examples: The result is memoized only when every operand is a plain scalar (neither an array, Date, Calendar nor a nested Condition) or the operand is exactly a SqlExpression, which has no parameters; otherwise a fresh list, holding fresh defensive copies of any array/Date/Calendar values (including those spliced in from a nested condition), is built on every call.
-  - Other mutable scalar values, including collections used outside IN/NOT IN, are retained by reference and must not be mutated while in use.
+  - Other mutable values, including caller-owned scalar collections, are retained by reference and must not be mutated while in use.
 - **Parameters:**
   - (none)
 - **Returns:** an immutable list of parameter values; known mutable JDK values in the list are defensive copies, and the result is never null
@@ -10547,7 +11024,7 @@ Represents a condition cell that wraps another condition with an operator.
   - `namingPolicy` (`NamingPolicy`) — the naming policy to apply to property names within the wrapped condition; if null, com.landawn.abacus.util.NamingPolicy#NO_CHANGE is used
 - **Returns:** a SQL representation of this Cell
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if rendering the wrapped condition rejects one of its values (for example a NaN or infinite Float/Double), or if a wrapped SubQuery cannot be rendered, as documented for SubQuery#toSql(NamingPolicy)
+  - `java.lang.IllegalArgumentException` — if rendering the wrapped condition rejects one of its values (for example a NaN or infinite Float/Double), if a hash comment removes a complete GROUP BY or ORDER BY item, or if a wrapped SubQuery cannot be rendered, as documented for SubQuery#toSql(NamingPolicy)
   - `java.lang.UnsupportedOperationException` — if a structured subquery inspects bean metadata that uses the long date format for a LocalDate or LocalTime property
   - `java.lang.RuntimeException` — if a custom condition renderer or a value's string conversion throws an unchecked exception
 - **Examples:**
@@ -10574,7 +11051,7 @@ Represents a condition cell that wraps another condition with an operator.
   - ```java
     Where a = new Where(Filters.eq("active", true));
     Where b = new Where(Filters.eq("active", true));
-    a.hashCode() == b.hashCode();   // true (same operator and condition)
+    boolean sameHash = a.hashCode() == b.hashCode();   // true (same operator and condition)
     ```
 ##### equals(...) -> boolean
 - **Signature:** `@Override public boolean equals(final Object obj)`
@@ -10619,7 +11096,13 @@ Abstract base class for SQL clause conditions.
 - (none)
 
 #### Public Instance Methods
-- (none)
+##### validateCurrentOperand(...) -> Condition
+- **Signature:** `@Internal public final Condition validateCurrentOperand(final Operator operator, final Condition current)`
+- **Summary:** Checks the captured operand before a criteria object is published or a query is rendered.
+- **Parameters:**
+  - `operator` (`Operator`) — the clause to render
+  - `current` (`Condition`) — the operand that will be used, read once by the caller
+- **Returns:** the validated operand
 
 ### Class ComposableCell (com.landawn.abacus.query.condition.ComposableCell)
 A composable variant of Cell that supports logical composition via AND/OR/NOT/XOR operations.
@@ -10717,7 +11200,7 @@ A composable variant of Cell that supports logical composition via AND/OR/NOT/XO
   - ```java
     Not a = new Not(Filters.eq("status", "active"));
     Not b = new Not(Filters.eq("status", "active"));
-    a.hashCode() == b.hashCode();   // true (same operator and condition)
+    boolean sameHash = a.hashCode() == b.hashCode();   // true (same operator and condition)
     ```
 ##### equals(...) -> boolean
 - **Signature:** `@Override public boolean equals(final Object obj)`
@@ -10772,7 +11255,7 @@ A Condition that supports logical composition via and(), or(), not(), and xor().
   - (none)
 - **Returns:** a new Not condition wrapping this condition
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if this is or contains a non-composable component — a blank or comment-only SqlExpression, a SqlExpression whose text begins with a SQL clause keyword (such as WHERE) or with ON/USING, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a condition with a null operator, or (inside a custom wrapper) a Criteria, a SQL clause, an ON/USING connector or a standalone SubQuery
+  - `java.lang.IllegalArgumentException` — if this is or contains a non-composable component — a SqlExpression with no SQL tokens or an unterminated block comment, a SqlExpression whose text begins with a SQL clause keyword (such as WHERE) or with ON/USING, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a condition with a null operator, or (inside a custom wrapper) a Criteria, a SQL clause, an ON/USING connector or a standalone SubQuery
 - **Examples:**
   - ```java
     Condition active = Filters.equal("status", "active");
@@ -10788,7 +11271,7 @@ A Condition that supports logical composition via and(), or(), not(), and xor().
   - `condition` (`Condition`) — the condition to AND with this condition (must not be null)
 - **Returns:** a new And condition containing both conditions
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if this is non-composable, if condition is null, or if condition is or contains a non-composable component — a condition with a null operator, a Criteria, a SQL clause, an ON/USING connector, a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if this is non-composable, if condition is null, or if condition is or contains a non-composable component — a condition with a null operator, a Criteria, a SQL clause, an ON/USING connector, a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment
 - **Examples:**
   - ```java
     Condition age = Filters.greaterThan("age", 18);
@@ -10805,7 +11288,7 @@ A Condition that supports logical composition via and(), or(), not(), and xor().
   - `condition` (`Condition`) — the condition to OR with this condition (must not be null)
 - **Returns:** a new Or condition containing both conditions
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if this is non-composable, if condition is null, or if condition is or contains a non-composable component — a condition with a null operator, a Criteria, a SQL clause, an ON/USING connector, a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if this is non-composable, if condition is null, or if condition is or contains a non-composable component — a condition with a null operator, a Criteria, a SQL clause, an ON/USING connector, a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment
 - **Examples:**
   - ```java
     Condition admin = Filters.equal("role", "admin");
@@ -10822,7 +11305,7 @@ A Condition that supports logical composition via and(), or(), not(), and xor().
   - `condition` (`Condition`) — the condition to XOR with this condition (must not be null)
 - **Returns:** a composable condition representing the exclusive-or (this AND NOT condition) OR (NOT this AND condition)
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if this is non-composable, if condition is null, or if condition is or contains a non-composable component — a condition with a null operator, a Criteria, a SQL clause, an ON/USING connector, a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if this is non-composable, if condition is null, or if condition is or contains a non-composable component — a condition with a null operator, a Criteria, a SQL clause, an ON/USING connector, a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment
 - **Examples:**
   - ```java
     Condition a = Filters.equal("type", "A");
@@ -10869,7 +11352,9 @@ The base interface for all query conditions.
     ```
 ##### parameters(...) -> ImmutableList<Object>
 - **Signature:** `ImmutableList<Object> parameters()`
-- **Summary:** Returns the list of parameter values associated with this condition.
+- **Summary:** Returns the values carried by this condition in SQL encounter order.
+- **Contract:**
+  - A plain SqlExpression contributes none, even if its text contains a placeholder.
 - **Parameters:**
   - (none)
 - **Returns:** an immutable list of parameter values; never null (an empty list is returned when there are no parameters)
@@ -10886,7 +11371,7 @@ The base interface for all query conditions.
     ```
 ##### toSql(...) -> String
 - **Signature:** `String toSql(NamingPolicy namingPolicy)`
-- **Summary:** Returns a SQL representation of this condition using the specified naming policy.
+- **Summary:** Returns a diagnostic SQL representation of this condition using the specified naming policy.
 - **Parameters:**
   - `namingPolicy` (`NamingPolicy`) — the policy for formatting property names; a null naming policy is treated as NamingPolicy#NO_CHANGE by the standard implementations
 - **Returns:** a SQL representation of this condition
@@ -10909,7 +11394,7 @@ The base interface for all query conditions.
     ```
 
 ### Class Criteria (com.landawn.abacus.query.condition.Criteria)
-A container representing a complete SQL query structure composed of multiple clauses (Join, Where, GroupBy, Having, OrderBy, Limit, and set operations like Union/UnionAll/Intersect/Except/Minus).
+Collects the clauses that follow a query's FROM table, including Join, Where, GroupBy, Having, OrderBy, Limit, and set operations such as Union and Intersect.
 
 **Thread-safety:** unspecified
 **Nullability:** unspecified
@@ -11097,11 +11582,13 @@ A container representing a complete SQL query structure composed of multiple cla
 ##### toSql(...) -> String
 - **Signature:** `@Override public String toSql(final NamingPolicy namingPolicy)`
 - **Summary:** Returns a SQL representation of this Criteria using the specified naming policy.
+- **Contract:**
+  - A trailing line comment in a custom select modifier is terminated with a newline, even when no clause follows (the stored modifier returned by #selectModifier() is unchanged), and a trailing line comment in any rendered clause is likewise terminated with a newline so callers may safely append SQL.
 - **Parameters:**
   - `namingPolicy` (`NamingPolicy`) — the naming policy to apply to property names within each clause; null is normalized to NamingPolicy#NO_CHANGE before rendering each clause
 - **Returns:** a SQL representation of this Criteria
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if rendering a clause's condition rejects one of its values (for example a NaN or infinite Float/Double), or if a nested SubQuery cannot be rendered, as documented for SubQuery#toSql(NamingPolicy)
+  - `java.lang.IllegalArgumentException` — if rendering a clause's condition rejects one of its values (for example a NaN or infinite Float/Double), if a hash comment removes a complete GROUP BY or ORDER BY item, or if a nested SubQuery cannot be rendered, as documented for SubQuery#toSql(NamingPolicy)
   - `java.lang.UnsupportedOperationException` — if a structured subquery inspects bean metadata that uses the long date format for a LocalDate or LocalTime property
   - `java.lang.RuntimeException` — if a custom condition renderer or a value's string conversion throws an unchecked exception
 - **Examples:**
@@ -11120,7 +11607,7 @@ A container representing a complete SQL query structure composed of multiple cla
   - ```java
     Criteria c1 = Criteria.builder().where(Filters.eq("a", 1)).build();
     Criteria c2 = Criteria.builder().where(Filters.eq("a", 1)).build();
-    c1.hashCode() == c2.hashCode();   // returns true (equal criteria share a hash code)
+    boolean sameHash = c1.hashCode() == c2.hashCode();   // returns true (equal criteria share a hash code)
     ```
 ##### equals(...) -> boolean
 - **Signature:** `@Override public boolean equals(final Object obj)`
@@ -11150,7 +11637,7 @@ A container representing a complete SQL query structure composed of multiple cla
   - (none)
 - **Returns:** a new mutable Builder initialized from this criteria
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a stored condition reports a null or non-clause operator, or no longer matches the clause type required by its operator
+  - `java.lang.IllegalArgumentException` — if a stored condition reports a null or non-clause operator, no longer matches the clause type required by its operator, or is a set-operation clause that exposes an invalid subquery or a subQuery() that differs from its wrapped condition()
 - **Examples:**
   - ```java
     Criteria original = Criteria.builder().distinct().where(Filters.eq("a", 1)).build();
@@ -11299,7 +11786,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `joinCondition` (`Condition`) — the join condition (must not be null); an On/Using connector or a plain predicate
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if joinEntity is null, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level ON/USING connector, if joinCondition is null (qualified joins require an ON/USING predicate), or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if joinEntity is null, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level ON/USING connector, if joinCondition is null (qualified joins require an ON/USING predicate), or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment
 - **Examples:**
   - ```java
     Criteria criteria = Criteria.builder()
@@ -11315,7 +11802,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `joinCondition` (`Condition`) — the join condition (must not be null); an On/Using connector or a plain predicate
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if joinEntities is null or empty, contains null, empty, blank, or comment-only elements, an element containing an unterminated block comment, or an element containing a top-level ON/USING connector, if joinCondition is null (qualified joins require an ON/USING predicate), or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if joinEntities is null or empty, contains null, empty, blank, or comment-only elements, an element containing an unterminated block comment, or an element containing a top-level ON/USING connector, if joinCondition is null (qualified joins require an ON/USING predicate), or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment
 - **Examples:**
   - ```java
     Collection<String> tables = Arrays.asList("orders", "order_items");
@@ -11336,7 +11823,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `joinCondition` (`Condition`) — the join condition (must not be null); an On/Using connector or a plain predicate
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if joinEntity is null, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level ON/USING connector, if joinCondition is null (qualified joins require an ON/USING predicate), or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if joinEntity is null, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level ON/USING connector, if joinCondition is null (qualified joins require an ON/USING predicate), or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment
 - **Examples:**
   - ```java
     Criteria c = Criteria.builder()
@@ -11355,7 +11842,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `joinCondition` (`Condition`) — the join condition (must not be null); an On/Using connector or a plain predicate
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if joinEntities is null or empty, contains null, empty, blank, or comment-only elements, an element containing an unterminated block comment, or an element containing a top-level ON/USING connector, if joinCondition is null (qualified joins require an ON/USING predicate), or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if joinEntities is null or empty, contains null, empty, blank, or comment-only elements, an element containing an unterminated block comment, or an element containing a top-level ON/USING connector, if joinCondition is null (qualified joins require an ON/USING predicate), or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment
 - **Examples:**
   - ```java
     Criteria c = Criteria.builder()
@@ -11375,7 +11862,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `joinCondition` (`Condition`) — the join condition (must not be null); an On/Using connector or a plain predicate
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if joinEntity is null, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level ON/USING connector, if joinCondition is null (qualified joins require an ON/USING predicate), or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if joinEntity is null, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level ON/USING connector, if joinCondition is null (qualified joins require an ON/USING predicate), or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment
 - **Examples:**
   - ```java
     Criteria c = Criteria.builder()
@@ -11393,7 +11880,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `joinCondition` (`Condition`) — the join condition (must not be null); an On/Using connector or a plain predicate
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if joinEntities is null or empty, contains null, empty, blank, or comment-only elements, an element containing an unterminated block comment, or an element containing a top-level ON/USING connector, if joinCondition is null (qualified joins require an ON/USING predicate), or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if joinEntities is null or empty, contains null, empty, blank, or comment-only elements, an element containing an unterminated block comment, or an element containing a top-level ON/USING connector, if joinCondition is null (qualified joins require an ON/USING predicate), or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment
 - **Examples:**
   - ```java
     Criteria c = Criteria.builder()
@@ -11413,7 +11900,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `joinCondition` (`Condition`) — the join condition (must not be null); an On/Using connector or a plain predicate
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if joinEntity is null, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level ON/USING connector, if joinCondition is null (qualified joins require an ON/USING predicate), or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if joinEntity is null, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level ON/USING connector, if joinCondition is null (qualified joins require an ON/USING predicate), or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment
 - **Examples:**
   - ```java
     Criteria c = Criteria.builder()
@@ -11431,7 +11918,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `joinCondition` (`Condition`) — the join condition (must not be null); an On/Using connector or a plain predicate
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if joinEntities is null or empty, contains null, empty, blank, or comment-only elements, an element containing an unterminated block comment, or an element containing a top-level ON/USING connector, if joinCondition is null (qualified joins require an ON/USING predicate), or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if joinEntities is null or empty, contains null, empty, blank, or comment-only elements, an element containing an unterminated block comment, or an element containing a top-level ON/USING connector, if joinCondition is null (qualified joins require an ON/USING predicate), or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment
 - **Examples:**
   - ```java
     Criteria c = Criteria.builder()
@@ -11451,7 +11938,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `joinCondition` (`Condition`) — the join condition (must not be null); an On/Using connector or a plain predicate
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if joinEntity is null, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level ON/USING connector, if joinCondition is null (qualified joins require an ON/USING predicate), or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if joinEntity is null, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level ON/USING connector, if joinCondition is null (qualified joins require an ON/USING predicate), or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment
 - **Examples:**
   - ```java
     Criteria c = Criteria.builder()
@@ -11469,7 +11956,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `joinCondition` (`Condition`) — the join condition (must not be null); an On/Using connector or a plain predicate
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if joinEntities is null or empty, contains null, empty, blank, or comment-only elements, an element containing an unterminated block comment, or an element containing a top-level ON/USING connector, if joinCondition is null (qualified joins require an ON/USING predicate), or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if joinEntities is null or empty, contains null, empty, blank, or comment-only elements, an element containing an unterminated block comment, or an element containing a top-level ON/USING connector, if joinCondition is null (qualified joins require an ON/USING predicate), or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment
 - **Examples:**
   - ```java
     Criteria c = Criteria.builder()
@@ -11554,7 +12041,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `condition` (`Condition`) — the WHERE condition (must not be null); if its operator is already Operator#WHERE it is added directly, otherwise it is wrapped in a Where
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if condition is null, is a Criteria, uses ON/USING, is an empty predicate (a blank or comment-only SqlExpression), is an ANY/ALL/SOME quantified operand, is a standalone SubQuery, reports a null operator, reports the WHERE operator without being a Where, or is a clause condition with an operator other than WHERE (an SqlExpression whose literal begins with a clause keyword such as WHERE or ORDER BY counts as a clause condition and is rejected as well; pass only the predicate text)
+  - `java.lang.IllegalArgumentException` — if condition is null, is or contains a Criteria, uses or contains ON/USING, is or contains a SqlExpression with no SQL tokens or an unterminated block comment, is or contains an ANY/ALL/SOME quantified operand, is or contains a standalone SubQuery, reports or contains a null operator, reports the WHERE operator without being a Where, or is or contains a clause condition with an operator other than WHERE (an SqlExpression whose literal begins with a clause keyword such as WHERE or ORDER BY counts as a clause condition and is rejected as well; pass only the predicate text)
 - **Examples:**
   - ```java
     Criteria c = Criteria.builder()
@@ -11574,7 +12061,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `expr` (`String`) — the WHERE condition as a string (must not be null, empty, or blank)
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, or comment-only, or if it starts with a clause keyword (e.g. WHERE, ORDER BY, GROUP BY, HAVING, LIMIT, a JOIN or set-operation keyword) or with an ON/USING connector — pass only the predicate text, without the clause keyword
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, comment-only, contains an unterminated block comment, or starts with a clause keyword (e.g. WHERE, ORDER BY, GROUP BY, HAVING, LIMIT, a JOIN or set-operation keyword) or with an ON/USING connector — pass only the predicate text, without the clause keyword
 - **Examples:**
   - ```java
     Criteria c = Criteria.builder().where("age > 18 AND status = 'active'").build();
@@ -11593,7 +12080,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `propOrColumnName` (`String`) — the property or column name to group by ascending
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propOrColumnName is null, empty, blank, or comment-only, contains an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if propOrColumnName is null, empty, blank, comment-only, or contains an unterminated block comment
 - **Examples:**
   - ```java
     Criteria.Builder builder = Criteria.builder()
@@ -11608,7 +12095,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `propNames` (`String[]`) — the property names to group by ascending
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment, or a repeated element
 - **Examples:**
   - ```java
     Criteria.Builder builder = Criteria.builder()
@@ -11623,7 +12110,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `propNames` (`Collection<String>`) — the collection of property names to group by ascending (use an ordered collection such as List or java.util.LinkedHashSet to preserve the column order)
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment, or a repeated element
 - **Examples:**
   - ```java
     List<String> groupCols = Arrays.asList("category", "brand");
@@ -11640,7 +12127,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `propOrColumnName` (`String`) — the property or column name to group by descending
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propOrColumnName is null, empty, blank, or comment-only, contains an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if propOrColumnName is null, empty, blank, comment-only, or contains an unterminated block comment
 - **Examples:**
   - ```java
     Criteria.Builder builder = Criteria.builder()
@@ -11655,7 +12142,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `propNames` (`String[]`) — the property names to group by descending
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment, or a repeated element
 - **Examples:**
   - ```java
     Criteria.Builder builder = Criteria.builder()
@@ -11670,7 +12157,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `propNames` (`Collection<String>`) — the collection of property names to group by descending (use an ordered collection such as List or java.util.LinkedHashSet to preserve the column order)
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment, or a repeated element
 - **Examples:**
   - ```java
     List<String> groupCols = Arrays.asList("sales", "region");
@@ -11687,7 +12174,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `condition` (`Condition`) — the GROUP BY condition (must not be null); if its operator is already Operator#GROUP_BY it is added directly, otherwise it is wrapped in a GroupBy
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if condition is null, is a Criteria, uses ON/USING, is an empty predicate (a blank or comment-only SqlExpression), is an ANY/ALL/SOME quantified operand, is a standalone SubQuery, reports a null operator, reports the GROUP_BY operator without being a GroupBy, or is a clause condition with an operator other than GROUP_BY (an SqlExpression whose literal begins with a clause keyword counts as a clause condition and is rejected as well; pass only the grouping text). An empty Junction is accepted and renders its Boolean identity (for example GROUP BY 1 = 1)
+  - `java.lang.IllegalArgumentException` — if condition is null, is or contains a Criteria, uses or contains ON/USING, is or contains a SqlExpression with no SQL tokens or an unterminated block comment, is or contains an ANY/ALL/SOME quantified operand, is or contains a standalone SubQuery, reports or contains a null operator, reports the GROUP_BY operator without being a GroupBy, or is or contains a clause condition with an operator other than GROUP_BY (an SqlExpression whose literal begins with a clause keyword counts as a clause condition and is rejected as well; pass only the grouping text). An empty Junction is accepted and renders its Boolean identity (for example GROUP BY 1 = 1)
 - **Examples:**
   - ```java
     Criteria c = Criteria.builder().groupBy(Filters.expr("YEAR(order_date)")).build();
@@ -11703,7 +12190,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `propNames` (`String[]`) — the property names to group by
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null or empty, or contains a null, empty, blank, or comment-only element or an element containing an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if propNames is null or empty, or contains a null, empty, blank, or comment-only element or an element containing an unterminated block comment, or a repeated element
 - **Examples:**
   - ```java
     Criteria.Builder builder = Criteria.builder()
@@ -11737,7 +12224,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `direction2` (`SortDirection`) — the sort direction for the second property
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a property name is null, empty, blank, or comment-only or contains an unterminated block comment, or its sort direction is null (pairs are checked in signature order), if the two property names are equal
+  - `java.lang.IllegalArgumentException` — if a property name is null, empty, blank, or comment-only or contains an unterminated block comment, or its sort direction is null (pairs are checked in signature order), or if the two property names are equal
 - **Examples:**
   - ```java
     Criteria.Builder builder = Criteria.builder()
@@ -11757,7 +12244,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `direction3` (`SortDirection`) — the sort direction for the third property
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a property name is null, empty, blank, or comment-only or contains an unterminated block comment, or its sort direction is null (pairs are checked in signature order), if any two property names are equal
+  - `java.lang.IllegalArgumentException` — if a property name is null, empty, blank, or comment-only or contains an unterminated block comment, or its sort direction is null (pairs are checked in signature order), or if any two property names are equal
 - **Examples:**
   - ```java
     Criteria.Builder builder = Criteria.builder()
@@ -11772,7 +12259,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `propNames` (`Collection<String>`) — the collection of property names to group by (use an ordered collection such as List or java.util.LinkedHashSet to preserve the column order; must not be null or empty)
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null or empty, or contains a null, empty, blank, or comment-only element or an element containing an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if propNames is null or empty, or contains a null, empty, blank, or comment-only element or an element containing an unterminated block comment, or a repeated element
 - **Examples:**
   - ```java
     List<String> groupCols = Arrays.asList("region", "product_type");
@@ -11790,7 +12277,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `direction` (`SortDirection`) — the sort direction for all properties
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment, or if direction is null
+  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment, a repeated element, or if direction is null
 - **Examples:**
   - ```java
     List<String> groupCols = Arrays.asList("category", "brand");
@@ -11807,7 +12294,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `groupings` (`Map<String, SortDirection>`) — a map of property names to sort directions
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if groupings is null, empty, contains a null entry, or contains null, empty, blank, or comment-only keys, keys containing an unterminated block comment, or null values
+  - `java.lang.IllegalArgumentException` — if groupings is null, empty, contains a null entry, or contains null, empty, blank, or comment-only keys, keys containing an unterminated block comment, null values, or two distinct keys that are equal once surrounding whitespace padding is ignored (such as "a" and " a")
 - **Examples:**
   - ```java
     Map<String, SortDirection> grouping = new LinkedHashMap<>();
@@ -11827,7 +12314,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `condition` (`Condition`) — the HAVING condition (must not be null); if its operator is already Operator#HAVING it is added directly, otherwise it is wrapped in a Having
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if condition is null, is a Criteria, uses ON/USING, is an empty predicate (a blank or comment-only SqlExpression), is an ANY/ALL/SOME quantified operand, is a standalone SubQuery, reports a null operator, reports the HAVING operator without being a Having, or is a clause condition with an operator other than HAVING (an SqlExpression whose literal begins with a clause keyword counts as a clause condition and is rejected as well; pass only the predicate text)
+  - `java.lang.IllegalArgumentException` — if condition is null, is or contains a Criteria, uses or contains ON/USING, is or contains a SqlExpression with no SQL tokens or an unterminated block comment, is or contains an ANY/ALL/SOME quantified operand, is or contains a standalone SubQuery, reports or contains a null operator, reports the HAVING operator without being a Having, or is or contains a clause condition with an operator other than HAVING (an SqlExpression whose literal begins with a clause keyword counts as a clause condition and is rejected as well; pass only the predicate text)
 - **Examples:**
   - ```java
     Criteria c = Criteria.builder()
@@ -11847,7 +12334,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `expr` (`String`) — the HAVING condition as a string (must not be null, empty, or blank)
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, or comment-only, or if it starts with a clause keyword (e.g. WHERE, ORDER BY, GROUP BY, HAVING, LIMIT, a JOIN or set-operation keyword) or with an ON/USING connector — pass only the predicate text, without the clause keyword
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, comment-only, contains an unterminated block comment, or starts with a clause keyword (e.g. WHERE, ORDER BY, GROUP BY, HAVING, LIMIT, a JOIN or set-operation keyword) or with an ON/USING connector — pass only the predicate text, without the clause keyword
 - **Examples:**
   - ```java
     Criteria c = Criteria.builder()
@@ -11868,7 +12355,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `propOrColumnName` (`String`) — the property or column name to order by ascending
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propOrColumnName is null, empty, blank, or comment-only, contains an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if propOrColumnName is null, empty, blank, comment-only, or contains an unterminated block comment
 - **Examples:**
   - ```java
     Criteria.Builder builder = Criteria.builder()
@@ -11883,7 +12370,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `propNames` (`String[]`) — the property names to order by ascending
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment, or a repeated element
 - **Examples:**
   - ```java
     Criteria.Builder builder = Criteria.builder()
@@ -11898,7 +12385,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `propNames` (`Collection<String>`) — the collection of property names to order by ascending (use an ordered collection such as List or java.util.LinkedHashSet to preserve the column order)
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment, or a repeated element
 - **Examples:**
   - ```java
     List<String> sortCols = Arrays.asList("country", "state", "city");
@@ -11915,7 +12402,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `propOrColumnName` (`String`) — the property or column name to order by descending
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propOrColumnName is null, empty, blank, or comment-only, contains an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if propOrColumnName is null, empty, blank, comment-only, or contains an unterminated block comment
 - **Examples:**
   - ```java
     Criteria.Builder builder = Criteria.builder()
@@ -11930,7 +12417,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `propNames` (`String[]`) — the property names to order by descending
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment, or a repeated element
 - **Examples:**
   - ```java
     Criteria.Builder builder = Criteria.builder()
@@ -11945,7 +12432,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `propNames` (`Collection<String>`) — the collection of property names to order by descending (use an ordered collection such as List or java.util.LinkedHashSet to preserve the column order)
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment, or a repeated element
 - **Examples:**
   - ```java
     List<String> sortCols = Arrays.asList("revenue", "profit");
@@ -11962,7 +12449,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `condition` (`Condition`) — the ORDER BY condition (must not be null); if its operator is already Operator#ORDER_BY it is added directly, otherwise it is wrapped in an OrderBy
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if condition is null, is a Criteria, uses ON/USING, is an empty predicate (a blank or comment-only SqlExpression), is an ANY/ALL/SOME quantified operand, is a standalone SubQuery, reports a null operator, reports the ORDER_BY operator without being an OrderBy, or is a clause condition with an operator other than ORDER_BY (an SqlExpression whose literal begins with a clause keyword counts as a clause condition and is rejected as well; pass only the ordering text). An empty Junction is accepted and renders its Boolean identity (for example ORDER BY 1 = 0)
+  - `java.lang.IllegalArgumentException` — if condition is null, is or contains a Criteria, uses or contains ON/USING, is or contains a SqlExpression with no SQL tokens or an unterminated block comment, is or contains an ANY/ALL/SOME quantified operand, is or contains a standalone SubQuery, reports or contains a null operator, reports the ORDER_BY operator without being an OrderBy, or is or contains a clause condition with an operator other than ORDER_BY (an SqlExpression whose literal begins with a clause keyword counts as a clause condition and is rejected as well; pass only the ordering text). An empty Junction is accepted and renders its Boolean identity (for example ORDER BY 1 = 0)
 - **Examples:**
   - ```java
     Criteria c = Criteria.builder().orderBy(Filters.expr("created_date DESC")).build();
@@ -11978,7 +12465,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `propNames` (`String[]`) — the property names to order by
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null or empty, or contains a null, empty, blank, or comment-only element or an element containing an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if propNames is null or empty, or contains a null, empty, blank, or comment-only element or an element containing an unterminated block comment, or a repeated element
 - **Examples:**
   - ```java
     Criteria.Builder builder = Criteria.builder()
@@ -12012,7 +12499,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `direction2` (`SortDirection`) — the sort direction for the second property
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a property name is null, empty, blank, or comment-only or contains an unterminated block comment, or its sort direction is null (pairs are checked in signature order), if the two property names are equal
+  - `java.lang.IllegalArgumentException` — if a property name is null, empty, blank, or comment-only or contains an unterminated block comment, or its sort direction is null (pairs are checked in signature order), or if the two property names are equal
 - **Examples:**
   - ```java
     Criteria.Builder builder = Criteria.builder()
@@ -12032,7 +12519,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `direction3` (`SortDirection`) — the sort direction for the third property
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a property name is null, empty, blank, or comment-only or contains an unterminated block comment, or its sort direction is null (pairs are checked in signature order), if any two property names are equal
+  - `java.lang.IllegalArgumentException` — if a property name is null, empty, blank, or comment-only or contains an unterminated block comment, or its sort direction is null (pairs are checked in signature order), or if any two property names are equal
 - **Examples:**
   - ```java
     Criteria.Builder builder = Criteria.builder()
@@ -12047,7 +12534,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `propNames` (`Collection<String>`) — the collection of property names to order by (use an ordered collection such as List or java.util.LinkedHashSet to preserve the column order; must not be null or empty)
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null or empty, or contains a null, empty, blank, or comment-only element or an element containing an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if propNames is null or empty, or contains a null, empty, blank, or comment-only element or an element containing an unterminated block comment, or a repeated element
 - **Examples:**
   - ```java
     List<String> sortCols = Arrays.asList("country", "state", "city");
@@ -12065,7 +12552,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `direction` (`SortDirection`) — the sort direction for all properties
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment, or if direction is null
+  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment, a repeated element, or if direction is null
 - **Examples:**
   - ```java
     List<String> sortCols = Arrays.asList("score", "rating");
@@ -12082,7 +12569,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `orders` (`Map<String, SortDirection>`) — a map of property names to sort directions
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if orders is null, empty, contains a null entry, or contains null, empty, blank, or comment-only keys, keys containing an unterminated block comment, or null values
+  - `java.lang.IllegalArgumentException` — if orders is null, empty, contains a null entry, or contains null, empty, blank, or comment-only keys, keys containing an unterminated block comment, null values, or two distinct keys that are equal once surrounding whitespace padding is ignored (such as "a" and " a")
 - **Examples:**
   - ```java
     Map<String, SortDirection> ordering = new LinkedHashMap<>();
@@ -12171,7 +12658,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `subQuery` (`SubQuery`) — the subquery to union with (must not be null)
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if subQuery is null
+  - `java.lang.IllegalArgumentException` — if subQuery is null or reports a null operator
 - **Examples:**
   - ```java
     SubQuery archivedUsers = Filters.subQuery("SELECT * FROM archived_users WHERE active = true");
@@ -12191,7 +12678,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `subQuery` (`SubQuery`) — the subquery to union with (must not be null)
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if subQuery is null
+  - `java.lang.IllegalArgumentException` — if subQuery is null or reports a null operator
 - **Examples:**
   - ```java
     SubQuery pendingOrders = Filters.subQuery("SELECT * FROM pending_orders");
@@ -12209,7 +12696,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `subQuery` (`SubQuery`) — the subquery to intersect with (must not be null)
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if subQuery is null
+  - `java.lang.IllegalArgumentException` — if subQuery is null or reports a null operator
 - **Examples:**
   - ```java
     SubQuery premiumUsers = Filters.subQuery("SELECT user_id FROM premium_members");
@@ -12227,7 +12714,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `subQuery` (`SubQuery`) — the right-hand subquery for the EXCEPT operation (must not be null)
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if subQuery is null
+  - `java.lang.IllegalArgumentException` — if subQuery is null or reports a null operator
 - **Examples:**
   - ```java
     SubQuery excludedUsers = Filters.subQuery("SELECT user_id FROM blacklist");
@@ -12245,7 +12732,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - `subQuery` (`SubQuery`) — the right-hand subquery for the MINUS operation (must not be null)
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if subQuery is null
+  - `java.lang.IllegalArgumentException` — if subQuery is null or reports a null operator
 - **Examples:**
   - ```java
     SubQuery inactiveUsers = Filters.subQuery("SELECT user_id FROM inactive_users");
@@ -12259,11 +12746,13 @@ A mutable builder for constructing Criteria instances with a fluent API.
 ##### add(...) -> Builder
 - **Signature:** `public Builder add(final Condition condition)`
 - **Summary:** Adds a condition to this builder, routing it to the appropriate clause based on its operator.
+- **Contract:**
+  - Custom predicates are checked again when combined with another filter.
 - **Parameters:**
   - `condition` (`Condition`) — the condition to add (must not be null)
 - **Returns:** this Builder instance for method chaining
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if condition is null, reports a null operator, is a nested Criteria, uses an ON/USING operator, is an ANY/ALL/SOME quantified operand, is a standalone SubQuery, is an empty predicate (a blank or comment-only SqlExpression), reports a routed operator without being the corresponding clause type, or is a clause condition that cannot be routed: an SqlExpression whose literal begins with a clause keyword (for example LIMIT 10), or a non-Join condition reporting a JOIN, OFFSET, or FOR UPDATE operator
+  - `java.lang.IllegalArgumentException` — if condition is null, reports a null operator, is or contains a nested Criteria, uses or contains an ON/USING operator, is or contains an ANY/ALL/SOME quantified operand, is or contains a standalone SubQuery, is or contains a SqlExpression with no SQL tokens or an unterminated block comment, reports a routed operator without being the corresponding clause type, is a set-operation clause whose subQuery() is null, reports a null operator, or differs from its wrapped condition(), is a clause condition that cannot be routed (an SqlExpression whose literal begins with a clause keyword such as LIMIT 10, or a non-Join condition reporting a JOIN, OFFSET, or FOR UPDATE operator), or a previously accumulated custom WHERE predicate has changed and is no longer valid
 - **Examples:**
   - ```java
     Criteria c = Criteria.builder()
@@ -12280,7 +12769,7 @@ A mutable builder for constructing Criteria instances with a fluent API.
   - (none)
 - **Returns:** a new Criteria instance
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if a stored condition reports a null or non-clause operator, no longer matches the clause type required by its operator, or duplicates a singleton clause
+  - `java.lang.IllegalArgumentException` — if a stored condition reports a null or non-clause operator, no longer matches the clause type required by its operator, duplicates a singleton clause, or a clause operand has changed and no longer represents a valid predicate, expression or set-operation subquery
 - **Examples:**
   - ```java
     Criteria criteria = Criteria.builder()
@@ -12335,7 +12824,7 @@ Represents an equality (=) condition in SQL queries.
   - `propName` (`String`) — the property/column name (must not be null, empty, or blank)
   - `propValue` (`Object`) — the value to compare against; may be null (renders as IS NULL), a literal value, an explicit SqlExpression, a scalar SubQuery, or a direct All/Any/Some operand
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propName is null, empty, blank, comment-only, or contains an unterminated block comment, or if propValue is an ordinary predicate or query clause (any Condition other than an SqlExpression, a scalar SubQuery, or a direct All/Any/Some operand), or a blank or comment-only SqlExpression; or if a structured subquery has a known, non-wildcard projection with a column count other than one; or if propValue is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if propName is null, empty, blank, comment-only, or contains an unterminated block comment, or if propValue is an ordinary predicate or query clause (any Condition other than an SqlExpression, a scalar SubQuery, or a direct All/Any/Some operand), or a SqlExpression with no SQL tokens, that starts with a SQL clause or join connector, or that contains an unterminated block comment; or if a structured subquery has a known, non-wildcard projection with a column count other than one; or if propValue is a NamedProperty or a cyclic object array
 
 #### Public Static Methods
 - (none)
@@ -12370,6 +12859,8 @@ Represents an EXCEPT set operation in SQL queries.
 - **Parameters:**
   - (none)
 - **Returns:** the SubQuery supplied at construction time, or null for an uninitialized serialization-framework instance
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if an overridden #condition() returns a non-subquery operand
 - **Examples:**
   - ```java
     // Retrieve the wrapped subquery
@@ -12410,6 +12901,8 @@ Represents the SQL EXISTS operator for use with subqueries.
 - **Parameters:**
   - (none)
 - **Returns:** the SubQuery supplied at construction time, or null for an uninitialized serialization-framework instance
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if an overridden #condition() returns a non-subquery operand
 - **Examples:**
   - ```java
     // Retrieve the wrapped subquery
@@ -12439,14 +12932,14 @@ Represents a FULL JOIN clause in SQL queries.
   - `joinEntity` (`String`) — the table or entity to join with. Can include alias.
   - `joinCondition` (`Condition`) — the join condition; must not be null. A plain predicate is automatically prefixed with ON; an explicit On (or @Beta Using) renders its own keyword.
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if joinEntity is null, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if joinEntity is null, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment
 - **Signature:** `public FullJoin(final Collection<String> joinEntities, final Condition joinCondition)`
 - **Summary:** Creates a FULL JOIN clause with multiple tables/entities and a join condition.
 - **Parameters:**
   - `joinEntities` (`Collection<String>`) — the collection of tables or entities to join with.
   - `joinCondition` (`Condition`) — the join condition; must not be null. A plain predicate is automatically prefixed with ON; an explicit On (or @Beta Using) renders its own keyword.
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if joinEntities is null or empty, or contains null, empty, blank, or comment-only elements, an element containing an unterminated block comment, or an element containing a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if joinEntities is null or empty, or contains null, empty, blank, or comment-only elements, an element containing an unterminated block comment, or an element containing a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment
 
 #### Public Static Methods
 - (none)
@@ -12470,7 +12963,7 @@ Represents a greater-than (>) comparison condition in SQL queries.
   - `propName` (`String`) — the property/column name (must not be null, empty, or blank)
   - `propValue` (`Object`) — the non-null literal value, explicit SqlExpression, scalar SubQuery, or direct All/Any/Some operand to compare against
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propName is null, empty, blank, comment-only, or contains an unterminated block comment; propValue is null, an ordinary predicate or query clause, or a blank or comment-only SqlExpression; or if a structured subquery has a known, non-wildcard projection with a column count other than one; or if propValue is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if propName is null, empty, blank, comment-only, or contains an unterminated block comment; propValue is null, an ordinary predicate or query clause, or a SqlExpression with no SQL tokens, that starts with a SQL clause or join connector, or that contains an unterminated block comment; or if a structured subquery has a known, non-wildcard projection with a column count other than one; or if propValue is a NamedProperty or a cyclic object array
 
 #### Public Static Methods
 - (none)
@@ -12494,7 +12987,7 @@ Represents a greater-than-or-equal-to (>=) comparison condition in SQL queries.
   - `propName` (`String`) — the property/column name (must not be null, empty, or blank)
   - `propValue` (`Object`) — the non-null literal value, explicit SqlExpression, scalar SubQuery, or direct All/Any/Some operand to compare against
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propName is null, empty, blank, comment-only, or contains an unterminated block comment; propValue is null, an ordinary predicate or query clause, or a blank or comment-only SqlExpression; or if a structured subquery has a known, non-wildcard projection with a column count other than one; or if propValue is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if propName is null, empty, blank, comment-only, or contains an unterminated block comment; propValue is null, an ordinary predicate or query clause, or a SqlExpression with no SQL tokens, that starts with a SQL clause or join connector, or that contains an unterminated block comment; or if a structured subquery has a known, non-wildcard projection with a column count other than one; or if propValue is a NamedProperty or a cyclic object array
 
 #### Public Static Methods
 - (none)
@@ -12517,19 +13010,19 @@ Represents a GROUP BY clause in SQL queries.
 - **Parameters:**
   - `condition` (`Condition`) — the grouping condition or expression. Must not be null.
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if condition is null, has (or recursively contains) a null operator, is or contains a Criteria, a standalone SubQuery, or another clause, contains an ON/USING condition or an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), or is or contains a blank or comment-only SqlExpression — none of which can be nested inside a clause. An empty Junction is accepted and renders its Boolean identity (for example GROUP BY 1 = 1)
+  - `java.lang.IllegalArgumentException` — if condition is null, has (or recursively contains) a null operator, is or contains a Criteria, a standalone SubQuery, or another clause, contains an ON/USING condition or an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), or is or contains a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, or one with no SQL tokens or an unterminated block comment — none of which can be nested inside a clause. An empty Junction is accepted and renders its Boolean identity (for example GROUP BY 1 = 1)
 - **Signature:** `public GroupBy(final String... propNames)`
 - **Summary:** Creates a new GROUP BY clause with the specified property names.
 - **Parameters:**
   - `propNames` (`String[]`) — the property names to group by, in order. Must not be null or empty and must not contain null, empty, or blank elements.
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element that ends inside an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element that ends inside an unterminated block comment, or contains the same property name more than once
 - **Signature:** `public GroupBy(final Collection<String> propNames)`
 - **Summary:** Creates a new GROUP BY clause with the property names supplied as a collection.
 - **Parameters:**
   - `propNames` (`Collection<String>`) — the collection of property names to group by, in iteration order. Must not be null or empty and must not contain null, empty, or blank elements.
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element that ends inside an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if propNames is null, empty, yields no elements when iterated, or contains null, empty, blank, or comment-only elements or an element that ends inside an unterminated block comment, or contains the same property name more than once
 - **Signature:** `public GroupBy(final String propOrColumnName, final SortDirection direction)`
 - **Summary:** Creates a new GROUP BY clause with a single property and sort direction.
 - **Parameters:**
@@ -12543,16 +13036,38 @@ Represents a GROUP BY clause in SQL queries.
   - `propNames` (`Collection<String>`) — the collection of property names to group by. Must not be null or empty and must not contain null, empty, or blank elements.
   - `direction` (`SortDirection`) — the sort direction to apply to all properties. Must not be null.
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null, empty, yields no elements when iterated, or contains null, empty, blank, or comment-only elements or an element that ends inside an unterminated block comment, or if direction is null
+  - `java.lang.IllegalArgumentException` — if propNames is null, empty, yields no elements when iterated, or contains null, empty, blank, or comment-only elements or an element that ends inside an unterminated block comment, or contains the same property name more than once, or if direction is null
 - **Signature:** `public GroupBy(final Map<String, SortDirection> groupings)`
 - **Summary:** Creates a new GROUP BY clause with custom sort directions for each property.
 - **Parameters:**
   - `groupings` (`Map<String, SortDirection>`) — a map of property names to their sort directions. Should be a LinkedHashMap to maintain order. Must not be null or empty; keys must not be null, empty, or blank and values must not be null.
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if groupings is null, empty, yields no entries when iterated, contains a null entry, or contains null, empty, blank, or comment-only keys, keys that end inside an unterminated block comment, or null values
+  - `java.lang.IllegalArgumentException` — if groupings is null, empty, yields no entries when iterated, contains a null entry, or contains null, empty, blank, or comment-only keys, keys that end inside an unterminated block comment, null values, or two distinct keys that are equal once surrounding whitespace padding is ignored (such as "a" and " a")
 
 #### Public Static Methods
-- (none)
+##### of(...) -> GroupBy
+- **Signature:** `@Internal public static GroupBy of(final String propName1, final SortDirection direction1, final String propName2, final SortDirection direction2)`
+- **Summary:** Internal factory used by Filters and Criteria to construct a 2-column GROUP BY clause without allocating an intermediate Map or re-validating formatted sort pairs.
+- **Parameters:**
+  - `propName1` (`String`) — the first property name
+  - `direction1` (`SortDirection`) — the first sort direction
+  - `propName2` (`String`) — the second property name
+  - `direction2` (`SortDirection`) — the second sort direction
+- **Returns:** a new GroupBy for the two distinct property/direction pairs
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if either property name is invalid, either direction is null, or both property names are equal once surrounding whitespace padding is ignored ("a" and " a")
+- **Signature:** `@Internal public static GroupBy of(final String propName1, final SortDirection direction1, final String propName2, final SortDirection direction2, final String propName3, final SortDirection direction3)`
+- **Summary:** Internal factory used by Filters and Criteria to construct a 3-column GROUP BY clause without allocating an intermediate Map or re-validating formatted sort pairs.
+- **Parameters:**
+  - `propName1` (`String`) — the first property name
+  - `direction1` (`SortDirection`) — the first sort direction
+  - `propName2` (`String`) — the second property name
+  - `direction2` (`SortDirection`) — the second sort direction
+  - `propName3` (`String`) — the third property name
+  - `direction3` (`SortDirection`) — the third sort direction
+- **Returns:** a new GroupBy for the three distinct property/direction pairs
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if any property name is invalid, any direction is null, or any two property names are equal once surrounding whitespace padding is ignored ("a" and " a")
 
 #### Public Instance Methods
 - (none)
@@ -12572,7 +13087,7 @@ Represents a HAVING clause in SQL queries.
 - **Parameters:**
   - `condition` (`Condition`) — the condition to apply in the HAVING clause. Must not be null.
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if condition is null, or is or contains a condition with a null operator, a Criteria, a standalone SubQuery, another clause, an ON/USING condition, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), or a blank or comment-only SqlExpression — none of which can be nested inside a clause. An empty Junction is accepted and renders its Boolean identity (for example HAVING 1 = 0)
+  - `java.lang.IllegalArgumentException` — if condition is null, or is or contains a condition with a null operator, a Criteria, a standalone SubQuery, another clause, an ON/USING condition, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, or a SqlExpression with no SQL tokens or an unterminated block comment — none of which can be nested inside a clause. An empty Junction is accepted and renders its Boolean identity (for example HAVING 1 = 0)
 
 #### Public Static Methods
 - (none)
@@ -12581,7 +13096,7 @@ Represents a HAVING clause in SQL queries.
 - (none)
 
 ### Class In (com.landawn.abacus.query.condition.In)
-Represents an IN condition in SQL queries.
+Tests whether a column or tuple matches at least one member of a non-empty list.
 
 **Thread-safety:** unspecified
 **Nullability:** unspecified
@@ -12594,20 +13109,28 @@ Represents an IN condition in SQL queries.
 - **Summary:** Creates a new IN condition for the specified property and collection of values.
 - **Parameters:**
   - `propName` (`String`) — the property/column name (must not be null, empty, or blank)
-  - `values` (`Collection<?>`) — the collection of values to check against (must not be null, empty, or contain null); the collection is copied internally to prevent external modifications, and array, Date and Calendar elements are snapshotted at construction. A condition-valued element must be a SqlExpression containing a SQL token or a scalar SubQuery
+  - `values` (`Collection<?>`) — the collection of values to check against (must not be null, empty, or contain null); the collection is copied internally to prevent external modifications, and array, Date and Calendar elements are snapshotted at construction. A condition-valued element must be a valid scalar SqlExpression or a scalar SubQuery
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propName is null, empty, blank, comment-only, or contains an unterminated block comment, if values is null, empty, or contains null, or if any element is a NamedProperty or a Condition other than a SqlExpression containing a SQL token or a scalar SubQuery (predicates, clauses, Criteria, JOIN/ON/USING connectors and All/Any/Some quantified operands are all rejected), or if a scalar SubQuery has a known, non-wildcard projection containing multiple columns, or if an element is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if propName is null, empty, blank, comment-only, or contains an unterminated block comment, if values is null, empty, or contains null, or if any element is a NamedProperty or a Condition other than a valid scalar SqlExpression or a scalar SubQuery (predicates, clauses, Criteria, JOIN/ON/USING connectors and All/Any/Some quantified operands are all rejected), or if a scalar SubQuery has a known, non-wildcard projection with a column count other than one, or if an element is a cyclic object array
 - **Signature:** `public In(final Collection<String> propNames, final Collection<?> valueRows)`
 - **Summary:** Creates a new row value constructor IN condition.
 - **Parameters:**
   - `propNames` (`Collection<String>`) — the property/column names (must not be null or empty and must not contain null, empty, or blank names)
-  - `valueRows` (`Collection<?>`) — the collection of value rows (must not be null or empty); each row must be non-null and resolve to exactly propNames.size() values. A row may be a Collection, Iterable, object array, Map or bean. Map rows must contain every requested property key; a condition-valued element must be a SqlExpression containing a SQL token or a scalar SubQuery
+  - `valueRows` (`Collection<?>`) — the collection of value rows (must not be null or empty); each row must be non-null and resolve to exactly propNames.size() values. A row may be a Collection, Iterable, object or primitive array, Map or bean. Map rows must contain every requested property key; a condition-valued element must be a valid scalar SqlExpression or a scalar SubQuery
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null or empty or contains any null, empty, blank, comment-only, or unclosed-comment name, if valueRows is null or empty, if any row is null or of an unsupported type, if a positional row's width does not match propNames.size(), if a map row is missing a requested key, if a row element is null, if a bean row does not expose a requested property, or if any row element is a NamedProperty or a Condition other than a SqlExpression containing a SQL token or a scalar SubQuery (predicates, clauses, Criteria, JOIN/ON/USING connectors and All/Any/Some quantified operands are all rejected), or if a scalar SubQuery has a known, non-wildcard projection containing multiple columns, or if a row element is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if propNames is null or empty or contains any null, empty, blank, comment-only, or unclosed-comment name, if valueRows is null or empty, if any row is null or of an unsupported type, if a positional row's width does not match propNames.size(), if a map row is missing a requested key, if a row element is null, if a bean row does not expose a requested property, or if any row element is a NamedProperty or a Condition other than a valid scalar SqlExpression or a scalar SubQuery (predicates, clauses, Criteria, JOIN/ON/USING connectors and All/Any/Some quantified operands are all rejected), or if a scalar SubQuery has a known, non-wildcard projection with a column count other than one, or if a row element is a cyclic object array
   - `java.lang.RuntimeException` — if inspecting bean-row metadata or invoking a requested property getter fails
 
 #### Public Static Methods
-- (none)
+##### ofPrimitiveArray(...) -> In
+- **Signature:** `@Internal public static In ofPrimitiveArray(final String propName, final Object values)`
+- **Summary:** Boxes the elements of a primitive array for the corresponding com.landawn.abacus.query.Filters overload.
+- **Parameters:**
+  - `propName` (`String`) — the property or column name
+  - `values` (`Object`) — a nonempty primitive array, including a byte\[\] interpreted as individual bytes
+- **Returns:** a new In condition with the boxed values in encounter order
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if the name is invalid or values is not a nonempty primitive array
 
 #### Public Instance Methods
 - (none)
@@ -12659,14 +13182,14 @@ Represents an INNER JOIN clause in SQL queries.
   - `joinEntity` (`String`) — the table or entity to join with. Can include alias.
   - `joinCondition` (`Condition`) — the join condition; must not be null. A plain predicate is automatically prefixed with ON; an explicit On (or @Beta Using) renders its own keyword.
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if joinEntity is null, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if joinEntity is null, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment
 - **Signature:** `public InnerJoin(final Collection<String> joinEntities, final Condition joinCondition)`
 - **Summary:** Creates an INNER JOIN clause with multiple tables/entities and a join condition.
 - **Parameters:**
   - `joinEntities` (`Collection<String>`) — the collection of tables or entities to join with.
   - `joinCondition` (`Condition`) — the join condition; must not be null. A plain predicate is automatically prefixed with ON; an explicit On (or @Beta Using) renders its own keyword.
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if joinEntities is null or empty, or contains null, empty, blank, or comment-only elements, an element containing an unterminated block comment, or an element containing a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if joinEntities is null or empty, or contains null, empty, blank, or comment-only elements, an element containing an unterminated block comment, or an element containing a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment
 
 #### Public Static Methods
 - (none)
@@ -12701,6 +13224,8 @@ Represents an INTERSECT clause in SQL queries.
 - **Parameters:**
   - (none)
 - **Returns:** the SubQuery supplied at construction time, or null for an uninitialized serialization-framework instance
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if an overridden #condition() returns a non-subquery operand
 - **Examples:**
   - ```java
     // Retrieve the wrapped subquery
@@ -12730,7 +13255,7 @@ Represents an SQL IS predicate (e.g. IS NULL).
   - `propName` (`String`) — the name of the property/column to check (must not be null, empty, or blank)
   - `propValue` (`Object`) — the right-hand value of the IS predicate; must be null (renders as IS NULL), a Boolean (normalized to the TRUE/FALSE keyword), or an explicit SqlExpression containing a SQL token for a SQL keyword
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propName is null, empty, blank, comment-only, or contains an unterminated block comment, or if propValue is not null, a Boolean, or an SqlExpression, or is a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if propName is null, empty, blank, comment-only, or contains an unterminated block comment, or if propValue is not null, a Boolean, or an SqlExpression, or is a SqlExpression with no SQL tokens, that starts with a SQL clause or join connector, or that contains an unterminated block comment
 
 #### Public Static Methods
 - (none)
@@ -12800,7 +13325,7 @@ Represents an SQL IS NOT predicate (e.g. IS NOT NULL).
   - `propName` (`String`) — the name of the property/column to check (must not be null, empty, or blank)
   - `propValue` (`Object`) — the right-hand value of the IS NOT predicate; must be null (renders as IS NOT NULL), a Boolean (normalized to the TRUE/FALSE keyword), or an explicit SqlExpression containing a SQL token for a SQL keyword
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propName is null, empty, blank, comment-only, or contains an unterminated block comment, or if propValue is not null, a Boolean, or an SqlExpression, or is a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if propName is null, empty, blank, comment-only, or contains an unterminated block comment, or if propValue is not null, a Boolean, or an SqlExpression, or is a SqlExpression with no SQL tokens, that starts with a SQL clause or join connector, or that contains an unterminated block comment
 
 #### Public Static Methods
 - (none)
@@ -12901,7 +13426,7 @@ Represents a condition that checks if a property value is NULL.
 - (none)
 
 ### Class Join (com.landawn.abacus.query.condition.Join)
-Base class for SQL JOIN operations.
+A SQL join with one or more table references and an optional join condition.
 
 **Thread-safety:** unspecified
 **Nullability:** unspecified
@@ -12916,19 +13441,33 @@ Base class for SQL JOIN operations.
   - `joinEntity` (`String`) — the table or entity to join with. Can include alias (e.g., "orders o").
   - `joinCondition` (`Condition`) — the join condition; must not be null. A plain predicate is rendered with an ON prefix; an explicit On or @Beta Using supplies its own keyword.
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if joinEntity is null, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if joinEntity is null, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment
 - **Signature:** `public Join(final Collection<String> joinEntities, final Condition joinCondition)`
 - **Summary:** Creates a JOIN clause with multiple tables or entities and a condition.
 - **Parameters:**
   - `joinEntities` (`Collection<String>`) — the collection of tables or entities to join with.
   - `joinCondition` (`Condition`) — the join condition; must not be null. A plain predicate is rendered with an ON prefix; an explicit On or @Beta Using supplies its own keyword.
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if joinEntities is null or empty, or contains null, empty, blank, or comment-only elements, an element containing an unterminated block comment, or an element containing a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if joinEntities is null or empty, or contains null, empty, blank, or comment-only elements, an element containing an unterminated block comment, or an element containing a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment
 
 #### Public Static Methods
-- (none)
+##### snapshotJoinCondition(...) -> Condition
+- **Signature:** `@Internal public static Condition snapshotJoinCondition(final Condition condition, final UnaryOperator<String> prepare)`
+- **Summary:** Checks an ON or USING connector or a raw predicate before rendering a join.
+- **Parameters:**
+  - `condition` (`Condition`) — the supplied connector or predicate
+  - `prepare` (`UnaryOperator<String>`) — prepares operators and comments for validation, or null for the default rules
+- **Returns:** the connector or predicate with its validated expressions captured
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if the connector or predicate is invalid
 
 #### Public Instance Methods
+##### snapshotForRendering(...) -> Join
+- **Signature:** `@Internal public final Join snapshotForRendering(final UnaryOperator<String> prepare)`
+- **Summary:** Captures the operands of a customized join before a builder starts rendering the criteria.
+- **Parameters:**
+  - `prepare` (`UnaryOperator<String>`) — prepares operators and comments for validation, or null for the default rules
+- **Returns:** this join when its shape is fixed, otherwise a validated copy
 ##### joinEntities(...) -> ImmutableList<String>
 - **Signature:** `public ImmutableList<String> joinEntities()`
 - **Summary:** Returns the list of tables or entities involved in this join.
@@ -13055,7 +13594,7 @@ Base class for SQL JOIN operations.
   - ```java
     Join a = new Join("orders o", new On("a.id", "b.id"));
     Join b = new Join("orders o", new On("a.id", "b.id"));
-    a.hashCode() == b.hashCode();   // true (same operator, entities, and condition)
+    boolean sameHash = a.hashCode() == b.hashCode();   // true (same operator, entities, and condition)
     ```
 ##### equals(...) -> boolean
 - **Signature:** `@Override public boolean equals(final Object obj)`
@@ -13098,14 +13637,14 @@ Base class for composable junction conditions that combine multiple conditions.
   - `operator` (`Operator`) — the composable operator to use; must be Operator#AND or Operator#OR
   - `conditions` (`Condition[]`) — the conditions to combine; may be null or empty (treated as no conditions)
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if operator is null or is not Operator#AND or Operator#OR, or if any element in conditions is null, or if any element is or contains a Criteria, a null or clause operator (WHERE, JOIN variants, ORDER_BY, etc.), an ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if operator is null or is not Operator#AND or Operator#OR, or if any element in conditions is null, or if any element is or contains a Criteria, a null or clause operator (WHERE, JOIN variants, ORDER_BY, etc.), an ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, or a SqlExpression with no SQL tokens or an unterminated block comment
 - **Signature:** `public Junction(final Operator operator, final Collection<? extends Condition> conditions)`
 - **Summary:** Creates a new Junction with the specified operator and collection of conditions.
 - **Parameters:**
   - `operator` (`Operator`) — the composable operator to use; must be Operator#AND or Operator#OR
   - `conditions` (`Collection<? extends Condition>`) — the collection of conditions to combine; may be null or empty (treated as no conditions)
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if operator is null or is not Operator#AND or Operator#OR, or if any element in conditions is null, or if any element is or contains a Criteria, a null or clause operator (WHERE, JOIN variants, ORDER_BY, etc.), an ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if operator is null or is not Operator#AND or Operator#OR, or if any element in conditions is null, or if any element is or contains a Criteria, a null or clause operator (WHERE, JOIN variants, ORDER_BY, etc.), an ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, or a SqlExpression with no SQL tokens or an unterminated block comment
 
 #### Public Static Methods
 - (none)
@@ -13194,7 +13733,7 @@ Base class for composable junction conditions that combine multiple conditions.
   - ```java
     Junction a = new Junction(Operator.AND, new Equal("status", "active"));
     Junction b = new Junction(Operator.AND, new Equal("status", "active"));
-    a.hashCode() == b.hashCode();   // true (same operator and conditions)
+    boolean sameHash = a.hashCode() == b.hashCode();   // true (same operator and conditions)
     ```
 ##### equals(...) -> boolean
 - **Signature:** `@Override public boolean equals(final Object obj)`
@@ -13238,14 +13777,14 @@ Represents a LEFT JOIN clause in SQL queries.
   - `joinEntity` (`String`) — the table or entity to join with. Can include alias.
   - `joinCondition` (`Condition`) — the join condition; must not be null. A plain predicate is automatically prefixed with ON; an explicit On (or @Beta Using) renders its own keyword.
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if joinEntity is null, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if joinEntity is null, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment
 - **Signature:** `public LeftJoin(final Collection<String> joinEntities, final Condition joinCondition)`
 - **Summary:** Creates a LEFT JOIN clause with multiple tables/entities and a join condition.
 - **Parameters:**
   - `joinEntities` (`Collection<String>`) — the collection of tables or entities to join with.
   - `joinCondition` (`Condition`) — the join condition; must not be null. A plain predicate is automatically prefixed with ON; an explicit On (or @Beta Using) renders its own keyword.
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if joinEntities is null or empty, or contains null, empty, blank, or comment-only elements, an element containing an unterminated block comment, or an element containing a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if joinEntities is null or empty, or contains null, empty, blank, or comment-only elements, an element containing an unterminated block comment, or an element containing a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment
 
 #### Public Static Methods
 - (none)
@@ -13269,7 +13808,7 @@ Represents a less-than (<) comparison condition in SQL queries.
   - `propName` (`String`) — the property/column name (must not be null, empty, or blank)
   - `propValue` (`Object`) — the non-null literal value, explicit SqlExpression, scalar SubQuery, or direct All/Any/Some operand to compare against
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propName is null, empty, blank, comment-only, or contains an unterminated block comment; propValue is null, an ordinary predicate or query clause, or a blank or comment-only SqlExpression; or if a structured subquery has a known, non-wildcard projection with a column count other than one; or if propValue is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if propName is null, empty, blank, comment-only, or contains an unterminated block comment; propValue is null, an ordinary predicate or query clause, or a SqlExpression with no SQL tokens, that starts with a SQL clause or join connector, or that contains an unterminated block comment; or if a structured subquery has a known, non-wildcard projection with a column count other than one; or if propValue is a NamedProperty or a cyclic object array
 
 #### Public Static Methods
 - (none)
@@ -13293,7 +13832,7 @@ Represents a less-than-or-equal-to (<=) comparison condition in SQL queries.
   - `propName` (`String`) — the property/column name (must not be null, empty, or blank)
   - `propValue` (`Object`) — the non-null literal value, explicit SqlExpression, scalar SubQuery, or direct All/Any/Some operand to compare against
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propName is null, empty, blank, comment-only, or contains an unterminated block comment; propValue is null, an ordinary predicate or query clause, or a blank or comment-only SqlExpression; or if a structured subquery has a known, non-wildcard projection with a column count other than one; or if propValue is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if propName is null, empty, blank, comment-only, or contains an unterminated block comment; propValue is null, an ordinary predicate or query clause, or a SqlExpression with no SQL tokens, that starts with a SQL clause or join connector, or that contains an unterminated block comment; or if a structured subquery has a known, non-wildcard projection with a column count other than one; or if propValue is a NamedProperty or a cyclic object array
 
 #### Public Static Methods
 - (none)
@@ -13317,7 +13856,7 @@ Represents a LIKE condition in SQL queries for pattern matching.
   - `propName` (`String`) — the property/column name (must not be null, empty, or blank)
   - `propValue` (`Object`) — the pattern to match (typically a String containing % and/or _ wildcards; may also be an explicit SqlExpression or scalar SubQuery). Use % to match any sequence of characters and _ to match a single character.
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propName is null, empty, blank, comment-only, or contains an unterminated block comment, or propValue is null, an ordinary predicate or query clause, a blank or comment-only SqlExpression, or a quantified All/Any/Some operand; or if a structured subquery has a known, non-wildcard projection with a column count other than one; or if propValue is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if propName is null, empty, blank, comment-only, or contains an unterminated block comment, or propValue is null, an ordinary predicate or query clause, a SqlExpression with no SQL tokens, that starts with a SQL clause or join connector, or that contains an unterminated block comment, or a quantified All/Any/Some operand; or if a structured subquery has a known, non-wildcard projection with a column count other than one; or if propValue is a NamedProperty or a cyclic object array
 
 #### Public Static Methods
 - (none)
@@ -13392,9 +13931,19 @@ Models a SQL row-limiting clause.
 ##### isResolved(...) -> boolean
 - **Signature:** `public boolean isResolved()`
 - **Summary:** Tests whether both the count and offset are available as int values.
+- **Contract:**
+  - For an expression, both integers must fit in an int.
 - **Parameters:**
   - (none)
 - **Returns:** true if #resolvedCount() and #resolvedOffset() are both present
+- **Examples:**
+  - ```java
+    Limit largest = new Limit(Integer.MAX_VALUE);
+    largest.isResolved();                              // true
+    Limit oversized = new Limit("LIMIT 5 OFFSET 99999999999");
+    oversized.isResolved();                           // false
+    oversized.resolvedCount().isEmpty();              // true, even though 5 fits
+    ```
 ##### resolvedCount(...) -> OptionalInt
 - **Signature:** `public OptionalInt resolvedCount()`
 - **Summary:** Returns the row count when this limit is resolved, that is, when both its count and its offset can be represented as an int.
@@ -13407,6 +13956,28 @@ Models a SQL row-limiting clause.
 - **Parameters:**
   - (none)
 - **Returns:** the resolved offset, or an empty optional for an unresolved expression or an uninitialized serialization instance
+##### countLiteral(...) -> String
+- **Signature:** `public String countLiteral()`
+- **Summary:** Returns the exact count digits, including leading zeros supplied in an expression.
+- **Parameters:**
+  - (none)
+- **Returns:** the count literal, or null for an uninitialized serialization instance
+- **Examples:**
+  - ```java
+    new Limit("LIMIT 0003, 9999999999").countLiteral();   // returns "9999999999"
+    new Limit(5).countLiteral();                          // returns "5"
+    ```
+##### offsetLiteral(...) -> String
+- **Signature:** `public String offsetLiteral()`
+- **Summary:** Returns the offset digits even when either number exceeds Integer#MAX_VALUE.
+- **Parameters:**
+  - (none)
+- **Returns:** the offset literal, or null when absent or uninitialized
+- **Examples:**
+  - ```java
+    new Limit("LIMIT 0003, 9999999999").offsetLiteral();   // returns "0003"
+    new Limit(5).offsetLiteral();                          // returns null
+    ```
 ##### parameters(...) -> ImmutableList<Object>
 - **Signature:** `@Override public ImmutableList<Object> parameters()`
 - **Summary:** Returns an empty parameter list.
@@ -13463,6 +14034,8 @@ Represents a MINUS clause in SQL queries (also known as EXCEPT in some databases
 - **Parameters:**
   - (none)
 - **Returns:** the SubQuery supplied at construction time, or null for an uninitialized serialization-framework instance
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if an overridden #condition() returns a non-subquery operand
 - **Examples:**
   - ```java
     // Retrieve the wrapped subquery
@@ -13521,7 +14094,7 @@ A utility class that provides a fluent API for creating SQL conditions based on 
 - **Summary:** Returns the property name associated with this NamedProperty.
 - **Parameters:**
   - (none)
-- **Returns:** the property name
+- **Returns:** the property name, or null only for an uninitialized instance created by a serialization framework
 - **Examples:**
   - ```java
     NamedProperty age = NamedProperty.of("age");
@@ -13534,7 +14107,7 @@ A utility class that provides a fluent API for creating SQL conditions based on 
   - `value` (`Object`) — the value to compare against. Can be of any type compatible with the property; null renders as IS NULL.
 - **Returns:** an Equal condition for this property
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if value is a blank or comment-only SqlExpression, a Condition (other than an SqlExpression, a scalar SubQuery or a direct All/Any/Some operand), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a Float or Double that is NaN or infinite or another Number whose text is not a valid numeric literal
+  - `java.lang.IllegalArgumentException` — if value is a SqlExpression with no SQL tokens or an unterminated block comment, a Condition (other than an SqlExpression, a scalar SubQuery or a direct All/Any/Some operand), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a NamedProperty
 - **Examples:**
   - ```java
     NamedProperty.of("status").equal("active");   // status = 'active'
@@ -13542,13 +14115,13 @@ A utility class that provides a fluent API for creating SQL conditions based on 
     ```
 - **See also:** Equal, Filters#equal(String, Object)
 ##### eq(...) -> Equal
-- **Signature:** `@Beta public Equal eq(final Object value)`
+- **Signature:** `public Equal eq(final Object value)`
 - **Summary:** Creates an EQUAL condition for this property.
 - **Parameters:**
   - `value` (`Object`) — the value to compare against; null renders as IS NULL
 - **Returns:** an Equal condition for this property
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if value is a blank or comment-only SqlExpression, a Condition (other than an SqlExpression, a scalar SubQuery or a direct All/Any/Some operand), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a Float or Double that is NaN or infinite or another Number whose text is not a valid numeric literal
+  - `java.lang.IllegalArgumentException` — if value is a SqlExpression with no SQL tokens or an unterminated block comment, a Condition (other than an SqlExpression, a scalar SubQuery or a direct All/Any/Some operand), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a NamedProperty
 - **Examples:**
   - ```java
     NamedProperty.of("status").eq("active");   // status = 'active'
@@ -13559,10 +14132,10 @@ A utility class that provides a fluent API for creating SQL conditions based on 
 - **Signature:** `public Or equalsAny(final Object... values)`
 - **Summary:** Creates an OR condition with multiple EQUAL checks for this property.
 - **Parameters:**
-  - `values` (`Object[]`) — array of values to check equality against. Each value will be tested with OR logic. Must not be null or empty. A single Collection or array argument (other than byte\[\], which stays one binary value) is treated as the value list itself, as by #equalsAny(Collection).
+  - `values` (`Object[]`) — array of values to check equality against. Each value will be tested with OR logic. Must not be null or empty. A lone Collection or array passed as Object supplies the value list, except that (Object) bytes for a byte\[\] compares a single binary value. Calling #equalsAny(byte\[\]) directly compares the individual bytes.
 - **Returns:** an Or condition containing multiple Equal conditions
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if values is null or empty, or if an element is a blank or comment-only SqlExpression, a Condition (other than an SqlExpression, a scalar SubQuery or a direct All/Any/Some operand), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a Float or Double that is NaN or infinite or another Number whose text is not a valid numeric literal
+  - `java.lang.IllegalArgumentException` — if values is null or empty, or if an element is a SqlExpression with no SQL tokens or an unterminated block comment, a Condition (other than an SqlExpression, a scalar SubQuery or a direct All/Any/Some operand), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a NamedProperty
 - **Examples:**
   - ```java
     NamedProperty.of("color").equalsAny("red", "green", "blue");
@@ -13658,7 +14231,7 @@ A utility class that provides a fluent API for creating SQL conditions based on 
   - `values` (`float[]`) — primitive float values to check. Must not be null or empty.
 - **Returns:** an Or condition containing multiple Equal conditions
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if values is null or empty, or contains a NaN or infinite value
+  - `java.lang.IllegalArgumentException` — if values is null or empty
 - **Examples:**
   - ```java
     NamedProperty.of("ratio").equalsAny(new float[]{0.25f, 0.5f, 0.75f});
@@ -13671,7 +14244,7 @@ A utility class that provides a fluent API for creating SQL conditions based on 
   - `values` (`double[]`) — primitive double values to check. Must not be null or empty.
 - **Returns:** an Or condition containing multiple Equal conditions
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if values is null or empty, or contains a NaN or infinite value
+  - `java.lang.IllegalArgumentException` — if values is null or empty
 - **Examples:**
   - ```java
     NamedProperty.of("rate").equalsAny(new double[]{1.5, 2.0, 2.5});
@@ -13686,7 +14259,7 @@ A utility class that provides a fluent API for creating SQL conditions based on 
   - `values` (`Collection<?>`) — collection of values to check equality against. Each value will be tested with OR logic. Must not be null or empty, and must still yield at least one element when iterated.
 - **Returns:** an Or condition containing multiple Equal conditions
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if values is null or empty, or yields no elements when iterated, or if an element is a blank or comment-only SqlExpression, a Condition (other than an SqlExpression, a scalar SubQuery or a direct All/Any/Some operand), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a Float or Double that is NaN or infinite or another Number whose text is not a valid numeric literal
+  - `java.lang.IllegalArgumentException` — if values is null or empty, or yields no elements when iterated, or if an element is a SqlExpression with no SQL tokens or an unterminated block comment, a Condition (other than an SqlExpression, a scalar SubQuery or a direct All/Any/Some operand), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a NamedProperty
 - **Examples:**
   - ```java
     List<String> cities = Arrays.asList("New York", "Los Angeles", "Chicago");
@@ -13707,7 +14280,7 @@ A utility class that provides a fluent API for creating SQL conditions based on 
   - `value` (`Object`) — the value to compare against. Can be of any type compatible with the property.
 - **Returns:** a NotEqual condition for this property (null renders as IS NOT NULL)
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if value is a blank or comment-only SqlExpression, a Condition (other than an SqlExpression, a scalar SubQuery or a direct All/Any/Some operand), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a Float or Double that is NaN or infinite or another Number whose text is not a valid numeric literal
+  - `java.lang.IllegalArgumentException` — if value is a SqlExpression with no SQL tokens or an unterminated block comment, a Condition (other than an SqlExpression, a scalar SubQuery or a direct All/Any/Some operand), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a NamedProperty
 - **Examples:**
   - ```java
     NamedProperty.of("status").notEqual("deleted");   // status != 'deleted'
@@ -13715,13 +14288,13 @@ A utility class that provides a fluent API for creating SQL conditions based on 
     ```
 - **See also:** NotEqual, Filters#notEqual(String, Object)
 ##### ne(...) -> NotEqual
-- **Signature:** `@Beta public NotEqual ne(final Object value)`
+- **Signature:** `public NotEqual ne(final Object value)`
 - **Summary:** Creates a NOT EQUAL condition for this property.
 - **Parameters:**
   - `value` (`Object`) — the value to compare against
 - **Returns:** a NotEqual condition for this property (null renders as IS NOT NULL)
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if value is a blank or comment-only SqlExpression, a Condition (other than an SqlExpression, a scalar SubQuery or a direct All/Any/Some operand), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a Float or Double that is NaN or infinite or another Number whose text is not a valid numeric literal
+  - `java.lang.IllegalArgumentException` — if value is a SqlExpression with no SQL tokens or an unterminated block comment, a Condition (other than an SqlExpression, a scalar SubQuery or a direct All/Any/Some operand), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a NamedProperty
 - **Examples:**
   - ```java
     NamedProperty.of("status").ne("deleted");   // status != 'deleted'
@@ -13737,7 +14310,7 @@ A utility class that provides a fluent API for creating SQL conditions based on 
   - `value` (`Object`) — the value to compare against. Can be numeric, date, string, or any comparable type.
 - **Returns:** a GreaterThan condition for this property
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if value is null (use isNull()/isNotNull() instead), a blank or comment-only SqlExpression, a Condition (other than an SqlExpression, a scalar SubQuery or a direct All/Any/Some operand), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a Float or Double that is NaN or infinite or another Number whose text is not a valid numeric literal
+  - `java.lang.IllegalArgumentException` — if value is null (use isNull()/isNotNull() instead), a SqlExpression with no SQL tokens or an unterminated block comment, a Condition (other than an SqlExpression, a scalar SubQuery or a direct All/Any/Some operand), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a NamedProperty
 - **Examples:**
   - ```java
     NamedProperty.of("age").greaterThan(18);        // age > 18
@@ -13745,13 +14318,13 @@ A utility class that provides a fluent API for creating SQL conditions based on 
     ```
 - **See also:** GreaterThan, Filters#greaterThan(String, Object)
 ##### gt(...) -> GreaterThan
-- **Signature:** `@Beta public GreaterThan gt(final Object value)`
+- **Signature:** `public GreaterThan gt(final Object value)`
 - **Summary:** Creates a GREATER THAN condition for this property.
 - **Parameters:**
   - `value` (`Object`) — the value to compare against
 - **Returns:** a GreaterThan condition for this property
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if value is null (use isNull()/isNotNull() instead), a blank or comment-only SqlExpression, a Condition (other than an SqlExpression, a scalar SubQuery or a direct All/Any/Some operand), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a Float or Double that is NaN or infinite or another Number whose text is not a valid numeric literal
+  - `java.lang.IllegalArgumentException` — if value is null (use isNull()/isNotNull() instead), a SqlExpression with no SQL tokens or an unterminated block comment, a Condition (other than an SqlExpression, a scalar SubQuery or a direct All/Any/Some operand), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a NamedProperty
 - **Examples:**
   - ```java
     NamedProperty.of("age").gt(18);        // age > 18
@@ -13767,7 +14340,7 @@ A utility class that provides a fluent API for creating SQL conditions based on 
   - `value` (`Object`) — the value to compare against. Can be numeric, date, string, or any comparable type.
 - **Returns:** a GreaterThanOrEqual condition for this property
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if value is null (use isNull()/isNotNull() instead), a blank or comment-only SqlExpression, a Condition (other than an SqlExpression, a scalar SubQuery or a direct All/Any/Some operand), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a Float or Double that is NaN or infinite or another Number whose text is not a valid numeric literal
+  - `java.lang.IllegalArgumentException` — if value is null (use isNull()/isNotNull() instead), a SqlExpression with no SQL tokens or an unterminated block comment, a Condition (other than an SqlExpression, a scalar SubQuery or a direct All/Any/Some operand), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a NamedProperty
 - **Examples:**
   - ```java
     NamedProperty.of("score").greaterThanOrEqual(60);   // score >= 60
@@ -13775,13 +14348,13 @@ A utility class that provides a fluent API for creating SQL conditions based on 
     ```
 - **See also:** GreaterThanOrEqual, Filters#greaterThanOrEqual(String, Object)
 ##### ge(...) -> GreaterThanOrEqual
-- **Signature:** `@Beta public GreaterThanOrEqual ge(final Object value)`
+- **Signature:** `public GreaterThanOrEqual ge(final Object value)`
 - **Summary:** Creates a GREATER THAN OR EQUAL condition for this property.
 - **Parameters:**
   - `value` (`Object`) — the value to compare against
 - **Returns:** a GreaterThanOrEqual condition for this property
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if value is null (use isNull()/isNotNull() instead), a blank or comment-only SqlExpression, a Condition (other than an SqlExpression, a scalar SubQuery or a direct All/Any/Some operand), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a Float or Double that is NaN or infinite or another Number whose text is not a valid numeric literal
+  - `java.lang.IllegalArgumentException` — if value is null (use isNull()/isNotNull() instead), a SqlExpression with no SQL tokens or an unterminated block comment, a Condition (other than an SqlExpression, a scalar SubQuery or a direct All/Any/Some operand), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a NamedProperty
 - **Examples:**
   - ```java
     NamedProperty.of("score").ge(60);   // score >= 60
@@ -13797,7 +14370,7 @@ A utility class that provides a fluent API for creating SQL conditions based on 
   - `value` (`Object`) — the value to compare against. Can be numeric, date, string, or any comparable type.
 - **Returns:** a LessThan condition for this property
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if value is null (use isNull()/isNotNull() instead), a blank or comment-only SqlExpression, a Condition (other than an SqlExpression, a scalar SubQuery or a direct All/Any/Some operand), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a Float or Double that is NaN or infinite or another Number whose text is not a valid numeric literal
+  - `java.lang.IllegalArgumentException` — if value is null (use isNull()/isNotNull() instead), a SqlExpression with no SQL tokens or an unterminated block comment, a Condition (other than an SqlExpression, a scalar SubQuery or a direct All/Any/Some operand), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a NamedProperty
 - **Examples:**
   - ```java
     NamedProperty.of("price").lessThan(100);   // price < 100
@@ -13805,13 +14378,13 @@ A utility class that provides a fluent API for creating SQL conditions based on 
     ```
 - **See also:** LessThan, Filters#lessThan(String, Object)
 ##### lt(...) -> LessThan
-- **Signature:** `@Beta public LessThan lt(final Object value)`
+- **Signature:** `public LessThan lt(final Object value)`
 - **Summary:** Creates a LESS THAN condition for this property.
 - **Parameters:**
   - `value` (`Object`) — the value to compare against
 - **Returns:** a LessThan condition for this property
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if value is null (use isNull()/isNotNull() instead), a blank or comment-only SqlExpression, a Condition (other than an SqlExpression, a scalar SubQuery or a direct All/Any/Some operand), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a Float or Double that is NaN or infinite or another Number whose text is not a valid numeric literal
+  - `java.lang.IllegalArgumentException` — if value is null (use isNull()/isNotNull() instead), a SqlExpression with no SQL tokens or an unterminated block comment, a Condition (other than an SqlExpression, a scalar SubQuery or a direct All/Any/Some operand), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a NamedProperty
 - **Examples:**
   - ```java
     NamedProperty.of("price").lt(100);   // price < 100
@@ -13827,7 +14400,7 @@ A utility class that provides a fluent API for creating SQL conditions based on 
   - `value` (`Object`) — the value to compare against. Can be numeric, date, string, or any comparable type.
 - **Returns:** a LessThanOrEqual condition for this property
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if value is null (use isNull()/isNotNull() instead), a blank or comment-only SqlExpression, a Condition (other than an SqlExpression, a scalar SubQuery or a direct All/Any/Some operand), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a Float or Double that is NaN or infinite or another Number whose text is not a valid numeric literal
+  - `java.lang.IllegalArgumentException` — if value is null (use isNull()/isNotNull() instead), a SqlExpression with no SQL tokens or an unterminated block comment, a Condition (other than an SqlExpression, a scalar SubQuery or a direct All/Any/Some operand), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a NamedProperty
 - **Examples:**
   - ```java
     NamedProperty.of("quantity").lessThanOrEqual(10);   // quantity <= 10
@@ -13835,19 +14408,69 @@ A utility class that provides a fluent API for creating SQL conditions based on 
     ```
 - **See also:** LessThanOrEqual, Filters#lessThanOrEqual(String, Object)
 ##### le(...) -> LessThanOrEqual
-- **Signature:** `@Beta public LessThanOrEqual le(final Object value)`
+- **Signature:** `public LessThanOrEqual le(final Object value)`
 - **Summary:** Creates a LESS THAN OR EQUAL condition for this property.
 - **Parameters:**
   - `value` (`Object`) — the value to compare against
 - **Returns:** a LessThanOrEqual condition for this property
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if value is null (use isNull()/isNotNull() instead), a blank or comment-only SqlExpression, a Condition (other than an SqlExpression, a scalar SubQuery or a direct All/Any/Some operand), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a Float or Double that is NaN or infinite or another Number whose text is not a valid numeric literal
+  - `java.lang.IllegalArgumentException` — if value is null (use isNull()/isNotNull() instead), a SqlExpression with no SQL tokens or an unterminated block comment, a Condition (other than an SqlExpression, a scalar SubQuery or a direct All/Any/Some operand), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a NamedProperty
 - **Examples:**
   - ```java
     NamedProperty.of("quantity").le(10);   // quantity <= 10
     NamedProperty.of("age").le(65);        // age <= 65
     ```
 - **See also:** #lessThanOrEqual(Object)
+##### is(...) -> Is
+- **Signature:** `public Is is(final Object value)`
+- **Summary:** Creates an IS condition for this property.
+- **Parameters:**
+  - `value` (`Object`) — the value for IS comparison (null, Boolean, or a SqlExpression)
+- **Returns:** an Is condition for this property
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if value is not null, a Boolean, or a valid SqlExpression
+- **Examples:**
+  - ```java
+    NamedProperty.of("deleted_at").is(null);   // deleted_at IS NULL
+    NamedProperty.of("active").is(true);       // active IS TRUE
+    ```
+- **See also:** Is, Filters#is(String, Object)
+##### isNot(...) -> IsNot
+- **Signature:** `public IsNot isNot(final Object value)`
+- **Summary:** Creates an IS NOT condition for this property.
+- **Parameters:**
+  - `value` (`Object`) — the value for IS NOT comparison (null, Boolean, or a SqlExpression)
+- **Returns:** an IsNot condition for this property
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if value is not null, a Boolean, or a valid SqlExpression
+- **Examples:**
+  - ```java
+    NamedProperty.of("deleted_at").isNot(null);   // deleted_at IS NOT NULL
+    NamedProperty.of("active").isNot(false);      // active IS NOT FALSE
+    ```
+- **See also:** IsNot, Filters#isNot(String, Object)
+##### isTrue(...) -> Is
+- **Signature:** `public Is isTrue()`
+- **Summary:** Creates an IS TRUE condition for this property.
+- **Parameters:**
+  - (none)
+- **Returns:** an Is condition testing IS TRUE
+- **Examples:**
+  - ```java
+    NamedProperty.of("active").isTrue();   // active IS TRUE
+    ```
+- **See also:** Filters#isTrue(String)
+##### isFalse(...) -> Is
+- **Signature:** `public Is isFalse()`
+- **Summary:** Creates an IS FALSE condition for this property.
+- **Parameters:**
+  - (none)
+- **Returns:** an Is condition testing IS FALSE
+- **Examples:**
+  - ```java
+    NamedProperty.of("archived").isFalse();   // archived IS FALSE
+    ```
+- **See also:** Filters#isFalse(String)
 ##### isNull(...) -> IsNull
 - **Signature:** `public IsNull isNull()`
 - **Summary:** Creates an IS NULL condition for this property.
@@ -13902,6 +14525,28 @@ A utility class that provides a fluent API for creating SQL conditions based on 
     NamedProperty.of("phone").isNotNullAndNotEmpty();   // ((phone IS NOT NULL) AND (phone != ''))
     ```
 - **See also:** Filters#isNotNullAndNotEmpty(String)
+##### isNullOrZero(...) -> Or
+- **Signature:** `public Or isNullOrZero()`
+- **Summary:** Creates a condition matching null or zero (0) values for this numeric property.
+- **Parameters:**
+  - (none)
+- **Returns:** an OR condition combining null and zero checks
+- **Examples:**
+  - ```java
+    NamedProperty.of("balance").isNullOrZero();   // ((balance IS NULL) OR (balance = 0))
+    ```
+- **See also:** Filters#isNullOrZero(String)
+##### isNotNullAndNotZero(...) -> And
+- **Signature:** `public And isNotNullAndNotZero()`
+- **Summary:** Creates a condition requiring this numeric property to be both non-null and non-zero.
+- **Parameters:**
+  - (none)
+- **Returns:** an AND condition combining non-null and non-zero checks
+- **Examples:**
+  - ```java
+    NamedProperty.of("balance").isNotNullAndNotZero();   // ((balance IS NOT NULL) AND (balance != 0))
+    ```
+- **See also:** Filters#isNotNullAndNotZero(String)
 ##### isNaN(...) -> IsNaN
 - **Signature:** `public IsNaN isNaN()`
 - **Summary:** Creates an IS NAN condition for this property.
@@ -13968,7 +14613,7 @@ A utility class that provides a fluent API for creating SQL conditions based on 
   - `maxValue` (`Object`) — the maximum value (inclusive). Can be numeric, date, string, or any comparable type.
 - **Returns:** a Between condition for this property
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if minValue or maxValue is null, a blank or comment-only SqlExpression, a Condition (other than an SqlExpression or a scalar SubQuery), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a Float or Double that is NaN or infinite or another Number whose text is not a valid numeric literal
+  - `java.lang.IllegalArgumentException` — if minValue or maxValue is null, a SqlExpression with no SQL tokens or an unterminated block comment, a Condition (other than an SqlExpression or a scalar SubQuery), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a NamedProperty
 - **Examples:**
   - ```java
     NamedProperty.of("age").between(18, 65);          // age BETWEEN 18 AND 65
@@ -13985,13 +14630,69 @@ A utility class that provides a fluent API for creating SQL conditions based on 
   - `maxValue` (`Object`) — the upper bound of the excluded range (this boundary is excluded when the bounds are ordered). Can be numeric, date, string, or any comparable type.
 - **Returns:** a NotBetween condition for this property
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if minValue or maxValue is null, a blank or comment-only SqlExpression, a Condition (other than an SqlExpression or a scalar SubQuery), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a Float or Double that is NaN or infinite or another Number whose text is not a valid numeric literal
+  - `java.lang.IllegalArgumentException` — if minValue or maxValue is null, a SqlExpression with no SQL tokens or an unterminated block comment, a Condition (other than an SqlExpression or a scalar SubQuery), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a NamedProperty
 - **Examples:**
   - ```java
     NamedProperty.of("age").notBetween(18, 65);          // age NOT BETWEEN 18 AND 65
     NamedProperty.of("price").notBetween(10.0, 100.0);   // price NOT BETWEEN 10.0 AND 100.0
     ```
 - **See also:** NotBetween, Filters#notBetween(String, Object, Object)
+##### gtAndLt(...) -> And
+- **Signature:** `public And gtAndLt(final Object minValue, final Object maxValue)`
+- **Summary:** Creates an open-interval range condition (prop > minValue AND prop < maxValue).
+- **Parameters:**
+  - `minValue` (`Object`) — the exclusive lower bound (must not be null)
+  - `maxValue` (`Object`) — the exclusive upper bound (must not be null)
+- **Returns:** an And condition combining GreaterThan and LessThan
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if minValue or maxValue is null or an invalid comparison operand
+- **Examples:**
+  - ```java
+    NamedProperty.of("age").gtAndLt(18, 65);   // ((age > 18) AND (age < 65))
+    ```
+- **See also:** Filters#gtAndLt(String, Object, Object)
+##### geAndLt(...) -> And
+- **Signature:** `public And geAndLt(final Object minValue, final Object maxValue)`
+- **Summary:** Creates a half-open range condition (prop >= minValue AND prop < maxValue).
+- **Parameters:**
+  - `minValue` (`Object`) — the inclusive lower bound (must not be null)
+  - `maxValue` (`Object`) — the exclusive upper bound (must not be null)
+- **Returns:** an And condition combining GreaterThanOrEqual and LessThan
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if minValue or maxValue is null or an invalid comparison operand
+- **Examples:**
+  - ```java
+    NamedProperty.of("age").geAndLt(18, 65);   // ((age >= 18) AND (age < 65))
+    ```
+- **See also:** Filters#geAndLt(String, Object, Object)
+##### geAndLe(...) -> And
+- **Signature:** `public And geAndLe(final Object minValue, final Object maxValue)`
+- **Summary:** Creates a closed-interval range condition (prop >= minValue AND prop <= maxValue).
+- **Parameters:**
+  - `minValue` (`Object`) — the inclusive lower bound (must not be null)
+  - `maxValue` (`Object`) — the inclusive upper bound (must not be null)
+- **Returns:** an And condition combining GreaterThanOrEqual and LessThanOrEqual
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if minValue or maxValue is null or an invalid comparison operand
+- **Examples:**
+  - ```java
+    NamedProperty.of("age").geAndLe(18, 65);   // ((age >= 18) AND (age <= 65))
+    ```
+- **See also:** Filters#geAndLe(String, Object, Object)
+##### gtAndLe(...) -> And
+- **Signature:** `public And gtAndLe(final Object minValue, final Object maxValue)`
+- **Summary:** Creates a half-open range condition (prop > minValue AND prop <= maxValue).
+- **Parameters:**
+  - `minValue` (`Object`) — the exclusive lower bound (must not be null)
+  - `maxValue` (`Object`) — the inclusive upper bound (must not be null)
+- **Returns:** an And condition combining GreaterThan and LessThanOrEqual
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if minValue or maxValue is null or an invalid comparison operand
+- **Examples:**
+  - ```java
+    NamedProperty.of("age").gtAndLe(18, 65);   // ((age > 18) AND (age <= 65))
+    ```
+- **See also:** Filters#gtAndLe(String, Object, Object)
 ##### like(...) -> Like
 - **Signature:** `public Like like(final String value)`
 - **Summary:** Creates a LIKE condition for this property.
@@ -14006,6 +14707,19 @@ A utility class that provides a fluent API for creating SQL conditions based on 
     NamedProperty.of("email").like("%@example.com");   // email LIKE '%@example.com'
     ```
 - **See also:** Like, Filters#like(String, String)
+- **Signature:** `public Like like(final Object value)`
+- **Summary:** Creates a LIKE condition for this property with a dynamic pattern operand such as a SqlExpression or scalar SubQuery.
+- **Parameters:**
+  - `value` (`Object`) — the pattern operand (must not be null)
+- **Returns:** a Like condition for this property
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if value is null or an invalid pattern operand
+- **Examples:**
+  - ```java
+    NamedProperty.of("name").like(Filters.expr("CONCAT(prefix, '%')"));
+    // SQL: name LIKE CONCAT(prefix, '%')
+    ```
+- **See also:** Like, Filters#like(String, Object)
 ##### notLike(...) -> NotLike
 - **Signature:** `public NotLike notLike(final String value)`
 - **Summary:** Creates a NOT LIKE condition for this property.
@@ -14020,6 +14734,19 @@ A utility class that provides a fluent API for creating SQL conditions based on 
     NamedProperty.of("name").notLike("test%");         // name NOT LIKE 'test%'
     ```
 - **See also:** NotLike, Filters#notLike(String, String)
+- **Signature:** `public NotLike notLike(final Object value)`
+- **Summary:** Creates a NOT LIKE condition for this property with a dynamic pattern operand such as a SqlExpression or scalar SubQuery.
+- **Parameters:**
+  - `value` (`Object`) — the pattern operand to exclude (must not be null)
+- **Returns:** a NotLike condition for this property
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if value is null or an invalid pattern operand
+- **Examples:**
+  - ```java
+    NamedProperty.of("name").notLike(Filters.expr("CONCAT(prefix, '%')"));
+    // SQL: name NOT LIKE CONCAT(prefix, '%')
+    ```
+- **See also:** NotLike, Filters#notLike(String, Object)
 ##### startsWith(...) -> Like
 - **Signature:** `public Like startsWith(final String value)`
 - **Summary:** Creates a LIKE condition that matches values starting with the specified prefix.
@@ -14113,7 +14840,7 @@ A utility class that provides a fluent API for creating SQL conditions based on 
   - `values` (`Object[]`) — array of values to check membership against (must not be null or empty); a single Collection or array argument (other than byte\[\]) is the value list itself, as by com.landawn.abacus.query.Filters#in(String, Object...)
 - **Returns:** an In condition for this property
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if values is null or empty, or contains a null element, a Condition (other than a SqlExpression containing a SQL token or a scalar SubQuery), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a Float or Double that is NaN or infinite or another Number whose text is not a valid numeric literal
+  - `java.lang.IllegalArgumentException` — if values is null or empty, or contains a null element, a Condition (other than a SqlExpression containing a SQL token and no unterminated block comment or a scalar SubQuery), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a NamedProperty
 - **Examples:**
   - ```java
     NamedProperty.of("status").in("active", "pending", "approved");
@@ -14207,7 +14934,7 @@ A utility class that provides a fluent API for creating SQL conditions based on 
   - `values` (`float[]`) — primitive float values to check membership against. Must not be null or empty.
 - **Returns:** an In condition for this property
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if values is null or empty, or contains a NaN or infinite value
+  - `java.lang.IllegalArgumentException` — if values is null or empty
 - **Examples:**
   - ```java
     NamedProperty.of("ratio").in(new float[]{0.25f, 0.5f, 0.75f});
@@ -14220,7 +14947,7 @@ A utility class that provides a fluent API for creating SQL conditions based on 
   - `values` (`double[]`) — primitive double values to check membership against. Must not be null or empty.
 - **Returns:** an In condition for this property
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if values is null or empty, or contains a NaN or infinite value
+  - `java.lang.IllegalArgumentException` — if values is null or empty
 - **Examples:**
   - ```java
     NamedProperty.of("rate").in(new double[]{1.5, 2.0, 2.5});
@@ -14235,7 +14962,7 @@ A utility class that provides a fluent API for creating SQL conditions based on 
   - `values` (`Collection<?>`) — collection of values to check membership against (must not be null or empty)
 - **Returns:** an In condition for this property
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if values is null or empty, or contains a null element, a Condition (other than a SqlExpression containing a SQL token or a scalar SubQuery), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a Float or Double that is NaN or infinite or another Number whose text is not a valid numeric literal
+  - `java.lang.IllegalArgumentException` — if values is null or empty, or contains a null element, a Condition (other than a SqlExpression containing a SQL token and no unterminated block comment or a scalar SubQuery), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a NamedProperty
 - **Examples:**
   - ```java
     List<Integer> validIds = Arrays.asList(1, 2, 3, 4, 5);
@@ -14272,7 +14999,7 @@ A utility class that provides a fluent API for creating SQL conditions based on 
   - `values` (`Object[]`) — array of values to check non-membership against (must not be null or empty); a single Collection or array argument (other than byte\[\]) is the value list itself, as by com.landawn.abacus.query.Filters#notIn(String, Object...)
 - **Returns:** a NotIn condition for this property
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if values is null or empty, or contains a null element, a Condition (other than a SqlExpression containing a SQL token or a scalar SubQuery), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a Float or Double that is NaN or infinite or another Number whose text is not a valid numeric literal
+  - `java.lang.IllegalArgumentException` — if values is null or empty, or contains a null element, a Condition (other than a SqlExpression containing a SQL token and no unterminated block comment or a scalar SubQuery), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a NamedProperty
 - **Examples:**
   - ```java
     NamedProperty.of("status").notIn("deleted", "archived");
@@ -14366,7 +15093,7 @@ A utility class that provides a fluent API for creating SQL conditions based on 
   - `values` (`float[]`) — primitive float values to check non-membership against. Must not be null or empty.
 - **Returns:** a NotIn condition for this property
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if values is null or empty, or contains a NaN or infinite value
+  - `java.lang.IllegalArgumentException` — if values is null or empty
 - **Examples:**
   - ```java
     NamedProperty.of("ratio").notIn(new float[]{0.0f, 1.0f});
@@ -14379,7 +15106,7 @@ A utility class that provides a fluent API for creating SQL conditions based on 
   - `values` (`double[]`) — primitive double values to check non-membership against. Must not be null or empty.
 - **Returns:** a NotIn condition for this property
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if values is null or empty, or contains a NaN or infinite value
+  - `java.lang.IllegalArgumentException` — if values is null or empty
 - **Examples:**
   - ```java
     NamedProperty.of("rate").notIn(new double[]{0.0, -1.0});
@@ -14394,7 +15121,7 @@ A utility class that provides a fluent API for creating SQL conditions based on 
   - `values` (`Collection<?>`) — collection of values to check non-membership against (must not be null or empty)
 - **Returns:** a NotIn condition for this property
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if values is null or empty, or contains a null element, a Condition (other than a SqlExpression containing a SQL token or a scalar SubQuery), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a Float or Double that is NaN or infinite or another Number whose text is not a valid numeric literal
+  - `java.lang.IllegalArgumentException` — if values is null or empty, or contains a null element, a Condition (other than a SqlExpression containing a SQL token and no unterminated block comment or a scalar SubQuery), a structured SubQuery whose known, non-wildcard projection does not contain exactly one column, a cyclic object array, or a NamedProperty
 - **Examples:**
   - ```java
     List<Integer> excludedIds = Arrays.asList(100, 200, 300);
@@ -14430,9 +15157,9 @@ A utility class that provides a fluent API for creating SQL conditions based on 
 - **Returns:** hash code of the property name
 - **Examples:**
   - ```java
-    NamedProperty.of("age").hashCode();                                         // returns "age".hashCode()
-    NamedProperty.of("age").hashCode() == NamedProperty.of("age").hashCode();   // true (same name)
-    NamedProperty.of("age").hashCode() == NamedProperty.of("Age").hashCode();   // false — hash codes of "age" and "Age" differ (case-sensitive)
+    int hash = NamedProperty.of("age").hashCode();                                  // "age".hashCode()
+    boolean sameName = hash == NamedProperty.of("age").hashCode();                  // true (same name)
+    boolean sameHashAfterCaseChange = hash == NamedProperty.of("Age").hashCode();   // false (different case)
     ```
 ##### equals(...) -> boolean
 - **Signature:** `@Override public boolean equals(final Object obj)`
@@ -14451,10 +15178,10 @@ A utility class that provides a fluent API for creating SQL conditions based on 
     ```
 ##### toString(...) -> String
 - **Signature:** `@Override public String toString()`
-- **Summary:** Returns the SQL representation of this NamedProperty.
+- **Summary:** Returns the property name of this NamedProperty, or "null" for an uninitialized serialization-framework instance.
 - **Parameters:**
   - (none)
-- **Returns:** the property name
+- **Returns:** the property name, or the string "null" for an uninitialized instance
 - **Examples:**
   - ```java
     NamedProperty.of("age").toString();          // returns "age"
@@ -14505,13 +15232,27 @@ Represents a logical NOT condition in SQL queries.
 - **Parameters:**
   - `condition` (`Condition`) — the condition to be negated; must not be null. May be any composable condition, including simple comparisons, logical junctions (And, Or), or subquery predicates such as Exists, NotExists, or InSubQuery. It must not be a clause condition (such as Where or Having); such conditions are rejected as non-composable.
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if condition is null, or if condition is or contains a non-composable component — a condition with a null operator, a Criteria, a SQL clause condition (for example Where, Having, OrderBy, or a Join), an ON/USING connector, a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression. An empty Junction is accepted and negates its Boolean identity (for example NOT (1 = 1))
+  - `java.lang.IllegalArgumentException` — if condition is null, or if condition is or contains a non-composable component — a condition with a null operator, a Criteria, a SQL clause condition (for example Where, Having, OrderBy, or a Join), an ON/USING connector, a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment. An empty Junction is accepted and negates its Boolean identity (for example NOT (1 = 1))
 
 #### Public Static Methods
 - (none)
 
 #### Public Instance Methods
-- (none)
+##### toSql(...) -> String
+- **Signature:** `@Override public String toSql(final NamingPolicy namingPolicy)`
+- **Parameters:**
+  - `namingPolicy` (`NamingPolicy`)
+- **Returns:** unspecified
+##### hashCode(...) -> int
+- **Signature:** `@Override public int hashCode()`
+- **Parameters:**
+  - (none)
+- **Returns:** unspecified
+##### equals(...) -> boolean
+- **Signature:** `@Override public boolean equals(final Object obj)`
+- **Parameters:**
+  - `obj` (`Object`)
+- **Returns:** unspecified
 
 ### Class NotBetween (com.landawn.abacus.query.condition.NotBetween)
 Represents a NOT BETWEEN condition in SQL queries.
@@ -14530,7 +15271,7 @@ Represents a NOT BETWEEN condition in SQL queries.
   - `minValue` (`Object`) — the non-null lower bound to exclude; a literal value, explicit SqlExpression, or scalar SubQuery
   - `maxValue` (`Object`) — the non-null upper bound to exclude; a literal value, explicit SqlExpression, or scalar SubQuery
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propName is null, empty, blank, comment-only, or contains an unterminated block comment; either bound is null; or a bound is a NamedProperty, another predicate, query clause, JOIN, ON/USING connector, blank or comment-only SqlExpression, or quantified All/Any/Some operand; or if a structured subquery bound has a known, non-wildcard projection with a column count other than one; or if either bound is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if propName is null, empty, blank, comment-only, or contains an unterminated block comment; either bound is null; or a bound is a NamedProperty, another predicate, query clause, JOIN, ON/USING connector, or quantified All/Any/Some operand, or a SqlExpression with no SQL tokens, that starts with a SQL clause or join connector, or that contains an unterminated block comment; or if a structured subquery bound has a known, non-wildcard projection with a column count other than one; or if either bound is a cyclic object array
 
 #### Public Static Methods
 - (none)
@@ -14554,7 +15295,7 @@ Represents a NOT EQUAL (!= or <>) condition in SQL queries.
   - `propName` (`String`) — the property/column name (must not be null, empty, or blank)
   - `propValue` (`Object`) — the value to compare against; may be null (renders as IS NOT NULL), a literal value, an explicit SqlExpression, a scalar SubQuery, or a direct All/Any/Some operand
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propName is null, empty, blank, comment-only, or contains an unterminated block comment, or if propValue is an ordinary predicate or query clause (any Condition other than an SqlExpression, a scalar SubQuery, or a direct All/Any/Some operand), or a blank or comment-only SqlExpression; or if a structured subquery has a known, non-wildcard projection with a column count other than one; or if propValue is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if propName is null, empty, blank, comment-only, or contains an unterminated block comment, or if propValue is an ordinary predicate or query clause (any Condition other than an SqlExpression, a scalar SubQuery, or a direct All/Any/Some operand), or a SqlExpression with no SQL tokens, that starts with a SQL clause or join connector, or that contains an unterminated block comment; or if a structured subquery has a known, non-wildcard projection with a column count other than one; or if propValue is a NamedProperty or a cyclic object array
 
 #### Public Static Methods
 - (none)
@@ -14589,6 +15330,8 @@ Represents the SQL NOT EXISTS operator for use with subqueries.
 - **Parameters:**
   - (none)
 - **Returns:** the SubQuery supplied at construction time, or null for an uninitialized serialization-framework instance
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if an overridden #condition() returns a non-subquery operand
 - **Examples:**
   - ```java
     // Retrieve the wrapped subquery
@@ -14603,7 +15346,7 @@ Represents the SQL NOT EXISTS operator for use with subqueries.
     ```
 
 ### Class NotIn (com.landawn.abacus.query.condition.NotIn)
-Represents a NOT IN condition in SQL queries.
+Tests whether a column or tuple differs from every member of a non-empty list.
 
 **Thread-safety:** unspecified
 **Nullability:** unspecified
@@ -14616,20 +15359,28 @@ Represents a NOT IN condition in SQL queries.
 - **Summary:** Creates a new NOT IN condition for the specified property and collection of values.
 - **Parameters:**
   - `propName` (`String`) — the property/column name (must not be null, empty, or blank)
-  - `values` (`Collection<?>`) — the collection of values that the property should NOT match (must not be null, empty, or contain null); the collection is copied internally to prevent external modifications, and array, Date and Calendar elements are snapshotted at construction. A condition-valued element must be a SqlExpression containing a SQL token or a scalar SubQuery
+  - `values` (`Collection<?>`) — the collection of values that the property should NOT match (must not be null, empty, or contain null); the collection is copied internally to prevent external modifications, and array, Date and Calendar elements are snapshotted at construction. A condition-valued element must be a valid scalar SqlExpression or a scalar SubQuery
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propName is null, empty, blank, comment-only, or contains an unterminated block comment, if values is null, empty, or contains null, or if any element is a NamedProperty or a Condition other than a SqlExpression containing a SQL token or a scalar SubQuery (predicates, clauses, Criteria, JOIN/ON/USING connectors and All/Any/Some quantified operands are all rejected), or if a scalar SubQuery has a known, non-wildcard projection containing multiple columns, or if an element is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if propName is null, empty, blank, comment-only, or contains an unterminated block comment, if values is null, empty, or contains null, or if any element is a NamedProperty or a Condition other than a valid scalar SqlExpression or a scalar SubQuery (predicates, clauses, Criteria, JOIN/ON/USING connectors and All/Any/Some quantified operands are all rejected), or if a scalar SubQuery has a known, non-wildcard projection with a column count other than one, or if an element is a cyclic object array
 - **Signature:** `public NotIn(final Collection<String> propNames, final Collection<?> valueRows)`
 - **Summary:** Creates a new row value constructor NOT IN condition.
 - **Parameters:**
   - `propNames` (`Collection<String>`) — the property/column names (must not be null or empty and must not contain null, empty, or blank names)
-  - `valueRows` (`Collection<?>`) — the collection of value rows (must not be null or empty); each row must be non-null and resolve to exactly propNames.size() values. A row may be a Collection, Iterable, object array, Map or bean. Map rows must contain every requested property key; a condition-valued element must be a SqlExpression containing a SQL token or a scalar SubQuery
+  - `valueRows` (`Collection<?>`) — the collection of value rows (must not be null or empty); each row must be non-null and resolve to exactly propNames.size() values. A row may be a Collection, Iterable, object or primitive array, Map or bean. Map rows must contain every requested property key; a condition-valued element must be a valid scalar SqlExpression or a scalar SubQuery
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null or empty or contains any null, empty, blank, comment-only, or unclosed-comment name, if valueRows is null or empty, if any row is null or of an unsupported type, if a positional row's width does not match propNames.size(), if a map row is missing a requested key, if a row element is null, if a bean row does not expose a requested property, or if any row element is a NamedProperty or a Condition other than a SqlExpression containing a SQL token or a scalar SubQuery (predicates, clauses, Criteria, JOIN/ON/USING connectors and All/Any/Some quantified operands are all rejected), or if a scalar SubQuery has a known, non-wildcard projection containing multiple columns, or if a row element is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if propNames is null or empty or contains any null, empty, blank, comment-only, or unclosed-comment name, if valueRows is null or empty, if any row is null or of an unsupported type, if a positional row's width does not match propNames.size(), if a map row is missing a requested key, if a row element is null, if a bean row does not expose a requested property, or if any row element is a NamedProperty or a Condition other than a valid scalar SqlExpression or a scalar SubQuery (predicates, clauses, Criteria, JOIN/ON/USING connectors and All/Any/Some quantified operands are all rejected), or if a scalar SubQuery has a known, non-wildcard projection with a column count other than one, or if a row element is a cyclic object array
   - `java.lang.RuntimeException` — if inspecting bean-row metadata or invoking a requested property getter fails
 
 #### Public Static Methods
-- (none)
+##### ofPrimitiveArray(...) -> NotIn
+- **Signature:** `@Internal public static NotIn ofPrimitiveArray(final String propName, final Object values)`
+- **Summary:** Boxes the elements of a primitive array for the corresponding com.landawn.abacus.query.Filters overload.
+- **Parameters:**
+  - `propName` (`String`) — the property or column name
+  - `values` (`Object`) — a nonempty primitive array, including a byte\[\] interpreted as individual bytes
+- **Returns:** a new NotIn condition with the boxed values in encounter order
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if the name is invalid or values is not a nonempty primitive array
 
 #### Public Instance Methods
 - (none)
@@ -14681,7 +15432,7 @@ Represents a NOT LIKE condition in SQL queries for pattern exclusion.
   - `propName` (`String`) — the property/column name (must not be null, empty, or blank)
   - `propValue` (`Object`) — the pattern to match against (typically a String containing % and/or _ wildcards; may also be an explicit SqlExpression or scalar SubQuery). Use % to match any sequence of characters and _ to match a single character.
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propName is null, empty, blank, comment-only, or contains an unterminated block comment, or propValue is null, an ordinary predicate or query clause, a blank or comment-only SqlExpression, or a quantified All/Any/Some operand; or if a structured subquery has a known, non-wildcard projection with a column count other than one; or if propValue is a cyclic object array
+  - `java.lang.IllegalArgumentException` — if propName is null, empty, blank, comment-only, or contains an unterminated block comment, or propValue is null, an ordinary predicate or query clause, a SqlExpression with no SQL tokens, that starts with a SQL clause or join connector, or that contains an unterminated block comment, or a quantified All/Any/Some operand; or if a structured subquery has a known, non-wildcard projection with a column count other than one; or if propValue is a NamedProperty or a cyclic object array
 
 #### Public Static Methods
 - (none)
@@ -14704,20 +15455,20 @@ Represents an ON clause used in SQL JOIN operations.
 - **Parameters:**
   - `condition` (`Condition`) — the join condition. Any non-clause, non-null predicate is allowed, including SqlExpression, Equal, And, Or, or Between. Must not be null.
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if condition is null, or is or contains a Criteria, a null operator, a SQL clause, an ON/USING connector, a standalone ANY/ALL/SOME quantified-subquery operand (one that is not the direct right-hand side of a comparison such as a = ANY (...)), a standalone SubQuery, or a blank or comment-only SqlExpression. An empty Junction is accepted and renders its Boolean identity (for example ON 1 = 1)
+  - `java.lang.IllegalArgumentException` — if condition is null, or is or contains a Criteria, a null operator, a SQL clause, an ON/USING connector, a standalone ANY/ALL/SOME quantified-subquery operand (one that is not the direct right-hand side of a comparison such as a = ANY (...)), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment. An empty Junction is accepted and renders its Boolean identity (for example ON 1 = 1)
 - **Signature:** `public On(final String leftPropName, final String rightPropName)`
 - **Summary:** Creates an ON clause for simple column equality between tables.
 - **Parameters:**
   - `leftPropName` (`String`) — the column name from the first table (can include table name/alias)
   - `rightPropName` (`String`) — the column name from the second table (can include table name/alias). Treated as a column expression rather than a string literal. A SQL Server #temp column reference (such as #temp.id) is accepted here but renders only through a SQL Server query builder: the dialect-neutral #toString() reads it as a # line comment and drops it (new On("a.id", "#temp.id").toString() returns "ON a.id = "), and the other query builders reject it. On the left side, toString() keeps the reference as written.
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if leftPropName or rightPropName is null, empty, or blank, consists only of SQL comments, or contains an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if leftPropName or rightPropName is null, empty, or blank, consists only of SQL comments, or contains an unterminated block comment, or if rightPropName starts with a SQL clause or join connector
 - **Signature:** `public On(final Map<String, String> propNamePairs)`
 - **Summary:** Creates an ON clause with multiple column equality conditions.
 - **Parameters:**
   - `propNamePairs` (`Map<String, String>`) — map of column pairs where the key is from the first table and the value is from the second table. The entries are validated and snapshotted in one iteration. Order is preserved if a LinkedHashMap is used.
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNamePairs is null, empty, or contains a null entry, null, empty, or blank keys or values, or a key or value consisting only of SQL comments or containing an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if propNamePairs is null, empty, or contains a null entry, null, empty, or blank keys or values, or a key or value consisting only of SQL comments or containing an unterminated block comment, or if a value starts with a SQL clause or join connector
 
 #### Public Static Methods
 - (none)
@@ -14961,26 +15712,33 @@ Represents a composable OR condition that combines multiple conditions.
 - **Parameters:**
   - `conditions` (`Condition[]`) — the conditions to combine with OR logic; may be null or empty
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if any element in conditions is null, or if any element is or contains a Criteria, a null or clause operator (WHERE, JOIN variants, ORDER_BY, etc.), an ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if any element in conditions is null, or if any element is or contains a Criteria, a null or clause operator (WHERE, JOIN variants, ORDER_BY, etc.), an ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, or a SqlExpression with no SQL tokens or an unterminated block comment
 - **Signature:** `public Or(final Collection<? extends Condition> conditions)`
 - **Summary:** Creates a new OR condition with a collection of conditions.
 - **Parameters:**
   - `conditions` (`Collection<? extends Condition>`) — the collection of conditions to combine with OR logic; may be null or empty
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if any element in conditions is null, or if any element is or contains a Criteria, a null or clause operator (WHERE, JOIN variants, ORDER_BY, etc.), an ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if any element in conditions is null, or if any element is or contains a Criteria, a null or clause operator (WHERE, JOIN variants, ORDER_BY, etc.), an ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, or a SqlExpression with no SQL tokens or an unterminated block comment
 
 #### Public Static Methods
-- (none)
+##### ofValidated(...) -> Or
+- **Signature:** `@Internal public static Or ofValidated(final List<? extends Condition> validatedConditions)`
+- **Summary:** Internal factory used by framework helpers (such as com.landawn.abacus.query.Filters) that have already constructed and validated an owned list of composable conditions, avoiding redundant list copies and subtree re-validation.
+- **Parameters:**
+  - `validatedConditions` (`List<? extends Condition>`) — an already-validated, caller-owned list of conditions (must not be null or contain null elements) that will not be mutated afterwards
+- **Returns:** a new Or wrapping validatedConditions directly
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if validatedConditions is null, contains a null element, or contains a SqlExpression that is not a predicate (one whose text begins with a SQL clause keyword or with ON/USING, has no SQL tokens, or has an unterminated block comment)
 
 #### Public Instance Methods
 ##### or(...) -> Or
 - **Signature:** `@Override public Or or(final Condition condition)`
 - **Summary:** Creates a new OR condition by adding another condition to this OR.
 - **Parameters:**
-  - `condition` (`Condition`) — the condition to add to this OR. Must not be null and must be composable (i.e. must not be or contain a Criteria, a Clause, an ON/USING connector, a bare ANY/ALL/SOME quantified-subquery operand, a standalone SubQuery, or a blank or comment-only expression).
+  - `condition` (`Condition`) — the condition to add to this OR. Must not be null and must be composable (i.e. must not be or contain a Criteria, a Clause, an ON/USING connector, a bare ANY/ALL/SOME quantified-subquery operand, a standalone SubQuery, or an expression with no SQL tokens or an unterminated block comment).
 - **Returns:** a new Or condition containing all existing conditions plus the new one
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if this is non-composable, if condition is null, or if condition is or contains a non-composable component — a condition with a null operator, a Criteria, a Clause condition (such as Where or OrderBy), an ON/USING connector, a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if this is non-composable, if condition is null, or if condition is or contains a non-composable component — a condition with a null operator, a Criteria, a Clause condition (such as Where or OrderBy), an ON/USING connector, a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment
 - **Examples:**
   - ```java
     // Build condition step by step
@@ -15018,19 +15776,19 @@ Represents an ORDER BY clause in SQL queries, used to specify the sort order of 
 - **Parameters:**
   - `condition` (`Condition`) — the ordering condition. Must not be null.
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if condition is null, has (or recursively contains) a null operator, is or contains a Criteria, a standalone SubQuery, or another clause, contains an ON/USING condition or an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), or is or contains a blank or comment-only SqlExpression — none of which can be nested inside a clause. An empty Junction is accepted and renders its Boolean identity (for example ORDER BY 1 = 0)
+  - `java.lang.IllegalArgumentException` — if condition is null, has (or recursively contains) a null operator, is or contains a Criteria, a standalone SubQuery, or another clause, contains an ON/USING condition or an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), or is or contains a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, or one with no SQL tokens or an unterminated block comment — none of which can be nested inside a clause. An empty Junction is accepted and renders its Boolean identity (for example ORDER BY 1 = 0)
 - **Signature:** `public OrderBy(final String... propNames)`
 - **Summary:** Creates an ORDER BY clause with multiple property names.
 - **Parameters:**
   - `propNames` (`String[]`) — variable number of property names to sort by. Must not be null or empty and must not contain null, empty, or blank elements.
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element that ends inside an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element that ends inside an unterminated block comment, or contains the same property name more than once
 - **Signature:** `public OrderBy(final Collection<String> propNames)`
 - **Summary:** Creates an ORDER BY clause with multiple property names supplied as a collection.
 - **Parameters:**
   - `propNames` (`Collection<String>`) — the collection of property names to sort by, in iteration order. Must not be null or empty and must not contain null, empty, or blank elements.
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element that ends inside an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if propNames is null, empty, yields no elements when iterated, or contains null, empty, blank, or comment-only elements or an element that ends inside an unterminated block comment, or contains the same property name more than once
 - **Signature:** `public OrderBy(final String propOrColumnName, final SortDirection direction)`
 - **Summary:** Creates an ORDER BY clause with a single property and sort direction.
 - **Parameters:**
@@ -15044,16 +15802,38 @@ Represents an ORDER BY clause in SQL queries, used to specify the sort order of 
   - `propNames` (`Collection<String>`) — collection of property names to sort by. Must not be null or empty and must not contain null, empty, or blank elements.
   - `direction` (`SortDirection`) — the sort direction to apply to all properties. Must not be null.
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if propNames is null, empty, yields no elements when iterated, or contains null, empty, blank, or comment-only elements or an element that ends inside an unterminated block comment, or if direction is null
+  - `java.lang.IllegalArgumentException` — if propNames is null, empty, yields no elements when iterated, or contains null, empty, blank, or comment-only elements or an element that ends inside an unterminated block comment, or contains the same property name more than once, or if direction is null
 - **Signature:** `public OrderBy(final Map<String, SortDirection> orders)`
 - **Summary:** Creates an ORDER BY clause with properties having different sort directions.
 - **Parameters:**
   - `orders` (`Map<String, SortDirection>`) — a map of property names to their respective sort directions; should be a LinkedHashMap (or another order-preserving map) so that the sort priority matches insertion order. Must not be null or empty; keys must not be null, empty, or blank and values must not be null.
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if orders is null, empty, yields no entries when iterated, contains a null entry, or contains null, empty, blank, or comment-only keys, keys that end inside an unterminated block comment, or null values
+  - `java.lang.IllegalArgumentException` — if orders is null, empty, yields no entries when iterated, contains a null entry, or contains null, empty, blank, or comment-only keys, keys that end inside an unterminated block comment, null values, or two distinct keys that are equal once surrounding whitespace padding is ignored (such as "a" and " a")
 
 #### Public Static Methods
-- (none)
+##### of(...) -> OrderBy
+- **Signature:** `@Internal public static OrderBy of(final String propName1, final SortDirection direction1, final String propName2, final SortDirection direction2)`
+- **Summary:** Internal factory used by Filters and Criteria to construct a 2-column ORDER BY clause without allocating an intermediate Map or re-validating formatted sort pairs.
+- **Parameters:**
+  - `propName1` (`String`) — the first property name
+  - `direction1` (`SortDirection`) — the first sort direction
+  - `propName2` (`String`) — the second property name
+  - `direction2` (`SortDirection`) — the second sort direction
+- **Returns:** a new OrderBy for the two distinct property/direction pairs
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if either property name is invalid, either direction is null, or both property names are equal once surrounding whitespace padding is ignored ("a" and " a")
+- **Signature:** `@Internal public static OrderBy of(final String propName1, final SortDirection direction1, final String propName2, final SortDirection direction2, final String propName3, final SortDirection direction3)`
+- **Summary:** Internal factory used by Filters and Criteria to construct a 3-column ORDER BY clause without allocating an intermediate Map or re-validating formatted sort pairs.
+- **Parameters:**
+  - `propName1` (`String`) — the first property name
+  - `direction1` (`SortDirection`) — the first sort direction
+  - `propName2` (`String`) — the second property name
+  - `direction2` (`SortDirection`) — the second sort direction
+  - `propName3` (`String`) — the third property name
+  - `direction3` (`SortDirection`) — the third sort direction
+- **Returns:** a new OrderBy for the three distinct property/direction pairs
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if any property name is invalid, any direction is null, or any two property names are equal once surrounding whitespace padding is ignored ("a" and " a")
 
 #### Public Instance Methods
 - (none)
@@ -15074,14 +15854,14 @@ Represents a RIGHT JOIN clause in SQL queries.
   - `joinEntity` (`String`) — the table or entity to join with. Can include alias.
   - `joinCondition` (`Condition`) — the join condition; must not be null. A plain predicate is automatically prefixed with ON; an explicit On (or @Beta Using) renders its own keyword.
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if joinEntity is null, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if joinEntity is null, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment
 - **Signature:** `public RightJoin(final Collection<String> joinEntities, final Condition joinCondition)`
 - **Summary:** Creates a RIGHT JOIN clause with multiple tables/entities and a join condition.
 - **Parameters:**
   - `joinEntities` (`Collection<String>`) — the collection of tables or entities to join with.
   - `joinCondition` (`Condition`) — the join condition; must not be null. A plain predicate is automatically prefixed with ON; an explicit On (or @Beta Using) renders its own keyword.
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if joinEntities is null or empty, or contains null, empty, blank, or comment-only elements, an element containing an unterminated block comment, or an element containing a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a blank or comment-only SqlExpression
+  - `java.lang.IllegalArgumentException` — if joinEntities is null or empty, or contains null, empty, blank, or comment-only elements, an element containing an unterminated block comment, or an element containing a top-level ON/USING connector; if joinCondition is null; or if joinCondition is or contains a Criteria, a null operator, a SQL clause, an SqlExpression whose text begins with ON or USING, a nested ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment
 
 #### Public Static Methods
 - (none)
@@ -15102,7 +15882,7 @@ Represents the SQL SOME operator for use with subqueries.
 - **Signature:** `public Some(final SubQuery subQuery)`
 - **Summary:** Creates a new SOME condition with the specified subquery.
 - **Parameters:**
-  - `subQuery` (`SubQuery`) — the subquery that returns values to compare against (must not be null); a structured subquery with an explicit, non-wildcard projection must select exactly one property
+  - `subQuery` (`SubQuery`) — the non-null subquery that returns values to compare against. A structured subquery with a known projection must select exactly one column.
 - **Throws:**
   - `java.lang.IllegalArgumentException` — if subQuery is null, reports a null operator, or is a structured subquery with a known, non-wildcard projection arity other than one
 
@@ -15116,6 +15896,8 @@ Represents the SQL SOME operator for use with subqueries.
 - **Parameters:**
   - (none)
 - **Returns:** the SubQuery supplied at construction time, or null for an uninitialized serialization-framework instance
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if an overridden #condition() returns a non-subquery operand
 - **Examples:**
   - ```java
     // Retrieve the wrapped subquery
@@ -15174,7 +15956,7 @@ Represents a raw SQL expression that can be used in queries.
   - `value` (`Object`) — the right-hand side value; may be null (renders as IS NULL)
 - **Returns:** a SQL representation of the equality expression
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, comment-only, or contains an unterminated block comment, or if value is a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, or a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, comment-only, or contains an unterminated block comment, or if value is a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, an uninitialized Condition, an uninitialized or non-scalar SubQuery, an invalid quantified All/Any/Some operand, a structural clause/Criteria/join connector, a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
   - `java.lang.UnsupportedOperationException` — if a structured subquery inspects bean metadata that uses the long date format for a LocalDate or LocalTime property
   - `java.lang.RuntimeException` — if a custom condition renderer or a value's string conversion throws an unchecked exception
 - **Examples:**
@@ -15196,7 +15978,7 @@ Represents a raw SQL expression that can be used in queries.
   - `value` (`Object`) — the right-hand side value; may be null (renders as IS NULL)
 - **Returns:** a SQL representation of the equality expression
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, comment-only, or contains an unterminated block comment, or if value is a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, or a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, comment-only, or contains an unterminated block comment, or if value is a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, an uninitialized Condition, an uninitialized or non-scalar SubQuery, an invalid quantified All/Any/Some operand, a structural clause/Criteria/join connector, a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
   - `java.lang.UnsupportedOperationException` — if a structured subquery inspects bean metadata that uses the long date format for a LocalDate or LocalTime property
   - `java.lang.RuntimeException` — if a custom condition renderer or a value's string conversion throws an unchecked exception
 - **Examples:**
@@ -15214,7 +15996,7 @@ Represents a raw SQL expression that can be used in queries.
   - `value` (`Object`) — the right-hand side value; may be null (renders as IS NOT NULL)
 - **Returns:** a SQL representation of the not-equal expression
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, comment-only, or contains an unterminated block comment, or if value is a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, or a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, comment-only, or contains an unterminated block comment, or if value is a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, an uninitialized Condition, an uninitialized or non-scalar SubQuery, an invalid quantified All/Any/Some operand, a structural clause/Criteria/join connector, a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
   - `java.lang.UnsupportedOperationException` — if a structured subquery inspects bean metadata that uses the long date format for a LocalDate or LocalTime property
   - `java.lang.RuntimeException` — if a custom condition renderer or a value's string conversion throws an unchecked exception
 - **Examples:**
@@ -15236,7 +16018,7 @@ Represents a raw SQL expression that can be used in queries.
   - `value` (`Object`) — the right-hand side value; may be null (renders as IS NOT NULL)
 - **Returns:** a SQL representation of the not-equal expression
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, comment-only, or contains an unterminated block comment, or if value is a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, or a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, comment-only, or contains an unterminated block comment, or if value is a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, an uninitialized Condition, an uninitialized or non-scalar SubQuery, an invalid quantified All/Any/Some operand, a structural clause/Criteria/join connector, a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
   - `java.lang.UnsupportedOperationException` — if a structured subquery inspects bean metadata that uses the long date format for a LocalDate or LocalTime property
   - `java.lang.RuntimeException` — if a custom condition renderer or a value's string conversion throws an unchecked exception
 - **Examples:**
@@ -15252,7 +16034,7 @@ Represents a raw SQL expression that can be used in queries.
   - `value` (`Object`) — the right-hand side value; must not be null (use #isNull(String) to test for NULL)
 - **Returns:** a SQL representation of the greater-than expression
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, comment-only, or contains an unterminated block comment, or if value is null, a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, or a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, comment-only, or contains an unterminated block comment, or if value is null, a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, an uninitialized Condition, an uninitialized or non-scalar SubQuery, an invalid quantified All/Any/Some operand, a structural clause/Criteria/join connector, a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
   - `java.lang.UnsupportedOperationException` — if a structured subquery inspects bean metadata that uses the long date format for a LocalDate or LocalTime property
   - `java.lang.RuntimeException` — if a custom condition renderer or a value's string conversion throws an unchecked exception
 - **Examples:**
@@ -15271,7 +16053,7 @@ Represents a raw SQL expression that can be used in queries.
   - `value` (`Object`) — the right-hand side value; must not be null (use #isNull(String) to test for NULL)
 - **Returns:** a SQL representation of the greater-than expression
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, comment-only, or contains an unterminated block comment, or if value is null, a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, or a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, comment-only, or contains an unterminated block comment, or if value is null, a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, an uninitialized Condition, an uninitialized or non-scalar SubQuery, an invalid quantified All/Any/Some operand, a structural clause/Criteria/join connector, a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
   - `java.lang.UnsupportedOperationException` — if a structured subquery inspects bean metadata that uses the long date format for a LocalDate or LocalTime property
   - `java.lang.RuntimeException` — if a custom condition renderer or a value's string conversion throws an unchecked exception
 - **Examples:**
@@ -15287,7 +16069,7 @@ Represents a raw SQL expression that can be used in queries.
   - `value` (`Object`) — the right-hand side value; must not be null (use #isNull(String) to test for NULL)
 - **Returns:** a SQL representation of the greater-than-or-equal expression
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, comment-only, or contains an unterminated block comment, or if value is null, a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, or a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, comment-only, or contains an unterminated block comment, or if value is null, a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, an uninitialized Condition, an uninitialized or non-scalar SubQuery, an invalid quantified All/Any/Some operand, a structural clause/Criteria/join connector, a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
   - `java.lang.UnsupportedOperationException` — if a structured subquery inspects bean metadata that uses the long date format for a LocalDate or LocalTime property
   - `java.lang.RuntimeException` — if a custom condition renderer or a value's string conversion throws an unchecked exception
 - **Examples:**
@@ -15303,7 +16085,7 @@ Represents a raw SQL expression that can be used in queries.
   - `value` (`Object`) — the right-hand side value; must not be null (use #isNull(String) to test for NULL)
 - **Returns:** a SQL representation of the greater-than-or-equal expression
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, comment-only, or contains an unterminated block comment, or if value is null, a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, or a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, comment-only, or contains an unterminated block comment, or if value is null, a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, an uninitialized Condition, an uninitialized or non-scalar SubQuery, an invalid quantified All/Any/Some operand, a structural clause/Criteria/join connector, a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
   - `java.lang.UnsupportedOperationException` — if a structured subquery inspects bean metadata that uses the long date format for a LocalDate or LocalTime property
   - `java.lang.RuntimeException` — if a custom condition renderer or a value's string conversion throws an unchecked exception
 - **Examples:**
@@ -15319,7 +16101,7 @@ Represents a raw SQL expression that can be used in queries.
   - `value` (`Object`) — the right-hand side value; must not be null (use #isNull(String) to test for NULL)
 - **Returns:** a SQL representation of the less-than expression
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, comment-only, or contains an unterminated block comment, or if value is null, a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, or a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, comment-only, or contains an unterminated block comment, or if value is null, a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, an uninitialized Condition, an uninitialized or non-scalar SubQuery, an invalid quantified All/Any/Some operand, a structural clause/Criteria/join connector, a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
   - `java.lang.UnsupportedOperationException` — if a structured subquery inspects bean metadata that uses the long date format for a LocalDate or LocalTime property
   - `java.lang.RuntimeException` — if a custom condition renderer or a value's string conversion throws an unchecked exception
 - **Examples:**
@@ -15335,7 +16117,7 @@ Represents a raw SQL expression that can be used in queries.
   - `value` (`Object`) — the right-hand side value; must not be null (use #isNull(String) to test for NULL)
 - **Returns:** a SQL representation of the less-than expression
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, comment-only, or contains an unterminated block comment, or if value is null, a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, or a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, comment-only, or contains an unterminated block comment, or if value is null, a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, an uninitialized Condition, an uninitialized or non-scalar SubQuery, an invalid quantified All/Any/Some operand, a structural clause/Criteria/join connector, a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
   - `java.lang.UnsupportedOperationException` — if a structured subquery inspects bean metadata that uses the long date format for a LocalDate or LocalTime property
   - `java.lang.RuntimeException` — if a custom condition renderer or a value's string conversion throws an unchecked exception
 - **Examples:**
@@ -15351,7 +16133,7 @@ Represents a raw SQL expression that can be used in queries.
   - `value` (`Object`) — the right-hand side value; must not be null (use #isNull(String) to test for NULL)
 - **Returns:** a SQL representation of the less-than-or-equal expression
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, comment-only, or contains an unterminated block comment, or if value is null, a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, or a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, comment-only, or contains an unterminated block comment, or if value is null, a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, an uninitialized Condition, an uninitialized or non-scalar SubQuery, an invalid quantified All/Any/Some operand, a structural clause/Criteria/join connector, a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
   - `java.lang.UnsupportedOperationException` — if a structured subquery inspects bean metadata that uses the long date format for a LocalDate or LocalTime property
   - `java.lang.RuntimeException` — if a custom condition renderer or a value's string conversion throws an unchecked exception
 - **Examples:**
@@ -15367,7 +16149,7 @@ Represents a raw SQL expression that can be used in queries.
   - `value` (`Object`) — the right-hand side value; must not be null (use #isNull(String) to test for NULL)
 - **Returns:** a SQL representation of the less-than-or-equal expression
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, comment-only, or contains an unterminated block comment, or if value is null, a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, or a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, comment-only, or contains an unterminated block comment, or if value is null, a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, an uninitialized Condition, an uninitialized or non-scalar SubQuery, an invalid quantified All/Any/Some operand, a structural clause/Criteria/join connector, a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
   - `java.lang.UnsupportedOperationException` — if a structured subquery inspects bean metadata that uses the long date format for a LocalDate or LocalTime property
   - `java.lang.RuntimeException` — if a custom condition renderer or a value's string conversion throws an unchecked exception
 - **Examples:**
@@ -15384,7 +16166,7 @@ Represents a raw SQL expression that can be used in queries.
   - `maxValue` (`Object`) — the maximum value (inclusive); must not be null
 - **Returns:** a SQL representation of the BETWEEN expression
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, comment-only, or contains an unterminated block comment, or if minValue or maxValue is null, a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, or a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if minValue or maxValue is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, comment-only, or contains an unterminated block comment, or if minValue or maxValue is null, a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, an uninitialized Condition, an uninitialized or non-scalar SubQuery, a quantified All/Any/Some operand, a structural clause/Criteria/join connector, a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if minValue or maxValue is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
   - `java.lang.UnsupportedOperationException` — if a structured subquery inspects bean metadata that uses the long date format for a LocalDate or LocalTime property
   - `java.lang.RuntimeException` — if a custom condition renderer or a value's string conversion throws an unchecked exception
 - **Examples:**
@@ -15406,7 +16188,7 @@ Represents a raw SQL expression that can be used in queries.
   - `maxValue` (`Object`) — the upper bound of the excluded range (inclusive); must not be null
 - **Returns:** a SQL representation of the NOT BETWEEN expression
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, comment-only, or contains an unterminated block comment, or if minValue or maxValue is null, a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, or a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if minValue or maxValue is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, comment-only, or contains an unterminated block comment, or if minValue or maxValue is null, a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, an uninitialized Condition, an uninitialized or non-scalar SubQuery, a quantified All/Any/Some operand, a structural clause/Criteria/join connector, a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if minValue or maxValue is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
   - `java.lang.UnsupportedOperationException` — if a structured subquery inspects bean metadata that uses the long date format for a LocalDate or LocalTime property
   - `java.lang.RuntimeException` — if a custom condition renderer or a value's string conversion throws an unchecked exception
 - **Examples:**
@@ -15437,6 +16219,21 @@ Represents a raw SQL expression that can be used in queries.
     String expr3 = SqlExpression.like("code", "A__");
     // Returns: "code LIKE 'A__'" (matches 'A' followed by exactly 2 characters)
     ```
+- **Signature:** `public static String like(final String expr, final Object value)`
+- **Summary:** Creates a LIKE expression for pattern matching against a dynamic pattern operand such as a SqlExpression or scalar SubQuery.
+- **Parameters:**
+  - `expr` (`String`) — the expression to match
+  - `value` (`Object`) — the pattern operand (such as a String, SqlExpression, or scalar SubQuery); must not be null
+- **Returns:** a SQL representation of the LIKE expression
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, comment-only, or contains an unterminated block comment, or if value is null, a NamedProperty, a blank/comment-only/unterminated SqlExpression, an invalid or non-scalar SubQuery, an uninitialized Condition, a structural clause/Criteria/join connector, a quantified subquery operand, a non-finite/non-numeric Number, a Condition whose rendering rejects one of its own values, or a nested SubQuery with an invalid entity class
+  - `java.lang.UnsupportedOperationException` — if a structured subquery inspects bean metadata that uses the long date format for a LocalDate or LocalTime property
+  - `java.lang.RuntimeException` — if a custom condition renderer or a value's string conversion throws an unchecked exception
+- **Examples:**
+  - ```java
+    String expr = SqlExpression.like("name", SqlExpression.of("CONCAT(prefix, '%')"));
+    // Returns: "name LIKE CONCAT(prefix, '%')"
+    ```
 ##### notLike(...) -> String
 - **Signature:** `public static String notLike(final String expr, final String value)`
 - **Summary:** Creates a NOT LIKE expression for pattern matching.
@@ -15453,6 +16250,21 @@ Represents a raw SQL expression that can be used in queries.
     
     String expr2 = SqlExpression.notLike("email", "%@gmail.com");
     // Returns: "email NOT LIKE '%@gmail.com'"
+    ```
+- **Signature:** `public static String notLike(final String expr, final Object value)`
+- **Summary:** Creates a NOT LIKE expression for pattern matching against a dynamic pattern operand such as a SqlExpression or scalar SubQuery.
+- **Parameters:**
+  - `expr` (`String`) — the expression to match
+  - `value` (`Object`) — the pattern operand to exclude (such as a String, SqlExpression, or scalar SubQuery); must not be null
+- **Returns:** a SQL representation of the NOT LIKE expression
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if expr is null, empty, blank, comment-only, or contains an unterminated block comment, or if value is null, a NamedProperty, a blank/comment-only/unterminated SqlExpression, an invalid or non-scalar SubQuery, an uninitialized Condition, a structural clause/Criteria/join connector, a quantified subquery operand, a non-finite/non-numeric Number, a Condition whose rendering rejects one of its own values, or a nested SubQuery with an invalid entity class
+  - `java.lang.UnsupportedOperationException` — if a structured subquery inspects bean metadata that uses the long date format for a LocalDate or LocalTime property
+  - `java.lang.RuntimeException` — if a custom condition renderer or a value's string conversion throws an unchecked exception
+- **Examples:**
+  - ```java
+    String expr = SqlExpression.notLike("name", SqlExpression.of("CONCAT(prefix, '%')"));
+    // Returns: "name NOT LIKE CONCAT(prefix, '%')"
     ```
 ##### isNull(...) -> String
 - **Signature:** `public static String isNull(final String expr)`
@@ -15546,7 +16358,7 @@ Represents a raw SQL expression that can be used in queries.
   - `operands` (`Object[]`) — the values to add; a null or empty array yields an empty string
 - **Returns:** a SQL representation of the addition expression, or an empty string if no operands are supplied
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if any value is a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, or a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if any value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
+  - `java.lang.IllegalArgumentException` — if any value is a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, an uninitialized Condition, an uninitialized or non-scalar SubQuery, a quantified All/Any/Some operand, a structural clause/Criteria/join connector, a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if any value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
   - `java.lang.UnsupportedOperationException` — if a structured subquery inspects bean metadata that uses the long date format for a LocalDate or LocalTime property
   - `java.lang.RuntimeException` — if a custom condition renderer or a value's string conversion throws an unchecked exception
 - **Examples:**
@@ -15565,7 +16377,7 @@ Represents a raw SQL expression that can be used in queries.
   - `operands` (`Object[]`) — the values to subtract; a null or empty array yields an empty string
 - **Returns:** a SQL representation of the subtraction expression, or an empty string if no operands are supplied
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if any value is a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, or a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if any value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
+  - `java.lang.IllegalArgumentException` — if any value is a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, an uninitialized Condition, an uninitialized or non-scalar SubQuery, a quantified All/Any/Some operand, a structural clause/Criteria/join connector, a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if any value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
   - `java.lang.UnsupportedOperationException` — if a structured subquery inspects bean metadata that uses the long date format for a LocalDate or LocalTime property
   - `java.lang.RuntimeException` — if a custom condition renderer or a value's string conversion throws an unchecked exception
 - **Examples:**
@@ -15585,7 +16397,7 @@ Represents a raw SQL expression that can be used in queries.
   - `operands` (`Object[]`) — the values to subtract; a null or empty array yields an empty string
 - **Returns:** a SQL representation of the subtraction expression, or an empty string if no operands are supplied
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if any value is a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, or a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if any value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
+  - `java.lang.IllegalArgumentException` — if any value is a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, an uninitialized Condition, an uninitialized or non-scalar SubQuery, a quantified All/Any/Some operand, a structural clause/Criteria/join connector, a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if any value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
   - `java.lang.UnsupportedOperationException` — if a structured subquery inspects bean metadata that uses the long date format for a LocalDate or LocalTime property
   - `java.lang.RuntimeException` — if a custom condition renderer or a value's string conversion throws an unchecked exception
 - **Examples:**
@@ -15610,7 +16422,7 @@ Represents a raw SQL expression that can be used in queries.
   - `operands` (`Object[]`) — the values to multiply; a null or empty array yields an empty string
 - **Returns:** a SQL representation of the multiplication expression, or an empty string if no operands are supplied
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if any value is a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, or a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if any value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
+  - `java.lang.IllegalArgumentException` — if any value is a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, an uninitialized Condition, an uninitialized or non-scalar SubQuery, a quantified All/Any/Some operand, a structural clause/Criteria/join connector, a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if any value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
   - `java.lang.UnsupportedOperationException` — if a structured subquery inspects bean metadata that uses the long date format for a LocalDate or LocalTime property
   - `java.lang.RuntimeException` — if a custom condition renderer or a value's string conversion throws an unchecked exception
 - **Examples:**
@@ -15629,7 +16441,7 @@ Represents a raw SQL expression that can be used in queries.
   - `operands` (`Object[]`) — the values to divide; a null or empty array yields an empty string
 - **Returns:** a SQL representation of the division expression, or an empty string if no operands are supplied
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if any value is a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, or a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if any value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
+  - `java.lang.IllegalArgumentException` — if any value is a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, an uninitialized Condition, an uninitialized or non-scalar SubQuery, a quantified All/Any/Some operand, a structural clause/Criteria/join connector, a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if any value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
   - `java.lang.UnsupportedOperationException` — if a structured subquery inspects bean metadata that uses the long date format for a LocalDate or LocalTime property
   - `java.lang.RuntimeException` — if a custom condition renderer or a value's string conversion throws an unchecked exception
 - **Examples:**
@@ -15648,7 +16460,7 @@ Represents a raw SQL expression that can be used in queries.
   - `operands` (`Object[]`) — the values for modulus operation; a null or empty array yields an empty string
 - **Returns:** a SQL representation of the modulus expression, or an empty string if no operands are supplied
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if any value is a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, or a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if any value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
+  - `java.lang.IllegalArgumentException` — if any value is a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, an uninitialized Condition, an uninitialized or non-scalar SubQuery, a quantified All/Any/Some operand, a structural clause/Criteria/join connector, a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if any value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
   - `java.lang.UnsupportedOperationException` — if a structured subquery inspects bean metadata that uses the long date format for a LocalDate or LocalTime property
   - `java.lang.RuntimeException` — if a custom condition renderer or a value's string conversion throws an unchecked exception
 - **Examples:**
@@ -15667,7 +16479,7 @@ Represents a raw SQL expression that can be used in queries.
   - `operands` (`Object[]`) — the values for left shift operation; a null or empty array yields an empty string
 - **Returns:** a SQL representation of the left shift expression, or an empty string if no operands are supplied
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if any value is a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, or a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if any value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
+  - `java.lang.IllegalArgumentException` — if any value is a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, an uninitialized Condition, an uninitialized or non-scalar SubQuery, a quantified All/Any/Some operand, a structural clause/Criteria/join connector, a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if any value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
   - `java.lang.UnsupportedOperationException` — if a structured subquery inspects bean metadata that uses the long date format for a LocalDate or LocalTime property
   - `java.lang.RuntimeException` — if a custom condition renderer or a value's string conversion throws an unchecked exception
 - **Examples:**
@@ -15683,7 +16495,7 @@ Represents a raw SQL expression that can be used in queries.
   - `operands` (`Object[]`) — the values for right shift operation; a null or empty array yields an empty string
 - **Returns:** a SQL representation of the right shift expression, or an empty string if no operands are supplied
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if any value is a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, or a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if any value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
+  - `java.lang.IllegalArgumentException` — if any value is a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, an uninitialized Condition, an uninitialized or non-scalar SubQuery, a quantified All/Any/Some operand, a structural clause/Criteria/join connector, a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if any value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
   - `java.lang.UnsupportedOperationException` — if a structured subquery inspects bean metadata that uses the long date format for a LocalDate or LocalTime property
   - `java.lang.RuntimeException` — if a custom condition renderer or a value's string conversion throws an unchecked exception
 - **Examples:**
@@ -15699,7 +16511,7 @@ Represents a raw SQL expression that can be used in queries.
   - `operands` (`Object[]`) — the values for bitwise AND operation; a null or empty array yields an empty string
 - **Returns:** a SQL representation of the bitwise AND expression, or an empty string if no operands are supplied
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if any value is a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, or a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if any value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
+  - `java.lang.IllegalArgumentException` — if any value is a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, an uninitialized Condition, an uninitialized or non-scalar SubQuery, a quantified All/Any/Some operand, a structural clause/Criteria/join connector, a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if any value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
   - `java.lang.UnsupportedOperationException` — if a structured subquery inspects bean metadata that uses the long date format for a LocalDate or LocalTime property
   - `java.lang.RuntimeException` — if a custom condition renderer or a value's string conversion throws an unchecked exception
 - **Examples:**
@@ -15718,7 +16530,7 @@ Represents a raw SQL expression that can be used in queries.
   - `operands` (`Object[]`) — the values for bitwise OR operation; a null or empty array yields an empty string
 - **Returns:** a SQL representation of the bitwise OR expression, or an empty string if no operands are supplied
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if any value is a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, or a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if any value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
+  - `java.lang.IllegalArgumentException` — if any value is a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, an uninitialized Condition, an uninitialized or non-scalar SubQuery, a quantified All/Any/Some operand, a structural clause/Criteria/join connector, a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if any value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
   - `java.lang.UnsupportedOperationException` — if a structured subquery inspects bean metadata that uses the long date format for a LocalDate or LocalTime property
   - `java.lang.RuntimeException` — if a custom condition renderer or a value's string conversion throws an unchecked exception
 - **Examples:**
@@ -15734,7 +16546,7 @@ Represents a raw SQL expression that can be used in queries.
   - `operands` (`Object[]`) — the values for bitwise XOR operation; a null or empty array yields an empty string
 - **Returns:** a SQL representation of the bitwise XOR expression, or an empty string if no operands are supplied
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if any value is a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, or a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if any value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
+  - `java.lang.IllegalArgumentException` — if any value is a NamedProperty, a blank or comment-only SqlExpression, an SqlExpression containing an unterminated block comment, an uninitialized Condition, an uninitialized or non-scalar SubQuery, a quantified All/Any/Some operand, a structural clause/Criteria/join connector, a Float or Double that is NaN or infinite, or a Number whose text is not a valid numeric literal, or if any value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
   - `java.lang.UnsupportedOperationException` — if a structured subquery inspects bean metadata that uses the long date format for a LocalDate or LocalTime property
   - `java.lang.RuntimeException` — if a custom condition renderer or a value's string conversion throws an unchecked exception
 - **Examples:**
@@ -15754,7 +16566,7 @@ Represents a raw SQL expression that can be used in queries.
   - `value` (`Object`) — the value to render
 - **Returns:** the SQL representation of the value, or null if a custom non-subquery Condition renderer returns null; helpers composing that result emit the literal "null"
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if value is a Float or Double that is NaN or infinite (these have no portable SQL literal form; use IsNaN/IsInfinite instead), or a Number whose text is not a valid numeric literal, or if value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
+  - `java.lang.IllegalArgumentException` — if value is a NamedProperty (use #of(String) for a column reference), a Float or Double that is NaN or infinite (these have no portable SQL literal form; use IsNaN/IsInfinite instead), or a Number whose text is not a valid numeric literal, or if value is a Condition whose rendering rejects one of its own values for the same reasons, or a nested SubQuery has an invalid entity class
   - `java.lang.UnsupportedOperationException` — if a structured subquery inspects bean metadata that uses the long date format for a LocalDate or LocalTime property
   - `java.lang.RuntimeException` — if a custom condition renderer or a value's string conversion throws an unchecked exception
 - **Examples:**
@@ -16235,7 +17047,7 @@ Represents a raw SQL expression that can be used in queries.
     String literal2 = expr2.literal();   // Returns "CURRENT_TIMESTAMP"
     ```
 ##### parameters(...) -> ImmutableList<Object>
-- **Signature:** `@Override public ImmutableList<Object> parameters()`
+- **Signature:** `@Override public final ImmutableList<Object> parameters()`
 - **Summary:** Returns an empty list as expressions have no parameters.
 - **Parameters:**
   - (none)
@@ -16253,7 +17065,7 @@ Represents a raw SQL expression that can be used in queries.
   - When a token glues more than a name together, only its leading name is converted: unitPrice::numeric(10, 2) renders as unit_price::numeric(10, 2) under SNAKE_CASE (the cast type is kept, including a quoted one such as ::"OrderStatus"), myTags\[:tagIndex\] as my_tags\[:tagIndex\], and log_${month} keeps its marker.
   - If that interior contains a comment or # outside a string literal, it is copied unchanged.
   - Bind names and MyBatis attributes inside a #{...} or ${...} marker are also protected when the marker contains whitespace; tokenization can still normalize whitespace runs.
-  - Recognized SQL keyword tokens are also left unchanged when written in their canonical upper-case form (for example CURRENT_DATE); a lower-case token is treated as an identifier and converted.
+  - Recognized SQL keyword tokens are also left unchanged when written in their canonical upper-case form (for example CURRENT_DATE).
   - An upper-case keyword outside that registry (such as CASE, WHEN or INTERVAL) is converted like an identifier too; for a keyword without an underscore this changes only its letter case, which SQL ignores (CASE WHEN isActive THEN 1 END renders as case when is_active then 1 end under SNAKE_CASE).
 - **Parameters:**
   - `namingPolicy` (`NamingPolicy`) — the naming policy to apply to detected identifiers; if null, NamingPolicy#NO_CHANGE is used
@@ -16278,8 +17090,8 @@ Represents a raw SQL expression that can be used in queries.
 - **Returns:** the hash code of the literal, or 0 if the literal is null (only possible for an uninitialized instance produced by the package-private default constructor, e.g., during Kryo deserialization)
 - **Examples:**
   - ```java
-    new SqlExpression("price * quantity").hashCode();                               // returns "price * quantity".hashCode()
-    SqlExpression.of("a + b").hashCode() == SqlExpression.of("a + b").hashCode();   // true (same literal)
+    int hash = new SqlExpression("price * quantity").hashCode();                  // "price * quantity".hashCode()
+    boolean sameHash = hash == SqlExpression.of("price * quantity").hashCode();   // true (same literal)
     ```
 ##### equals(...) -> boolean
 - **Signature:** `@Override public boolean equals(final Object obj)`
@@ -16312,14 +17124,14 @@ Represents a complete or structured SELECT used within SQL conditions.
 - **Parameters:**
   - `sql` (`String`) — complete raw query-expression text (must not be null, empty, blank, comment-only, or contain a parameter placeholder)
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if sql is null, empty, blank (including text of non-ASCII spaces or control characters only), or consists only of SQL comments; contains malformed placeholder text such as an unclosed #{...} marker; contains a named (:name) or MyBatis #{...} placeholder (in text that does not start with a recognized query keyword, any such marker outside quoted text and comments); contains a positional placeholder without a corresponding binding (including a ? outside quoted text and comments in text that does not start with a recognized query keyword); or contains an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if sql is null, empty, blank (including text of non-ASCII spaces or control characters only), or consists only of SQL comments; contains malformed placeholder text such as an unclosed #{...} marker; contains a named (:name) or MyBatis #{...} placeholder (in text that does not start with a recognized query keyword, any such marker outside quoted text and comments); contains a positional placeholder without a corresponding binding (including a ? outside quoted text and comments, or one that a query embedding the text would read as a placeholder, in text that does not start with a recognized query keyword); contains a ? whose visibility depends on whether block comments nest (a /* inside a bracketed identifier such as \[a/*b\] counts as a comment opener for this check); or contains an unterminated block comment
 - **Signature:** `public SubQuery(final String sql, final Collection<?> parameters)`
 - **Summary:** Creates a raw subquery with positional JDBC bindings.
 - **Parameters:**
   - `sql` (`String`) — complete raw query-expression text (must not be null, empty, blank, or comment-only)
   - `parameters` (`Collection<?>`) — positional binding values in placeholder encounter order (must not be null); individual binding values may be null; array/Date/Calendar bindings are snapshotted, all others kept by reference; SqlExpression and raw SubQuery bindings are inlined as described above
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if sql is null, empty, blank (including text of non-ASCII spaces or control characters only), or consists only of SQL comments; parameters is null; the SQL contains malformed placeholder text such as an unclosed #{...} marker; the SQL contains a named (:name) or MyBatis #{...} placeholder (in text that does not start with a recognized query keyword, any such marker outside quoted text and comments); the number of positional placeholders differs from the number of bindings; the SQL is not a statement ParsedSql recognizes (a query such as SELECT, WITH, VALUES or TABLE, or a DML statement) but contains a ? outside quoted text and comments; an object-array binding contains a cycle; a binding is a SqlExpression that is blank, comment-only, or contains parameter markers of its own (such as Filters#QME); a binding is any other Condition (a predicate, or a structured or builder-backed subquery), whose SQL would depend on the enclosing builder's policy; or the SQL, after inlining the SqlExpression bindings, contains an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if sql is null, empty, blank (including text of non-ASCII spaces or control characters only), or consists only of SQL comments; parameters is null; the SQL contains malformed placeholder text such as an unclosed #{...} marker; the SQL contains a named (:name) or MyBatis #{...} placeholder (in text that does not start with a recognized query keyword, any such marker outside quoted text and comments); the number of positional placeholders differs from the number of bindings; a ? is commented out under only one of the flat and nesting readings of block comments (a /* inside a bracketed identifier such as \[a/*b\] counts as a comment opener for this check); the SQL is not a statement ParsedSql recognizes (a query such as SELECT, WITH, VALUES or TABLE, or a DML statement) but contains a ? outside quoted text and comments, or one that a query embedding the text would read as a placeholder (as after the bracketed identifier in COALESCE(\[O'Brien\], ?)); an object-array binding contains a cycle; a binding is a NamedProperty (use an explicit SqlExpression for a column reference) or a SqlExpression that is blank, comment-only, starts with a clause or join connector, contains an unterminated block comment or contains parameter markers of its own (such as Filters#QME); a binding is any other Condition (a predicate, or a structured or builder-backed subquery), whose SQL would depend on the enclosing builder's policy; inlining changes which question marks are placeholders; or the SQL, after inlining the SqlExpression bindings, contains an unterminated block comment
 - **Signature:** `@Deprecated public SubQuery(final String entityName, final String sql)`
 - **Summary:** Creates a subquery with an entity name and raw SQL.
 - **Deprecated:** the entity name is unused when rendering raw query-expression text; it is only exposed by #entityName() and participates in #equals(Object)/#hashCode(). Use #SubQuery(String) for raw text, or #SubQuery(String, java.util.Collection, Condition) when an entity-name-based structured subquery is actually wanted.
@@ -16327,39 +17139,39 @@ Represents a complete or structured SELECT used within SQL conditions.
   - `entityName` (`String`) — the entity/table name; may be null or empty, in which case it is stored as the empty string
   - `sql` (`String`) — complete raw query-expression text (must not be null, empty, blank, or comment-only)
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if sql is null, empty, blank (including text of non-ASCII spaces or control characters only), or consists only of SQL comments; contains malformed placeholder text such as an unclosed #{...} marker; contains a named (:name) or MyBatis #{...} placeholder (in text that does not start with a recognized query keyword, any such marker outside quoted text and comments); contains a positional placeholder without a corresponding binding (including a ? outside quoted text and comments in text that does not start with a recognized query keyword); or contains an unterminated block comment
+  - `java.lang.IllegalArgumentException` — if sql is null, empty, blank (including text of non-ASCII spaces or control characters only), or consists only of SQL comments; contains malformed placeholder text such as an unclosed #{...} marker; contains a named (:name) or MyBatis #{...} placeholder (in text that does not start with a recognized query keyword, any such marker outside quoted text and comments); contains a positional placeholder without a corresponding binding (including a ? outside quoted text and comments, or one that a query embedding the text would read as a placeholder, in text that does not start with a recognized query keyword); contains a ? whose visibility depends on whether block comments nest (a /* inside a bracketed identifier such as \[a/*b\] counts as a comment opener for this check); or contains an unterminated block comment
 - **Signature:** `public SubQuery(final String entityName, final String propName, final Condition condition)`
-- **Summary:** Creates a structured single-property subquery for an entity name.
+- **Summary:** Creates a structured subquery for an entity name with a property or projection list.
 - **Parameters:**
-  - `entityName` (`String`) — the entity/table name (must not be null, empty, or blank); a bare, optionally schema-qualified name. An inline alias such as users u is not recognized by #toSql(NamingPolicy), which converts the whole text as one identifier; build aliased sub-queries with a query builder instead
-  - `propName` (`String`) — the property to select (must not be null, empty, or blank)
+  - `entityName` (`String`) — the entity/table name, optionally qualified or aliased, e.g. sales.orders o. Must contain a SQL token. Direct rendering applies the naming policy to unquoted names, including the table alias and its references.
+  - `propName` (`String`) — the projection, with a nonblank SQL expression for every top-level item
   - `condition` (`Condition`) — an optional trailing condition, clause, or Criteria. A predicate is wrapped in Where; null, a blank expression, or an empty Criteria adds no clause. An empty Junction is preserved as its true/false Boolean identity.
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if entityName or propName is null, empty, blank, or comment-only, or contains an unterminated block comment, if condition uses an ON/USING operator, is not a complete predicate (for example a standalone SubQuery or quantified operand), or is a Criteria that carries a SELECT modifier (e.g. DISTINCT) — none of which are valid here
+  - `java.lang.IllegalArgumentException` — if the entity name or a projection item is null, empty, blank, or comment-only, or contains an unterminated block comment, if condition uses an ON/USING operator, is not a complete predicate (for example a standalone SubQuery or quantified operand), or is a Criteria that carries a SELECT modifier (e.g. DISTINCT), or if a raw clause expression consists only of comments or contains an unterminated block comment
 - **Signature:** `public SubQuery(final String entityName, final Collection<String> propNames, final Condition condition)`
 - **Summary:** Creates a structured subquery with entity name, selected properties, and condition.
 - **Parameters:**
-  - `entityName` (`String`) — the entity/table name (must not be null, empty, or blank); a bare, optionally schema-qualified name. An inline alias such as users u is not recognized by #toSql(NamingPolicy), which converts the whole text as one identifier; build aliased sub-queries with a query builder instead
-  - `propNames` (`Collection<String>`) — collection of property names to select (must not be null or empty and must not contain null, empty, or blank names); an item may carry an inline alias (firstName AS fn) or be an expression (COUNT(*) AS cnt), in which case #toSql(NamingPolicy) converts only its identifiers
+  - `entityName` (`String`) — the entity/table name, optionally qualified or aliased, e.g. sales.orders o. Must contain a SQL token. Direct rendering applies the naming policy to unquoted names, including the table alias and its references.
+  - `propNames` (`Collection<String>`) — nonempty collection of property names or expressions. Unambiguous top-level projection lists are split into items. Each item can have its own alias, as in firstName AS givenName, lastName AS familyName. #toSql(NamingPolicy) applies name conversion to the expressions and preserves the aliases.
   - `condition` (`Condition`) — an optional trailing condition, clause, or Criteria. A predicate is wrapped in Where; null, a blank expression, or an empty Criteria adds no clause. An empty Junction is preserved as its true/false Boolean identity.
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if entityName is null, empty, blank, or comment-only, or contains an unterminated block comment, if propNames is null or empty, if propNames contains a null, empty, blank, or comment-only name or one with an unterminated block comment, if condition uses an ON/USING operator, is not a complete predicate (for example a standalone SubQuery or quantified operand), or is a Criteria that carries a SELECT modifier (e.g. DISTINCT) — none of which are valid here
+  - `java.lang.IllegalArgumentException` — if propNames is null or empty, if the entity name or a projection item is null, empty, blank, or comment-only, or contains an unterminated block comment, if condition uses an ON/USING operator, is not a complete predicate (for example a standalone SubQuery or quantified operand), or is a Criteria that carries a SELECT modifier (e.g. DISTINCT), or if a raw clause expression consists only of comments or contains an unterminated block comment
 - **Signature:** `public SubQuery(final Class<?> entityClass, final String propName, final Condition condition)`
-- **Summary:** Creates a structured single-property subquery for an entity class.
+- **Summary:** Creates a structured subquery for an entity class with a property or projection list.
 - **Parameters:**
   - `entityClass` (`Class<?>`) — the entity class (must not be null)
-  - `propName` (`String`) — the property to select (must not be null, empty, or blank)
+  - `propName` (`String`) — the projection, with a nonblank SQL expression for every top-level item
   - `condition` (`Condition`) — an optional trailing condition, clause, or Criteria. A predicate is wrapped in Where; null, a blank expression, or an empty Criteria adds no clause. An empty Junction is preserved as its true/false Boolean identity.
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if entityClass is null, if propName is null, empty, blank, or comment-only, or contains an unterminated block comment, if condition uses an ON/USING operator, is not a complete predicate (for example a standalone SubQuery or quantified operand), or is a Criteria that carries a SELECT modifier (e.g. DISTINCT) — none of which are valid here
+  - `java.lang.IllegalArgumentException` — if entityClass is null, if a projection item is null, empty, blank, or comment-only, or contains an unterminated block comment, if condition uses an ON/USING operator, is not a complete predicate (for example a standalone SubQuery or quantified operand), or is a Criteria that carries a SELECT modifier (e.g. DISTINCT), or if a raw clause expression consists only of comments or contains an unterminated block comment
 - **Signature:** `public SubQuery(final Class<?> entityClass, final Collection<String> propNames, final Condition condition)`
 - **Summary:** Creates a structured subquery with entity class, selected properties, and condition.
 - **Parameters:**
   - `entityClass` (`Class<?>`) — the entity class (must not be null)
-  - `propNames` (`Collection<String>`) — collection of property names to select (must not be null or empty and must not contain null, empty, or blank names); an item may carry an inline alias (firstName AS fn) or be an expression (COUNT(*) AS cnt), in which case #toSql(NamingPolicy) converts only its identifiers
+  - `propNames` (`Collection<String>`) — nonempty collection of property names or expressions. Unambiguous top-level projection lists are split into items. Each item can have its own alias, as in firstName AS givenName, lastName AS familyName. #toSql(NamingPolicy) applies name conversion to the expressions and preserves the aliases.
   - `condition` (`Condition`) — an optional trailing condition, clause, or Criteria. A predicate is wrapped in Where; null, a blank expression, or an empty Criteria adds no clause. An empty Junction is preserved as its true/false Boolean identity.
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if entityClass is null, if propNames is null or empty, if propNames contains a null, empty, blank, or comment-only name or one with an unterminated block comment, if condition uses an ON/USING operator, is not a complete predicate (for example a standalone SubQuery or quantified operand), or is a Criteria that carries a SELECT modifier (e.g. DISTINCT) — none of which are valid here
+  - `java.lang.IllegalArgumentException` — if entityClass is null, if propNames is null or empty, if a projection item is null, empty, blank, or comment-only, or contains an unterminated block comment, if condition uses an ON/USING operator, is not a complete predicate (for example a standalone SubQuery or quantified operand), or is a Criteria that carries a SELECT modifier (e.g. DISTINCT), or if a raw clause expression consists only of comments or contains an unterminated block comment
 
 #### Public Static Methods
 - (none)
@@ -16540,7 +17352,7 @@ Represents a complete or structured SELECT used within SQL conditions.
 - **Signature:** `@Override public int hashCode()`
 - **Summary:** Generates the hash code for this subquery.
 - **Contract:**
-  - Captured raw bindings are hashed by content (array bindings element-wise via N#deepHashCode(Object)), consistent with #equals(Object); because array/Date/Calendar bindings were snapshotted at construction, the hash is stable even if the caller later mutates the originals.
+  - Because array/Date/Calendar bindings were snapshotted at construction, the hash is stable even if the caller later mutates the originals.
 - **Parameters:**
   - (none)
 - **Returns:** hash code based on SQL, entity name/class, properties, condition, and captured raw bindings
@@ -16557,7 +17369,7 @@ Represents a complete or structured SELECT used within SQL conditions.
 - **Summary:** Checks if this subquery is equal to another object.
 - **Contract:**
   - Two subqueries are equal only when they have the exact same runtime class and all of their identity fields are equal: the entity name, the entity class, the selected properties, the stored SQL string, the condition, and captured raw bindings.
-  - Raw bindings are compared by content (array bindings element-wise via N#deepEquals(Object, Object), other bindings through their own equals); since array/Date/Calendar bindings are snapshotted at construction, the result does not change when the caller later mutates the originals.
+  - Since array/Date/Calendar bindings are snapshotted at construction, the result does not change when the caller later mutates the originals.
   - The entity name participates even for raw-SQL subqueries, so two raw subqueries are equal only when both their SQL and their entity name match.
 - **Parameters:**
   - `obj` (`Object`) — the object to compare with
@@ -16614,6 +17426,8 @@ Represents a UNION clause in SQL queries.
 - **Parameters:**
   - (none)
 - **Returns:** the SubQuery supplied at construction time, or null for an uninitialized serialization-framework instance
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if an overridden #condition() returns a non-subquery operand
 - **Examples:**
   - ```java
     // Retrieve the wrapped subquery
@@ -16654,6 +17468,8 @@ Represents a UNION ALL clause in SQL queries.
 - **Parameters:**
   - (none)
 - **Returns:** the SubQuery supplied at construction time, or null for an uninitialized serialization-framework instance
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if an overridden #condition() returns a non-subquery operand
 - **Examples:**
   - ```java
     // Retrieve the wrapped subquery
@@ -16680,18 +17496,29 @@ Represents a USING clause in SQL JOIN operations.
 - **Signature:** `@Beta public Using(final String... columnNames)`
 - **Summary:** Creates a USING clause with the specified column names.
 - **Parameters:**
-  - `columnNames` (`String[]`) — variable number of column names to join on. All columns must exist in both tables with identical names. Must not be null or empty, and individual names must not be null, empty, or blank. Names must be unqualified (cannot contain a .) and must each be a single column name (cannot contain ,, (, or )).
+  - `columnNames` (`String[]`) — variable number of column names to join on. All columns must exist in both tables with identical names. Must not be null or empty, and individual names must not be null, empty, or blank. Names must be unqualified (cannot contain a .) and must each be a single, optionally quoted, column name (cannot contain ,, (, or ); an unquoted name also no whitespace or other non-identifier character such as -, and no leading digit). Quoted names use "...", `...` or \[...\]; a single-quoted '...' item is a string literal and is rejected.
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if columnNames is null, empty, contains a null, empty, or blank entry, a qualified (dotted) column name, or a name containing ,, (, or ), or an unquoted name containing a SQL comment token (--, a single # not part of ##name, or /*), which rendering would strip (a closed block comment included)
+  - `java.lang.IllegalArgumentException` — if columnNames is null, empty, contains a null, empty, or blank entry, a qualified (dotted) column name, unquoted non-whitespace control characters, a name with unmatched quotes or brackets, quotes/brackets that do not delimit the whole name, an unquoted dollar-quote delimiter ($$ or $tag$), a quoted name with an ambiguous backslash-escaped closing quote or an escaped \]\] followed by a SQL comment token or quote delimiter, a name containing ,, (, or ), an unquoted name containing whitespace or another character that cannot appear in an unquoted identifier (such as ;, ?, *, : or -), an unquoted name starting with a digit or containing a positional parameter marker such as $1, a single-quoted ('...') name, or an unquoted name containing a SQL comment token (--, //, # outside a ##name identifier, or /*), including the start of a closed or nested block comment
 - **Signature:** `@Beta public Using(final Collection<String> columnNames)`
 - **Summary:** Creates a USING clause with a collection of column names.
 - **Parameters:**
-  - `columnNames` (`Collection<String>`) — collection of column names to join on. Must not be null or empty, and individual names must not be null, empty, or blank. Names must be unqualified (cannot contain a .) and must each be a single column name (cannot contain ,, (, or )). The collection is read once and snapshotted. Order matters for some databases; use a LinkedHashSet or List to preserve insertion order.
+  - `columnNames` (`Collection<String>`) — collection of column names to join on. Must not be null or empty, and individual names must not be null, empty, or blank. Names must be unqualified (cannot contain a .) and must each be a single, optionally quoted, column name (cannot contain ,, (, or ); an unquoted name also no whitespace or other non-identifier character such as -, and no leading digit). Quoted names use "...", `...` or \[...\]; a single-quoted '...' item is a string literal and is rejected. The collection is read once and snapshotted. Order matters for some databases; use a LinkedHashSet or List to preserve insertion order.
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if columnNames is null, empty, yields no elements when iterated, contains a null, empty, or blank entry, a qualified (dotted) column name, or a name containing ,, (, or ), or an unquoted name containing a SQL comment token (--, a single # not part of ##name, or /*), which rendering would strip (a closed block comment included)
+  - `java.lang.IllegalArgumentException` — if columnNames is null, empty, yields no elements when iterated, contains a null, empty, or blank entry, a qualified (dotted) column name, unquoted non-whitespace control characters, a name with unmatched quotes or brackets, quotes/brackets that do not delimit the whole name, an unquoted dollar-quote delimiter ($$ or $tag$), a quoted name with an ambiguous backslash-escaped closing quote or an escaped \]\] followed by a SQL comment token or quote delimiter, a name containing ,, (, or ), an unquoted name containing whitespace or another character that cannot appear in an unquoted identifier (such as ;, ?, *, : or -), an unquoted name starting with a digit or containing a positional parameter marker such as $1, a single-quoted ('...') name, or an unquoted name containing a SQL comment token (--, //, # outside a ##name identifier, or /*), including the start of a closed or nested block comment
 
 #### Public Static Methods
-- (none)
+##### checkBalancedQuotes(...) -> void
+- **Signature:** `@Internal public static void checkBalancedQuotes(final String columnName)`
+- **Summary:** Checks a USING column name or column list for unpaired delimiters.
+- **Parameters:**
+  - `columnName` (`String`) — the non-null column text
+- **Throws:**
+  - `java.lang.IllegalArgumentException` — if columnName is null or a quote or bracket is unmatched
+- **Examples:**
+  - ```java
+    Using.checkBalancedQuotes("[account]]id], tenant");   // valid escaped bracket
+    Using.checkBalancedQuotes("[account");                // throws IllegalArgumentException
+    ```
 
 #### Public Instance Methods
 ##### columnNames(...) -> ImmutableList<String>
@@ -16712,6 +17539,12 @@ Represents a USING clause in SQL JOIN operations.
     // Edge: an uninitialized instance (created only via the package-private default
     // constructor, e.g. during Kryo deserialization) returns an empty list
     ```
+##### toSql(...) -> String
+- **Signature:** `@Override public String toSql(final NamingPolicy namingPolicy)`
+- **Summary:** Converts this USING clause to its SQL representation with each validated column name rendered independently according to the specified naming policy.
+- **Parameters:**
+  - `namingPolicy` (`NamingPolicy`) — the naming policy to apply to unquoted identifiers; if null, NamingPolicy#NO_CHANGE is used
+- **Returns:** the SQL representation of this USING clause
 
 ### Class Where (com.landawn.abacus.query.condition.Where)
 Represents a WHERE clause in SQL queries.
@@ -16728,7 +17561,7 @@ Represents a WHERE clause in SQL queries.
 - **Parameters:**
   - `condition` (`Condition`) — the condition to apply in the WHERE clause. Must not be null.
 - **Throws:**
-  - `java.lang.IllegalArgumentException` — if condition is null, or is or contains a condition with a null operator, a Criteria, a standalone SubQuery, another clause, an ON/USING condition, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), or a blank or comment-only SqlExpression — none of which can be nested inside a clause. An empty Junction is accepted and renders its Boolean identity (for example WHERE 1 = 1)
+  - `java.lang.IllegalArgumentException` — if condition is null, or is or contains a condition with a null operator, a Criteria, a standalone SubQuery, another clause, an ON/USING condition, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, or a SqlExpression with no SQL tokens or an unterminated block comment — none of which can be nested inside a clause. An empty Junction is accepted and renders its Boolean identity (for example WHERE 1 = 1)
 
 #### Public Static Methods
 - (none)

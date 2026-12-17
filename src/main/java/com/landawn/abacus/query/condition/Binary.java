@@ -97,9 +97,9 @@ public class Binary extends ComposableCondition {
             Operator.GREATER_THAN_OR_EQUAL, Operator.LESS_THAN, Operator.LESS_THAN_OR_EQUAL, Operator.LIKE, Operator.NOT_LIKE, Operator.IS, Operator.IS_NOT,
             Operator.IN, Operator.NOT_IN);
 
-    /** SQL operators that may take a direct ALL/ANY/SOME right-hand operand. */
-    private static final Set<Operator> QUANTIFIED_COMPARISON_OPERATORS = EnumSet.of(Operator.EQUAL, Operator.NOT_EQUAL, Operator.NOT_EQUAL_ANSI,
-            Operator.GREATER_THAN, Operator.GREATER_THAN_OR_EQUAL, Operator.LESS_THAN, Operator.LESS_THAN_OR_EQUAL);
+    /** SQL operators that may take a direct ALL/ANY/SOME right-hand operand (also used by the {@link SqlExpression} comparison helpers). */
+    static final Set<Operator> QUANTIFIED_COMPARISON_OPERATORS = EnumSet.of(Operator.EQUAL, Operator.NOT_EQUAL, Operator.NOT_EQUAL_ANSI, Operator.GREATER_THAN,
+            Operator.GREATER_THAN_OR_EQUAL, Operator.LESS_THAN, Operator.LESS_THAN_OR_EQUAL);
 
     /**
      * SQL truth-value keywords a Boolean {@code IS}/{@code IS NOT} operand is normalized to (the same
@@ -132,9 +132,9 @@ public class Binary extends ComposableCondition {
     /**
      * Whether {@link #parameters()} must rebuild its result on every call instead of memoizing it: {@code true}
      * when {@link #propValue} is (or, for {@code IN}/{@code NOT IN}, contains) an array, {@code Date},
-     * {@code Calendar}, or a nested {@link Condition} other than an exact {@link SqlExpression} (such as a
-     * {@link SubQuery}, a quantified {@link All}/{@link Any}/{@link Some} operand, or a {@link SqlExpression}
-     * subclass). Plain {@link SqlExpression} instances never have parameters and allow memoization. Computed once
+     * {@code Calendar}, or a nested {@link Condition} other than a {@link SqlExpression} (such as a
+     * {@link SubQuery} or a quantified {@link All}/{@link Any}/{@link Some} operand). {@link SqlExpression}
+     * instances never have parameters ({@link SqlExpression#parameters()} is final) and allow memoization. Computed once
      * in a single pass at construction because the operand reference and normalized membership entries remain fixed.
      */
     private final boolean rebuildParametersPerCall;
@@ -254,7 +254,7 @@ public class Binary extends ComposableCondition {
             this.propValue = membership ? validateNonQuantifiedValueOperand(propValue, cs.propValue) : validateScalarValueOperand(operator, propValue);
             this.copyValuesOnRead = isSnapshotMutableValue(this.propValue);
             this.hasExpression = false;
-            this.rebuildParametersPerCall = copyValuesOnRead || this.propValue instanceof Condition && this.propValue.getClass() != SqlExpression.class;
+            this.rebuildParametersPerCall = copyValuesOnRead || this.propValue instanceof Condition && !(this.propValue instanceof SqlExpression);
         }
     }
 
@@ -389,7 +389,7 @@ public class Binary extends ComposableCondition {
      * List<Object> p3 = eqSub.parameters();   // [true] (the subquery's params)
      * }</pre>
      *
-     * <p>Plain scalar values and exact {@link SqlExpression} instances allow reuse of the result. Arrays,
+     * <p>Plain scalar values and {@link SqlExpression} instances allow reuse of the result. Arrays,
      * dates and calendars are copied on every call, including inside a membership list. Nested conditions
      * supply their own parameters each time. A subclass can change its reported operator, so a collection
      * it binds as a single value receives a fresh wrapper independent of any cached membership bindings.
@@ -581,7 +581,7 @@ public class Binary extends ComposableCondition {
      * @throws IllegalArgumentException if the value is not valid for {@code op}, as documented for
      *         {@link #Binary(String, Operator, Object)}
      */
-    private static NormalizedMembership normalizeMembershipList(final Operator op, final Object propValue) {
+    private NormalizedMembership normalizeMembershipList(final Operator op, final Object propValue) {
         if (propValue instanceof final Collection<?> values) {
             return normalizeMembershipValues(values.toArray(), op, cs.propValue);
         }
@@ -616,7 +616,7 @@ public class Binary extends ComposableCondition {
      *         clause, a {@link SqlExpression} with no SQL tokens or an unterminated block comment, or a structured {@link SubQuery} with a known multi-column
      *         projection); or if the value is a cyclic object array
      */
-    private static Object validateScalarValueOperand(final Operator op, final Object propValue) {
+    private Object validateScalarValueOperand(final Operator op, final Object propValue) {
         if (propValue == null) {
             if (op == Operator.EQUAL || op == Operator.NOT_EQUAL || op == Operator.NOT_EQUAL_ANSI || op == Operator.IS || op == Operator.IS_NOT) {
                 return null;
@@ -645,8 +645,7 @@ public class Binary extends ComposableCondition {
             throw new IllegalArgumentException(op + " does not support an ALL/ANY/SOME right-hand operand");
         }
 
-        return snapshotMutableValue(
-                acceptsQuantified ? validateValueOperand(propValue, cs.propValue) : validateNonQuantifiedValueOperand(propValue, cs.propValue));
+        return snapshotOperand(acceptsQuantified ? validateValueOperand(propValue, cs.propValue) : validateNonQuantifiedValueOperand(propValue, cs.propValue));
     }
 
     /** Returns a safe public view while preserving identity for immutable and application-defined values. */
@@ -746,7 +745,7 @@ public class Binary extends ComposableCondition {
         h = (h * 31) + ((op == null) ? 0 : op.hashCode());
         // Only membership operands are ordered value lists. A scalar Collection remains one bound
         // value and must retain its own equality/hash contract (notably order-independent Set equality).
-        h = (h * 31) + ConditionValues.hash(propValue, isCollectionOperator(op) ? 1 : 0);
+        h = (h * 31) + operandHash(propValue, isCollectionOperator(op) ? 1 : 0);
 
         return h == 0 ? 1 : h;
     }
@@ -794,6 +793,6 @@ public class Binary extends ComposableCondition {
         final Binary other = (Binary) obj;
         final Operator op = operator();
         return N.equals(propName, other.propName) && N.equals(op, other.operator())
-                && ConditionValues.same(propValue, other.propValue, isCollectionOperator(op) ? 1 : 0);
+                && sameOperand(propValue, other.propValue, isCollectionOperator(op) ? 1 : 0);
     }
 }

@@ -1350,21 +1350,17 @@ public class SqlExpression extends ComposableCondition {
             } else if (cond instanceof Clause || cond instanceof Join || cond instanceof On || cond instanceof Using || cond instanceof Criteria || isClause(op)
                     || isOnOrUsing(op)) {
                 throw new IllegalArgumentException(argumentName + " must not be a SQL clause, Criteria, or join connector: " + describeForMessage(cond));
-            } else if (cond instanceof final ComposableCondition predicate) {
+            } else {
                 // A Boolean predicate is a legal scalar in some dialects. Group it to preserve
-                // precedence and avoid producing a chained comparison such as "x = y = 1".
-                final String rendered = standardRenderer ? predicate.toSqlWithOperator(NamingPolicy.NO_CHANGE, op) : renderValue(predicate);
+                // precedence and avoid producing a chained comparison such as "x = y = 1". This
+                // covers custom Condition/AbstractCondition implementations as well as composables.
+                final String rendered = standardRenderer ? ((ComposableCondition) cond).toSqlWithOperator(NamingPolicy.NO_CHANGE, op) : renderValue(cond);
                 return SK.PARENTHESIS_L + QueryUtil.terminateLineComment(String.valueOf(rendered)) + SK.PARENTHESIS_R;
             }
         }
 
         // String.valueOf retains the documented literal "null" for a custom renderer that returns null.
         return QueryUtil.terminateLineComment(String.valueOf(renderValue(operand)));
-    }
-
-    private static boolean isQuantifiedComparisonOperator(final Operator operator) {
-        return operator == Operator.EQUAL || operator == Operator.NOT_EQUAL || operator == Operator.NOT_EQUAL_ANSI || operator == Operator.GREATER_THAN
-                || operator == Operator.GREATER_THAN_OR_EQUAL || operator == Operator.LESS_THAN || operator == Operator.LESS_THAN_OR_EQUAL;
     }
 
     /**
@@ -1410,7 +1406,7 @@ public class SqlExpression extends ComposableCondition {
         }
 
         return QueryUtil.terminateLineComment(literal) + SK._SPACE + operator.sqlToken() + SK._SPACE
-                + renderOperand(value, cs.value, isQuantifiedComparisonOperator(operator));
+                + renderOperand(value, cs.value, Binary.QUANTIFIED_COMPARISON_OPERATORS.contains(operator));
     }
 
     /**
@@ -2300,6 +2296,10 @@ public class SqlExpression extends ComposableCondition {
      * Returns an empty list as expressions have no parameters.
      * Expressions are literal SQL strings and don't have bindable parameters.
      *
+     * <p>This method is {@code final}: the condition model and the query builders render every
+     * {@code SqlExpression} (including subclasses) as raw SQL and never bind parameters for it,
+     * so a subclass cannot attach bind values.</p>
+     *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
      * ImmutableList<Object> params = SqlExpression.of("price * quantity").parameters();   // returns []
@@ -2310,12 +2310,12 @@ public class SqlExpression extends ComposableCondition {
      * @return an empty immutable list
      */
     @Override
-    public ImmutableList<Object> parameters() {
+    public final ImmutableList<Object> parameters() {
         return ImmutableList.empty();
     }
 
     @Override
-    protected void appendParametersTo(final List<Object> out) {
+    protected final void appendParametersTo(final List<Object> out) {
         // SqlExpression carries no bind parameters.
     }
 
@@ -2376,7 +2376,8 @@ public class SqlExpression extends ComposableCondition {
 
     /**
      * Returns whether the given word is a registered SQL keyword.
-     * Null and truth-value literals match in any ASCII case. Other keywords match case-sensitively,
+     * Null and truth-value literals ({@code NULL}, {@code TRUE}, {@code FALSE}, {@code UNKNOWN}) and {@code DEFAULT}
+     * match in any ASCII case. Other keywords match case-sensitively,
      * so lower-case columns such as {@code order} still follow the naming policy.
      *
      * @param word the token to check; may be {@code null}
@@ -2455,8 +2456,9 @@ public class SqlExpression extends ComposableCondition {
      * protected when the marker contains whitespace; tokenization can still normalize whitespace
      * runs. A marker without a closing <code>'}'</code> is not a binding and is converted like ordinary SQL. Recognized SQL
      * keyword tokens are also left unchanged when written in their canonical upper-case form
-     * (for example {@code CURRENT_DATE}). Null and truth-value literals such as {@code false} stay
-     * unchanged in any case. Other lower-case tokens follow the naming policy as identifiers.
+     * (for example {@code CURRENT_DATE}). Null and truth-value literals ({@code NULL}, {@code TRUE}, {@code FALSE},
+     * {@code UNKNOWN}) and {@code DEFAULT} stay unchanged in any case (for example {@code false} or {@code dEfAuLt}).
+     * Other lower-case tokens follow the naming policy as identifiers.
      * An upper-case keyword outside that registry (such as {@code CASE}, {@code WHEN} or {@code INTERVAL})
      * is converted like an identifier too; for a keyword without an underscore this changes only its letter case,
      * which SQL ignores ({@code CASE WHEN isActive THEN 1 END} renders as {@code case when is_active then 1 end}

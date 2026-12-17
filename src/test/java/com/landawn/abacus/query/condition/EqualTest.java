@@ -356,4 +356,211 @@ public class EqualTest extends TestBase {
         assertTrue(result.contains("salary ="));
         assertTrue(result.contains("SELECT MAX(salary) FROM employees"));
     }
+
+    @Test
+    void testSharedSubArraysAreSnapshotInLinearSize() {
+        // A depth-26 "diamond" DAG has 27 distinct arrays but 2^26 tree paths; expanding it into a tree
+        // used to take seconds per level and run out of memory.
+        Object[] current = { new Date(1), new Date(2) };
+        for (int i = 0; i < 26; i++) {
+            current = new Object[] { current, current };
+        }
+
+        final long start = System.nanoTime();
+        final Equal equal = new Equal("x", current);
+        final Object[] exposed = (Object[]) equal.propValue();
+        assertTrue(System.nanoTime() - start < 2_000_000_000L);
+
+        // The snapshot keeps the input's sharing but never shares an array with the caller.
+        assertTrue(exposed[0] == exposed[1]);
+        assertTrue(exposed != current && exposed[0] != current[0]);
+
+        // Mutating the caller's leaf afterwards must not change the condition.
+        Object[] leaf = current;
+        while (leaf[0] instanceof Object[]) {
+            leaf = (Object[]) leaf[0];
+        }
+        ((Date) leaf[0]).setTime(99);
+        Object[] exposedLeaf = (Object[]) equal.propValue();
+        while (exposedLeaf[0] instanceof Object[]) {
+            exposedLeaf = (Object[]) exposedLeaf[0];
+        }
+        assertEquals(new Date(1), exposedLeaf[0]);
+
+        // A real cycle is still rejected even when shared sub-arrays are reused.
+        final Object[] shared = { new Date(3) };
+        final Object[] cyclic = { shared, shared, null };
+        final Object[] inner = { cyclic };
+        cyclic[2] = inner;
+        assertThrows(IllegalArgumentException.class, () -> new Equal("x", cyclic));
+    }
+
+    private static Object[] diamond(final int depth, final long firstMillis, final int[] sharedLeaf) {
+        Object[] current = { new Date(firstMillis), new Date(2), sharedLeaf, sharedLeaf };
+        for (int i = 0; i < depth; i++) {
+            current = new Object[] { current, current, sharedLeaf };
+        }
+        return current;
+    }
+
+    @Test
+    void testSharedSubArraysHashAndCompareInLinearTime() {
+        // Two independently built, equal depth-26 DAGs: a tree walk would visit 2^26 leaves per hashCode/equals.
+        final Equal left = new Equal("x", diamond(26, 1, new int[] { 1, 2, 3 }));
+        final Equal right = new Equal("x", diamond(26, 1, new int[] { 1, 2, 3 }));
+        final Equal different = new Equal("x", diamond(26, 7, new int[] { 1, 2, 3 }));
+        final Equal differentLeaf = new Equal("x", diamond(26, 1, new int[] { 1, 2, 4 }));
+
+        final long start = System.nanoTime();
+        assertEquals(left.hashCode(), right.hashCode());
+        assertEquals(left, right);
+        assertEquals(right, left);
+        assertNotEquals(left, different);
+        assertNotEquals(left, differentLeaf);
+        assertNotEquals(differentLeaf, left);
+        assertTrue(System.nanoTime() - start < 2_000_000_000L);
+
+        // The memoized hash is still Arrays.deepHashCode (checked on a depth small enough to expand).
+        final Object[] small = diamond(4, 1, new int[] { 5, 6 });
+        assertEquals(java.util.Arrays.deepHashCode(small), ConditionValues.hash(small, 0));
+        assertEquals(java.util.Arrays.deepHashCode(small), ConditionValues.hash(new Equal("x", small).propValue(), 0));
+        assertTrue(ConditionValues.same(small, diamond(4, 1, new int[] { 5, 6 }), 0));
+    }
+
+    @Test
+    void testSmallPrimitiveLeavesCompareByContents() {
+        final Object[] original = { new byte[] { 1, 2 }, new int[] { 3 }, new boolean[0] };
+        final Object[] copy = { new byte[] { 1, 2 }, new int[] { 3 }, new boolean[0] };
+        final Equal a = new Equal("x", original);
+        final Equal b = new Equal("x", copy);
+        assertEquals(a, b);
+        assertEquals(a.hashCode(), b.hashCode());
+        ((byte[]) copy[0])[1]++;
+        assertNotEquals(a, new Equal("x", copy));
+        copy[0] = new int[] { 1, 2 };
+        assertNotEquals(a, new Equal("x", copy));
+    }
+
+    @Test
+    void testPrimitiveLeavesWithAndWithoutSharing() {
+        // Sharing must not change the hash or make equality skip a different right-hand leaf.
+        for (final int size : List.of(64, 65, 100, 1_000)) {
+            final byte[] bytes = new byte[size];
+            bytes[size - 1] = 1;
+            final Object[] shared = { bytes, null, bytes };
+            final Object[] distinct = { bytes.clone(), null, bytes.clone() };
+            assertEquals(java.util.Arrays.deepHashCode(shared), ConditionValues.hash(shared, 0));
+            assertEquals(ConditionValues.hash(shared, 0), ConditionValues.hash(distinct, 0));
+            assertTrue(ConditionValues.same(shared, distinct, 0));
+            assertTrue(ConditionValues.same(distinct, shared, 0));
+            final Object[] nested = { bytes, shared, distinct };
+            assertEquals(java.util.Arrays.deepHashCode(nested), ConditionValues.hash(nested, 0));
+            assertTrue(ConditionValues.same(nested, new Object[] { bytes.clone(), distinct, shared }, 0));
+            ((byte[]) distinct[2])[size - 1]++;
+            assertFalse(ConditionValues.same(shared, distinct, 0));
+            assertFalse(ConditionValues.same(distinct, shared, 0));
+            assertFalse(ConditionValues.same(nested, new Object[] { bytes.clone(), distinct, shared }, 0));
+        }
+    }
+
+    @Test
+    void testWidePrimitiveArraysCompareByContentAcrossSharingPatterns() {
+        for (final int width : List.of(17, 18, 32, 128)) {
+            final byte[] leaf = new byte[100];
+            final Object[] shared = new Object[width];
+            final Object[] distinct = new Object[width];
+            for (int i = 0; i < width; i++) {
+                shared[i] = i % 2 == 0 ? leaf : new int[100];
+                distinct[i] = i % 2 == 0 ? leaf.clone() : new int[100];
+            }
+
+            final Equal left = new Equal("a", shared);
+            final Equal right = new Equal("a", distinct);
+            assertTrue(ConditionValues.copyArray(shared).shared());
+            assertFalse(ConditionValues.copyArray(distinct).shared());
+            assertEquals(java.util.Arrays.deepHashCode(distinct), ConditionValues.hash(distinct, 0));
+            assertEquals(left.hashCode(), right.hashCode());
+            assertEquals(left, right);
+            assertEquals(right, left);
+
+            // A later occurrence of the same left leaf may have a different right partner.
+            ((byte[]) distinct[width % 2 == 0 ? width - 2 : width - 1])[99]++;
+            final Equal changed = new Equal("a", distinct);
+            assertNotEquals(left, changed);
+            assertNotEquals(changed, left);
+            assertNotEquals(right, changed);
+            assertEquals(left, right);
+        }
+    }
+
+    @Test
+    void testRepeatedPrimitiveArrayIsSnapshotOnce() {
+        // One primitive array repeated in every slot is copied once, not once per slot.
+        final int[] big = new int[10_000];
+        final Object[] slots = new Object[1_000];
+        java.util.Arrays.fill(slots, big);
+
+        final long start = System.nanoTime();
+        final Equal equal = new Equal("x", slots);
+        final Object[] exposed = (Object[]) equal.propValue();
+        assertTrue(exposed[0] == exposed[slots.length - 1]);
+        assertTrue(exposed[0] != big);
+        assertEquals(equal, new Equal("x", slots));
+        assertEquals(equal.hashCode(), new Equal("x", slots).hashCode());
+        assertTrue(System.nanoTime() - start < 2_000_000_000L);
+
+        big[0] = 42;
+        assertEquals(0, ((int[]) ((Object[]) equal.propValue())[0])[0]);
+    }
+
+    @Test
+    void testDateTypedValuesAreEqualOnlyToTheSameDateClass() {
+        final long millis = 1_577_894_400_000L;
+
+        // java.util.Date vs java.sql.Date / Time / Timestamp at the same instant render different SQL.
+        assertNotEquals(Filters.eq("d", new Date(millis)), Filters.eq("d", new java.sql.Date(millis)));
+        assertNotEquals(Filters.eq("d", new java.sql.Date(millis)), Filters.eq("d", new Date(millis)));
+        assertNotEquals(Filters.eq("d", new Date(millis)), Filters.eq("d", new java.sql.Time(millis)));
+        assertNotEquals(new In("d", List.of(new Date(millis))), new In("d", List.of(new java.sql.Date(millis))));
+        assertEquals(Filters.eq("d", new java.sql.Date(millis)), Filters.eq("d", new java.sql.Date(millis)));
+        assertEquals(Filters.eq("d", new java.sql.Date(millis)).hashCode(), Filters.eq("d", new java.sql.Date(millis)).hashCode());
+
+        // A list in a scalar position compares symmetrically (Date.equals(Timestamp) alone is asymmetric).
+        final Equal date = Filters.eq("x", List.of(new Date(5)));
+        final Equal timestamp = Filters.eq("x", List.of(new java.sql.Timestamp(5)));
+        assertFalse(date.equals(timestamp));
+        assertFalse(timestamp.equals(date));
+        assertEquals(Filters.eq("x", List.of(new Date(5), "a")), Filters.eq("x", List.of(new Date(5), "a")));
+        assertEquals(Filters.eq("x", List.of(new Date(5), "a")).hashCode(), Filters.eq("x", List.of(new Date(5), "a")).hashCode());
+    }
+
+    @Test
+    void testDateValuesInNestedListsSetsAndMapsCompareSymmetrically() {
+        // Nested lists apply the exact-class rule at every level.
+        final Equal nestedDate = Filters.eq("x", List.of(List.of(new Date(5))));
+        final Equal nestedTimestamp = Filters.eq("x", List.of(List.of(new java.sql.Timestamp(5))));
+        assertFalse(nestedDate.equals(nestedTimestamp));
+        assertFalse(nestedTimestamp.equals(nestedDate));
+        assertFalse(Filters.eq("x", List.of(List.of(new Date(5)))).equals(Filters.eq("x", List.of(List.of(new java.sql.Date(5))))));
+        assertEquals(nestedDate, Filters.eq("x", List.of(List.of(new Date(5)))));
+        assertEquals(nestedDate.hashCode(), Filters.eq("x", List.of(List.of(new Date(5)))).hashCode());
+
+        // Sets and Maps keep their own equals but must match in both directions.
+        final Equal setDate = Filters.eq("x", java.util.Set.of(new Date(5)));
+        final Equal setTimestamp = Filters.eq("x", java.util.Set.of(new java.sql.Timestamp(5)));
+        assertFalse(setDate.equals(setTimestamp));
+        assertFalse(setTimestamp.equals(setDate));
+        final Equal mapDate = Filters.eq("x", java.util.Map.of("k", new Date(5)));
+        final Equal mapTimestamp = Filters.eq("x", java.util.Map.of("k", new java.sql.Timestamp(5)));
+        assertFalse(mapDate.equals(mapTimestamp));
+        assertFalse(mapTimestamp.equals(mapDate));
+        final Equal listOfSet = Filters.eq("x", List.of(java.util.Set.of(new Date(5))));
+        final Equal listOfSetTimestamp = Filters.eq("x", List.of(java.util.Set.of(new java.sql.Timestamp(5))));
+        assertFalse(listOfSet.equals(listOfSetTimestamp));
+        assertFalse(listOfSetTimestamp.equals(listOfSet));
+        assertEquals(setDate, Filters.eq("x", java.util.Set.of(new Date(5))));
+        assertEquals(setDate.hashCode(), Filters.eq("x", java.util.Set.of(new Date(5))).hashCode());
+        assertEquals(mapDate, Filters.eq("x", java.util.Map.of("k", new Date(5))));
+        assertEquals(mapDate.hashCode(), Filters.eq("x", java.util.Map.of("k", new Date(5))).hashCode());
+    }
 }

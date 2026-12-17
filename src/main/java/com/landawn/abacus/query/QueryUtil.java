@@ -28,6 +28,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.SortedSet;
 import java.util.concurrent.ConcurrentHashMap;
@@ -1165,6 +1166,187 @@ public final class QueryUtil {
         return (hashOnEarlierLine || bracketReading) && scanComments(sql, POSTGRES_READING, -1) == ScanEnd.LINE_COMMENT;
     }
 
+    /**
+     * Runs the Oracle, BigQuery and CockroachDB line-comment readings even though {@code sql} lacks their trigger
+     * ({@code q'}, {@code '''}/{@code """}, or {@code b'} with {@code \'}). A later fragment can add that trigger and so
+     * change how the text before it reads. For example, Oracle reads {@code x = e'\' -- c} as {@code e}, the closed
+     * string {@code '\'} and a comment. A fragment-by-fragment check must therefore read each fragment as it will read
+     * in the finished statement. To keep the common case cheap, each reading runs only for the text where it was seen to
+     * differ from the other readings: Oracle's for a quote together with a backslash, {@code $}, {@code #} or {@code [};
+     * BigQuery's for a backslash-escaped backtick, or a {@code #} with a {@code --} that MySQL takes for no comment;
+     * CockroachDB's for a lone {@code '\r'}.
+     */
+    static boolean endsInUntriggeredDialectLineComment(final String sql) {
+        final boolean hasBackslash = sql.indexOf('\\') >= 0;
+
+        if (!(sql.contains("q'") || sql.contains("Q'")) && (hasBackslash || sql.indexOf('$') >= 0 || sql.indexOf('#') >= 0 || sql.indexOf('[') >= 0)
+                && (sql.indexOf('\'') >= 0 || sql.indexOf('"') >= 0 || sql.indexOf('`') >= 0)
+                && scanComments(sql, ORACLE_READING, -1) == ScanEnd.LINE_COMMENT) {
+            return true;
+        }
+
+        // BigQuery escapes a backtick with a backslash, and, unlike MySQL, reads "#" comments together with a "--" that is
+        // followed by a character other than whitespace ("--+").
+        if ((hasBackslash && sql.contains("\\`") || sql.indexOf('#') >= 0 && hasDashesNotStartingMySqlComment(sql))
+                && !(sql.contains("'''") || sql.contains("\"\"\"")) && scanComments(sql, TRIPLE_QUOTE_READING, -1) == ScanEnd.LINE_COMMENT) {
+            return true;
+        }
+
+        // CockroachDB, read for a b'...' byte string, ends "--" only at '\n' and takes '#' for plain text.
+        return hasLoneCarriageReturn(sql, sql.length()) && !((sql.contains("b'") || sql.contains("B'")) && sql.contains("\\'"))
+                && scanComments(sql, BYTE_STRING_READING, -1) == ScanEnd.LINE_COMMENT;
+    }
+
+    /**
+     * Returns {@code sql} with the delimiters of every MySQL/MariaDB executable comment ({@code /*!}, {@code /*M!} and an
+     * optional version number, and the closing {@code *}{@code /}) replaced by spaces, or {@code null} if it has none. This is an
+     * extra reading for a fail-closed check (MySQL runs the body of such a comment as SQL), so the text is read by MySQL's
+     * lexical rules: a {@code /*!} inside a {@code '...'}, {@code "..."} or {@code `...`} quote (doubled quotes and, except
+     * in backticks, backslash escapes), an ordinary block comment, or a {@code --}/{@code #} line comment (ended only by
+     * {@code '\n'}) opens nothing. A MyBatis binding is replaced before the server sees it, so its hash does not start
+     * a line comment. Inside an executable comment's body, quotes are still skipped and the first {@code *}{@code /}
+     * outside them closes it.
+     *
+     * @param sql the SQL text (must not be {@code null})
+     * @return the text with executable-comment delimiters blanked, or {@code null} if {@code sql} has no executable comment
+     * @throws IllegalArgumentException if {@code sql} is {@code null}
+     */
+    @Internal
+    public static String withExecutableCommentDelimitersBlanked(final String sql) {
+        N.checkArgNotNull(sql, cs.sql);
+        return withExecutableCommentDelimitersBlanked(sql, true, true);
+    }
+
+    /**
+     * Tests SQL with executable comments exposed under MySQL's default quoting, ANSI_QUOTES and
+     * NO_BACKSLASH_ESCAPES. A quote can hide the opener itself, so varying only the subsequent
+     * connector scan would still miss a real executable comment.
+     *
+     * @param sql the non-null join fragment to scan
+     * @param test the non-null check to run once per distinct exposed fragment until a match
+     * @return whether any reading exposes a matching fragment
+     * @throws IllegalArgumentException if either argument is null
+     */
+    @Internal
+    public static boolean matchesExecutableComment(final String sql, final Predicate<String> test) {
+        N.checkArgNotNull(test, cs.test);
+        final String ordinary = withExecutableCommentDelimitersBlanked(sql);
+        if (ordinary != null && test.test(ordinary)) {
+            return true;
+        }
+        if (sql.indexOf('\\') < 0 || sql.indexOf("/*") < 0 || sql.indexOf('!') < 0) {
+            return false;
+        }
+
+        final String ansi = sql.contains("\\\"") ? withExecutableCommentDelimitersBlanked(sql, true, false) : ordinary;
+        if (ansi != null && !ansi.equals(ordinary) && test.test(ansi)) {
+            return true;
+        }
+        if (sql.contains("\\'")) {
+            final String standard = withExecutableCommentDelimitersBlanked(sql, false, false);
+            return standard != null && !standard.equals(ordinary) && !standard.equals(ansi) && test.test(standard);
+        }
+        return false;
+    }
+
+    private static String withExecutableCommentDelimitersBlanked(final String sql, final boolean singleEscapes, final boolean doubleEscapes) {
+        return exposeExecutableComments(sql, singleEscapes, doubleEscapes, false);
+    }
+
+    // A connector can complete a JOIN only when the target will execute it. Version-gated and
+    // MariaDB-only comments still matter for rejection, but cannot prove completion on MySQL.
+    static String exposeUnconditionalMySqlComments(final String sql) {
+        return exposeExecutableComments(sql, true, true, true);
+    }
+
+    private static String exposeExecutableComments(final String sql, final boolean singleEscapes, final boolean doubleEscapes,
+            final boolean unconditionalOnly) {
+        if (sql.indexOf("/*") < 0 || sql.indexOf('!') < 0) {
+            return null;
+        }
+
+        final int len = sql.length();
+        char[] chars = null;
+        boolean inExecutableComment = false;
+
+        for (int i = 0; i < len; i++) {
+            final char ch = sql.charAt(i);
+
+            if (ch == '\'' || ch == '"' || ch == '`') {
+                i = endOfMySqlQuote(sql, i, ch == '\'' ? singleEscapes : ch == '"' && doubleEscapes) - 1;
+            } else if (inExecutableComment && ch == '*' && i + 1 < len && sql.charAt(i + 1) == '/') {
+                chars[i] = ' ';
+                chars[i + 1] = ' ';
+                inExecutableComment = false;
+                i++;
+            } else if (ch == '#' && AbstractQueryBuilder.isMyBatisBindingMarker(sql, i)) {
+                // The whole marker, including its mapping options, becomes a single JDBC parameter.
+                i = sql.indexOf('}', i + 2);
+            } else if (ch == '#' || ch == '-' && i + 2 < len && sql.charAt(i + 1) == '-' && (sql.charAt(i + 2) <= ' ' || sql.charAt(i + 2) == '\u007F')) {
+                // MySQL ends a line comment only at '\n' (a lone '\r' does not end it); inside an executable comment the line
+                // comment cannot hide the closing "*/" from this fail-closed reading, so it is skipped only outside one.
+                if (!inExecutableComment) {
+                    final int lineEnd = sql.indexOf('\n', i);
+                    i = lineEnd < 0 ? len : lineEnd;
+                }
+            } else if (!inExecutableComment && ch == '/' && i + 1 < len && sql.charAt(i + 1) == '*') {
+                int bodyStart = i + 2;
+
+                if (bodyStart < len && (sql.charAt(bodyStart) == 'M' || sql.charAt(bodyStart) == 'm')) {
+                    bodyStart++;
+                }
+
+                if (bodyStart < len && sql.charAt(bodyStart) == '!'
+                        && (!unconditionalOnly || bodyStart == i + 2 && (bodyStart + 1 == len || !Character.isDigit(sql.charAt(bodyStart + 1))))) {
+                    bodyStart++;
+
+                    while (bodyStart < len && sql.charAt(bodyStart) >= '0' && sql.charAt(bodyStart) <= '9') {
+                        bodyStart++;
+                    }
+
+                    if (chars == null) {
+                        chars = sql.toCharArray();
+                    }
+
+                    java.util.Arrays.fill(chars, i, bodyStart, ' ');
+                    inExecutableComment = true;
+                    i = bodyStart - 1;
+                } else {
+                    // An ordinary block comment: MySQL does not nest them, so it ends at the first "*/".
+                    final int close = sql.indexOf("*/", i + 2);
+                    i = close < 0 ? len : close + 1;
+                }
+            }
+        }
+
+        return chars == null ? null : new String(chars);
+    }
+
+    /**
+     * Returns the index just past the MySQL quoted string or identifier that opens at {@code start} (or {@code sql.length()}
+     * if it is unterminated). Doubled quotes stay inside. The active SQL mode determines backslash escaping.
+     */
+    private static int endOfMySqlQuote(final String sql, final int start, final boolean backslashEscapes) {
+        final char quote = sql.charAt(start);
+        final int len = sql.length();
+
+        for (int i = start + 1; i < len; i++) {
+            final char ch = sql.charAt(i);
+
+            if (ch == '\\' && backslashEscapes) {
+                i++;
+            } else if (ch == quote) {
+                if (i + 1 < len && sql.charAt(i + 1) == quote) {
+                    i++;
+                } else {
+                    return i + 1;
+                }
+            }
+        }
+
+        return len;
+    }
+
     static boolean hasArrayAccess(final String sql) {
         for (int i = sql.indexOf('['); i >= 0; i = sql.indexOf('[', i + 1)) {
             if (mayStartArrayAccess(sql, i)) {
@@ -1181,9 +1363,14 @@ public final class QueryUtil {
      * @param sql the SQL text to inspect (must not be {@code null})
      * @param bracket the index of {@code '['} in {@code sql}
      * @return {@code true} if the preceding token indicates an array subscript or constructor
+     * @throws IllegalArgumentException if {@code sql} is {@code null}
+     * @throws IndexOutOfBoundsException if {@code bracket} is negative or not less than {@code sql.length()}
      */
     @Internal
     public static boolean mayStartArrayAccess(final String sql, final int bracket) {
+        N.checkArgNotNull(sql, cs.sql);
+        Objects.checkIndex(bracket, sql.length());
+
         if (SqlParser.isGluedSubscript(sql, bracket)) {
             return true;
         }
@@ -1597,7 +1784,7 @@ public final class QueryUtil {
      * @param sql the non-blank SQL text to scan
      * @return a fresh array of offsets into {@code sql} (empty if it carries no positional placeholder)
      * @throws IllegalArgumentException if {@code sql} is {@code null}, empty, or blank, or is a recognized data operation
-     *         statement that mixes parameter styles or contains malformed placeholder text
+     *         statement that mixes parameter styles, contains malformed placeholder text or has an ambiguous {@code #} line (see {@link ParsedSql})
      * @throws IllegalStateException if the placeholders cannot be aligned back onto {@code sql} (defensive; not expected)
      */
     @Internal
@@ -2443,11 +2630,15 @@ public final class QueryUtil {
      * Appends a snapshot of already prepared bind values in iteration order. Internal callers pass
      * independent collections and handle copying of mutable values before calling this method.
      *
-     * @param target the destination parameter buffer
-     * @param bindings the bindings to append, possibly containing nulls
+     * @param target the destination parameter buffer (must not be {@code null})
+     * @param bindings the bindings to append, possibly containing nulls (must not be {@code null})
+     * @throws IllegalArgumentException if {@code target} or {@code bindings} is {@code null}
      */
     @Internal
     public static void appendBindings(final List<Object> target, final Collection<?> bindings) {
+        N.checkArgNotNull(target, cs.target);
+        N.checkArgNotNull(bindings, cs.bindings);
+
         final int count = bindings.size();
         if (count == 0) {
             return;
@@ -2522,9 +2713,9 @@ public final class QueryUtil {
      *
      * <p>{@code SqlExpression}, structured conditions and query builders share these conversion rules
      * for plain column names. Builders can write simple {@code SNAKE_CASE} names directly into the SQL
-     * buffer without creating an intermediate string. Keyword handling depends on the rendering path.
-     * {@code SqlExpression}, the builders and a {@code SubQuery}'s select list preserve registered SQL
-     * keywords such as {@code TRUE}. Other structured conditions convert such names like any other identifier.</p>
+     * buffer without creating an intermediate string. This method itself does not preserve keywords:
+     * {@code SqlExpression}, the builders, a {@code SubQuery}'s select list and structured conditions (through
+     * {@link #convertPropName(String, NamingPolicy)}) check for registered SQL keywords such as {@code TRUE} first.</p>
      *
      * <p>The text must be an identifier. Conversion treats each segment as a whole and does not tokenize
      * expressions. Whitespace, operators, string literals and comments are converted with
@@ -2600,10 +2791,12 @@ public final class QueryUtil {
      *
      * <p>A name that is shaped like an identifier goes through {@link #convertIdentifier(String, NamingPolicy)}: its
      * dot-separated segments each consist of either a quoted identifier ({@code "..."}, {@code `...`}, {@code [...]},
-     * {@code U&"..."}) or a run of characters an unquoted identifier may contain other than {@code '-'} and Unicode
-     * spaces (letters, digits, {@code _}, {@code $}, {@code #}, {@code @} and other non-ASCII characters).
-     * Complete dollar-quoted literals and hexadecimal literals such as {@code 0xDeadBeef} keep their original
-     * text even when every character could occur in an identifier. Any other
+     * {@code U&"..."}) or a run of characters an unquoted identifier may contain other than {@code '-'}, {@code '@'} and
+     * Unicode spaces (letters, digits, {@code _}, {@code $}, {@code #} and other non-ASCII characters) that does not start
+     * with {@code $}. Complete dollar-quoted literals, hexadecimal literals such as {@code 0xDeadBeef} and registered SQL
+     * keywords such as {@code CURRENT_USER} keep their original text even when every character could occur in an
+     * identifier. A name holding a {@code @} variable or a {@code $} marker ({@code @rowNum}, {@code $1}) takes the
+     * expression path below, which keeps such tokens verbatim as the builders do. Any other
      * name is rendered exactly as {@code SqlExpression.of(propName).toSql(namingPolicy)} renders it: tokenized, with
      * identifiers converted one by one while string literals, function names, recognized SQL keywords and markers are
      * kept, and comments stripped. Converting such a name as one identifier would rewrite its operators, literals and
@@ -2626,6 +2819,8 @@ public final class QueryUtil {
      * QueryUtil.convertPropName("$$HelloWorld$$", NamingPolicy.SNAKE_CASE);            // "$$HelloWorld$$"
      * QueryUtil.convertPropName("price-tax", NamingPolicy.SNAKE_CASE);                 // "price-tax" (a subtraction)
      * QueryUtil.convertPropName("COUNT(user#id)", NamingPolicy.SNAKE_CASE);            // "count(user#id)" (as convertIdentifier)
+     * QueryUtil.convertPropName("@rowNum", NamingPolicy.SNAKE_CASE);                   // "@rowNum" (a variable, kept)
+     * QueryUtil.convertPropName("CURRENT_USER", NamingPolicy.CAMEL_CASE);              // "CURRENT_USER" (a keyword, kept)
      * QueryUtil.convertPropName("COUNT(DISTINCT userId)", NamingPolicy.NO_CHANGE);     // "COUNT(DISTINCT userId)"
      * }</pre>
      *
@@ -2643,8 +2838,9 @@ public final class QueryUtil {
 
         // These literal delimiters also pass the identifier-shape check. Applying a naming
         // policy to the payload would silently change the value compared by a condition.
+        // A registered keyword (CURRENT_USER, DAY_HOUR, DEFAULT) keeps its spelling, as in the builders and SqlExpression.
         if (propName.charAt(0) == '$' && SqlParser.parameterDollarQuoteEnd(propName, 0) == propName.length()
-                || propName.charAt(0) == '0' && isHexLiteral(propName)) {
+                || propName.charAt(0) == '0' && isHexLiteral(propName) || Keywords.TOKENS.contains(propName) || isSqlLiteralKeyword(propName)) {
             return propName;
         }
 
@@ -2713,7 +2909,11 @@ public final class QueryUtil {
 
             final int codePoint = name.codePointAt(i);
 
-            if (codePoint == '-' || !isUnquotedIdentifierCodePoint(codePoint) || Character.isWhitespace(codePoint) || Character.isSpaceChar(codePoint)) {
+            // '@' (a variable such as @rowNum, or x@y) and a segment-leading '$' (a marker such as $1 or $myVar) take the
+            // expression path, which keeps them verbatim as the builders do: under SNAKE_CASE @rowNum and @row_num are
+            // different variables.
+            if (codePoint == '-' || codePoint == '@' || codePoint == '$' && segmentStart || !isUnquotedIdentifierCodePoint(codePoint)
+                    || Character.isWhitespace(codePoint) || Character.isSpaceChar(codePoint)) {
                 return false;
             }
 
@@ -4580,7 +4780,9 @@ public final class QueryUtil {
                 final char ch = expr.charAt(position);
                 final char next = position + 1 < len ? expr.charAt(position + 1) : 0;
 
-                if (ch == '-' && next == '-') {
+                if (ch == '-' && next == '-' && token.startsWith("--") && expr.startsWith(token, position)) {
+                    break; // A tokenizer that retains a compact "--x" comment copies it, line break included, as one token.
+                } else if (ch == '-' && next == '-') {
                     position = lineEnd(expr, position + 2);
                 } else if (ch == '/' && next == '*' && token.startsWith("/*") && expr.startsWith(token, position)) {
                     break; // A retained nested comment is one token, even across inner closers.
@@ -4771,6 +4973,26 @@ public final class QueryUtil {
     /** Preserve combining marks and surrogate pairs when finding the boundaries of an unquoted alias. */
     static boolean isAliasIdentifierChar(final char ch) {
         return (ch >= 0x80 && !isControlOrSpaceChar(ch)) || ch == '_' || ch == '$' || ch == '@' || ch == '#' || Character.isLetterOrDigit(ch);
+    }
+
+    /**
+     * Checks whether a digit-led word can be a MySQL column name. Mixed names such as
+     * {@code 1st_col} are legal, but integer, exponent, hexadecimal and binary literals are not.
+     *
+     * @param text column list or name
+     * @param start index of the first digit
+     * @return whether the word continues beyond a numeric literal
+     */
+    @Internal
+    public static boolean isDigitLedColumnName(final String text, final int start) {
+        int end = SqlParser.numericLiteralEnd(text, start, false);
+        if (text.startsWith("0b", start)) {
+            end = start + 2;
+            while (end < text.length() && (text.charAt(end) == '0' || text.charAt(end) == '1')) {
+                end++;
+            }
+        }
+        return end < text.length() && isAliasIdentifierChar(text.charAt(end));
     }
 
     private static int tableQualifierStart(final String declaration) {
@@ -5066,8 +5288,13 @@ public final class QueryUtil {
             }
         }
         if (!hasContent) {
-            throw new IllegalArgumentException("Each GROUP BY or ORDER BY item must contain more than comments: " + rendered);
+            throw sortItemWithOnlyComments(source, rendered);
         }
+    }
+
+    /** Name the caller's text: the rendered text lost what the comments swallowed and is often empty. */
+    private static IllegalArgumentException sortItemWithOnlyComments(final String source, final String rendered) {
+        return new IllegalArgumentException("Each GROUP BY or ORDER BY item must contain more than comments: " + (source != null ? source : rendered));
     }
 
     private static boolean isRetainedHashComment(final String token) {
@@ -5184,7 +5411,7 @@ public final class QueryUtil {
         }
 
         if (!hasContent) {
-            throw new IllegalArgumentException("Each GROUP BY or ORDER BY item must contain more than comments: " + rendered);
+            throw sortItemWithOnlyComments(source, rendered);
         }
     }
 

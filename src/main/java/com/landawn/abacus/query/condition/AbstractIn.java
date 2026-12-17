@@ -52,7 +52,7 @@ import com.landawn.abacus.util.Strings;
  *       {@code (p1, p2) IN ((v1a, v1b), (v2a, v2b), ...)}. One-column row values are also allowed,
  *       for example {@code (p1) IN ((v1), (v2))}. This mirrors the subquery form provided by
  *       {@link AbstractInSubQuery}. A row may be supplied as a {@link Collection} or other
- *       {@link Iterable}, an object array, a {@link Map} (looked up by property name) or a bean (read
+ *       {@link Iterable}, an object or primitive array, a {@link Map} (looked up by property name) or a bean (read
  *       by property name); see {@link #AbstractIn(Collection, Operator, Collection)} for details.</li>
  * </ul>
  *
@@ -182,8 +182,9 @@ public abstract class AbstractIn extends ComposableCondition {
      * <ul>
      *   <li>a {@link Collection} or other {@link Iterable} of exactly {@code propNames.size()} elements,
      *       taken positionally;</li>
-     *   <li>an object array ({@code Object[]}) of exactly {@code propNames.size()} elements, taken
-     *       positionally;</li>
+     *   <li>an object array ({@code Object[]}) or a primitive array ({@code int[]}, {@code long[]}, ...,
+     *       including {@code byte[]}, whose elements are boxed) of exactly {@code propNames.size()} elements,
+     *       taken positionally;</li>
      *   <li>a {@link Map} containing every property name as a key, whose values are looked up by property name;
      *       or</li>
      *   <li>a bean whose property values are read by property name.</li>
@@ -206,7 +207,7 @@ public abstract class AbstractIn extends ComposableCondition {
      * @param operator the operator ({@link Operator#IN} or {@link Operator#NOT_IN})
      * @param valueRows the collection of value rows (must not be {@code null} or empty); each row must be
      *               non-{@code null} and resolve to exactly {@code propNames.size()} non-{@code null} values.
-     *               A row may be a {@link Collection}, {@link Iterable}, object array,
+     *               A row may be a {@link Collection}, {@link Iterable}, object or primitive array,
      *               {@link Map} or bean
      * @throws IllegalArgumentException if {@code operator} is {@code null} or is neither {@link Operator#IN} nor {@link Operator#NOT_IN},
      *                                  if {@code propNames} is {@code null}/empty or contains any {@code null}, empty, blank, comment-only, or unclosed-comment name,
@@ -283,8 +284,9 @@ public abstract class AbstractIn extends ComposableCondition {
 
                 if (isSnapshotMutableValue(element)) {
                     hasMutable = true;
-                    tuple[i] = snapshotMutableValue(element);
-                } else if (element.getClass() == SqlExpression.class) {
+                    tuple[i] = snapshotOperand(element);
+                } else if (element instanceof SqlExpression) {
+                    // SqlExpression.parameters() is final, so every expression (subclasses included) is parameterless.
                     hasPlainExpression = true;
                 } else if (element instanceof Condition) {
                     hasDynamicCondition = true;
@@ -322,6 +324,11 @@ public abstract class AbstractIn extends ComposableCondition {
         } else if (row instanceof final Object[] array) {
             checkRowWidth(array.length, arity);
             System.arraycopy(array, 0, tuple, 0, arity);
+        } else if (row.getClass().isArray()) {
+            // A primitive-array row (int[], long[], byte[] ...) is positional like an Object[] row. Check the width
+            // first so an empty array reports the width mismatch instead of the boxing helper's "non-empty" message.
+            checkRowWidth(java.lang.reflect.Array.getLength(row), arity);
+            System.arraycopy(ConditionValues.boxPrimitiveArray(row, cs.valueRows), 0, tuple, 0, arity);
         } else if (row instanceof final Iterable<?> iterable) {
             if (row instanceof final Collection<?> collection) {
                 checkRowWidth(collection.size(), arity);
@@ -342,7 +349,7 @@ public abstract class AbstractIn extends ComposableCondition {
             checkRowWidth(width, arity);
         } else {
             throw new IllegalArgumentException(
-                    "Each row-value row must be a Collection, Iterable, object array, Map or bean, but found: " + row.getClass().getName());
+                    "Each row-value row must be a Collection, Iterable, object or primitive array, Map or bean, but found: " + row.getClass().getName());
         }
     }
 
@@ -702,9 +709,9 @@ public abstract class AbstractIn extends ComposableCondition {
      * List<Object> p2 = nums.parameters();   // [1, 2, 3]
      * }</pre>
      *
-     * <p>Plain scalar values and exact {@link SqlExpression} instances allow the result to be reused.
-     * Arrays, dates, calendars, subqueries and expression subclasses require rebuilding the parameter
-     * list on every call so that defensive copies and custom parameter providers stay independent.</p>
+     * <p>Plain scalar values and {@link SqlExpression} instances, including subclasses, allow reuse.
+     * Arrays, dates, calendars and subqueries require a fresh parameter list on every call so that
+     * defensive copies remain independent.</p>
      *
      * @return an immutable list of parameter values, or an empty immutable list for an uninitialized instance
      *         (e.g. created via the no-arg constructor for deserialization); array, {@code Date} and
@@ -923,7 +930,7 @@ public abstract class AbstractIn extends ComposableCondition {
         h = (h * 31) + (rowValueConstructor ? 1231 : 1237);
         // Traverse only the membership list and optional row tuples. Collections stored in scalar
         // positions retain their own contract, including order-independent Set equality and hashing.
-        h = (h * 31) + ConditionValues.hash(values, rowValueConstructor ? 2 : 1);
+        h = (h * 31) + operandHash(values, rowValueConstructor ? 2 : 1);
 
         return h == 0 ? 1 : h;
     }
@@ -969,6 +976,6 @@ public abstract class AbstractIn extends ComposableCondition {
 
         final AbstractIn other = (AbstractIn) obj;
         return rowValueConstructor == other.rowValueConstructor && N.equals(propNames, other.propNames) && N.equals(operator(), other.operator())
-                && ConditionValues.same(values, other.values, rowValueConstructor ? 2 : 1);
+                && sameOperand(values, other.values, rowValueConstructor ? 2 : 1);
     }
 }

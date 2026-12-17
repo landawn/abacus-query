@@ -70,8 +70,9 @@ class SqlTokenBoundaryTest {
         // The hash starts a comment after a derived table or a broken target, even when USING precedes it.
         for (final String prefix : List.of("SELECT * FROM f(x) USING", "MERGE INTO ) USING", "MERGE INTO ] USING", "MERGE INTO + USING",
                 "MERGE INTO a.b.c.d.e USING")) {
-            final String sql = prefix + " #note :ignored\n WHERE id = :id";
-            assertEquals(List.of("id"), ParsedSql.parse(sql).namedParameters(), prefix);
+            // A temporary table would make ":ignored" a binding; the kept '#' comment line makes it ambiguous instead.
+            ParsedSqlTest.assertAmbiguousHashLine(prefix + " #note :ignored\n WHERE id = :id");
+            assertEquals(List.of("id"), ParsedSql.parse(prefix + " #note ignored\n WHERE id = :id").namedParameters(), prefix);
         }
         // PERCENT without a preceding TOP expression cannot introduce a temporary table either.
         assertEquals(-1, SqlParser.indexOfToken("PERCENT #note WHERE", "WHERE", 0, false));

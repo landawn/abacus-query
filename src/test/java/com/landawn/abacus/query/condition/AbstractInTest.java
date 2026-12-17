@@ -287,19 +287,14 @@ public class AbstractInTest extends TestBase {
         }
 
         assertTrue(new In("id", Collections.nCopies(1_000, expr)).parameters().isEmpty());
-        final SqlExpression dynamic = new SqlExpression("?") {
-            private int calls;
-
-            @Override
-            public ImmutableList<Object> parameters() {
-                return ImmutableList.of(++calls);
-            }
+        // SqlExpression.parameters() is final, so a subclass is as parameterless as the exact class.
+        final SqlExpression subclass = new SqlExpression("CURRENT_DATE") {
         };
 
-        final In mixed = new In("id", List.of(expr, dynamic));
-        assertEquals(List.of(1), mixed.parameters());
-        assertEquals(List.of(2), mixed.parameters());
-        assertEquals(List.of(3), new And(mixed).parameters());
+        final In mixed = new In("id", List.of(expr, subclass, 4));
+        assertEquals(List.of(4), mixed.parameters());
+        assertSame(mixed.parameters(), mixed.parameters());
+        assertEquals(List.of(4), new And(mixed).parameters());
     }
 
     @Test
@@ -1240,5 +1235,19 @@ public class AbstractInTest extends TestBase {
         // A later bean class missing a requested property or carrying a null property value must still be rejected.
         assertThrows(IllegalArgumentException.class, () -> new In(propNames, List.of(new RowBeanA(1, "A1"), new IncompleteRowBean(2))));
         assertThrows(IllegalArgumentException.class, () -> new NotIn(propNames, List.of(new RowBeanA(1, "A1"), new RowBeanB(2, null))));
+    }
+
+    @Test
+    public void testRowValueSqlExpressionSubclassKeepsParametersMemoized() {
+        // SqlExpression.parameters() is final and empty, so a subclass cell needs no per-call rebuild (as in the scalar form).
+        final SqlExpression now = new SqlExpression("CURRENT_DATE") {
+        };
+        final In rows = new In(List.of("a", "b"), List.of(List.of(1, now), List.of(2, 3)));
+        assertEquals(List.of(1, 2, 3), rows.parameters());
+        assertSame(rows.parameters(), rows.parameters());
+
+        final In scalar = new In("a", List.of(1, now));
+        assertEquals(List.of(1), scalar.parameters());
+        assertSame(scalar.parameters(), scalar.parameters());
     }
 }

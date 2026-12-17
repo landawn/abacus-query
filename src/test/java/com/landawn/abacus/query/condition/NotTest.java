@@ -90,7 +90,7 @@ public class NotTest extends TestBase {
         }
 
         final Condition tree = invalid;
-        assertTrue(AbstractCondition.containsOnOrUsing(tree));
+        assertTrue(AbstractCondition.containsNonPredicateComponent(tree));
         assertThrows(IllegalArgumentException.class, () -> new Not(tree));
     }
 
@@ -116,7 +116,7 @@ public class NotTest extends TestBase {
         assertNotEquals(first, new Not(copy));
         assertNotEquals(first, new Not(new Equal("userId", 7)));
         assertEquals(expectedHash, first.hashCode());
-        assertFalse(AbstractCondition.containsOnOrUsing(first));
+        assertFalse(AbstractCondition.containsNonPredicateComponent(first));
     }
 
     @Test
@@ -242,7 +242,7 @@ public class NotTest extends TestBase {
         assertEquals(first, copy);
         assertNotEquals(first, different);
         assertEquals(first.hashCode(), copy.hashCode());
-        assertFalse(AbstractCondition.containsOnOrUsing(first));
+        assertFalse(AbstractCondition.containsNonPredicateComponent(first));
     }
 
     @Test

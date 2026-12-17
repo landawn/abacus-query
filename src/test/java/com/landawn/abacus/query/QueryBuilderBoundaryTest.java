@@ -1,6 +1,7 @@
 package com.landawn.abacus.query;
 
 import static com.landawn.abacus.query.Dsl.PSC;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -124,13 +125,12 @@ class QueryBuilderBoundaryTest {
     }
 
     @Test
-    void testInlineQueryRecognizesOnlyCompleteParenthesizedSelectsWithoutFrom() {
-        for (final String query : List.of("SELECT 1", "(SELECT 1)", "/* lead */ ( -- comment\n SELECT f(')') /* ) */ ) -- tail",
-                "((# note\nSELECT 1)) /* tail */", "(SELECT ##stage)")) {
-            assertTrue(AbstractQueryBuilder.isInlineQuery(query), query);
+    void testSetOperandRecognizesOnlyCompleteParenthesizedSelectsWithoutFrom() {
+        for (final String query : List.of("SELECT 1", "(SELECT 1)", "/* lead */ ( -- comment\n SELECT f(')') /* ) */ ) -- tail", "(SELECT ##stage)")) {
+            assertDoesNotThrow(() -> PSC.select("id").from("t").union(query), query);
         }
         for (final String fragment : List.of("prefix SELECT 1", "(SELECT 1", "((SELECT 1)", "(SELECT 1) + 2", "(SELECT 1) /* open")) {
-            assertFalse(AbstractQueryBuilder.isInlineQuery(fragment), fragment);
+            assertThrows(IllegalArgumentException.class, () -> PSC.select("id").from("t").union(fragment), fragment);
         }
     }
 

@@ -15,7 +15,6 @@
 package com.landawn.abacus.query.condition;
 
 import java.util.Collection;
-import java.util.List;
 import java.util.Map;
 
 import com.landawn.abacus.annotation.Internal;
@@ -119,23 +118,10 @@ public class NotIn extends AbstractIn {
     }
 
     /**
-     * Creates a single-column condition from an existing list of scalar values.
-     *
-     * @param propName the property or column name
-     * @param validatedPlainScalars a nonempty list of scalar values
-     * @return a new {@link NotIn} condition holding a defensive snapshot of the values
-     * @throws IllegalArgumentException if the property name or value list is invalid
-     */
-    @Internal
-    public static NotIn ofPlainScalars(final String propName, final List<Object> validatedPlainScalars) {
-        return new NotIn(propName, validatedPlainScalars);
-    }
-
-    /**
      * Creates a new row value constructor NOT IN condition. The condition matches records
      * whose tuple of property values does not match any of the supplied value rows. Each element of
      * {@code valueRows} must resolve to exactly {@code propNames.size()} non-{@code null} values. A row may be supplied as a
-     * {@link Collection} or other {@link Iterable}, an object array, a {@link Map} (which must contain
+     * {@link Collection} or other {@link Iterable}, an object or primitive array, a {@link Map} (which must contain
      * every property-name key) or a bean (read by property name).
      * Map rows use the supplied map's key lookup rules. Keep mappings stable until construction finishes.
      *
@@ -158,7 +144,7 @@ public class NotIn extends AbstractIn {
      * @param propNames the property/column names (must not be {@code null} or empty and must not contain {@code null}, empty, or blank names)
      * @param valueRows the collection of value rows (must not be {@code null} or empty); each row must be
      *               non-{@code null} and resolve to exactly {@code propNames.size()} values. A row may be a
-     *               {@link Collection}, {@link Iterable}, object array, {@link Map} or bean. Map rows
+     *               {@link Collection}, {@link Iterable}, object or primitive array, {@link Map} or bean. Map rows
      *               must contain every requested property key; a condition-valued element must be a valid scalar
      *               {@link SqlExpression} or a scalar {@link SubQuery}
      * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty or contains any {@code null}, empty, blank, comment-only, or unclosed-comment name,

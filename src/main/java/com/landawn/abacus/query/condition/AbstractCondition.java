@@ -93,6 +93,13 @@ public abstract class AbstractCondition implements Condition {
      */
     protected final Operator operator;
 
+    // Construction-only hint for owned array operands. Unknown (zero, including after
+    // deserialization) uses the general traversal. A shared array in any operand
+    // enables memoization for the whole condition, including both bounds or all IN rows.
+    private static final byte UNSHARED_ARRAYS = 1;
+    private static final byte SHARED_ARRAYS = 2;
+    private transient byte arraySharing;
+
     /**
      * Default constructor for serialization frameworks like Kryo.
      * This constructor creates an uninitialized AbstractCondition instance and should not be used
@@ -249,6 +256,8 @@ public abstract class AbstractCondition implements Condition {
      * two-word clauses ({@code ORDER BY}, {@code LEFT JOIN}, …), the optional {@code OUTER} form
      * ({@code LEFT OUTER JOIN}), and multi-word {@code NATURAL} joins ({@code NATURAL LEFT [OUTER] JOIN},
      * {@code NATURAL INNER JOIN}, …) are all recognized, case-insensitively and skipping leading SQL comments.
+     * This check recognizes builder clauses. A leading {@code SELECT} or {@code FROM} does not by itself
+     * make an expression a clause, and callers remain responsible for the SQL syntax.
      * An unquoted identifier spelled like a one-word clause keyword (for example a column named {@code offset})
      * is not a clause when a comparison or predicate operator follows it ({@code offset > 5}, {@code offset <=> 5},
      * {@code offset !~ 'x'}, {@code minus IS NULL}, {@code offset NOT IN (1, 2)}, {@code offset REGEXP 'x'},
@@ -790,21 +799,6 @@ public abstract class AbstractCondition implements Condition {
     }
 
     /**
-     * Checks whether the given condition is, or recursively contains, an {@code ON}/{@code USING}
-     * join connector. The search descends into the children of a {@link Junction} and into the
-     * wrapped condition of a {@link Cell} or {@link ComposableCell}, except for {@link Exists}
-     * and {@link NotExists}, whose subqueries have their own join scope.
-     *
-     * @param cond the condition to check (may be {@code null})
-     * @return {@code true} if {@code cond} is or contains an {@code ON}/{@code USING} connector,
-     *         {@code false} otherwise (including for a {@code null} {@code cond})
-     * @throws IllegalArgumentException if a cycle is encountered while checking the condition tree
-     */
-    protected static boolean containsOnOrUsing(final Condition cond) {
-        return cond != null && checkPredicate(cond, PredicateCheck.CONNECTORS, null) == null;
-    }
-
-    /**
      * Tests whether a condition tree contains a component that cannot stand as a SQL predicate.
      * In addition to checking the root, this method descends into junctions and unary wrappers so
      * custom {@link Cell} and {@link ComposableCell} subclasses cannot hide a clause, join connector,
@@ -840,7 +834,7 @@ public abstract class AbstractCondition implements Condition {
     }
 
     private enum PredicateCheck {
-        CONNECTORS, VALIDATE, CAPTURE
+        VALIDATE, CAPTURE
     }
 
     /**
@@ -910,23 +904,15 @@ public abstract class AbstractCondition implements Condition {
                 throw new IllegalArgumentException("Cyclic condition tree");
             }
             if (checked == null) {
-                final Operator operator;
                 checked = current;
-                if (check == PredicateCheck.CONNECTORS) {
-                    if (isOnOrUsing(current)) {
+                final Operator operator = predicateOperator(current);
+                if (operator == null) {
+                    return null;
+                }
+                if (current instanceof final SqlExpression expr) {
+                    checked = checkedExpression(expr, capture, prepare, ExpressionPosition.PREDICATE);
+                    if (checked == null) {
                         return null;
-                    }
-                    operator = null;
-                } else {
-                    operator = predicateOperator(current);
-                    if (operator == null) {
-                        return null;
-                    }
-                    if (current instanceof final SqlExpression expr) {
-                        checked = checkedExpression(expr, capture, prepare, ExpressionPosition.PREDICATE);
-                        if (checked == null) {
-                            return null;
-                        }
                     }
                 }
 
@@ -1029,6 +1015,12 @@ public abstract class AbstractCondition implements Condition {
             }
             if (parent instanceof Not && operator == Operator.NOT) {
                 return new Not(child, true);
+            }
+            // Keep the wrapper family: ComposableCell renders "op (child)" while Cell renders "op child",
+            // so rebuilding a custom ComposableCell as a Cell would drop the grouping and change precedence.
+            if (parent instanceof ComposableCell) {
+                return new ComposableCell(operator, child) {
+                };
             }
             return new Cell(operator, child) {
             };
@@ -1159,6 +1151,8 @@ public abstract class AbstractCondition implements Condition {
         if (literal == null || classifySqlLiteral(prepare == null ? literal : prepare.apply(literal), position) != SQL_EXPR_VALID) {
             return null;
         }
+        // A subclass can override literal() or toSql(), so a capture renders exactly the validated text.
+        // Nothing is lost by the swap: SqlExpression.parameters() is final and always empty.
         return capture && expr.getClass() != SqlExpression.class ? SqlExpression.of(literal) : expr;
     }
 
@@ -1190,7 +1184,7 @@ public abstract class AbstractCondition implements Condition {
      */
     @Internal
     public static String validateScalarExpression(final SqlExpression expr, final String argumentName, final UnaryOperator<String> prepare) {
-        N.checkArgNotNull(expr, "expr");
+        N.checkArgNotNull(expr, argumentName == null ? cs.expr : argumentName);
         final Operator op = expr.operator();
         if (op == null) {
             throw new IllegalArgumentException(argumentName + " must not be an uninitialized Condition with a null operator: " + describeForMessage(expr));
@@ -1265,8 +1259,10 @@ public abstract class AbstractCondition implements Condition {
      * @param argumentName the argument name used in an exception message
      * @return {@code operand}, unchanged
      * @throws IllegalArgumentException if the operand is a {@link NamedProperty} or an unsupported condition,
-     *                                  an expression fails {@link #validateScalarExpression(SqlExpression, String)}, or
-     *                                  a structured subquery has a known projection arity other than one
+     *                                  an expression fails {@link #validateScalarExpression(SqlExpression, String)},
+     *                                  a structured subquery has a known projection arity other than one, or an
+     *                                  {@code ALL}/{@code ANY}/{@code SOME} operand does not wrap a {@link SubQuery} or
+     *                                  wraps one whose known projection arity is not one
      */
     protected static <T> T validateValueOperand(final T operand, final String argumentName) {
         return validateValueOperand(operand, argumentName, true);
@@ -1664,54 +1660,6 @@ public abstract class AbstractCondition implements Condition {
     }
 
     /**
-     * Applies {@link #validateNonQuantifiedValueOperand(Object, String)} to every element of the given
-     * collection, in iteration order. Each element is reported with its positional index appended to
-     * {@code argumentName} (for example {@code values[2]}), so a rejected element can be located in the
-     * supplied list. Used by the multi-value conditions ({@code IN}/{@code NOT IN} value lists; see
-     * {@link #validateNonQuantifiedValueOperands(Collection, String, int)} for row-value tuples), whose
-     * elements are all rendered in a scalar/value position.
-     *
-     * @param values the value-position operands to validate; must not be {@code null}, though individual
-     *               elements may be {@code null}
-     * @param argumentName the argument name used as the prefix in an exception message
-     * @throws IllegalArgumentException if {@code values} is {@code null} or an element fails
-     *                                  {@link #validateNonQuantifiedValueOperand(Object, String) scalar validation}
-     */
-    protected static void validateNonQuantifiedValueOperands(final Collection<?> values, final String argumentName) {
-        final String effectiveArgName = argumentName == null ? cs.values : argumentName;
-        N.checkArgNotNull(values, effectiveArgName);
-
-        int index = 0;
-
-        for (final Object value : values) {
-            validateNonQuantifiedValueOperand(value, effectiveArgName, index++);
-        }
-    }
-
-    /**
-     * Row-value variant of {@link #validateNonQuantifiedValueOperands(Collection, String)}: validates every
-     * element of the {@code rowIndex}-th tuple of {@code argumentName}, reporting a rejected element as
-     * {@code argumentName[rowIndex][index]} (for example {@code valueRows[3][1]}).
-     *
-     * @param values the tuple elements to validate; must not be {@code null}, though individual elements may be {@code null}
-     * @param argumentName the argument name of the enclosing row collection, used as the prefix in an exception message
-     * @param rowIndex the position of the tuple in the enclosing row collection
-     * @throws IllegalArgumentException if {@code values} is {@code null}, or under the conditions documented for
-     *                                  {@link #validateNonQuantifiedValueOperands(Collection, String)}
-     */
-    static void validateNonQuantifiedValueOperands(final Collection<?> values, final String argumentName, final int rowIndex) {
-        final String effectiveArgName = argumentName == null ? cs.values : argumentName;
-        N.checkArgNotNull(values, effectiveArgName + "[" + rowIndex + "]");
-
-        int index = 0;
-
-        for (final Object value : values) {
-            validateNonQuantifiedValueOperand(value, effectiveArgName, rowIndex, index);
-            index++;
-        }
-    }
-
-    /**
      * Validates one element of a two-dimensional row/tuple list without eagerly concatenating the indexed
      * argument name unless {@code operand} is actually rejected.
      */
@@ -1769,6 +1717,27 @@ public abstract class AbstractCondition implements Condition {
         return ConditionValues.snapshot(value);
     }
 
+    // Only constructors record the shape. Defensive copies returned to callers must
+    // never update it, and the owned arrays themselves are never exposed.
+    final Object snapshotOperand(final Object value) {
+        if (value instanceof final Object[] array) {
+            final ConditionValues.ArraySnapshot snapshot = ConditionValues.copyArray(array);
+            if (arraySharing != SHARED_ARRAYS) {
+                arraySharing = snapshot.shared() ? SHARED_ARRAYS : UNSHARED_ARRAYS;
+            }
+            return snapshot.values();
+        }
+        return snapshotMutableValue(value);
+    }
+
+    final int operandHash(final Object value, final int structuralDepth) {
+        return ConditionValues.hash(value, structuralDepth, arraySharing == UNSHARED_ARRAYS);
+    }
+
+    final boolean sameOperand(final Object left, final Object right, final int structuralDepth) {
+        return ConditionValues.same(left, right, structuralDepth, arraySharing == UNSHARED_ARRAYS);
+    }
+
     /**
      * Returns whether {@link #snapshotMutableValue(Object)} produces a defensive copy for the value.
      *
@@ -1794,8 +1763,10 @@ public abstract class AbstractCondition implements Condition {
      *       to the SQL standard (e.g., {@code John} -&gt; {@code 'John'}; {@code O'Brien} -&gt;
      *       {@code 'O''Brien'}). Double quotes and backslashes are preserved.</li>
      *   <li>{@link Condition} values use the recursive {@link Condition#toSql(NamingPolicy)} rendering; a {@link SubQuery} is additionally
-     *       wrapped in parentheses, and the {@code IsNull.NULL}, {@code IsNaN.NAN}, and {@code IsInfinite.INFINITE}
-     *       sentinels use their plain {@code toString()}. Trailing line comments in rendered conditions
+     *       wrapped in parentheses. The keyword sentinels {@code IsNull.NULL}, {@code IsNaN.NAN}, {@code IsInfinite.INFINITE}
+     *       and the Boolean {@code IS}/{@code IS NOT} operands ({@code TRUE}/{@code FALSE}) are emitted verbatim as
+     *       {@code NULL}, {@code NAN}, {@code INFINITE}, {@code TRUE} and {@code FALSE}, unaffected by the naming policy.
+     *       Trailing line comments in rendered conditions
      *       are terminated with a newline before embedding the result.</li>
      *   <li>{@link Number} values must produce a decimal, integer, or scientific-notation literal from
      *       {@code toString()}, and {@link Boolean} values are emitted without quoting.
@@ -2065,7 +2036,8 @@ public abstract class AbstractCondition implements Condition {
      * @param out the list to append to (must not be {@code null})
      */
     protected static void appendParametersOf(final Condition condition, final List<Object> out) {
-        if (condition == null || condition.getClass() == SqlExpression.class) {
+        // SqlExpression.parameters() is final and always empty, so every subclass contributes nothing too.
+        if (condition == null || condition instanceof SqlExpression) {
             return;
         }
 
@@ -2074,130 +2046,6 @@ public abstract class AbstractCondition implements Condition {
         } else {
             out.addAll(condition.parameters());
         }
-    }
-
-    /**
-     * Concatenates property names into a formatted string.
-     * Handles different array sizes efficiently, adding parentheses for multiple names.
-     *
-     * <p>When several names are supplied, a newline ends any trailing line comment before
-     * the next comma or closing parenthesis. A single name is returned unchanged.</p>
-     *
-     * <p>Formatting rules:</p>
-     * <ul>
-     *   <li>Single name: returned as-is without parentheses</li>
-     *   <li>Multiple names: enclosed in parentheses and comma-separated</li>
-     *   <li>Empty array: returns empty string</li>
-     * </ul>
-     *
-     * <p><b>Usage Examples:</b></p>
-     * <pre>{@code
-     * concatPropNames("name");            // Returns: name
-     * concatPropNames("city", "state");   // Returns: (city, state)
-     * concatPropNames("a", "b", "c");     // Returns: (a, b, c)
-     * concatPropNames();                  // Returns: ""
-     * }</pre>
-     *
-     * @param propNames the property names to concatenate (varargs, may be {@code null} or empty)
-     * @return a formatted string of property names, or an empty string if {@code propNames} is {@code null} or empty
-     */
-    protected static String concatPropNames(final String... propNames) {
-        if (N.isEmpty(propNames)) {
-            return Strings.EMPTY;
-        }
-
-        final int size = propNames.length;
-
-        switch (size) {
-            case 1:
-                return String.valueOf(propNames[0]);
-
-            case 2:
-                return SK.PARENTHESIS_L + tupleElement(propNames[0]) + SK.COMMA_SPACE + tupleElement(propNames[1]) + SK.PARENTHESIS_R;
-
-            case 3:
-                return SK.PARENTHESIS_L + tupleElement(propNames[0]) + SK.COMMA_SPACE + tupleElement(propNames[1]) + SK.COMMA_SPACE + tupleElement(propNames[2])
-                        + SK.PARENTHESIS_R;
-
-            default: {
-                final StringBuilder sb = new StringBuilder(safeCapacity(size, 16, 64));
-                sb.append(SK._PARENTHESIS_L);
-
-                for (int i = 0; i < size; i++) {
-                    if (i > 0) {
-                        sb.append(SK.COMMA_SPACE);
-                    }
-
-                    sb.append(tupleElement(propNames[i]));
-                }
-
-                sb.append(SK._PARENTHESIS_R);
-
-                return sb.toString();
-            }
-        }
-    }
-
-    /**
-     * Concatenates property names from a collection into a formatted string.
-     * Handles different collection sizes efficiently, adding parentheses for multiple names.
-     *
-     * <p>As in {@link #concatPropNames(String...)}, a newline ends any trailing line comment
-     * before a generated comma or closing parenthesis.</p>
-     *
-     * <p>Formatting rules:</p>
-     * <ul>
-     *   <li>Single name: returned as-is without parentheses</li>
-     *   <li>Multiple names: enclosed in parentheses and comma-separated</li>
-     *   <li>Empty collection: returns empty string</li>
-     * </ul>
-     *
-     * <p><b>Usage Examples:</b></p>
-     * <pre>{@code
-     * List<String> names = Arrays.asList("city", "state", "zip");
-     * concatPropNames(names);   // Returns: (city, state, zip)
-     *
-     * Set<String> single = Collections.singleton("id");
-     * concatPropNames(single);   // Returns: id
-     *
-     * List<String> empty = Collections.emptyList();
-     * concatPropNames(empty);   // Returns: ""
-     * }</pre>
-     *
-     * @param propNames the collection of property names to concatenate (may be {@code null} or empty)
-     * @return a formatted string of property names, or an empty string if {@code propNames} is {@code null} or empty
-     */
-    protected static String concatPropNames(final Collection<String> propNames) {
-        if (propNames == null) {
-            return Strings.EMPTY;
-        }
-
-        // Drive from the iterator rather than size()/isEmpty() so live or concurrent collections cannot
-        // short-circuit to "", throw NoSuchElementException, emit "()", or silently drop elements when size drifts.
-        final Iterator<String> it = propNames.iterator();
-
-        if (!it.hasNext()) {
-            return Strings.EMPTY;
-        }
-
-        final String first = it.next();
-
-        if (!it.hasNext()) {
-            return String.valueOf(first);
-        }
-
-        final StringBuilder sb = new StringBuilder(safeCapacity(Math.max(propNames.size(), 2), 16, 64));
-        sb.append(SK._PARENTHESIS_L).append(tupleElement(first));
-
-        do {
-            sb.append(SK.COMMA_SPACE).append(tupleElement(it.next()));
-        } while (it.hasNext());
-
-        return sb.append(SK._PARENTHESIS_R).toString();
-    }
-
-    private static String tupleElement(final String name) {
-        return QueryUtil.terminateLineComment(String.valueOf(name));
     }
 
     /** Computes an overflow-safe {@link StringBuilder} initial capacity for {@code count * factor}. */
@@ -2218,7 +2066,8 @@ public abstract class AbstractCondition implements Condition {
      *
      * @param propNames the array of property names (must not be {@code null} or empty and must not contain {@code null}, empty, blank, or comment-only elements, nor elements that end inside an unterminated block comment)
      * @return a comma-separated string of property names suitable for use in a sort/grouping clause
-     * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements or an element that ends inside an unterminated block comment
+     * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements or an element that ends inside an unterminated block comment,
+     *                                  or contains the same property name more than once
      */
     protected static String createSortSpec(final String... propNames) {
         N.checkArgNotEmpty(propNames, cs.propNames);
@@ -2229,10 +2078,11 @@ public abstract class AbstractCondition implements Condition {
         }
 
         final StringBuilder sb = new StringBuilder(safeCapacity(propNames.length, 16, 64));
+        final Set<String> seen = N.newHashSet(propNames.length);
 
         for (int i = 0; i < propNames.length; i++) {
             final String propName = propNames[i];
-            checkPropName(propName);
+            checkDistinctPropName(seen, propName);
 
             if (i > 0) {
                 sb.append(COMMA_SPACE);
@@ -2251,7 +2101,8 @@ public abstract class AbstractCondition implements Condition {
      * @param propNames collection of property names (must not be {@code null} or empty and must not contain {@code null}, empty, blank, or comment-only elements, nor elements that end inside an unterminated block comment)
      * @return a comma-separated string of property names suitable for use in a sort/grouping clause
      * @throws IllegalArgumentException if {@code propNames} is {@code null}/empty, yields no elements when iterated,
-     *                                  or contains {@code null}, empty, blank, or comment-only elements or an element that ends inside an unterminated block comment
+     *                                  or contains {@code null}, empty, blank, or comment-only elements or an element that ends inside an unterminated block comment,
+     *                                  or contains the same property name more than once
      */
     protected static String createSortSpec(final Collection<String> propNames) {
         N.checkArgNotEmpty(propNames, cs.propNames);
@@ -2271,11 +2122,13 @@ public abstract class AbstractCondition implements Condition {
         }
 
         final StringBuilder sb = new StringBuilder(safeCapacity(Math.max(propNames.size(), 2), 16, 64));
+        final Set<String> seen = N.newHashSet(Math.max(propNames.size(), 2));
+        seen.add(sortKey(first));
         sb.append(QueryUtil.terminateLineComment(first));
 
         do {
             final String next = it.next();
-            checkPropName(next);
+            checkDistinctPropName(seen, next);
             sb.append(COMMA_SPACE).append(QueryUtil.terminateLineComment(next));
         } while (it.hasNext());
 
@@ -2318,16 +2171,28 @@ public abstract class AbstractCondition implements Condition {
      * @param direction the sort direction to apply to all properties (must not be {@code null})
      * @return a comma-separated string of {@code "propName direction"} entries
      * @throws IllegalArgumentException if {@code propNames} is {@code null}/empty, yields no elements when iterated,
-     *                                  or contains {@code null}, empty, blank, or comment-only elements or an element that ends inside an unterminated block comment, or if {@code direction} is {@code null}
+     *                                  or contains {@code null}, empty, blank, or comment-only elements or an element that ends inside an unterminated block comment,
+     *                                  or contains the same property name more than once, or if {@code direction} is {@code null}
      */
     protected static String createSortSpec(final Collection<String> propNames, final SortDirection direction) {
         N.checkArgNotEmpty(propNames, cs.propNames);
 
         StringBuilder sb = null;
+        String first = null;
+        Set<String> seen = null; // allocated only once a second name arrives
         int count = 0;
 
         for (final String propName : propNames) {
-            checkPropName(propName);
+            if (count == 0) {
+                checkPropName(propName);
+                first = propName;
+            } else {
+                if (seen == null) {
+                    seen = N.newHashSet(Math.max(propNames.size(), 2));
+                    seen.add(sortKey(first));
+                }
+                checkDistinctPropName(seen, propName);
+            }
 
             // A null direction is reported only after every property name has been validated (the historical order),
             // so keep validating the remaining names without rendering anything.
@@ -2369,7 +2234,9 @@ public abstract class AbstractCondition implements Condition {
      *               nor end inside an unterminated block comment, and entries and values must not be {@code null})
      * @return a comma-separated string of {@code "propName direction"} entries in map iteration order
      * @throws IllegalArgumentException if {@code orders} is {@code null}/empty, yields no entries when iterated, contains a {@code null} entry,
-     *                                  {@code null}, empty, blank, or comment-only keys, keys that end inside an unterminated block comment, or {@code null} values
+     *                                  {@code null}, empty, blank, or comment-only keys, keys that end inside an unterminated block comment, {@code null} values,
+     *                                  or two distinct keys that name the same property once surrounding whitespace / control padding is ignored
+     *                                  (such as {@code "a"} and {@code " a"})
      */
     protected static String createSortSpec(final Map<String, SortDirection> orders) {
         return createSortSpec(orders, cs.orders);
@@ -2381,6 +2248,8 @@ public abstract class AbstractCondition implements Condition {
         // AbstractMap can obtain a new entry view for both isEmpty() and size(). Grow from a small
         // buffer and let the single iteration determine the actual columns and whether any exist.
         final StringBuilder sb = new StringBuilder(32);
+        String first = null;
+        Set<String> seen = null; // allocated only once a second key arrives
 
         for (final Map.Entry<String, SortDirection> entry : orders.entrySet()) {
             N.checkArgNotNull(entry, cs.entry);
@@ -2389,6 +2258,20 @@ public abstract class AbstractCondition implements Condition {
             final SortDirection direction = entry.getValue();
 
             checkSortEntry(propName, direction);
+
+            // Map keys are distinct, but "a" and " a" are different keys naming the same column: reject them like the
+            // list overloads do.
+            if (first == null) {
+                first = propName;
+            } else {
+                if (seen == null) {
+                    seen = N.newHashSet();
+                    seen.add(sortKey(first));
+                }
+                if (!seen.add(sortKey(propName))) {
+                    throw new IllegalArgumentException("Duplicate property name: " + propName);
+                }
+            }
 
             if (!sb.isEmpty()) {
                 sb.append(COMMA_SPACE);
@@ -2407,27 +2290,18 @@ public abstract class AbstractCondition implements Condition {
     }
 
     /**
-     * Tests whether the given condition is an "empty predicate" — a condition that carries no actual
-     * filtering logic and therefore cannot meaningfully participate in composition, clauses, or joins.
-     * Specifically, this is a {@link SqlExpression} whose literal is blank or contains only SQL
-     * comments and whitespace, so tokenization produces no operand.
+     * Tests whether an expression literal is "empty": {@code null}, or blank or containing only SQL
+     * comments and whitespace, so tokenization produces no operand. Used by the predicate classifier
+     * and the {@link SqlExpression} helpers.
      * A leading {@code #name} or {@code ##name} is ambiguous without a dialect and is retained
      * because it can reference a SQL Server temporary table; the SQL Server query builders render it
      * verbatim, while other dialects reject it when rendering. A {@code #name} that follows a comment
      * is not retained, because SQL Server builders reject a temporary-table expression containing a
      * comment token.
-     * An empty {@link Junction} is <em>not</em> an empty predicate: it renders as its Boolean identity
-     * ({@code 1 = 1} for AND, {@code 1 = 0} for OR) and is therefore a complete predicate.
      *
-     * @param cond the condition to test (may be {@code null})
-     * @return {@code true} if {@code cond} is a blank or comment-only {@link SqlExpression};
-     *         {@code false} otherwise (including for a {@code null} {@code cond})
+     * @param literal the expression literal to test (may be {@code null})
+     * @return {@code true} if {@code literal} is {@code null}, blank, or comment-only
      */
-    protected static boolean isEmptyPredicate(final Condition cond) {
-        return cond instanceof SqlExpression && isEmptyLiteral(((SqlExpression) cond).literal());
-    }
-
-    /** Implements {@link #isEmptyPredicate(Condition)} for an expression literal; also used by the {@link SqlExpression} helpers. */
     static boolean isEmptyLiteral(final String literal) {
         if (literal == null || literal.isEmpty()) {
             return true;
@@ -2624,7 +2498,7 @@ public abstract class AbstractCondition implements Condition {
 
         for (final Object value : values) {
             if (value instanceof final Condition condition) {
-                if (condition.getClass() != SqlExpression.class) {
+                if (!(condition instanceof SqlExpression)) {
                     appendParametersOf(condition, out);
                     reusable = false;
                 }
@@ -2645,7 +2519,7 @@ public abstract class AbstractCondition implements Condition {
 
     // Callers supply a private array (toArray() or clone()). Validation can invoke user code
     // that modifies the original list or array. Only the owned snapshot is checked and stored.
-    static NormalizedMembership normalizeMembershipValues(final Object[] snapshot, final Operator op, final String argumentName) {
+    final NormalizedMembership normalizeMembershipValues(final Object[] snapshot, final Operator op, final String argumentName) {
         N.checkArgNotEmpty(snapshot, argumentName);
         boolean hasMutable = false;
         boolean hasPlainExpression = false;
@@ -2664,9 +2538,9 @@ public abstract class AbstractCondition implements Condition {
 
             if (isSnapshotMutableValue(value)) {
                 hasMutable = true;
-                snapshot[i] = snapshotMutableValue(value);
-            } else if (value.getClass() == SqlExpression.class) {
-                // Subclasses can override parameters(), so only the exact class is known to be parameterless.
+                snapshot[i] = snapshotOperand(value);
+            } else if (value instanceof SqlExpression) {
+                // SqlExpression.parameters() is final, so every expression (subclasses included) is parameterless.
                 hasPlainExpression = true;
             } else if (value instanceof Condition) {
                 hasDynamicCondition = true;
@@ -2715,6 +2589,36 @@ public abstract class AbstractCondition implements Condition {
     }
 
     /**
+     * Validates a property name of a sort/grouping list and records it in {@code seen}. Every
+     * {@code createSortSpec} overload rejects a repeated key the same way, by its {@code sortKey}
+     * (the pair/triple forms compare their keys directly, and the {@code Map} form rejects distinct keys such as
+     * {@code "a"} and {@code " a"} that are equal after trimming).
+     *
+     * @param seen the names accepted so far
+     * @param propName the property name
+     * @throws IllegalArgumentException if {@code propName} is invalid (see {@link #checkPropName(String)}) or already in {@code seen}
+     */
+    private static void checkDistinctPropName(final Set<String> seen, final String propName) {
+        checkPropName(propName);
+
+        if (!seen.add(sortKey(propName))) {
+            throw new IllegalArgumentException("Duplicate property name: " + propName);
+        }
+    }
+
+    /**
+     * The identity of a sort/grouping key for the duplicate check: the name without surrounding whitespace / control
+     * padding ({@code "a"} and {@code " a"} name the same column), compared case-sensitively.
+     */
+    private static String sortKey(final String propName) {
+        return QueryUtil.stripControlAndSpacePadding(propName);
+    }
+
+    private static boolean sameSortKey(final String propName1, final String propName2) {
+        return sortKey(propName1).equals(sortKey(propName2));
+    }
+
+    /**
      * Validates two distinct property/direction pairs in signature order and formats them as a comma-separated
      * sort specification without allocating an intermediate map or varargs array.
      *
@@ -2723,13 +2627,14 @@ public abstract class AbstractCondition implements Condition {
      * @param propName2 the second property name
      * @param direction2 the second sort direction
      * @return the formatted sort specification {@code "propName1 direction1, propName2 direction2"}
-     * @throws IllegalArgumentException if either property name is invalid, either direction is {@code null}, or both property names are equal
+     * @throws IllegalArgumentException if either property name is invalid, either direction is {@code null}, or both property names are
+     *                                  equal once surrounding whitespace / control padding is ignored ({@code "a"} and {@code " a"})
      */
     static String createSortSpec(final String propName1, final SortDirection direction1, final String propName2, final SortDirection direction2) {
         checkSortEntry(propName1, direction1);
         checkSortEntry(propName2, direction2);
 
-        if (propName1.equals(propName2)) {
+        if (sameSortKey(propName1, propName2)) {
             throw new IllegalArgumentException("Duplicate property name: " + propName1);
         }
 
@@ -2747,7 +2652,8 @@ public abstract class AbstractCondition implements Condition {
      * @param propName3 the third property name
      * @param direction3 the third sort direction
      * @return the formatted sort specification {@code "propName1 direction1, propName2 direction2, propName3 direction3"}
-     * @throws IllegalArgumentException if any property name is invalid, any direction is {@code null}, or any two property names are equal
+     * @throws IllegalArgumentException if any property name is invalid, any direction is {@code null}, or any two property names are
+     *                                  equal once surrounding whitespace / control padding is ignored ({@code "a"} and {@code " a"})
      */
     static String createSortSpec(final String propName1, final SortDirection direction1, final String propName2, final SortDirection direction2,
             final String propName3, final SortDirection direction3) {
@@ -2755,11 +2661,11 @@ public abstract class AbstractCondition implements Condition {
         checkSortEntry(propName2, direction2);
         checkSortEntry(propName3, direction3);
 
-        if (propName1.equals(propName2) || propName1.equals(propName3)) {
+        if (sameSortKey(propName1, propName2) || sameSortKey(propName1, propName3)) {
             throw new IllegalArgumentException("Duplicate property name: " + propName1);
         }
 
-        if (propName2.equals(propName3)) {
+        if (sameSortKey(propName2, propName3)) {
             throw new IllegalArgumentException("Duplicate property name: " + propName2);
         }
 

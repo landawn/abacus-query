@@ -374,7 +374,12 @@ public final class DynamicQuery {
         final char before = sb.charAt(fragmentStart - 1);
         final char first = fragment.charAt(0);
 
-        // A placeholder postfix follows a '?', a complete token.
+        // A placeholder postfix follows a '?', a complete token, except that "?#" is also PostgreSQL's operator: there the
+        // '#' opens no comment, and a quote after it ("?" + "#'\' ...") is read differently than in the postfix alone.
+        if (before == '?' && first == '#') {
+            return true;
+        }
+
         if (before <= ' ' || first <= ' ' || before == '?') {
             return false;
         }
@@ -462,28 +467,44 @@ public final class DynamicQuery {
     private static final byte QUOTED_DASHES = 2;
     private static final byte QUOTED_COMPACT_DASHES = 3;
     private static final byte QUOTED_HASH = 4;
+    private static final byte QUOTED_HASH_NAME = 5;
     private static final byte QUOTE_AFTER_EQUALS = 8;
 
     /**
-     * Identifies consecutive fragments containing one ordinary literal with the same kind of comment marker.
+     * Identifies consecutive fragments containing ordinary literals with the same kind of comment marker.
      * The first fragment gets a full check. In a reading with an open single quote the first apostrophe closes
      * it. If the marker opens a comment, the appended newline ends it. Otherwise the marker is inert in that
      * reading on every repetition. This avoids copying the entire prefix for each predicate even if, for
      * example, H2 still sees an unclosed dollar string. Zero requires a fresh scan.
      *
+     * <p>A {@code #} directly after the opening apostrophe and before a name character ({@code '#FF0000'}) is its own
+     * kind. Where that apostrophe closed an open quote, every reading classifies the {@code #name} the same way on each
+     * repetition, because only the apostrophe precedes it. It is either a comment, which the first full check ends with a
+     * line feed, or a SQL Server temporary name, after which the second apostrophe reopens the same quote.
+     * This repeats for any number of such literals with the same opening context in one fragment.</p>
+     *
      * <p>Only an Oracle alternative quote can also close on this alphabet. Its closing delimiter must precede
      * an apostrophe, so require the same character before the first apostrophe throughout the run. Closing at
-     * the second one cannot expose the marker. Only H2 recognizes {@code //}, so URLs need no such restriction.</p>
+     * the second one cannot expose the marker. Only H2 recognizes {@code //}, so URLs need no such restriction.
+     * The punctuation {@code @ ! ~ ^ | < > ;} opens and closes nothing in any reading, so it is allowed anywhere.</p>
      */
     private static byte quotedCommentMarker(final CharSequence text, final int start, final int end) {
         int quotes = 0;
+        int openingQuote = -1;
         char beforeQuote = ' ';
         byte marker = 0;
         for (int i = start; i < end; i++) {
             final char ch = text.charAt(i);
             if (ch == '\'') {
-                if (++quotes > 2) {
-                    return 0;
+                quotes++;
+                if ((quotes & 1) != 0) {
+                    // Each extra literal must begin with the same '#name' form. A different prefix
+                    // could close an Oracle alternative quote and expose a new comment on repetition.
+                    if (quotes > 1 && (marker != QUOTED_HASH_NAME || text.charAt(i - 1) != beforeQuote || i + 2 >= end || text.charAt(i + 1) != '#'
+                            || !isNameChar(text.charAt(i + 2)))) {
+                        return 0;
+                    }
+                    openingQuote = i;
                 }
                 // A q' or b' anywhere in the input can activate another dialect's reading of the prefix.
                 if (i > start) {
@@ -495,14 +516,20 @@ public final class DynamicQuery {
                         beforeQuote = before;
                     }
                 }
-            } else if (quotes == 1 && (ch == '/' || ch == '-' || ch == '#')) {
+            } else if ((quotes & 1) != 0 && (ch == '/' || ch == '-' || ch == '#')) {
                 final byte kind;
                 if (ch == '#') {
-                    // Exclude temporary tables, operators, and bindings whose reading depends on context.
-                    if (i + 1 >= end || text.charAt(i + 1) != ' ' || text.charAt(i - 1) == '?') {
+                    // Exclude temporary tables, operators, and bindings whose reading depends on context. A '#name'
+                    // directly after the opening apostrophe has no context but that apostrophe.
+                    if (i + 1 >= end) {
+                        return 0;
+                    } else if (text.charAt(i + 1) == ' ' && text.charAt(i - 1) != '?') {
+                        kind = QUOTED_HASH;
+                    } else if (i == openingQuote + 1 && isNameChar(text.charAt(i + 1))) {
+                        kind = QUOTED_HASH_NAME;
+                    } else {
                         return 0;
                     }
-                    kind = QUOTED_HASH;
                 } else if (i + 1 >= end || text.charAt(i + 1) != ch) {
                     continue;
                 } else if (ch == '/') {
@@ -515,12 +542,13 @@ public final class DynamicQuery {
                     return 0;
                 }
                 marker = kind;
-            } else if (!(isNameChar(ch) || ch == ' ' || ch == '=' || ch == ':' || ch == '.' || ch == '?' || ch == ',' || ch == '(' || ch == ')'
-                    || quotes == 1 && (ch == '&' || ch == '%' || ch == '+'))) {
+            } else if (!(isNameChar(ch) || ch == ' ' || ch == '=' || ch == ':' || ch == '.' || ch == '?' || ch == ',' || ch == '(' || ch == ')' || ch == '@'
+                    || ch == '!' || ch == '~' || ch == '^' || ch == '|' || ch == '<' || ch == '>' || ch == ';'
+                    || (quotes & 1) != 0 && (ch == '&' || ch == '%' || ch == '+'))) {
                 return 0;
             }
         }
-        if (quotes != 2 || marker == 0) {
+        if ((quotes & 1) != 0 || marker == 0) {
             return 0;
         }
         if (marker == QUOTED_SLASHES || beforeQuote == ' ') {
@@ -2279,7 +2307,8 @@ public final class DynamicQuery {
          * @return this {@link SelectClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
          * @throws IllegalArgumentException if a non-empty input yields an empty snapshot, or any
-         *                                  snapshotted key or value is {@code null}, empty, blank, or contains an unterminated block comment
+         *                                  snapshotted key or value is not a string (a raw {@code Map}), is {@code null}, empty, blank, or
+         *                                  contains an unterminated block comment
          */
         public SelectClause append(final Map<String, String> columnAliases) {
             assertNotClosed();

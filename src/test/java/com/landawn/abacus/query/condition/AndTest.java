@@ -419,4 +419,63 @@ public class AndTest extends TestBase {
         final IllegalArgumentException nullEx = assertThrows(IllegalArgumentException.class, () -> And.ofValidated(null));
         assertTrue(nullEx.getMessage().contains("conditions"), nullEx.getMessage());
     }
+
+    @Test
+    void testOfValidatedRejectsNullElementsAndNonPredicateExpressions() {
+        assertThrows(IllegalArgumentException.class, () -> And.ofValidated(Arrays.asList(new Equal("a", 1), null)));
+        assertThrows(IllegalArgumentException.class, () -> And.ofValidated(List.of(Filters.expr("ORDER BY a"))));
+        assertThrows(IllegalArgumentException.class, () -> And.ofValidated(List.of(Filters.expr("ON a = b"))));
+        assertThrows(IllegalArgumentException.class, () -> And.ofValidated(List.of(Filters.expr("/* only a comment */"))));
+        assertThrows(IllegalArgumentException.class, () -> new And(new Equal("a", 1)).and(And.ofValidated(List.of(Filters.expr("ORDER BY a")))));
+
+        assertEquals(new And(new Equal("a", 1), Filters.expr("b > 2")), And.ofValidated(List.of(new Equal("a", 1), Filters.expr("b > 2"))));
+    }
+
+    /** A custom operand whose reported operator can change after it has been composed. */
+    private static final class SwitchableEqual extends Equal {
+        private volatile Operator reported = Operator.EQUAL;
+
+        SwitchableEqual(final String propName, final Object propValue) {
+            super(propName, propValue);
+        }
+
+        @Override
+        public Operator operator() {
+            return reported;
+        }
+    }
+
+    @Test
+    void testAndChainWithCustomOperandIsLinearButStillRechecksIt() {
+        final SwitchableEqual custom = new SwitchableEqual("x", -1);
+        And chain = new And(custom);
+
+        // Each append used to re-walk the whole prefix once it held a custom operand (about 12 s for 20k).
+        final long start = System.nanoTime();
+        for (int i = 0; i < 20_000; i++) {
+            chain = chain.and(new Equal("x", i));
+        }
+        assertTrue(System.nanoTime() - start < 3_000_000_000L, "chain took too long");
+        assertEquals(20_001, chain.conditions().size());
+
+        // The carried-forward custom operand is still rechecked on every later append.
+        final And prefix = chain;
+        custom.reported = Operator.WHERE;
+        final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> prefix.and(new Equal("y", 1)));
+        assertTrue(ex.getMessage().contains("composable method 'and'"), ex.getMessage());
+        custom.reported = Operator.EQUAL;
+        assertEquals(20_002, prefix.and(new Equal("y", 1)).conditions().size());
+
+        // A custom operand appended later is carried forward as well.
+        final SwitchableEqual late = new SwitchableEqual("z", 1);
+        final And withLate = new And(new Equal("a", 1)).and(late).and(new Equal("b", 2));
+        late.reported = Operator.ORDER_BY;
+        assertThrows(IllegalArgumentException.class, () -> withLate.and(new Equal("c", 3)));
+
+        // A trusted prefix (unknown operand set) is walked once, then its custom operand is carried forward.
+        final SwitchableEqual trusted = new SwitchableEqual("t", 1);
+        final And fromTrusted = And.ofValidated(List.of(trusted, new Equal("u", 2))).and(new Equal("v", 3));
+        trusted.reported = Operator.WHERE;
+        assertThrows(IllegalArgumentException.class, () -> fromTrusted.and(new Equal("w", 4)));
+    }
 }

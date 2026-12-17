@@ -354,10 +354,23 @@ class QueryBuilderDialectRegressionTest {
     void testSetOperandsAllowLeadingCommentsAndFromlessSelects() {
         for (final String operand : List.of("/* hint */ SELECT 1", "-- a note\nSELECT 2", "/* SELECT ( */ -- )\nselect abs(-3)")) {
             assertSql("SELECT id FROM a UNION ALL " + operand, List.of(), PSC.select("id").from("a").unionAll(operand).build());
-            assertTrue(AbstractQueryBuilder.isInlineQuery(operand), operand);
         }
         final String cte = "(WITH unused AS (SELECT 1) SELECT 2)";
         assertSql("SELECT id FROM a UNION " + cte, List.of(), PSC.select("id").from("a").union(cte).build());
+        assertSql("SELECT id FROM a UNION (-- c\n(WITH unused AS (SELECT 1) SELECT 2))", List.of(),
+                PSC.select("id").from("a").union("(-- c\n(WITH unused AS (SELECT 1) SELECT 2))").build());
+        // A bare WITH cannot follow a set operator in any mainstream dialect: it is accepted only inside parentheses.
+        for (final String bare : List.of("WITH x AS (SELECT 1 AS id) SELECT id FROM x", "-- c\nWITH x AS (SELECT 1) SELECT 2",
+                "/* c */ with x AS (SELECT 1) SELECT 2")) {
+            final IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> PSC.select("id").from("a").union(bare), bare);
+            assertTrue(e.getMessage().contains("a WITH clause only inside parentheses"), e.getMessage());
+            assertThrows(IllegalArgumentException.class, () -> PSC.select("id").from("a").intersect(bare), bare);
+            assertThrows(IllegalArgumentException.class, () -> PSC.select("id").from("a").append(Criteria.builder().union(Filters.subQuery(bare)).build()),
+                    bare);
+        }
+        // The same text stays valid as an IN operand, which is not a set-operation slot.
+        assertSql("SELECT id FROM a WHERE id IN (WITH x AS (SELECT 1 AS id) SELECT id FROM x)", List.of(),
+                PSC.select("id").from("a").where(Filters.in("id", Filters.subQuery("WITH x AS (SELECT 1 AS id) SELECT id FROM x"))).build());
         final String mysqlComment = "# explanation\nSELECT 2";
         assertSql("SELECT id FROM a UNION " + mysqlComment, List.of(), dialect(PSC, "MySQL").select("id").from("a").union(mysqlComment).build());
         final SqlBuilder pg = dialect(PSC, "PostgreSQL").select("id").from("a");
@@ -398,13 +411,13 @@ class QueryBuilderDialectRegressionTest {
     void testDefaultOperandDollarQuotesAfterTriviaAndInCtes() {
         for (final String literal : List.of("$$)$$", "$tag$)$tag$")) {
             for (final String operand : List.of("SELECT " + literal, "/* hint */ SELECT " + literal, "-- note\nSELECT " + literal,
-                    "/* hint */ SELECT " + literal + " FROM t", "WITH c AS (SELECT " + literal + ") SELECT * FROM c", "(SELECT " + literal + " FROM t)")) {
+                    "/* hint */ SELECT " + literal + " FROM t", "(WITH c AS (SELECT " + literal + ") SELECT * FROM c)", "(SELECT " + literal + " FROM t)")) {
                 final SqlBuilder builder = PSC.select("id").from("a");
                 assertThrows(IllegalArgumentException.class, () -> builder.union(operand + ")"), operand);
                 assertSql("SELECT id FROM a UNION " + operand, List.of(), builder.union(operand).build());
             }
         }
-        for (final String operand : List.of("/* hint */ SELECT $$($$", "WITH c AS (SELECT 1) SELECT $tag$($tag$ FROM c")) {
+        for (final String operand : List.of("/* hint */ SELECT $$($$", "(WITH c AS (SELECT 1) SELECT $tag$($tag$ FROM c)")) {
             assertSql("SELECT id FROM a UNION " + operand, List.of(), PSC.select("id").from("a").union(operand).build());
         }
         // A reusable operand must also pass the shared read-query check. Without dollar quoting
@@ -413,6 +426,7 @@ class QueryBuilderDialectRegressionTest {
         assertFalse(SqlParser.isSyntacticallyReadQuery(ambiguous));
         final SqlBuilder builder = PSC.select("id").from("a");
         assertThrows(IllegalArgumentException.class, () -> builder.union(ambiguous));
+        assertThrows(IllegalArgumentException.class, () -> builder.union("(" + ambiguous + ")"));
         assertSql("SELECT id FROM a", List.of(), builder.build());
     }
 

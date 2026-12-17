@@ -105,6 +105,13 @@ public class Junction extends ComposableCondition {
     private transient boolean operandsValidated;
 
     /**
+     * For a validated standard junction that is not {@link #operandsValidated}: the operands that lack a stable
+     * predicate shape and must be rechecked when the junction is composed again. {@code null} when unknown
+     * (trusted or deserialized instances) or when there are none.
+     */
+    private transient UnstableOperand unstableOperands;
+
+    /**
      * The conditions combined by this junction, in the order they are joined in the generated SQL.
      * Set once in the constructor and not modified afterwards; the public constructors store a
      * defensive copy of the caller-supplied conditions. Exposed to callers as an immutable view
@@ -147,14 +154,67 @@ public class Junction extends ComposableCondition {
 
     // Flat And.and / Or.or chaining must also recheck custom descendants. Carry forward the
     // validated prefix for built-in predicates so appending one operand needs only one new check.
+    // The prefix's operands without a stable predicate shape are carried forward too, so a chain
+    // that holds a custom condition rechecks only those operands instead of the whole prefix
+    // (which made an n-step chain quadratic).
     Junction(final Junction previous, final Condition extra, final String method) {
         super(previous.operator);
+        UnstableOperand unstable = null;
         if (!previous.hasValidatedOperands()) {
-            validateComposableOperand(previous, method);
+            unstable = previous.unstableOperands;
+            if (unstable == null) {
+                // Unknown set (trusted factory or deserialized prefix): walk it once, then remember
+                // which operands later appends must recheck.
+                validateComposableOperand(previous, method);
+                unstable = collectUnstableOperands(previous.conditions);
+            } else {
+                // Stable operands cannot change shape. A custom operand can, so recheck it; a cycle
+                // back through the prefix also revisits that operand, so its own check detects it.
+                for (UnstableOperand u = unstable; u != null; u = u.next()) {
+                    if (containsNonPredicateComponent(u.condition())) {
+                        // Throw here with the message a full walk of the prefix produces. Re-walking instead would ask
+                        // the custom operand again, and one that answers differently the second time would slip through.
+                        throw new IllegalArgumentException(
+                                "Condition " + describeForMessage(previous) + " cannot be used in composable method '" + method + "'");
+                    }
+                }
+            }
         }
         validateComposableOperand(extra, method);
         conditions = previous.conditions.isEmpty() ? List.of(extra) : new AppendedOperands(previous.conditions, extra);
-        operandsValidated = previous.hasValidatedOperands() && hasStablePredicateShape(extra);
+        if (!hasStablePredicateShape(extra)) {
+            unstable = new UnstableOperand(extra, unstable);
+        }
+        unstableOperands = unstable;
+        operandsValidated = unstable == null;
+    }
+
+    /** A persistent (shared-tail) list of operands that lack a stable predicate shape, newest first. */
+    private record UnstableOperand(Condition condition, UnstableOperand next) {
+    }
+
+    private static UnstableOperand collectUnstableOperands(final List<Condition> operands) {
+        UnstableOperand unstable = null;
+        for (final Condition operand : operands) {
+            if (!hasStablePredicateShape(operand)) {
+                unstable = new UnstableOperand(operand, unstable);
+            }
+        }
+        return unstable;
+    }
+
+    /**
+     * Checks a trusted factory's operand list without walking any subtree: rejects {@code null} elements and a raw
+     * {@link SqlExpression} operand whose text is not a predicate. A {@code SqlExpression} has a stable predicate shape,
+     * so {@link #markOperandsValidated()} would otherwise mark it validated without its text ever being classified.
+     */
+    static void checkTrustedOperands(final List<? extends Condition> operands) {
+        for (final Condition operand : operands) {
+            N.checkArgNotNull(operand, cs.condition);
+            if (operand instanceof SqlExpression && containsNonPredicateComponent(operand)) {
+                throw new IllegalArgumentException("Condition " + describeForMessage(operand) + " cannot be used in a junction constructor");
+            }
+        }
     }
 
     /**
@@ -266,6 +326,7 @@ public class Junction extends ComposableCondition {
      *             element is or contains a {@link Criteria}, a null or clause operator (WHERE, JOIN variants, ORDER_BY, etc.),
      *             an {@code ON}/{@code USING} connector, an
      *             {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery},
+     *             a {@link SqlExpression} whose text begins with a recognized clause (such as {@code WHERE}) or with {@code ON}/{@code USING},
      *             or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     public Junction(final Operator operator, final Condition... conditions) {
@@ -308,6 +369,7 @@ public class Junction extends ComposableCondition {
      *             element is or contains a {@link Criteria}, a null or clause operator (WHERE, JOIN variants, ORDER_BY, etc.),
      *             an {@code ON}/{@code USING} connector, an
      *             {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery},
+     *             a {@link SqlExpression} whose text begins with a recognized clause (such as {@code WHERE}) or with {@code ON}/{@code USING},
      *             or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     public Junction(final Operator operator, final Collection<? extends Condition> conditions) {
@@ -415,15 +477,19 @@ public class Junction extends ComposableCondition {
     // The constructors snapshot the entire sequence before any callback. Even an operator()
     // implementation can modify the caller's list or array while validating the first operand.
     private boolean validateConstructorOperands() {
-        boolean stable = isStandardJunction(this);
+        final boolean standard = isStandardJunction(this);
+        UnstableOperand unstable = null;
         for (final Condition condition : conditions) {
             N.checkArgNotNull(condition, cs.condition);
             if (containsNonPredicateComponent(condition)) {
                 throw new IllegalArgumentException("Condition " + describeForMessage(condition) + " cannot be used in a junction constructor");
             }
-            stable = stable && hasStablePredicateShape(condition);
+            if (standard && !hasStablePredicateShape(condition)) {
+                unstable = new UnstableOperand(condition, unstable);
+            }
         }
-        return stable;
+        unstableOperands = unstable;
+        return standard && unstable == null;
     }
 
     /**

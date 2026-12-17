@@ -111,7 +111,7 @@ public class IsNotNaN extends IsNot {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      */
     public IsNotNaN(final String propName) {
-        super(propName, NAN);
+        super(propName, NAN, true);
     }
 
 }

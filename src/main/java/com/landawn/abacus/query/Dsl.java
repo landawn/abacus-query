@@ -424,6 +424,10 @@ public final class Dsl {
      * are rendered according to this DSL's naming policy. Values will be provided as parameters
      * when executing the query. The supplied array is snapshotted before the builder is returned.</p>
      *
+     * <p>Every name must render to a distinct target column. A repeated target (such as {@code insert("id", "id")}, or two
+     * properties mapped to the same column) is rejected with an {@code IllegalArgumentException} when {@code into(...)}
+     * renders the column list.</p>
+     *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
      * String sql = PSC.insert("firstName", "lastName", "email")
@@ -445,6 +449,10 @@ public final class Dsl {
      *
      * <p>This method provides flexibility when column names are dynamically generated or come from
      * a collection. Property names are rendered according to this DSL's naming policy.</p>
+     *
+     * <p>Every name must render to a distinct target column. A repeated target (such as {@code insert(List.of("id", "id"))},
+     * or two properties mapped to the same column) is rejected with an {@code IllegalArgumentException} when
+     * {@code into(...)} renders the column list.</p>
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -481,7 +489,9 @@ public final class Dsl {
      *
      * @param props map of property names to their values
      * @return a new SqlBuilder instance configured for INSERT operation
-     * @throws IllegalArgumentException if props is null or empty, or contains a non-string, blank, or duplicate key
+     * @throws IllegalArgumentException if props is null or empty, or contains a non-string, blank, or duplicate key.
+     *         The subsequent {@code into(...)} call also rejects distinct keys that render as the same target column,
+     *         such as {@code firstName} and {@code first_name} under snake case.
      */
     public SqlBuilder insert(final Map<String, Object> props) {
         final Map<String, Object> propsSnapshot = props == null ? null : QueryUtil.copyDistinctKeys(props, cs.props);
@@ -1054,7 +1064,7 @@ public final class Dsl {
      * @throws IllegalArgumentException if expr is null, empty, or blank
      */
     public SqlBuilder select(final String expr) {
-        AbstractQueryBuilder.checkSqlFragmentNotBlank(expr, "expr");
+        AbstractQueryBuilder.checkSqlFragmentNotBlank(expr, cs.expr);
 
         return createColumnBuilder(OperationType.QUERY, Collections.singletonList(expr));
     }
@@ -1553,8 +1563,8 @@ public final class Dsl {
      * }</pre>
      *
      * @param entityClass the entity class to select from
-     * @param tableAlias the table alias to use (with {@code includeSubEntityProperties}, for an entity that declares a mapped sub-entity
-     *        property, a {@code null}, empty, or blank alias falls back to the entity's
+     * @param tableAlias the table alias to use (with {@code includeSubEntityProperties}, when the generated FROM clause lists at least
+     *        one sub-entity table, a {@code null}, empty, or blank alias falls back to the entity's
      *        {@code @Table} alias, keeping the parent columns qualified next to the sub-entity tables; if the entity declares no
      *        {@code @Table} alias either, the parent columns and the property references of later WHERE, ORDER BY and ON clauses
      *        are qualified with the bare mapped table name, as in {@code FROM users, addresses WHERE users.id = ?})
@@ -1567,7 +1577,8 @@ public final class Dsl {
      *                                  dialect, such as {@code t -- note}, or {@code #tmp} on MySQL; when {@code includeSubEntityProperties} is
      *                                  {@code true} and the entity declares a mapped sub-entity property, also {@code t // note} on any dialect,
      *                                  and each included sub-entity's mapped table name is checked the same way), or if
-     *                                  {@code tableAlias} (or the {@code @Table} alias it falls back to, or an included sub-entity's {@code @Table} alias)
+     *                                  {@code tableAlias} (or the {@code @Table} alias it falls back to, which is checked only when the FROM clause
+     *                                  lists a sub-entity table, or an included sub-entity's {@code @Table} alias)
      *                                  has a line break, SQL comment, incomplete {@code AS} declaration or invalid quoted identifier,
      *         or if two included sub-entity properties would read the same table reference (same table and alias; a
      *         self-referencing sub-entity property is not expanded)
@@ -1586,7 +1597,11 @@ public final class Dsl {
         try {
             if (includesSubEntityTables) {
                 final List<String> selectTableNames = builder.buildValidatedSubEntityFromTableRefs(entityClass, tableAlias, builder._propOrColumnNames);
-                return builder.from(entityClass, selectTableNames);
+                // Like selectFrom(List): the @Table alias fallback applies only when the FROM clause actually lists a
+                // sub-entity table, not when every sub-entity column has been excluded.
+                if (selectTableNames.size() > 1) {
+                    return builder.from(entityClass, selectTableNames);
+                }
             }
 
             return builder.from(entityClass, tableAlias);
@@ -1717,8 +1732,8 @@ public final class Dsl {
      *                                  included property name, carries a blank (including Unicode space and ASCII control characters), quoted, invalid as a qualifier, or comment-bearing table or
      *                                  class alias, resolves to no selectable property, or has an entity class that is
      *                                  not a valid entity bean class and lists no included property names (or that is
-     *                                  neither a bean nor a {@code Map} type and has a table alias; otherwise the included
-     *                                  property names of a non-bean class are rendered as written); two included
+     *                                  neither a bean nor a {@code Map} type and has a table alias). A Map selection
+     *                                  with a table alias qualifies its plain column names with that alias. Two included
      *                                  sub-entity properties that would read the same table reference (same table and
      *                                  alias), or a selected sub-entity property that references the entity's own class,
      *                                  are rejected by the {@code from(...)} call that renders the selection
@@ -1778,8 +1793,8 @@ public final class Dsl {
      *                                  comment-bearing table or class alias, resolves to no properties in total, or
      *                                  contains a selection whose entity class is not a valid entity bean class and that
      *                                  lists no included property names (or whose class is neither a bean nor a
-     *                                  {@code Map} type and that has a table alias; otherwise the included property names
-     *                                  of a non-bean class are rendered as written); two included sub-entity properties
+     *                                  {@code Map} type and that has a table alias). A Map selection with a table alias
+     *                                  qualifies its plain column names with that alias. Two included sub-entity properties
      *                                  that would read the same table reference (same table and alias), or a selected
      *                                  sub-entity property that references the entity's own class, are rejected by the
      *                                  {@code from(...)} call that renders the selections

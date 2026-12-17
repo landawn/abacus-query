@@ -1146,6 +1146,13 @@ public class SqlMapperTest extends TestBase {
         // missing or empty, by its 1-based position among the <sql> elements.
         @Test
         void testLoadErrorNamesTheOffendingDefinition() {
+            final String ambiguous = "<sqlMapper><sql id=\"flags\">SELECT flags # ? FROM t</sql></sqlMapper>";
+            final IllegalArgumentException rejected = assertThrows(IllegalArgumentException.class,
+                    () -> SqlMapper.loadFrom(new ByteArrayInputStream(ambiguous.getBytes(StandardCharsets.UTF_8))));
+            assertTrue(rejected.getMessage().contains("definition 'flags'"), rejected.getMessage());
+            assertTrue(rejected.getMessage().contains("Ambiguous '#' line"), rejected.getMessage());
+            assertThrows(IllegalArgumentException.class, () -> QueryUtil.positionalParameterOffsets("SELECT flags # ? FROM t"));
+
             String blankBody = "<sqlMapper><sql id=\"ok\">select 1</sql><sql id=\"q\">   </sql></sqlMapper>";
             IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
                     () -> SqlMapper.loadFrom(new ByteArrayInputStream(blankBody.getBytes(StandardCharsets.UTF_8))));

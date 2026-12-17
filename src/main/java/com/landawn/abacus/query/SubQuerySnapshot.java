@@ -109,12 +109,12 @@ final class SubQuerySnapshot extends SubQuery {
         // Capture the binding list once in SubQuery. Scanning a live list for mutable elements before copying
         // it could miss an array added between the two reads and subsequently expose the owned array.
         super(sql, true, parameters);
-        this.sqlPolicy = N.checkArgNotNull(sqlPolicy, "sqlPolicy");
+        this.sqlPolicy = N.checkArgNotNull(sqlPolicy, cs.sqlPolicy);
         this.hasGeneratedParameterPlaceholder = hasGeneratedParameterPlaceholder;
         this.requiresSetOperationIsolation = requiresSetOperationIsolation;
-        this.namedParameterNameOccurrences = N.checkArgNotNull(namedParameterNameOccurrences, "namedParameterNameOccurrences");
-        this.generatedNamedParameterNames = N.checkArgNotNull(generatedNamedParameterNames, "generatedNamedParameterNames");
-        this.renderedNamedParameterTokens = N.checkArgNotNull(renderedNamedParameterTokens, "renderedNamedParameterTokens");
+        this.namedParameterNameOccurrences = N.checkArgNotNull(namedParameterNameOccurrences, cs.namedParameterNameOccurrences);
+        this.generatedNamedParameterNames = N.checkArgNotNull(generatedNamedParameterNames, cs.generatedNamedParameterNames);
+        this.renderedNamedParameterTokens = N.checkArgNotNull(renderedNamedParameterTokens, cs.renderedNamedParameterTokens);
     }
 
     // Keep the protected hook accessible to parent builders in this package.

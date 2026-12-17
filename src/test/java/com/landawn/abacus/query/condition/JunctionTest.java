@@ -401,14 +401,14 @@ public class JunctionTest extends TestBase {
         };
         final Or shared = new Or(custom, custom);
         assertDoesNotThrow(() -> new Where(shared));
-        assertFalse(AbstractCondition.containsOnOrUsing(shared));
+        assertFalse(AbstractCondition.containsNonPredicateComponent(shared));
 
         child[0] = custom;
         assertThrows(IllegalArgumentException.class, () -> new Not(custom));
-        assertThrows(IllegalArgumentException.class, () -> AbstractCondition.containsOnOrUsing(custom));
+        assertThrows(IllegalArgumentException.class, () -> AbstractCondition.containsNonPredicateComponent(custom));
         // The cycle can also be wholly below the root being checked.
         assertThrows(IllegalArgumentException.class, () -> new Where(shared));
-        assertThrows(IllegalArgumentException.class, () -> AbstractCondition.containsOnOrUsing(shared));
+        assertThrows(IllegalArgumentException.class, () -> AbstractCondition.containsNonPredicateComponent(shared));
         child[0] = shared;
         assertThrows(IllegalArgumentException.class, () -> new Where(shared));
         assertThrows(IllegalArgumentException.class, () -> custom.and(Filters.eq("active", true)));
@@ -1408,7 +1408,6 @@ public class JunctionTest extends TestBase {
         assertFalse(nullAnd1.hasValidatedOperands());
         assertFalse(nullAnd1.operandsToCheck().hasNext());
         assertFalse(AbstractCondition.containsNonPredicateComponent(nullAnd1));
-        assertFalse(AbstractCondition.containsOnOrUsing(nullAnd1));
         assertSame(ImmutableList.empty(), nullAnd1.parameters());
         final List<Object> nullAppended = new ArrayList<>();
         nullAnd1.appendParametersTo(nullAppended);
@@ -1482,5 +1481,30 @@ public class JunctionTest extends TestBase {
         assertEquals(outerOr1.hashCode(), outerOr2.hashCode());
         assertEquals(List.of(3), outerOrWithNull.parameters());
         assertEquals("((1 = 0) OR (c = 3))", outerOrWithNull.toSql(NamingPolicy.NO_CHANGE));
+    }
+
+    @Test
+    void testChainRecheckRejectsOperandThatTurnsIntoClauseOnlyOnce() {
+        final boolean[] armed = { false };
+        // Reports WHERE on exactly one read after being armed, EQUAL otherwise.
+        final Condition flipping = new Equal("a", 1) {
+            @Override
+            public Operator operator() {
+                if (armed[0]) {
+                    armed[0] = false;
+                    return Operator.WHERE;
+                }
+                return Operator.EQUAL;
+            }
+        };
+
+        final And prefix = new And(Filters.eq("x", 1)).and(flipping);
+        armed[0] = true;
+
+        final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> prefix.and(Filters.eq("z", 3)));
+        assertEquals("Condition And with operator 'AND' cannot be used in composable method 'and'", ex.getMessage());
+
+        // Unarmed, the same prefix still composes.
+        assertEquals("((x = 1) AND (a = 1) AND (z = 3))", prefix.and(Filters.eq("z", 3)).toString());
     }
 }

@@ -116,7 +116,7 @@ public class IsInfinite extends Is {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      */
     public IsInfinite(final String propName) {
-        super(propName, INFINITE);
+        super(propName, INFINITE, true);
     }
 
 }

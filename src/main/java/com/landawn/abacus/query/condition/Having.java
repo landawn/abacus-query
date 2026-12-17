@@ -130,6 +130,7 @@ public class Having extends Clause {
      *             a {@link Criteria}, a standalone {@link SubQuery}, another clause, an
      *             {@code ON}/{@code USING} condition, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery
      *             operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted),
+     *             a {@link SqlExpression} whose text begins with a recognized clause (such as {@code WHERE}) or with {@code ON}/{@code USING},
      *             or a {@link SqlExpression} with no SQL tokens or an unterminated block comment — none of which can be nested inside a clause.
      *             An empty {@link Junction} is accepted and renders its Boolean identity (for example {@code HAVING 1 = 0})
      */

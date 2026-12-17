@@ -1074,4 +1074,43 @@ public class JoinTest extends TestBase {
             assertEquals("JOIN " + bracketAliasEntity + " ON a.id = b.id", join.toSql(NamingPolicy.NO_CHANGE));
         }
     }
+
+    // MySQL/MariaDB execute the body of /*! ... */ and /*M! ... */, so a connector there is a top-level connector.
+    @Test
+    void testExecutableCommentConnectorIsRejected() {
+        for (final String entity : List.of("orders o /*! ON 1=1 */", "orders o /*!50000 ON 1=1 */", "t /*M! USING (x) */", "t /*m!100000 using (x) */",
+                "fn(#{x}) b /*! ON 1=1 */", "(SELECT #{x} AS x) b /*! USING (id) */", "(SELECT 'a\\'b') AS \"name\\\" ON 1=1")) {
+            assertThrows(IllegalArgumentException.class, () -> new CrossJoin(entity), entity);
+            assertThrows(IllegalArgumentException.class, () -> new LeftJoin(entity, ON_AB), entity);
+            assertThrows(IllegalArgumentException.class, () -> new Join(List.of("a", entity), ON_AB), entity);
+        }
+
+        // Ordinary comments and optimizer hints stay opaque, and an executable comment without a connector is accepted.
+        assertEquals("CROSS JOIN t /*+ hint ON */", new CrossJoin("t /*+ hint ON */").toString());
+        assertEquals("CROSS JOIN t /* ON */", new CrossJoin("t /* ON */").toString());
+        assertEquals("LEFT JOIN t /*! STRAIGHT */ ON a.id = b.id", new LeftJoin("t /*! STRAIGHT */", ON_AB).toString());
+    }
+
+    // A "/*!" inside a quoted identifier or string opens nothing, so it cannot pair with the real executable comment's "*/".
+    @Test
+    void testExecutableCommentConnectorAfterQuotedOpenerIsRejected() {
+        for (final String entity : List.of("b `/*!` /*! ON 1=1 */", "b \"/*!\" /*! ON 1=1 */", "b 'x/*!' /*M! USING (x) */")) {
+            assertThrows(IllegalArgumentException.class, () -> new CrossJoin(entity), entity);
+            assertThrows(IllegalArgumentException.class, () -> new LeftJoin(entity, ON_AB), entity);
+        }
+        assertEquals("CROSS JOIN b `/*!` /*! STRAIGHT */", new CrossJoin("b `/*!` /*! STRAIGHT */").toString());
+    }
+
+    // Plain aliased names that merely contain the letters "on"/"using" take the cheap path, and stay accepted; a real
+    // connector word in plain text is still rejected.
+    @Test
+    void testPlainWordEntitiesContainingConnectorLetters() {
+        for (final String entity : List.of("transactions t", "sessions AS s", "locations l", "db.regions r", "connections", "usings u")) {
+            assertEquals("LEFT JOIN " + entity + " ON a.id = b.id", new LeftJoin(entity, ON_AB).toString(), entity);
+        }
+
+        for (final String entity : List.of("t ON x", "t.on", "t using", "t On")) {
+            assertThrows(IllegalArgumentException.class, () -> new CrossJoin(entity), entity);
+        }
+    }
 }

@@ -66,12 +66,10 @@ public abstract class AbstractBetween extends ComposableCondition {
     private final Object maxValue;
 
     /**
-     * Whether {@link #parameters()} must rebuild its result on every call instead of memoizing it: {@code true}
-     * when either bound is an array, {@code Date}, {@code Calendar} or a nested {@link Condition} (a
-     * {@link SubQuery} or a {@link SqlExpression} subclass; a bound whose class is exactly {@link SqlExpression}
-     * never has parameters and does not count). Computed once at construction because the bounds are
-     * immutable afterwards. A nested condition counts as mutable because its own {@code parameters()} may hand
-     * out fresh defensive copies that a memoized outer list would otherwise share across calls.
+     * Whether {@link #parameters()} must rebuild its result on every call. Arrays, dates, calendars and
+     * nested conditions that supply parameters require defensive copies. All {@link SqlExpression}
+     * instances, including subclasses, have an empty parameter list. The bounds are immutable after
+     * construction, so this decision is made once.
      */
     private final boolean rebuildParametersPerCall;
 
@@ -107,7 +105,8 @@ public abstract class AbstractBetween extends ComposableCondition {
      * @throws IllegalArgumentException if {@code operator} is {@code null} or is neither {@link Operator#BETWEEN} nor {@link Operator#NOT_BETWEEN},
      *                                  if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
      *                                  if either bound is {@code null}, a {@link NamedProperty}, an ordinary predicate or query clause,
-     *                                  a {@link SqlExpression} with no SQL tokens or an unterminated block comment, an {@link All}, {@link Any}, or {@link Some}
+     *                                  a {@link SqlExpression} with no SQL tokens, that starts with a recognized clause (such as {@code WHERE})
+     *                                  or {@code ON}/{@code USING}, or that contains an unterminated block comment, an {@link All}, {@link Any}, or {@link Some}
      *                                  quantified operand, or a scalar {@link SubQuery} with a known, non-wildcard
      *                                  projection with a column count other than one, or if either bound is a cyclic object array
      */
@@ -117,11 +116,11 @@ public abstract class AbstractBetween extends ComposableCondition {
         checkPropName(propName);
         N.checkArgNotNull(minValue, cs.minValue);
         validateNonQuantifiedValueOperand(minValue, cs.minValue);
-        final Object minValueSnapshot = snapshotMutableValue(minValue);
+        final Object minValueSnapshot = snapshotOperand(minValue);
 
         N.checkArgNotNull(maxValue, cs.maxValue);
         validateNonQuantifiedValueOperand(maxValue, cs.maxValue);
-        final Object maxValueSnapshot = snapshotMutableValue(maxValue);
+        final Object maxValueSnapshot = snapshotOperand(maxValue);
 
         this.propName = propName;
         this.minValue = minValueSnapshot;
@@ -132,11 +131,11 @@ public abstract class AbstractBetween extends ComposableCondition {
     /**
      * Detects whether returning a memoized parameter list would expose a known mutable value: an array,
      * {@code Date} or {@code Calendar} bound, or a nested {@link Condition} whose spliced-in parameters may
-     * themselves be per-call defensive copies (excluding exact {@link SqlExpression}, which always has no parameters).
-     * Evaluated once at construction into {@link #rebuildParametersPerCall}.
+     * themselves be per-call defensive copies (excluding {@link SqlExpression}, whose final {@code parameters()} is always
+     * empty, subclasses included). Evaluated once at construction into {@link #rebuildParametersPerCall}.
      */
     private static boolean requiresPerCallParameters(final Object bound) {
-        return isSnapshotMutableValue(bound) || (bound instanceof Condition && bound.getClass() != SqlExpression.class);
+        return isSnapshotMutableValue(bound) || (bound instanceof Condition && !(bound instanceof SqlExpression));
     }
 
     /**
@@ -288,8 +287,8 @@ public abstract class AbstractBetween extends ComposableCondition {
      * }</pre>
      *
      * <p>The result is memoized only when each bound is a plain scalar (neither an array, {@code Date},
-     * {@code Calendar} nor a nested {@link Condition}) or exactly a {@link SqlExpression}, which has no
-     * parameters; otherwise a fresh list, holding fresh defensive copies of
+     * {@code Calendar} nor a nested {@link Condition}) or a {@link SqlExpression} (subclasses included).
+     * Other bounds require a fresh list holding fresh defensive copies of
      * any array/{@code Date}/{@code Calendar} values (including those spliced in from a nested condition), is
      * built on every call. Mutating one of these defensive array/date/calendar copies does not affect
      * this condition or a later call; other application-defined mutable values remain shared by reference.</p>
@@ -440,8 +439,8 @@ public abstract class AbstractBetween extends ComposableCondition {
         int h = 17;
         h = (h * 31) + ((propName == null) ? 0 : propName.hashCode());
         h = (h * 31) + ((op == null) ? 0 : op.hashCode());
-        h = (h * 31) + ConditionValues.hash(minValue, 0);
-        h = (h * 31) + ConditionValues.hash(maxValue, 0);
+        h = (h * 31) + operandHash(minValue, 0);
+        h = (h * 31) + operandHash(maxValue, 0);
 
         return h == 0 ? 1 : h;
     }
@@ -482,7 +481,7 @@ public abstract class AbstractBetween extends ComposableCondition {
         }
 
         final AbstractBetween other = (AbstractBetween) obj;
-        return N.equals(propName, other.propName) && N.equals(operator(), other.operator()) && ConditionValues.same(minValue, other.minValue, 0)
-                && ConditionValues.same(maxValue, other.maxValue, 0);
+        return N.equals(propName, other.propName) && N.equals(operator(), other.operator()) && sameOperand(minValue, other.minValue, 0)
+                && sameOperand(maxValue, other.maxValue, 0);
     }
 }

@@ -220,7 +220,7 @@ public class On extends Cell {
      *            query builders reject it. On the left side, {@code toString()} keeps the reference as written.
      * @throws IllegalArgumentException if {@code leftPropName} or {@code rightPropName} is {@code null}, empty, or blank,
      *                                  consists only of SQL comments, or contains an unterminated block comment,
-     *                                  or if {@code rightPropName} starts with a SQL clause or join connector
+     *                                  or if {@code rightPropName} starts with a recognized clause (such as {@code WHERE}) or {@code ON}/{@code USING}
      */
     public On(final String leftPropName, final String rightPropName) {
         this(createOnCondition(leftPropName, rightPropName), true);
@@ -265,7 +265,7 @@ public class On extends Cell {
      *            {@code LinkedHashMap} is used.
      * @throws IllegalArgumentException if {@code propNamePairs} is {@code null}, empty, or contains a null entry,
      *                                  {@code null}, empty, or blank keys or values, or a key or value consisting only of SQL comments or containing an unterminated block comment,
-     *                                  or if a value starts with a SQL clause or join connector
+     *                                  or if a value starts with a recognized clause (such as {@code WHERE}) or {@code ON}/{@code USING}
      */
     public On(final Map<String, String> propNamePairs) {
         this(createOnCondition(propNamePairs), true);
@@ -289,7 +289,7 @@ public class On extends Cell {
      * @return an {@link Equal} condition comparing the two columns
      * @throws IllegalArgumentException if {@code leftPropName} or {@code rightPropName} is {@code null}, empty, or blank,
      *                                  consists only of SQL comments, or contains an unterminated block comment,
-     *                                  or if {@code rightPropName} starts with a SQL clause or join connector
+     *                                  or if {@code rightPropName} starts with a recognized clause (such as {@code WHERE}) or {@code ON}/{@code USING}
      */
     static Condition createOnCondition(final String leftPropName, final String rightPropName) {
         Join.checkJoinFragment(leftPropName, "leftPropName");
@@ -324,7 +324,7 @@ public class On extends Cell {
      * @return a single Equal condition or an And condition combining multiple equalities
      * @throws IllegalArgumentException if {@code propNamePairs} is {@code null}, empty, or contains a null entry,
      *                                  {@code null}, empty, or blank keys or values, or a key or value consisting only of SQL comments or containing an unterminated block comment,
-     *                                  or if a value starts with a SQL clause or join connector
+     *                                  or if a value starts with a recognized clause (such as {@code WHERE}) or {@code ON}/{@code USING}
      */
     static Condition createOnCondition(final Map<String, String> propNamePairs) {
         if (propNamePairs == null) {

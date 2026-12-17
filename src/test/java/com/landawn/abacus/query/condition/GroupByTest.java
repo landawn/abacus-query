@@ -509,4 +509,16 @@ public class GroupByTest extends TestBase {
                 assertThrows(IllegalArgumentException.class, () -> GroupBy.of("a", SortDirection.ASC, "b", SortDirection.DESC, "c", null)).getMessage());
         assertThrows(IllegalArgumentException.class, () -> GroupBy.of("a", SortDirection.ASC, "b", SortDirection.DESC, "c /* open", SortDirection.ASC));
     }
+
+    @Test
+    void testEveryOverloadRejectsDuplicatePropertyNames() {
+        assertEquals("Duplicate property name: a", assertThrows(IllegalArgumentException.class, () -> new GroupBy("a", "b", "a")).getMessage());
+        assertEquals("Duplicate property name: a", assertThrows(IllegalArgumentException.class, () -> new GroupBy(List.of("a", "a"))).getMessage());
+        assertEquals("Duplicate property name: a",
+                assertThrows(IllegalArgumentException.class, () -> new GroupBy(List.of("a", "a"), SortDirection.ASC)).getMessage());
+        assertEquals("Duplicate property name: a",
+                assertThrows(IllegalArgumentException.class, () -> GroupBy.of("a", SortDirection.ASC, "a", SortDirection.DESC)).getMessage());
+
+        assertEquals("GROUP BY a, b", new GroupBy("a", "b").toSql(NamingPolicy.NO_CHANGE));
+    }
 }

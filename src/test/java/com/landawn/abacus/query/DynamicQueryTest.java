@@ -4147,4 +4147,169 @@ public class DynamicQueryTest extends TestBase {
         final IllegalArgumentException dashFromErr = assertThrows(IllegalArgumentException.class, () -> dashFrom.from().append("u ' /* '"));
         assertEquals("FROM clause must not contain an unterminated block comment", dashFromErr.getMessage());
     }
+
+    @Test
+    public void testTrailingLineCommentDoesNotDependOnLaterOracleQuote() {
+        // Oracle reads e'\' as the name e and the closed string '\', so "-- c" is a comment there. The q'...' that
+        // activates that reading arrives only in a later fragment or clause; the line feed must not depend on it.
+        Builder b = DynamicQuery.builder();
+        b.select().append("*");
+        b.from().append("t");
+        b.where().append("x = e'\\' -- c").and("y = q'[a]'");
+        b.limit(5);
+        assertEquals("SELECT * FROM t WHERE x = e'\\' -- c\n AND y = q'[a]' LIMIT 5", b.build());
+
+        b = DynamicQuery.builder();
+        b.select().append("*");
+        b.from().append("t");
+        b.where().append("x = e'\\' -- c");
+        b.orderBy().append("q'[a]'");
+        b.limit(5);
+        assertEquals("SELECT * FROM t WHERE x = e'\\' -- c\n ORDER BY q'[a]' LIMIT 5", b.build());
+    }
+
+    @Test
+    public void testTrailingLineCommentDoesNotDependOnLaterTripleQuoteOrByteString() {
+        // BigQuery: a backslash escapes a backtick, so "`--" closes the backtick name and starts a comment.
+        Builder b = DynamicQuery.builder();
+        b.select().append("`", "\\`");
+        b.where().and("`--");
+        b.where().and("'''");
+        b.append("c");
+        assertEquals("SELECT ` AS \\` WHERE `--\n AND ''' c", b.build());
+
+        // BigQuery: "#" opens a comment and so does a compact "--+" (MySQL reads that one as arithmetic).
+        b = DynamicQuery.builder();
+        b.select().append("c");
+        b.orderBy().append("'''");
+        b.having().and("''e'");
+        b.having().appendPlaceholders(1, "", "#'");
+        b.having().and("'");
+        b.union("'--+");
+        b.where().and("'");
+        assertEquals("SELECT c WHERE ' HAVING ''e'?#'\n AND ' UNION '--+\n ORDER BY '''", b.build());
+
+        // CockroachDB (activated by a later b'...' with a backslash) ends "--" only at '\n' and reads '#' as text.
+        b = DynamicQuery.builder();
+        b.select().append("c");
+        b.where().and("#'");
+        b.where().and("'--\r");
+        b.where().and("\\'B'");
+        b.groupBy().append("'");
+        assertEquals("SELECT c WHERE #'\n AND '--\r\n AND \\'B' GROUP BY '", b.build());
+    }
+
+    @Test
+    public void testLeadingHashFragmentIsAlsoReadAsComment() {
+        // A leading '#' is a comment after WHERE or AND. Checked on its own, the fragment lacks that keyword.
+        Builder b = DynamicQuery.builder();
+        b.select().append("*");
+        b.from().append("t");
+        b.where().append("a = 1").and("#x'\n//");
+        b.limit(5);
+        final String split = b.build();
+
+        b = DynamicQuery.builder();
+        b.select().append("*");
+        b.from().append("t");
+        b.where().append("a = 1 AND #x'\n//");
+        b.limit(5);
+        assertEquals(b.build(), split);
+        assertEquals("SELECT * FROM t WHERE a = 1 AND #x'\n//\n LIMIT 5", split);
+
+        b = DynamicQuery.builder();
+        b.select().append("*");
+        b.from().append("t");
+        b.union("#e'\n//");
+        b.limit(5);
+        assertEquals("SELECT * FROM t UNION #e'\n//\n LIMIT 5", b.build());
+
+        // "?#" is PostgreSQL's operator, so a postfix starting with '#' continues the placeholder: the quote after it opens a
+        // string there (with backslash escapes), and the later "'#" closes it and opens a MySQL hash comment.
+        b = DynamicQuery.builder();
+        b.select().append("c");
+        b.where().or("|");
+        b.where().appendPlaceholders(1, "", "#'\\'");
+        b.groupBy().append("'#");
+        b.append("=");
+        assertEquals("SELECT c WHERE |?#'\\'\n GROUP BY '#\n =", b.build());
+    }
+
+    @Test
+    public void testRepeatedHashLiteralsAfterOpenQuoteBuildInLinearTime() {
+        // After ESCAPE '\' the MySQL reading keeps a quote open. Each '#FF0000' literal used to copy and rescan the whole buffer.
+        final int count = 20_000;
+        final String sql = org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(10), () -> {
+            final Builder b = DynamicQuery.builder();
+            b.select().append("*");
+            b.from().append("t");
+            b.where().append("name LIKE 'a\\_%' ESCAPE '\\'");
+
+            for (int i = 0; i < count; i++) {
+                b.where().and(i % 2 == 0 ? "color = '#FF0000'" : "color <> '#FF0000;a@b!'");
+            }
+
+            b.limit(5);
+            return b.build();
+        });
+
+        // Only the first repetition needs a line feed: in the MySQL reading its "#FF0000'" is a comment.
+        assertEquals(1, sql.chars().filter(ch -> ch == '\n').count());
+        assertTrue(sql.endsWith(" AND color <> '#FF0000;a@b!' LIMIT 5"), sql.substring(sql.length() - 80));
+
+        // A different marker inside the literal still gets its full check and line feed.
+        final Builder b = DynamicQuery.builder();
+        b.select().append("*");
+        b.from().append("t");
+        b.where().append("name LIKE 'a\\_%' ESCAPE '\\'");
+        b.where().and("color = '#FF0000'");
+        b.where().and("color = '#FF0000'");
+        b.where().and("c = '#AB -- c'");
+        b.where().and("color = '#FF0000'");
+        b.limit(5);
+        assertEquals("SELECT * FROM t WHERE name LIKE 'a\\_%' ESCAPE '\\' AND color = '#FF0000'\n AND color = '#FF0000' AND c = '#AB -- c'\n"
+                + " AND color = '#FF0000' LIMIT 5", b.build());
+    }
+
+    @Test
+    public void testMultipleHashLiteralsPerFragmentAfterOpenQuote() {
+        final int count = 10_000;
+        for (final boolean merge : new boolean[] { false, true }) {
+            final String sql = org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(10), () -> {
+                final Builder b = DynamicQuery.builder();
+                b.select().append("*");
+                b.from().append(merge ? "t2 AS [Owner's]" : "t");
+                if (!merge) {
+                    b.where().append("name LIKE 'a\\_%' ESCAPE '\\'");
+                }
+                for (int i = 0; i < count; i++) {
+                    b.where().and("c = '#1' AND d = '#2'");
+                }
+                b.where().and("active = 1");
+                return b.build();
+            });
+            assertEquals(count * 2, sql.chars().filter(ch -> ch == '#').count());
+            assertTrue(sql.endsWith(" AND c = '#1' AND d = '#2' AND active = 1"));
+            assertEquals(1, sql.chars().filter(ch -> ch == '\n').count());
+        }
+    }
+
+    @Test
+    public void testRepeatedHashLiteralsAfterOpenBracketMergeInLinearTime() {
+        // [Owner's] leaves a quote open under the readings without bracket identifiers; every WHERE boundary used to rescan.
+        final int count = 20_000;
+        final String sql = org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(10), () -> {
+            final Builder b = DynamicQuery.builder();
+            b.select().append("*");
+            b.from().append("t2 AS [Owner's]");
+
+            for (int i = 0; i < count; i++) {
+                b.where().and("color = '#FF0000'");
+            }
+
+            return b.build();
+        });
+
+        assertTrue(sql.endsWith(" AND color = '#FF0000'"), sql.substring(sql.length() - 40));
+    }
 }

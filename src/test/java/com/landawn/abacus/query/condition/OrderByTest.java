@@ -552,4 +552,48 @@ public class OrderByTest extends TestBase {
                 assertThrows(IllegalArgumentException.class, () -> OrderBy.of("a", SortDirection.ASC, "b", SortDirection.DESC, "c", null)).getMessage());
         assertThrows(IllegalArgumentException.class, () -> OrderBy.of("a", SortDirection.ASC, "b", SortDirection.DESC, "c /* open", SortDirection.ASC));
     }
+
+    @Test
+    void testEveryOverloadRejectsDuplicatePropertyNames() {
+        assertEquals("Duplicate property name: a", assertThrows(IllegalArgumentException.class, () -> new OrderBy("a", "a")).getMessage());
+        assertEquals("Duplicate property name: a", assertThrows(IllegalArgumentException.class, () -> new OrderBy(List.of("b", "a", "a"))).getMessage());
+        assertEquals("Duplicate property name: b",
+                assertThrows(IllegalArgumentException.class, () -> new OrderBy(List.of("b", "a", "b"), SortDirection.DESC)).getMessage());
+        assertEquals("Duplicate property name: a",
+                assertThrows(IllegalArgumentException.class, () -> OrderBy.of("a", SortDirection.ASC, "a", SortDirection.DESC)).getMessage());
+        assertEquals("Duplicate property name: a", assertThrows(IllegalArgumentException.class, () -> Filters.orderBy("a", "a")).getMessage());
+
+        assertEquals("ORDER BY a, b", new OrderBy("a", "b").toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("ORDER BY a DESC, b DESC", new OrderBy(List.of("a", "b"), SortDirection.DESC).toSql(NamingPolicy.NO_CHANGE));
+    }
+
+    // Whitespace padding does not make a key distinct ("a" and " a" sort by the same column); case still does.
+    @Test
+    void testDuplicateCheckIgnoresWhitespacePadding() {
+        assertThrows(IllegalArgumentException.class, () -> Filters.orderBy("a", " a"));
+        assertThrows(IllegalArgumentException.class, () -> new OrderBy(List.of("a", "a ")));
+        assertThrows(IllegalArgumentException.class, () -> new OrderBy(List.of("a", "\ta"), SortDirection.DESC));
+        assertThrows(IllegalArgumentException.class, () -> OrderBy.of("a", SortDirection.ASC, " a", SortDirection.DESC));
+        assertThrows(IllegalArgumentException.class, () -> OrderBy.of("a", SortDirection.ASC, "b", SortDirection.DESC, "b　", SortDirection.ASC));
+        assertThrows(IllegalArgumentException.class, () -> Filters.groupBy("a", "a "));
+        assertEquals("GROUP BY a, A", Filters.groupBy("a", "A").toSql(NamingPolicy.NO_CHANGE));
+    }
+
+    // Map keys are distinct, but "a" and " a" name the same column: the Map overloads reject them like the list ones.
+    @Test
+    void testMapOverloadsRejectKeysThatDifferOnlyInPadding() {
+        final Map<String, SortDirection> padded = new LinkedHashMap<>();
+        padded.put("a", SortDirection.ASC);
+        padded.put(" a", SortDirection.DESC);
+        final IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> Filters.orderBy(padded));
+        assertEquals("Duplicate property name:  a", e.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> new OrderBy(padded));
+        assertThrows(IllegalArgumentException.class, () -> Filters.groupBy(padded));
+
+        final Map<String, SortDirection> distinct = new LinkedHashMap<>();
+        distinct.put("a", SortDirection.ASC);
+        distinct.put("A", SortDirection.DESC);
+        distinct.put("b", SortDirection.ASC);
+        assertEquals("ORDER BY a ASC, A DESC, b ASC", Filters.orderBy(distinct).toSql(NamingPolicy.NO_CHANGE));
+    }
 }

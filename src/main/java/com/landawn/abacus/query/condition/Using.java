@@ -34,6 +34,10 @@ import com.landawn.abacus.util.NamingPolicy;
  * It automatically performs an equi-join on the specified columns and, under standard SQL joined-table
  * semantics, exposes a single unqualified join column for each name. Explicit qualified projections remain
  * under the query author's control.
+ *
+ * <p>This condition has no target dialect. It accepts mixed digit-led identifiers such as MySQL's
+ * {@code 1st_col}, but not numeric literals. A query builder checks each rendered name against its
+ * dialect, so quote nonportable names when targeting another database.</p>
  * 
  * <p>Key advantages of USING over ON:
  * <ul>
@@ -144,15 +148,21 @@ public class Using extends Cell {
      * @param columnNames variable number of column names to join on.
      *                    All columns must exist in both tables with identical names. Must not be {@code null} or empty,
      *                    and individual names must not be {@code null}, empty, or blank. Names must be unqualified
-     *                    (cannot contain a {@code .}) and must each be a single column name (cannot contain {@code ,},
-     *                    {@code (}, or {@code )}).
+     *                    (cannot contain a {@code .}) and must each be a single, optionally quoted, column name (cannot contain
+     *                    {@code ,}, {@code (}, or {@code )}; an unquoted name also no whitespace or other non-identifier character such as
+     *                    {@code -}, and no numeric literal). Quoted names use {@code "..."}, {@code `...`} or {@code [...]}; a
+     *                    single-quoted {@code '...'} item is a string literal and is rejected.
      * @throws IllegalArgumentException if {@code columnNames} is {@code null}, empty, contains a {@code null}, empty,
      *                                  or blank entry, a qualified (dotted) column name, unquoted non-whitespace control characters,
      *                                  a name with unmatched quotes or brackets, quotes/brackets that do not delimit the whole name,
      *                                  an unquoted dollar-quote delimiter ({@code $$} or {@code $tag$}),
      *                                  a quoted name with an ambiguous backslash-escaped closing quote or an escaped {@code ]]}
-     *                                  followed by a SQL comment token, a name containing
-     *                                  {@code ,}, {@code (}, or {@code )}, or an unquoted name containing a SQL comment
+     *                                  followed by a SQL comment token or quote delimiter, a name containing
+     *                                  {@code ,}, {@code (}, or {@code )}, an unquoted name containing whitespace or another character
+     *                                  that cannot appear in an unquoted identifier (such as {@code ;}, {@code ?}, {@code *}, {@code :} or {@code -}),
+     *                                  a numeric literal or an unquoted name containing a positional parameter marker such as {@code $1},
+     *                                  a single-quoted ({@code '...'}) name,
+     *                                  or an unquoted name containing a SQL comment
      *                                  token ({@code --}, {@code //}, {@code #} outside a {@code ##name} identifier, or {@code /*}),
      *                                  including the start of a closed or nested block comment
      */
@@ -191,8 +201,10 @@ public class Using extends Cell {
      *
      * @param columnNames collection of column names to join on. Must not be {@code null} or empty, and individual
      *                    names must not be {@code null}, empty, or blank. Names must be unqualified
-     *                    (cannot contain a {@code .}) and must each be a single column name (cannot contain {@code ,},
-     *                    {@code (}, or {@code )}).
+     *                    (cannot contain a {@code .}) and must each be a single, optionally quoted, column name (cannot contain
+     *                    {@code ,}, {@code (}, or {@code )}; an unquoted name also no whitespace or other non-identifier character such as
+     *                    {@code -}, and no numeric literal). Quoted names use {@code "..."}, {@code `...`} or {@code [...]}; a
+     *                    single-quoted {@code '...'} item is a string literal and is rejected.
      *                    The collection is read once and snapshotted. Order matters for some databases; use a
      *                    {@code LinkedHashSet} or {@code List} to preserve insertion order.
      * @throws IllegalArgumentException if {@code columnNames} is {@code null}, empty, yields no elements when iterated,
@@ -201,8 +213,12 @@ public class Using extends Cell {
      *                                  a name with unmatched quotes or brackets, quotes/brackets that do not delimit the whole name,
      *                                  an unquoted dollar-quote delimiter ({@code $$} or {@code $tag$}),
      *                                  a quoted name with an ambiguous backslash-escaped closing quote or an escaped {@code ]]}
-     *                                  followed by a SQL comment token, a name containing
-     *                                  {@code ,}, {@code (}, or {@code )}, or an unquoted name containing a SQL comment
+     *                                  followed by a SQL comment token or quote delimiter, a name containing
+     *                                  {@code ,}, {@code (}, or {@code )}, an unquoted name containing whitespace or another character
+     *                                  that cannot appear in an unquoted identifier (such as {@code ;}, {@code ?}, {@code *}, {@code :} or {@code -}),
+     *                                  a numeric literal or an unquoted name containing a positional parameter marker such as {@code $1},
+     *                                  a single-quoted ({@code '...'}) name,
+     *                                  or an unquoted name containing a SQL comment
      *                                  token ({@code --}, {@code //}, {@code #} outside a {@code ##name} identifier, or {@code /*}),
      *                                  including the start of a closed or nested block comment
      */
@@ -449,7 +465,11 @@ public class Using extends Cell {
      *                                  an unquoted dollar-quote delimiter ({@code $$} or {@code $tag$}),
      *                                  a quoted name with an ambiguous backslash-escaped closing quote or an escaped {@code ]]}
      *                                  followed by a SQL comment token or quote delimiter, a name containing
-     *                                  {@code ,}, {@code (}, or {@code )}, or an unquoted name containing a SQL comment
+     *                                  {@code ,}, {@code (}, or {@code )}, an unquoted name containing whitespace or another character
+     *                                  that cannot appear in an unquoted identifier (such as {@code ;}, {@code ?}, {@code *}, {@code :} or {@code -}),
+     *                                  a numeric literal or an unquoted name containing a positional parameter marker such as {@code $1},
+     *                                  a single-quoted ({@code '...'}) name,
+     *                                  or an unquoted name containing a SQL comment
      *                                  token ({@code --}, {@code //}, {@code #} outside a {@code ##name} identifier, or {@code /*}),
      *                                  including the start of a closed or nested block comment
      */
@@ -487,7 +507,11 @@ public class Using extends Cell {
      *                                  an unquoted dollar-quote delimiter ({@code $$} or {@code $tag$}),
      *                                  a quoted name with an ambiguous backslash-escaped closing quote or an escaped {@code ]]}
      *                                  followed by a SQL comment token or quote delimiter, a name containing
-     *                                  {@code ,}, {@code (}, or {@code )}, or an unquoted name containing a SQL comment
+     *                                  {@code ,}, {@code (}, or {@code )}, an unquoted name containing whitespace or another character
+     *                                  that cannot appear in an unquoted identifier (such as {@code ;}, {@code ?}, {@code *}, {@code :} or {@code -}),
+     *                                  a numeric literal or an unquoted name containing a positional parameter marker such as {@code $1},
+     *                                  a single-quoted ({@code '...'}) name,
+     *                                  or an unquoted name containing a SQL comment
      *                                  token ({@code --}, {@code //}, {@code #} outside a {@code ##name} identifier, or {@code /*}),
      *                                  including the start of a closed or nested block comment
      */
@@ -513,7 +537,9 @@ public class Using extends Cell {
      * @param columnName the name to validate
      * @throws IllegalArgumentException if {@code columnName} is null, empty, blank, has an unmatched
      *         quote or bracket, contains non-delimiting quotes/brackets or a dollar-quote delimiter,
-     *         contains an unquoted SQL comment, or contains a dot, comma or parenthesis
+     *         contains an unquoted SQL comment, or contains a dot, comma or parenthesis, is single-quoted, or is unquoted and
+     *         a numeric literal, contains a {@code $<digit>} positional marker, whitespace, a hyphen or another character
+     *         that cannot appear in an unquoted identifier
      */
     private static void validateColumnName(final String columnName) {
         if (isBlankOrControlOrSpace(columnName)) {
@@ -541,6 +567,12 @@ public class Using extends Cell {
         final String name = stripWhitespacePadding(columnName);
         final boolean hasComment = hasCommentOpener(name);
 
+        if (name.charAt(0) == '\'') {
+            // '...' is a string literal in standard SQL, never a column name (only MySQL's ANSI_QUOTES-off mode and
+            // the like blur this); the identifier delimiters are "...", `...` and [...].
+            throw new IllegalArgumentException("A single-quoted string literal is not a USING column name: " + columnName);
+        }
+
         if (isDelimiterStart(name.charAt(0))) {
             checkDelimitedColumn(columnName, name, hasComment);
             return;
@@ -555,6 +587,11 @@ public class Using extends Cell {
         // rather than opening a dollar-quoted literal, whereas leading "$$a"/"$tag$a", "##$$a", "a $$b", or "$1$tag$a"
         // (where "$1" is a positional parameter, not an identifier) DO open a dollar quote in PostgreSQL/H2.
         boolean inIdentifier = false;
+        // Inner whitespace ("a b", "a AS b"), operators, placeholders, wildcards and separators (?, :id, *, ;) would
+        // render several tokens inside USING (...) while columnNames() reports one name. Reported after the scan, so
+        // the more specific errors above keep their precedence (e.g. the dollar quote of "a $$b").
+        boolean singleName = true;
+        boolean positionalMarker = false;
 
         for (int i = 0, len = name.length(); i < len;) {
             final int cp = name.codePointAt(i);
@@ -571,8 +608,26 @@ public class Using extends Cell {
                 throw new IllegalArgumentException("Dollar-quote delimiter is not allowed in USING column names: " + columnName);
             }
 
+            // "$1" outside an identifier is a PostgreSQL positional parameter, not a name ("col$1" stays valid).
+            positionalMarker = positionalMarker || ch == '$' && !inIdentifier && i + 1 < len && name.charAt(i + 1) >= '0' && name.charAt(i + 1) <= '9';
+            // A hyphen is an operator ("a-b" is a - b), never part of an unquoted name.
+            singleName = singleName && isUnquotedNameCodePoint(cp);
             inIdentifier = inIdentifier ? isIdentifierPartCodePoint(cp) : isIdentifierStartCodePoint(cp);
             i += charCount;
+        }
+
+        // Like the single-name rule, reported after the scan so the dollar-quote error of "1$$a" or "$1$tag$a" keeps precedence.
+        // MySQL permits digit-led names, so defer the dialect-specific restriction to the builder.
+        if (name.charAt(0) >= '0' && name.charAt(0) <= '9' && !QueryUtil.isDigitLedColumnName(name, 0)) {
+            throw new IllegalArgumentException("A numeric literal is not a USING column name: " + columnName);
+        }
+
+        if (positionalMarker) {
+            throw new IllegalArgumentException("Positional parameter marker is not allowed in USING column names: " + columnName);
+        }
+
+        if (!singleName) {
+            throw new IllegalArgumentException("USING column names must each be a single column name: " + columnName);
         }
     }
 
@@ -586,6 +641,12 @@ public class Using extends Cell {
         // unbroken, matching PostgreSQL/H2 identifier continuation while still rejecting Unicode spaces.
         return (cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z') || (cp >= '0' && cp <= '9') || cp == '_' || cp == '$'
                 || (cp >= 0x80 && Character.isJavaIdentifierPart(cp) && !Character.isIdentifierIgnorable(cp));
+    }
+
+    // Characters of an unquoted column name: identifier parts, '#' and '@' (as in SQL Server's ##global and @-names),
+    // and any other non-space character from U+0080 up, as the query builder's using(...) accepts.
+    private static boolean isUnquotedNameCodePoint(final int cp) {
+        return isIdentifierPartCodePoint(cp) || cp == '#' || cp == '@' || cp >= 0x80 && !Character.isWhitespace(cp) && !Character.isSpaceChar(cp);
     }
 
     private static boolean isDelimiterStart(final char ch) {

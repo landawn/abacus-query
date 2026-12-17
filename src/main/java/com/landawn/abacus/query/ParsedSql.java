@@ -90,7 +90,8 @@ import com.landawn.abacus.util.Strings;
  * {@code "SELECT * FROM x;"}, {@code "SELECT * FROM x;;"} and {@code "SELECT * FROM x ; ;"}
  * all produce {@code "SELECT * FROM x"}.</p>
  *
- * <p>Markers inside quoted literals, quoted identifiers, and SQL comments are not parameters.
+ * <p>Markers inside quoted literals, quoted identifiers and unambiguous SQL comments are ignored.
+ * A retained {@code #} line with a possible binding is rejected as described below.
  * Parameter conversion preserves PostgreSQL dollar-quoted strings ({@code $$...$$} and {@code $tag$...$tag$})
  * and Oracle alternative literals ({@code q'[it's :text]'} or {@code nq'!it's :text!'}) as written,
  * including inside subscripts. The ambiguous {@code q''} and {@code nq''} count as typed empty
@@ -153,8 +154,26 @@ import com.landawn.abacus.util.Strings;
  * Comments are normally removed during parameter conversion. The parser preserves complete nested
  * block comments and keeps compact dash comments such as {@code --debit} following SQL text
  * through their line terminator. This preserves the text both on databases that read it as a
- * comment and on MySQL, which can read it as subtraction of a negative value. Markers in these
- * regions and in comments retained by the keep-comments directive are ignored. Nested block and dash-line
+ * comment and on MySQL, which can read it as subtraction of a negative value. A {@code #} line following SQL text is
+ * kept the same way, through its line terminator: MySQL reads it as a comment, PostgreSQL as an operator
+ * ({@code SET flags = flags # 4 WHERE id = 5}, {@code SET flags = flags#4 WHERE id = 5}). Because the two readings
+ * bind different markers, such a line holding a possible binding ({@code ?}, {@code :name} or <code>#{name}</code>)
+ * is rejected. Put a bound XOR operand on the next line to avoid this ambiguity. In a line of words, a final
+ * question mark attached to an ordinary word ({@code # is it ok?}) is punctuation. In prose, the endings
+ * {@code 's}, {@code n't}, {@code 'd}, {@code 'm}, {@code 're}, {@code 'll} and {@code 've} can be contractions
+ * ({@code # time's up}, {@code # we're done}). This heuristic is independent of SQL type names. It does
+ * not apply if treating the apostrophe as punctuation leaves a single-quoted string unterminated.
+ * The keep-comments directive does not disable these checks. A {@code #} line ended by a lone carriage
+ * return with more text before the next line feed
+ * is also rejected because MySQL ends a {@code #} comment only at a line feed. If a quote or block comment in the operator
+ * reading extends into the next line, the statement is rejected too. Resuming tokenization at that line
+ * could rewrite literal text or bind a marker inside it.
+ * MySQL/MariaDB executable comments ({@code /*! ... *}{@code /}, {@code /*M! ... *}{@code /}) and optimizer hints
+ * ({@code /*+ ... *}{@code /}) are code to the database and are kept as written too. Markers in these
+ * executable comments, hints and ordinary comments retained by the keep-comments directive are ignored. Markers inside an executable comment
+ * are not supported: MySQL binds them, but {@link #parameterCount()} does not count them
+ * ({@code b = ? /*! AND c = ? *}{@code /} counts 1), so the statement fails at execution (a parameter-count mismatch
+ * or a syntax error) rather than binding the wrong values. Nested block and dash-line
  * comments embedded in a subscript token are preserved verbatim, and their markers are ignored as well. An H2
  * {@code //} line comment is not a comment to {@link SqlParser}: its text stays in the parameterized SQL and its
  * markers are bound like any others, but the line break that ends a line holding {@code //} is kept, and a block
@@ -176,8 +195,12 @@ import com.landawn.abacus.util.Strings;
  * {@code ? ?? ?} has two; whitespace or comments between the question marks prevent pairing.</p>
  *
  * <p>Compact positional expressions such as {@code ?||?||?} and {@code ?-1} retain every binding,
- * including at the start of the select list after {@code DISTINCT ON (...)} and after a
+ * including at the start of the select list after {@code DISTINCT ON (...)}, {@code TOP}, {@code FIRST}
+ * or {@code FIRST n SKIP m}, and after a
  * {@code TRIM} direction ({@code TRIM(LEADING ?||'x' FROM ?)}).
+ * After a numeric or parameterized {@code TOP (...)} a bare {@code ?} followed by an unqualified
+ * name is interpreted as a binding with an alias. A key literal or parameter instead indicates a
+ * PostgreSQL function call with a JSON operator, as in {@code top(:n) ? :key}.
  * PostgreSQL's unary {@code ?-} and {@code ?|} operators are preserved when the operand explicitly
  * identifies a {@code line} or {@code lseg} literal, constructor or cast (for example
  * {@code ?- lseg '(0,0),(1,0)'}, {@code ?- line $$(0,0),(1,0)$$} or {@code ?| ?::line}).
@@ -279,7 +302,7 @@ public final class ParsedSql {
      * @param inputSql the SQL string (not {@code null})
      * @throws IllegalArgumentException if {@code inputSql} is empty or blank after {@link String#trim()} (including SQL
      *         made up only of control characters); or if a recognized data-operation
-     *         statement mixes parameter styles,
+     *         statement mixes parameter styles, contains an ambiguous {@code #} line,
      *         contains an iBatis/MyBatis marker without a closing brace or with an empty property name
      *         ({@code #{:id}}), an invisible identifier-ignorable character inside a parameter name (see
      *         {@link #parse(String)}), or an unpaired UTF-16
@@ -324,7 +347,7 @@ public final class ParsedSql {
             return;
         }
 
-        final List<String> words = SqlParser.tokenizeForParameters(this.sql);
+        final List<String> words = SqlParser.tokenizeForRebuild(this.sql);
         final String firstOpWord = resolveFirstOpWord(words);
         dataOperation = firstOpWord != null && isOpSqlPrefixWord(firstOpWord, 0, firstOpWord.length());
 
@@ -375,12 +398,17 @@ public final class ParsedSql {
         // Preserve a block comment immediately after '/', where H2 would begin a line comment.
         final boolean mayHoldDoubleSlashBlockOpener = mayHoldDoubleSlashComment && this.sql.indexOf("//*", firstDoubleSlash) >= 0;
         final boolean mayHoldHashOperator = firstHash >= 0;
+        // A quote left open by the comment reading can close a literal in the XOR reading.
+        // Check the final token once, even if many retained lines contain contractions.
+        final boolean allowHashContractions = mayHoldHashOperator && !endsWithOpenString(words.getLast());
         final boolean mayHoldCommentGap = (mayHoldDoubleSlashComment || mayHoldHashOperator) && this.sql.indexOf("/*") >= 0;
         boolean lineHoldsDialectLineComment = false;
         // Source offset of every token, aligned lazily, once, when a collapsed gap may have to keep its line break and
         // the SQL contains a line break somewhere, when a '/' may be followed by a block comment, or when a blank MyBatis
         // marker was joined across tokens (see below).
         int[] tokenSourceOffsets = null;
+        SqlParser.QuoteScanMemo hashQuotes = null;
+        int lastBlockClose = -2;
         // The end of the source text emitted as written after such a '/', so the tail rule below never emits it twice.
         int sourceKeptThrough = 0;
         // Whether the previous non-comment, non-space token ended a string literal, so a line break
@@ -396,6 +424,48 @@ public final class ParsedSql {
                 String word = words.get(i);
                 // A MyBatis binding may join following tokens and advance i; offset 0 of word stays at this token.
                 final int tokenIndex = i;
+
+                // A '#' line kept after SQL text is a comment to MySQL and SQL to PostgreSQL ("flags # 4 WHERE id = ?"), so a
+                // marker on it would be bound under one reading only. The line stays opaque here, so fail closed.
+                // The tokenizer runs a line ended by a lone CR on to the next LF, as MySQL does ("# c\r AND y = 1\n"); every
+                // other reading ends it at the CR and runs the rest as SQL, so neither keeping nor dropping that text is safe.
+                if (firstHash >= 0 && word.charAt(0) == '#' && SqlParser.isRetainedHashCommentToken(word)) {
+                    final int open = i + 1 < size ? openHashLineRegion(word, allowHashContractions) : -1;
+                    if (open >= 0) {
+                        // An unmatched delimiter in a MySQL comment cannot enclose SQL on the next
+                        // line unless a matching closer actually occurs later in the source.
+                        if (tokenSourceOffsets == null) {
+                            tokenSourceOffsets = sourceOffsetsForGaps(this.sql, words, mayHoldDoubleSlashBlockOpener);
+                        }
+                        final char delimiter = word.charAt(open);
+                        if (delimiter == '$' && hashQuotes == null) {
+                            hashQuotes = new SqlParser.QuoteScanMemo();
+                        } else if (delimiter == '/' && lastBlockClose == -2) {
+                            lastBlockClose = this.sql.lastIndexOf("*/");
+                        }
+                        final int offset = tokenSourceOffsets.length == 0 ? -1 : tokenSourceOffsets[i];
+                        if (offset < 0 || switch (delimiter) {
+                            case '$' -> SqlParser.parameterDollarQuoteEnd(this.sql, offset + open, hashQuotes) > 0;
+                            case '/' -> lastBlockClose >= offset + word.length();
+                            default -> this.sql.indexOf(delimiter, offset + word.length()) >= 0;
+                        }) {
+                            throw new IllegalArgumentException("Ambiguous '#' line with a quote or block comment continuing onto the next line."
+                                    + " Move the quoted text or block comment off the '#' line in: " + this.sql);
+                        }
+                    }
+
+                    if (hasTextAfterLoneCarriageReturn(word)) {
+                        throw new IllegalArgumentException("Ambiguous '#' line ended by a lone carriage return: MySQL reads a '#' comment up to the next"
+                                + " line feed, other databases only up to the carriage return, so the text after it would run under one reading only."
+                                + " End the line with a line feed (or CRLF) in: " + this.sql);
+                    }
+
+                    if (holdsParameterMarkerShape(word)) {
+                        throw new IllegalArgumentException("Ambiguous '#' line holding a parameter marker ('?', ':name' or '#{name}'): MySQL reads a '#'"
+                                + " after SQL text as a line comment, PostgreSQL as the XOR operator, so the marker would be bound under one reading"
+                                + " only. Move the marker off the '#' line in: " + this.sql);
+                    }
+                }
 
                 // Before punctuation the tokenizer can drop an entire block comment without emitting
                 // even a space. Preserve a line break inside it under the same rule as collapsed gaps
@@ -523,7 +593,13 @@ public final class ParsedSql {
                                 final int braceIndex = findIbatisContinuationClosingBraceIndex(nextWord);
 
                                 if (braceIndex == MALFORMED_IBATIS_MARKER) {
-                                    throw new IllegalArgumentException("Malformed iBatis/MyBatis parameter: missing closing '}' in: " + this.sql);
+                                    // A standalone quoted token ends the marker search even when a later token holds the '}'
+                                    // ("#{a, 'x'}" splits at the comma); inside a bracket group the marker is one token and
+                                    // its quoted text is skipped instead. Say so rather than only that the '}' is missing.
+                                    throw new IllegalArgumentException(isQuoteChar(nextWord.charAt(0)) || SqlParser.startsWithDollarQuoteOpener(nextWord)
+                                            ? "Malformed iBatis/MyBatis parameter: missing closing '}' before quoted text (a quoted value in a parameter's"
+                                                    + " attributes is only supported inside a bracket group, such as ARRAY[#{a, 'x'}]) in: " + this.sql
+                                            : "Malformed iBatis/MyBatis parameter: missing closing '}' in: " + this.sql);
                                 }
 
                                 if (braceIndex >= 0) {
@@ -817,8 +893,8 @@ public final class ParsedSql {
                         }
                     }
 
-                    // A retained compact dash comment owns its terminator, so no whitespace token resets the next line.
-                    if (word.startsWith("--") && (word.endsWith("\n") || word.endsWith("\r"))) {
+                    // A retained compact dash comment or '#' line owns its terminator, so no whitespace token resets the next line.
+                    if ((word.startsWith("--") || word.startsWith("#")) && (word.endsWith("\n") || word.endsWith("\r")) && isCommentOrSpaceToken(word)) {
                         lineHoldsDialectLineComment = false;
                     } else if (!opensDoubleSlashComment && !lineHoldsDialectLineComment) {
                         lineHoldsDialectLineComment = mayHoldDoubleSlashComment
@@ -942,6 +1018,9 @@ public final class ParsedSql {
         return end;
     }
 
+    /** The most distinct names {@link #compactNamedParameters(ArrayList)} shares among repeated bindings. */
+    private static final int MAX_INTERNED_NAMES = 256;
+
     /**
      * Compacts privately owned name storage before publishing its immutable view. The list may be null;
      * every stored name is nonnull and nonempty, enforced by the constructor before adding it to the list.
@@ -963,34 +1042,18 @@ public final class ParsedSql {
                 return ImmutableList.wrap(Collections.nCopies(size, first));
             }
 
-            // An early repeat selects common large repetitive statements without building a map for
-            // small or distinct-name lists. Bound the local cache even when the rest has unique names.
-            boolean repeated = false;
-            long seenFingerprints = 0;
-            for (int i = 0; i < 16 && !repeated; i++) {
+            // Share one String per distinct name. A multi-row INSERT repeats its column bindings with a
+            // period of the column count, which can exceed any small sample, so every name is looked up.
+            // One hash lookup per name is cheap next to tokenization; the map stays bounded for lists
+            // of mostly distinct names, whose later repeats are then simply kept as they are.
+            final Map<String, String> reused = HashMap.newHashMap(Math.min(size, MAX_INTERNED_NAMES));
+            for (int i = 0; i < size; i++) {
                 final String name = names.get(i);
-                // Avoid pairwise comparisons for ordinary distinct names without hashing their full
-                // contents or allocating a sample set. Validated names are nonempty, so their final
-                // character is available. Collisions still require exact equality.
-                final long fingerprint = 1L << ((31 * name.length() + name.charAt(name.length() - 1)) & 63);
-                if ((seenFingerprints & fingerprint) != 0) {
-                    for (int j = 0; j < i && !repeated; j++) {
-                        repeated = name.equals(names.get(j));
-                    }
-                }
-                seenFingerprints |= fingerprint;
-            }
-
-            if (repeated) {
-                final Map<String, String> reused = HashMap.newHashMap(16);
-                for (int i = 0; i < size; i++) {
-                    final String name = names.get(i);
-                    final String existing = reused.get(name);
-                    if (existing != null) {
-                        names.set(i, existing);
-                    } else if (reused.size() < 16) {
-                        reused.put(name, name);
-                    }
+                final String existing = reused.get(name);
+                if (existing != null) {
+                    names.set(i, existing);
+                } else if (reused.size() < MAX_INTERNED_NAMES) {
+                    reused.put(name, name);
                 }
             }
         }
@@ -1144,7 +1207,8 @@ public final class ParsedSql {
      *         than {@code 4096} characters or the JVM is shutting down, which closes the cache)
      * @throws IllegalArgumentException if {@code sql} is {@code null}, empty, or blank (including SQL made up only of
      *         characters that {@link String#trim()} removes, such as control characters); or if parameter detection
-     *         in a recognized data-operation statement finds mixed styles ({@code ?}, {@code :propName},
+     *         in a recognized data-operation statement finds an ambiguous {@code #} line (see class documentation),
+     *         mixed styles ({@code ?}, {@code :propName},
      *         {@code #{propName}}), an iBatis/MyBatis parameter missing its closing brace or with an empty property
      *         name before its {@code ':'} or {@code ','} ({@code #{:id}}), an invisible identifier-ignorable
      *         character (such as {@code U+200B} or a control character; {@code U+200C}/{@code U+200D} are allowed)
@@ -1582,7 +1646,7 @@ public final class ParsedSql {
             // first would skip the comment skipping below and resolve the markers inside the comment. A
             // retained comment starts with an opener itself, so it still matches here. In "##{key}"
             // and "#@temp" the first '#' is a separate token and must not match an earlier hash comment.
-            if (sql.startsWith(word, cursor) && (!startsWithCommentOpener(sql, cursor)
+            if ((sql.startsWith(word, cursor) || isUnterminatedHashLineAt(sql, word, cursor)) && (!startsWithCommentOpener(sql, cursor)
                     || (startsWithCommentOpener(word, 0) && (!"#".equals(word) || sql.startsWith("##{", cursor) || sql.startsWith("#@", cursor))))) {
                 return cursor;
             }
@@ -1600,6 +1664,185 @@ public final class ParsedSql {
                 return sql.indexOf(word, cursor);
             }
         }
+    }
+
+    /**
+     * Whether the text of a kept {@code '#'} line, after its {@code '#'}, holds anything shaped like a parameter marker: a
+     * {@code ?} (except terminal punctuation in prose), a <code>#{</code> opener, or a {@code ':'} that starts a name where a named
+     * marker can start (not a {@code ::} cast, not {@code 10:30}). Quotes are not skipped: MySQL reads none in a comment.
+     */
+    private static boolean holdsParameterMarkerShape(final String line) {
+        final int question = line.indexOf('?');
+        if (question >= 0 && !isHashCommentQuestion(line, question) || line.indexOf(LEFT_OF_IBATIS_NAMED_PARAMETER) >= 0) {
+            return true;
+        }
+
+        for (int k = line.indexOf(_PREFIX_OF_NAMED_PARAMETER), len = line.length(); k > 0 && k + 1 < len; k = line.indexOf(_PREFIX_OF_NAMED_PARAMETER, k + 1)) {
+            if (isNamedParameterIdentifierStart(line.codePointAt(k + 1)) && isNamedParameterStartAfter(line.codePointBefore(k))) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // Require the question mark to touch the final word. A keyword that expects an
+    // operand (e.g. "# x AND?") or SQL punctuation can still introduce a real binding.
+    private static boolean isHashCommentQuestion(final String line, final int question) {
+        for (int i = question + 1; i < line.length(); i++) {
+            if (!SqlParser.isTokenWhitespace(line.charAt(i))) {
+                return false;
+            }
+        }
+        final int start = hashProseWordStart(line, question);
+        if (start < 0) {
+            return false;
+        }
+        final String last = line.substring(start, question);
+        return canPrecedeJsonQuestionOperator(last) && !isTemporalPlaceholderKeyword(previousProseWord(line, start), last);
+    }
+
+    // An unterminated string consumes the rest of the input. Its opening quote may be
+    // glued to a marker (":literal' FROM t") that belongs inside a multiline literal.
+    private static boolean endsWithOpenString(final String token) {
+        final int quote = token.indexOf('\'');
+        return quote >= 0 && !isCommentOrSpaceToken(token) && !SqlParser.startsWithDollarQuoteOpener(token) && token.indexOf('[', 0, quote) < 0
+                && firstQuoteIndex(token, quote) < 0 && SqlParser.parameterQuotedRegionEnd(token, quote, true, null) == token.length();
+    }
+
+    private static boolean isCommentContraction(final String line, final int quote) {
+        // Types can be user-defined, and names like "time" also occur in prose.
+        // Recognize only complete contraction endings after a plain word. Keep
+        // single-letter SQL prefixes such as E'...' available to the literal scan.
+        final int start = hashProseWordStart(line, quote);
+        if (start < 0 || quote + 1 >= line.length()) {
+            return false;
+        }
+        final boolean pronounI = matchesAsciiKeyword(line, start, quote, "I");
+        if (quote - start == 1 && !pronounI) {
+            return false;
+        }
+
+        final int suffix = quote + 1;
+        final boolean contraction;
+        if (suffix + 1 == line.length() || SqlParser.isTokenWhitespace(line.charAt(suffix + 1))) {
+            contraction = switch (line.charAt(suffix)) {
+                case 's', 'S' -> !pronounI;
+                case 't', 'T' -> matchesAsciiKeyword(line, quote - 1, quote, "N");
+                case 'm', 'M' -> pronounI;
+                case 'd', 'D' -> true;
+                default -> false;
+            };
+        } else {
+            final int end = suffix + 2;
+            contraction = (end == line.length() || SqlParser.isTokenWhitespace(line.charAt(end))) && (matchesAsciiKeyword(line, suffix, end, "LL")
+                    || matchesAsciiKeyword(line, suffix, end, "VE") || !pronounI && matchesAsciiKeyword(line, suffix, end, "RE"));
+        }
+        if (!contraction) {
+            return false;
+        }
+        final String previous = previousProseWord(line, start);
+        return previous.isEmpty() || canPrecedeJsonQuestionOperator(previous);
+    }
+
+    // The prefix has already been checked by hashProseWordStart.
+    private static String previousProseWord(final String line, final int start) {
+        int end = start;
+        while (end > 1 && SqlParser.isTokenWhitespace(line.charAt(end - 1))) {
+            end--;
+        }
+        int previous = end;
+        while (previous > 1 && Character.isLetter(line.charAt(previous - 1))) {
+            previous--;
+        }
+        return line.substring(previous, end);
+    }
+
+    // Only a sequence of words separated by whitespace qualifies. In particular, a comma
+    // or operator before a typed literal ("# 4, text's...") must keep the SQL reading.
+    private static int hashProseWordStart(final String line, final int end) {
+        int start = 1;
+        for (int i = 1; i < end; i++) {
+            if (SqlParser.isTokenWhitespace(line.charAt(i))) {
+                start = i + 1;
+            } else if (!Character.isLetter(line.charAt(i))) {
+                return -1;
+            }
+        }
+        return start < end ? start : -1;
+    }
+
+    // A retained line is opaque to the tokenizer. Under PostgreSQL's XOR reading, a quote opened on
+    // that line can hide the next line's SQL, or make what looks like SQL part of a literal instead.
+    private static int openHashLineRegion(final String line, final boolean allowContractions) {
+        for (int i = 1, len = line.length(); i < len; i++) {
+            final char ch = line.charAt(i);
+            if (ch == '\'' || ch == '"') {
+                final int open = i;
+                i = SqlParser.quotedTokenEndIndex(line, i + 1, ch, ch == '\'' && SqlParser.isSqlEscapeStringPrefix(line, i));
+                if (i >= len) {
+                    if (ch == '\'' && allowContractions && isCommentContraction(line, open)) {
+                        i = open + 1;
+                        continue;
+                    }
+                    return open;
+                }
+            } else if (ch == '$') {
+                final int after = SqlParser.dollarQuoteEnd(line, i);
+                if (after < 0) {
+                    return i;
+                }
+                if (after > 0) {
+                    i = after - 1;
+                }
+            } else if (ch == '/' && line.startsWith("/*", i)) {
+                final int close = QueryUtil.nestedBlockCommentEnd(line, i + 2);
+                if (close < 0) {
+                    return i;
+                }
+                i = close + 1;
+            } else if (ch == '-' && line.startsWith("--", i)) {
+                break;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * Whether a kept {@code '#'} line holds a lone carriage return (one not followed by a line feed) with anything but
+     * whitespace after it: text MySQL reads as part of the comment and other databases as SQL.
+     */
+    private static boolean hasTextAfterLoneCarriageReturn(final String line) {
+        final int carriageReturn = line.indexOf('\r');
+
+        if (carriageReturn < 0) {
+            return false;
+        }
+
+        boolean afterLoneCarriageReturn = false;
+
+        for (int k = carriageReturn, len = line.length(); k < len; k++) {
+            final char ch = line.charAt(k);
+
+            if (ch == '\r') {
+                afterLoneCarriageReturn |= k + 1 == len || line.charAt(k + 1) != '\n';
+            } else if (afterLoneCarriageReturn && !SqlParser.isTokenWhitespace(ch)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether {@code word} is a {@code '#'} line that ends {@code sql} at {@code cursor} without a terminator: the
+     * tokenizer adds a {@code "\n"} the source lacks to such a line (see {@code SqlParser.tokenizeForRebuild}).
+     */
+    private static boolean isUnterminatedHashLineAt(final String sql, final String word, final int cursor) {
+        final int textLength = word.length() - 1;
+
+        return textLength > 0 && word.charAt(0) == '#' && word.charAt(textLength) == '\n' && cursor + textLength == sql.length()
+                && sql.regionMatches(cursor, word, 0, textLength);
     }
 
     /**
@@ -3306,6 +3549,17 @@ public final class ParsedSql {
             // it starts the select list ("SELECT DISTINCT ON (id) xor ? 'k'"). Tracked for previousWord/wordBeforePrevious.
             boolean previousClosesDistinctOn = false;
             boolean beforePreviousClosesDistinctOn = false;
+            // A TOP or FIRST row limit is a select prefix only right after SELECT, SELECT DISTINCT or SELECT ALL; elsewhere
+            // the word can name a function or column ("WHERE top(doc) ? 'k'"). previousIsSelectHead: previousWord is SELECT
+            // or the DISTINCT/ALL right after it. TOP, FIRST or SKIP can introduce a count here.
+            // previousEndsRowLimit: previousWord ends the row limit (the count of "TOP 10", the ')' of "TOP (10)", or a PERCENT
+            // or WITH TIES after either), so a bare "?" after it is the first select item; previousIsRowLimitWith: previousWord
+            // is the WITH of such a WITH TIES. rowLimitGroupDepth tracks parenthesized counts.
+            boolean previousIsSelectHead = false;
+            boolean previousIsRowLimitKeyword = false;
+            boolean previousEndsRowLimit = false;
+            boolean previousIsRowLimitWith = false;
+            int rowLimitGroupDepth = 0;
             int distinctOnDepth = 0; // depth of the innermost DISTINCT ON group, 0 if none
             IntList enclosingDistinctOnDepths = null;
             int depth = 0;
@@ -3318,6 +3572,12 @@ public final class ParsedSql {
                 final String word = words.get(i);
 
                 if (isCommentOrSpaceToken(word)) {
+                    // In "flags #\n ? result", the line ends immediately after PostgreSQL's XOR.
+                    // The next token starts its RHS, even with an implicit alias after the placeholder.
+                    if (word.charAt(0) == '#' && isBareHashLine(word)) {
+                        previousIsOperand = false;
+                        previousOperandUnknown = false;
+                    }
                     continue;
                 }
 
@@ -3335,13 +3595,23 @@ public final class ParsedSql {
                     previousWord = closingWord;
                     beforePreviousClosesDistinctOn = previousClosesDistinctOn;
                     previousClosesDistinctOn = false;
+                    previousIsRowLimitKeyword = false;
+                    previousEndsRowLimit = false;
+                    previousIsRowLimitWith = false;
+                    previousIsSelectHead = false;
                     continue;
                 }
 
                 boolean closesDistinctOn = false;
+                boolean closesRowLimitGroup = false;
 
                 if (word.equals("(") || word.equals("[")) {
                     depth++;
+
+                    // Firebird FIRST and SKIP accept expressions in parentheses too.
+                    if (word.equals("(") && rowLimitGroupDepth == 0 && previousIsRowLimitKeyword && isRowLimitGroup(i)) {
+                        rowLimitGroupDepth = depth;
+                    }
 
                     if (word.equals("(") && "ON".equalsIgnoreCase(previousWord) && "DISTINCT".equalsIgnoreCase(wordBeforePrevious)) {
                         // A subquery inside a DISTINCT ON expression can have its own DISTINCT ON clause.
@@ -3381,6 +3651,11 @@ public final class ParsedSql {
                         distinctOnDepth = enclosingDistinctOnDepths == null || enclosingDistinctOnDepths.isEmpty() ? 0 : enclosingDistinctOnDepths.removeLast();
                     }
 
+                    if (rowLimitGroupDepth > 0 && rowLimitGroupDepth == depth && word.equals(")")) {
+                        closesRowLimitGroup = true;
+                        rowLimitGroupDepth = 0;
+                    }
+
                     depth = Math.max(0, depth - 1);
                 }
 
@@ -3397,6 +3672,10 @@ public final class ParsedSql {
                     previousWord = words.get(++i);
                     beforePreviousClosesDistinctOn = previousClosesDistinctOn;
                     previousClosesDistinctOn = false;
+                    previousIsRowLimitKeyword = false;
+                    previousEndsRowLimit = false;
+                    previousIsRowLimitWith = false;
+                    previousIsSelectHead = false;
                     previousIsOperand = false;
                     previousOperandUnknown = false;
                     continue;
@@ -3418,10 +3697,13 @@ public final class ParsedSql {
                         // after it names a column: "'k' VALUE xor ? 'key'".
                         final boolean startsOperand = beforePreviousClosesDistinctOn
                                 || (jsonObjectScope && "XOR".equalsIgnoreCase(previousWord) && followsJsonEntryKeyword(wordBeforePrevious, i, i));
-                        previousIsOperand = !previousClosesDistinctOn && (previousWord.equals(")") || previousWord.equals("]")
-                                || SqlParser.defaultSeparatorLength(previousWord, 0) != previousWord.length())
-                        // MINUS can name a JSON column where a value is expected. After a
-                        // completed query it keeps its usual set-operation meaning.
+                        // A row limit starts the select list, including compact bindings like "?-1".
+                        // A parenthesized count can also be a function call returning a JSON operand.
+                        previousIsOperand = !previousClosesDistinctOn
+                                && (!previousEndsRowLimit || previousWord.equals(")") && followsRowLimitFunction(word, next)) && (previousWord.equals(")")
+                                        || previousWord.equals("]") || SqlParser.defaultSeparatorLength(previousWord, 0) != previousWord.length())
+                                // MINUS can name a JSON column where a value is expected. After a
+                                // completed query it keeps its usual set-operation meaning.
                                 && (canPrecedeJsonQuestionOperator(previousWord) || "XOR".equalsIgnoreCase(previousWord)
                                         || "MINUS".equalsIgnoreCase(previousWord) && (startsOperand || wordBeforePrevious.equals("(")
                                                 || introducesColumnOperand(wordBeforePrevious, i, jsonObjectScope)))
@@ -3432,7 +3714,8 @@ public final class ParsedSql {
                         previousOperandUnknown = false;
                     }
                     final boolean jsonClause = jsonDepthCount > 0 && jsonDepths[jsonDepthCount - 1] == depth && startsSqlJsonClause(next);
-                    final boolean binaryOperator = previousIsOperand && next >= 0 && !jsonClause && canFollowJsonQuestionOperator(words.get(next));
+                    final boolean binaryOperator = previousIsOperand && next >= 0 && !jsonClause && canFollowJsonQuestionOperator(words.get(next))
+                            && !startsLikeEscapeClause(next) && !startsJoinKeyword(next);
                     final boolean unaryOperator = !previousIsOperand && (word.equals("?-") || word.equals("?|")) && isExplicitGeometricOperand(next);
                     final boolean placeholder = !binaryOperator && !unaryOperator;
 
@@ -3444,9 +3727,9 @@ public final class ParsedSql {
                         indexes.add(i);
                     }
 
-                    // A bare binding finishes an operand. Every operator, including the operator suffix
-                    // of a compact binding, expects another operand. This also distinguishes "? ? ?".
-                    previousIsOperand = bareMarker && placeholder;
+                    // A bare binding finishes an operand except when it supplies the row count.
+                    // In FIRST ? SKIP ? ? x, the final '?' starts a fresh select item.
+                    previousIsOperand = bareMarker && placeholder && !previousIsRowLimitKeyword;
                 } else {
                     previousOperandUnknown = true;
                 }
@@ -3457,9 +3740,182 @@ public final class ParsedSql {
                 wordBeforePrevious = previousWord;
                 previousWord = word;
                 previousClosesDistinctOn = closesDistinctOn;
+                final boolean endsRowLimit = closesRowLimitGroup
+                        || previousIsRowLimitKeyword && (isUnsignedIntegerWord(word) || "TOP".equalsIgnoreCase(wordBeforePrevious) && isRowLimitNumber(word)
+                                || !"TOP".equalsIgnoreCase(wordBeforePrevious) && isRowLimitMarker(word))
+                        || previousEndsRowLimit && "PERCENT".equalsIgnoreCase(word) || previousIsRowLimitWith && "TIES".equalsIgnoreCase(word);
+                previousIsRowLimitWith = previousEndsRowLimit && "WITH".equalsIgnoreCase(word);
+                // FIRST n SKIP m and SKIP m FIRST n both end just before the first projection.
+                previousIsRowLimitKeyword = previousIsSelectHead && "TOP".equalsIgnoreCase(word)
+                        || (previousIsSelectHead || previousEndsRowLimit) && ("FIRST".equalsIgnoreCase(word) || "SKIP".equalsIgnoreCase(word));
+                previousEndsRowLimit = endsRowLimit;
+                previousIsSelectHead = "SELECT".equalsIgnoreCase(word)
+                        || previousIsSelectHead && ("DISTINCT".equalsIgnoreCase(word) || "ALL".equalsIgnoreCase(word));
             }
 
             return indexes == null ? N.EMPTY_INT_ARRAY : indexes.toArray();
+        }
+
+        private static boolean isBareHashLine(final String word) {
+            for (int i = 1; i < word.length(); i++) {
+                if (!SqlParser.isTokenWhitespace(word.charAt(i))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /**
+         * Recognizes a numeric TOP expression, including parameters, decimal percentages and nested
+         * arithmetic. A column reference as in {@code SELECT top(doc) ? 'k'} instead indicates a function.
+         */
+        private boolean isRowLimitGroup(final int open) {
+            int depth = 1;
+            boolean hasValue = false;
+            for (int i = open + 1; i < words.size(); i++) {
+                final String token = words.get(i);
+                if (isCommentOrSpaceToken(token)) {
+                    continue;
+                }
+                if (depth == 1 && !hasValue && "SELECT".equalsIgnoreCase(token)) {
+                    // Some dialects use the count parentheses themselves to delimit the subquery.
+                    return closingParenthesis(open) > i;
+                }
+                if (token.equals("(")) {
+                    final int first = nextNonCommentWord(words, i + 1);
+                    if (first >= 0 && "SELECT".equalsIgnoreCase(words.get(first))) {
+                        // A scalar subquery can supply the count. Its columns belong to that subquery.
+                        i = closingParenthesis(i);
+                        if (i == 0) {
+                            return false;
+                        }
+                        hasValue = true;
+                    } else {
+                        depth++;
+                    }
+                } else if (token.equals(")")) {
+                    if (--depth == 0) {
+                        return hasValue;
+                    }
+                } else if (token.equals("@") && i + 1 < words.size() && !isCommentOrSpaceToken(words.get(i + 1))) {
+                    i++;
+                    hasValue = true;
+                } else if (token.startsWith("#{") && mayHoldIbatis) {
+                    i = splitIbatisBindingEnd(i);
+                    hasValue = true;
+                } else if (token.startsWith("@") || isRowLimitMarker(token) || isRowLimitNumber(token) || isCompactQuestionMarkOperator(token)) {
+                    hasValue = true;
+                } else if (token.length() != 1 || "+-*/%&|^~".indexOf(token.charAt(0)) < 0) {
+                    // CAST(? AS int), CEILING(...) and similar scalar calls can also supply a count.
+                    final int args = nextNonCommentWord(words, i + 1);
+                    if (args < 0 || !words.get(args).equals("(")) {
+                        return false;
+                    }
+                    i = closingParenthesis(args);
+                    if (i == 0) {
+                        return false;
+                    }
+                    hasValue = true;
+                }
+            }
+            return false;
+        }
+
+        private static boolean isRowLimitNumber(final String token) {
+            final int first = token.startsWith(".") ? 1 : 0;
+            return first < token.length() && token.charAt(first) >= '0' && token.charAt(first) <= '9'
+                    && SqlParser.numericLiteralEnd(token, 0, false) == token.length();
+        }
+
+        // A quoted key, a second binding or a key-producing function cannot be an ordinary
+        // unquoted select-item alias. Keep the JSON operator in "top(:n) ? :key" and "top(?) ? 'k'".
+        private boolean followsRowLimitFunction(final String marker, final int next) {
+            if (next < 0) {
+                return false;
+            }
+            final String rhs = operandWordAt(next);
+            if (marker.equals("?|") || marker.equals("?&")) {
+                return !isRowLimitNumber(rhs);
+            }
+            if (!marker.equals(SK.QUESTION_MARK)) {
+                return false;
+            }
+            if (isStringLiteralToken(rhs) || SqlParser.startsWithDollarQuoteOpener(rhs) || isRowLimitMarker(rhs) || rhs.equals("(")
+                    || rhs.indexOf('.') > 0 && !rhs.startsWith("\"") && !rhs.startsWith("[")) {
+                return true;
+            }
+            final int after = nextNonCommentWord(words, next + 1);
+            return after >= 0 && (words.get(after).equals("(") || words.get(after).startsWith("."));
+        }
+
+        /** Whether a token is a positional, named or complete MyBatis marker in a TOP expression or JSON operand. */
+        private static boolean isRowLimitMarker(final String count) {
+            return count.equals(SK.QUESTION_MARK)
+                    || count.length() >= 2 && count.charAt(0) == _PREFIX_OF_NAMED_PARAMETER && count.charAt(1) != _PREFIX_OF_NAMED_PARAMETER
+                    || count.startsWith(LEFT_OF_IBATIS_NAMED_PARAMETER) && count.endsWith("}");
+        }
+
+        /**
+         * Whether the word at {@code index} is {@code LEFT} or {@code RIGHT} not followed by {@code '('}: a join word
+         * ({@code LEFT JOIN}, {@code RIGHT OUTER JOIN}, {@code LEFT SEMI JOIN}), never the right operand of a {@code ?}
+         * operator. Both words are reserved in PostgreSQL, MySQL and SQL Server, so outside a function call
+         * ({@code doc ? left(name, 2)}) neither can name a column or start a value.
+         */
+        private boolean startsJoinKeyword(final int index) {
+            final String word = words.get(index);
+
+            if (!("LEFT".equalsIgnoreCase(word) || "RIGHT".equalsIgnoreCase(word)) || !SqlParser.isAsciiWord(word, 0, word.length())) {
+                return false;
+            }
+
+            final int next = nextNonCommentWord(words, index + 1);
+
+            return next < 0 || !words.get(next).equals("(");
+        }
+
+        /**
+         * Whether {@code count} is an unsigned integer: after a select-prefix {@code TOP} (SQL Server) or {@code FIRST}
+         * (Firebird, Informix), the count of a {@code TOP n} or {@code FIRST n} row limit.
+         */
+        private static boolean isUnsignedIntegerWord(final String count) {
+            if (count.isEmpty()) {
+                return false;
+            }
+
+            for (int k = 0, len = count.length(); k < len; k++) {
+                final char ch = count.charAt(k);
+
+                if (ch < '0' || ch > '9') {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        /**
+         * Whether the word at {@code index} opens a {@code LIKE ... ESCAPE} clause: {@code ESCAPE} followed by a string
+         * literal or a marker ({@code name LIKE _utf8mb4 ? ESCAPE '|'}). {@code ESCAPE} is not reserved in PostgreSQL, so
+         * without such a value after it ({@code doc ? escape || 'x'}) it may still name a column.
+         */
+        private boolean startsLikeEscapeClause(final int index) {
+            final String word = words.get(index);
+
+            if (!matchesAsciiKeyword(word, 0, word.length(), "ESCAPE")) {
+                return false;
+            }
+
+            final int value = nextNonCommentWord(words, index + 1);
+
+            if (value < 0) {
+                return false;
+            }
+
+            final String valueWord = words.get(value);
+
+            return isStringLiteralToken(valueWord) || SqlParser.startsWithDollarQuoteOpener(valueWord) || valueWord.equals(SK.QUESTION_MARK)
+                    || valueWord.startsWith(LEFT_OF_IBATIS_NAMED_PARAMETER)
+                    || valueWord.length() >= 2 && valueWord.charAt(0) == _PREFIX_OF_NAMED_PARAMETER && valueWord.charAt(1) != _PREFIX_OF_NAMED_PARAMETER;
         }
 
         /**
@@ -4644,7 +5100,8 @@ public final class ParsedSql {
      * Returns {@code true} for keywords (not already covered by {@link #isSqlExpressionBoundaryWord(String)})
      * after which a {@code ?} is always a positional placeholder and never the left operand of a JSON existence
      * operator: clause openers, CASE openers, and operator-like keywords that take a value on their right
-     * ({@code INTERVAL ? DAY}, {@code ILIKE ? ESCAPE '!'}, {@code SIMILAR TO ? ...}; keywords that are also
+     * ({@code INTERVAL ? DAY}, {@code ILIKE ? ESCAPE '!'}, {@code SIMILAR TO ? ...}, MySQL's {@code = BINARY ? COLLATE ...},
+     * {@code BINARY} being reserved in MySQL and never a PostgreSQL column name; keywords that are also
      * plausible column names, such as the {@code OF} of {@code AS OF ?} and the {@code ZONE} of
      * {@code AT TIME ZONE ?}, are handled by {@code isContextualPlaceholderKeyword}, and the
      * {@code RANGE}/{@code GROUPS} of a window frame by the classifier's {@code leadsMarkerAsKeyword}).
@@ -4660,7 +5117,7 @@ public final class ParsedSql {
             case 3 -> "SET".equalsIgnoreCase(word) || "DIV".equalsIgnoreCase(word) || "MOD".equalsIgnoreCase(word);
             case 4 -> "CASE".equalsIgnoreCase(word);
             case 5 -> "ILIKE".equalsIgnoreCase(word) || "RLIKE".equalsIgnoreCase(word);
-            case 6 -> "SELECT".equalsIgnoreCase(word) || "REGEXP".equalsIgnoreCase(word) || "ESCAPE".equalsIgnoreCase(word);
+            case 6 -> "SELECT".equalsIgnoreCase(word) || "REGEXP".equalsIgnoreCase(word) || "ESCAPE".equalsIgnoreCase(word) || "BINARY".equalsIgnoreCase(word);
             case 8 -> "INTERVAL".equalsIgnoreCase(word);
             default -> false;
         };
@@ -4737,6 +5194,10 @@ public final class ParsedSql {
                     || (!wordBeforePrevious.isEmpty() && Character.isDigit(wordBeforePrevious.charAt(0)));
         }
 
+        return isTemporalPlaceholderKeyword(wordBeforePrevious, previousWord);
+    }
+
+    private static boolean isTemporalPlaceholderKeyword(final String wordBeforePrevious, final String previousWord) {
         if ("OF".equalsIgnoreCase(previousWord)) {
             return "AS".equalsIgnoreCase(wordBeforePrevious);
         }
@@ -4885,7 +5346,25 @@ public final class ParsedSql {
                 || firstChar == '$' || firstChar == '(' || firstChar == '['
                 || (firstChar == _PREFIX_OF_NAMED_PARAMETER && word.length() >= 2 && isNamedParameterIdentifierStart(namedParameterCodePointAt(word, 1)))
                 || word.startsWith(LEFT_OF_IBATIS_NAMED_PARAMETER)
-                || (startsWithSqlExpressionWord(word) && (!isSqlExpressionBoundaryWord(word) || isRowKeyword(word)));
+                || (startsWithSqlExpressionWord(word) && (!isSqlExpressionBoundaryWord(word) || isRowKeyword(word)) && !isReservedClauseWord(word));
+    }
+
+    /**
+     * Returns {@code true} for reserved words that continue a statement but can never start the right operand of a
+     * {@code ?} operator: {@code COLLATE}, {@code INTO}, {@code WINDOW} (reserved in PostgreSQL) and the join words
+     * {@code INNER}, {@code CROSS}, {@code FULL}, {@code NATURAL}, {@code OUTER} (not usable as PostgreSQL column names).
+     * A {@code ?} before one of them ({@code name = _utf8mb4 ? COLLATE utf8mb4_bin}) is a placeholder. {@code LEFT} and
+     * {@code RIGHT} are not listed: they also name functions ({@code doc ? left(name, 2)}).
+     */
+    private static boolean isReservedClauseWord(final String word) {
+        final boolean keyword = switch (word.length()) {
+            case 4 -> "INTO".equalsIgnoreCase(word) || "FULL".equalsIgnoreCase(word);
+            case 5 -> "INNER".equalsIgnoreCase(word) || "CROSS".equalsIgnoreCase(word) || "OUTER".equalsIgnoreCase(word);
+            case 6 -> "WINDOW".equalsIgnoreCase(word);
+            case 7 -> "COLLATE".equalsIgnoreCase(word) || "NATURAL".equalsIgnoreCase(word);
+            default -> false;
+        };
+        return keyword && SqlParser.isAsciiWord(word, 0, word.length());
     }
 
     private static boolean isRowKeyword(final String word) {

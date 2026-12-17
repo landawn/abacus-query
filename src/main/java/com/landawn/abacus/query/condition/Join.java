@@ -321,7 +321,8 @@ public class Join extends AbstractCondition {
      * <p>The scan is conservative: the tokenizer skips quoted text and comments, and parenthesized text (a derived table, or
      * a nested join written in parentheses) is not top-level. A SQL Server {@code #temp} name is read as a name rather than
      * as a MySQL hash comment, and a line comment ended by a lone {@code '\r'} ends there, so a connector visible under either
-     * reading is rejected, as the query builders reject it for a {@link Criteria} join entity.</p>
+     * reading is rejected, as the query builders reject it for a {@link Criteria} join entity. The body of a MySQL/MariaDB
+     * executable comment ({@code /*! ... *}{@code /}, {@code /*M! ... *}{@code /}) is read as SQL too, since those servers run it.</p>
      *
      * @param joinEntity the validated join entity
      * @param argName the argument name used in the exception message
@@ -330,7 +331,8 @@ public class Join extends AbstractCondition {
     private static void checkNoTopLevelJoinConnector(final String joinEntity, final String argName) {
         // Common table names such as "transactions" contain the letters ON within a single identifier.
         if (SqlExpression.isSimpleIdentifier(joinEntity) && !isOnOrUsing(joinEntity)
-                || !Strings.containsIgnoreCase(joinEntity, "on") && !Strings.containsIgnoreCase(joinEntity, "using")) {
+                || !Strings.containsIgnoreCase(joinEntity, "on") && !Strings.containsIgnoreCase(joinEntity, "using")
+                || isPlainWordsWithoutConnector(joinEntity)) {
             return;
         }
 
@@ -352,10 +354,47 @@ public class Join extends AbstractCondition {
         // H2 // line comments (// '\n ON ...), and lone-CR line-comment endings.
         // Pass the raw joinEntity (not space-normalized) so Unicode spaces after '--' (e.g. "--\u00A0ON")
         // are not converted into ASCII spaces that MySQL would treat as a line comment.
-        if (containsTopLevelJoinConnectorAcrossReadings(joinEntity)) {
+        // MySQL/MariaDB run the body of an executable comment ("/*! ON 1=1 */", "/*M! USING (x) */") as SQL, so read it
+        // through as well: every other reading skips it as a comment.
+        if (containsTopLevelJoinConnectorAcrossReadings(joinEntity)
+                || QueryUtil.matchesExecutableComment(joinEntity, Join::containsTopLevelJoinConnectorAcrossReadings)) {
             throw new IllegalArgumentException(argName + " must not contain a top-level ON or USING connector; pass the join predicate as the join"
                     + " condition (a nested join must be parenthesized): " + joinEntity);
         }
+    }
+
+    /**
+     * Whether {@code text} is only ASCII words (letters, digits, {@code '_'}) separated by spaces, tabs or dots, none of
+     * which is {@code ON} or {@code USING} (ignoring case): such text has no quote, comment, group or other lexical construct,
+     * so it has no top-level connector. This keeps common aliased names such as {@code "transactions t"} or
+     * {@code "sessions AS s"}, which contain the letters "on", off the full lexical check.
+     */
+    private static boolean isPlainWordsWithoutConnector(final String text) {
+        int wordStart = -1;
+
+        for (int i = 0, len = text.length(); i <= len; i++) {
+            final char ch = i < len ? text.charAt(i) : ' ';
+
+            if (ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '_') {
+                if (wordStart < 0) {
+                    wordStart = i;
+                }
+            } else if (ch == ' ' || ch == '\t' || ch == '.') {
+                if (wordStart >= 0 && (matchesAsciiWord(text, wordStart, i, "ON") || matchesAsciiWord(text, wordStart, i, "USING"))) {
+                    return false;
+                }
+
+                wordStart = -1;
+            } else {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static boolean matchesAsciiWord(final String text, final int start, final int end, final String upperWord) {
+        return end - start == upperWord.length() && text.regionMatches(true, start, upperWord, 0, upperWord.length());
     }
 
     private static boolean containsTopLevelJoinConnectorAcrossReadings(final String sql) {
@@ -371,46 +410,58 @@ public class Join extends AbstractCondition {
         final java.util.function.IntPredicate hashIdentifiers = hasHash ? QueryUtil.hashPrefixedIdentifierMatcher(sql) : null;
 
         // Standard SQL reading with SQL Server bracket-quoted identifiers (e.g. "(SELECT id FROM orders) [a'b] ON 1=1").
-        if (scanTopLevelJoinConnector(sql, quotes, false, false, false, false, false, hasDollar, false, false, false, null)) {
+        if (scanTopLevelJoinConnector(sql, quotes, QuoteMode.STANDARD, false, false, false, false, hasDollar, false, false, false, null)) {
             return true;
         }
         // Standard SQL reading with PostgreSQL array subscripts/constructors (e.g. "arr[']'] ... 'C:\' ON 1=1", "ARRAY[ARRAY[1]] ... ON 1=1").
-        if (hasBracket && scanTopLevelJoinConnector(sql, quotes, false, false, false, false, false, hasDollar, false, false, true, null)) {
+        if (hasBracket && scanTopLevelJoinConnector(sql, quotes, QuoteMode.STANDARD, false, false, false, false, hasDollar, false, false, true, null)) {
             return true;
         }
         // Standard SQL reading without dollar quotes when both '$' and '\\' appear (Oracle/SQL Server where '$$' is not a quote).
-        if (hasDollar && hasBackslash && scanTopLevelJoinConnector(sql, quotes, false, false, false, false, false, false, false, false, hasBracket, null)) {
+        if (hasDollar && hasBackslash
+                && scanTopLevelJoinConnector(sql, quotes, QuoteMode.STANDARD, false, false, false, false, false, false, false, hasBracket, null)) {
             return true;
         }
         // Nested block comments (PostgreSQL / SQL Server / H2).
-        if (hasNestedBlock && scanTopLevelJoinConnector(sql, quotes, false, true, false, false, false, hasDollar, false, false, hasBracket, null)) {
+        if (hasNestedBlock
+                && scanTopLevelJoinConnector(sql, quotes, QuoteMode.STANDARD, true, false, false, false, hasDollar, false, false, hasBracket, null)) {
             return true;
         }
         // Backslash-escaped strings/identifiers (MySQL / legacy PostgreSQL).
-        if (hasBackslash && scanTopLevelJoinConnector(sql, quotes, true, false, hasCompactDashes, false, hasHash, false, false, hasLoneCr, hasBracket,
-                hashIdentifiers)) {
-            return true;
-        }
-        // MySQL NO_BACKSLASH_ESCAPES with non-comment dashes (--x) and # line comments (even when '\\' is present).
-        if ((hasCompactDashes || hasHash) && scanTopLevelJoinConnector(sql, quotes, false, false, hasCompactDashes, false, hasHash, false, false, hasLoneCr,
+        if (hasBackslash && scanTopLevelJoinConnector(sql, quotes, QuoteMode.MYSQL, false, hasCompactDashes, false, hasHash, false, false, hasLoneCr,
                 hasBracket, hashIdentifiers)) {
             return true;
         }
+        // ANSI_QUOTES still honors backslash escapes in strings, but a double-quoted identifier
+        // ends even after a backslash. Neither of the preceding readings handles that combination.
+        if (hasBackslash && sql.contains("\\\"") && scanTopLevelJoinConnector(sql, quotes, QuoteMode.ANSI_QUOTES, false, hasCompactDashes, false, hasHash,
+                false, false, hasLoneCr, hasBracket, hashIdentifiers)) {
+            return true;
+        }
+        // MySQL NO_BACKSLASH_ESCAPES with non-comment dashes (--x) and # line comments (even when '\\' is present).
+        if ((hasCompactDashes || hasHash) && scanTopLevelJoinConnector(sql, quotes, QuoteMode.STANDARD, false, hasCompactDashes, false, hasHash, false, false,
+                hasLoneCr, hasBracket, hashIdentifiers)) {
+            return true;
+        }
         // H2 // line comments (with nested block comments and H2 '$$'-only dollar quotes).
-        if (hasSlashSlash && scanTopLevelJoinConnector(sql, quotes, false, true, false, true, false, hasDollar, true, false, hasBracket, null)) {
+        if (hasSlashSlash && scanTopLevelJoinConnector(sql, quotes, QuoteMode.STANDARD, true, false, true, false, hasDollar, true, false, hasBracket, null)) {
             return true;
         }
         // Lone CR not ending a line comment (MySQL / SQLite).
-        if (hasLoneCr && scanTopLevelJoinConnector(sql, quotes, false, false, false, false, false, false, false, true, hasBracket, null)) {
+        if (hasLoneCr && scanTopLevelJoinConnector(sql, quotes, QuoteMode.STANDARD, false, false, false, false, false, false, true, hasBracket, null)) {
             return true;
         }
 
         return false;
     }
 
+    private enum QuoteMode {
+        STANDARD, MYSQL, ANSI_QUOTES
+    }
+
     // Scans for a depth-0 ON/USING keyword under one dialect reading. Unterminated quotes/comments return false
     // because another reading (or checkJoinTokens) handles dialects where the construct closes or is not a delimiter.
-    private static boolean scanTopLevelJoinConnector(final String sql, final QueryUtil.QuotedRegions quotes, final boolean backslashEscapes,
+    private static boolean scanTopLevelJoinConnector(final String sql, final QueryUtil.QuotedRegions quotes, final QuoteMode mode,
             final boolean nestedBlockComments, final boolean mysqlDashComments, final boolean h2SlashComments, final boolean hashComments,
             final boolean dollarQuotes, final boolean h2DollarQuotes, final boolean lfOnlyLineComments, final boolean allowArraySubscripts,
             final java.util.function.IntPredicate hashIdentifiers) {
@@ -424,7 +475,8 @@ public class Join extends AbstractCondition {
             final char ch = sql.charAt(i);
 
             if (ch == '\'' || ch == '"' || ch == '`') {
-                final int close = quotes.closingIndex(i, backslashEscapes && ch != '`', !backslashEscapes);
+                final boolean escapes = ch == '\'' && mode != QuoteMode.STANDARD || ch == '"' && mode == QuoteMode.MYSQL;
+                final int close = quotes.closingIndex(i, escapes, mode == QuoteMode.STANDARD);
                 if (close >= len) {
                     return false;
                 }

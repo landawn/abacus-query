@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -555,9 +556,9 @@ public class NotInTest extends TestBase {
     }
 
     @Test
-    void testOfPlainScalarsDirectValidationAndFastPath() {
+    void testPlainScalarListConstructorValidationAndSnapshot() {
         final List<Object> callerList = new ArrayList<>(List.of("deleted", "archived"));
-        final NotIn notIn = NotIn.ofPlainScalars("userId", callerList);
+        final NotIn notIn = new NotIn("userId", callerList);
 
         // Mutating the caller's list afterwards must not affect the constructed NotIn condition.
         callerList.set(0, "mutated");
@@ -577,13 +578,22 @@ public class NotInTest extends TestBase {
         assertEquals(equivalent, notIn);
         assertEquals(equivalent.hashCode(), notIn.hashCode());
 
-        assertThrows(IllegalArgumentException.class, () -> NotIn.ofPlainScalars("userId", Arrays.asList(1, null)));
-        assertThrows(IllegalArgumentException.class, () -> NotIn.ofPlainScalars("userId", List.of(Filters.eq("x", 1))));
-        assertThrows(IllegalArgumentException.class, () -> NotIn.ofPlainScalars("userId", null));
-        assertThrows(IllegalArgumentException.class, () -> NotIn.ofPlainScalars("userId", List.of()));
-        assertThrows(IllegalArgumentException.class, () -> NotIn.ofPlainScalars("userId", Collections.emptyList()));
-        assertThrows(IllegalArgumentException.class, () -> NotIn.ofPlainScalars(null, List.of(1)));
-        assertThrows(IllegalArgumentException.class, () -> NotIn.ofPlainScalars("   ", List.of(1)));
-        assertThrows(IllegalArgumentException.class, () -> NotIn.ofPlainScalars("/* c */", List.of(1)));
+        assertThrows(IllegalArgumentException.class, () -> new NotIn("userId", Arrays.asList(1, null)));
+        assertThrows(IllegalArgumentException.class, () -> new NotIn("userId", List.of(Filters.eq("x", 1))));
+        assertThrows(IllegalArgumentException.class, () -> new NotIn("userId", (Collection<?>) null));
+        assertThrows(IllegalArgumentException.class, () -> new NotIn("userId", List.of()));
+        assertThrows(IllegalArgumentException.class, () -> new NotIn("userId", Collections.emptyList()));
+        assertThrows(IllegalArgumentException.class, () -> new NotIn((String) null, List.of(1)));
+        assertThrows(IllegalArgumentException.class, () -> new NotIn("   ", List.of(1)));
+        assertThrows(IllegalArgumentException.class, () -> new NotIn("/* c */", List.of(1)));
+    }
+
+    @Test
+    void testRowValuePrimitiveArrayRows() {
+        final NotIn longs = new NotIn(List.of("a", "b"), List.of(new long[] { 1L, 2L }, new long[] { 3L, 4L }));
+        assertEquals("(a, b) NOT IN ((1, 2), (3, 4))", longs.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals(List.of(1L, 2L, 3L, 4L), longs.parameters());
+        assertThrows(IllegalArgumentException.class, () -> new NotIn(List.of("a", "b"), List.of(new long[] { 1L })));
+        assertThrows(IllegalArgumentException.class, () -> new NotIn(List.of("a", "b"), List.of(new long[0])));
     }
 }

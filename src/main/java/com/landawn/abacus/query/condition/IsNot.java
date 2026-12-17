@@ -68,6 +68,15 @@ public class IsNot extends Binary {
     }
 
     /**
+     * Trusted package-private constructor for the constant keyword sentinels ({@code NULL}, {@code NAN},
+     * {@code INFINITE}) of {@link IsNotNull}, {@link IsNotNaN} and {@link IsNotInfinite}. The property name is still
+     * validated; only the re-validation of the constant, already-valid sentinel expression is skipped.
+     */
+    IsNot(final String propName, final SqlExpression constantSentinel, @SuppressWarnings("unused") final boolean trusted) {
+        super(Is.checkedPropName(propName), Operator.IS_NOT, constantSentinel, false, false, false);
+    }
+
+    /**
      * Creates a new {@code IS NOT} condition with the specified property name and right-hand value.
      * The generated SQL takes the form {@code propName IS NOT propValue}, where {@code propValue}
      * is {@code null}, a Boolean, or an {@link SqlExpression} representing a special SQL keyword
@@ -100,7 +109,8 @@ public class IsNot extends Binary {
      *            explicit {@link SqlExpression} containing a SQL token for a SQL keyword
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if
      *                                  {@code propValue} is not {@code null}, a Boolean, or an
-     *                                  {@link SqlExpression}, or is a {@link SqlExpression} with no SQL tokens or an unterminated block comment
+     *                                  {@link SqlExpression}, or is a {@link SqlExpression} with no SQL tokens, that starts with a recognized clause (such as {@code WHERE})
+     *                                  or {@code ON}/{@code USING}, or that contains an unterminated block comment
      */
     public IsNot(final String propName, final Object propValue) {
         super(propName, Operator.IS_NOT, propValue);

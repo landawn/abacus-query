@@ -60,9 +60,11 @@ import com.landawn.abacus.query.SqlDialect.IdentifierQuote;
 import com.landawn.abacus.query.condition.Clause;
 import com.landawn.abacus.query.condition.Condition;
 import com.landawn.abacus.query.condition.Criteria;
+import com.landawn.abacus.query.condition.CrossJoin;
 import com.landawn.abacus.query.condition.GroupBy;
 import com.landawn.abacus.query.condition.Join;
 import com.landawn.abacus.query.condition.Junction;
+import com.landawn.abacus.query.condition.LeftJoin;
 import com.landawn.abacus.query.condition.Limit;
 import com.landawn.abacus.query.condition.Not;
 import com.landawn.abacus.query.condition.On;
@@ -635,16 +637,17 @@ public class AbstractQueryBuilderTest extends TestBase {
             String named = Dsl.NLC.insert("firstName", "lastName").into("account").build().query();
             assertTrue(named.contains("VALUES (:firstName, :lastName)"), "Unexpected named INSERT SQL: " + named);
 
-            // Duplicate column names: placeholders must be de-duplicated via the occurrence counter.
-            String dup = Dsl.NLC.insert("id", "id").into("account").build().query();
-            assertTrue(dup.contains("VALUES (:id, :id_2)"), "Duplicate named placeholders not de-duplicated: " + dup);
+            // Duplicate column names name one target column twice, which databases reject: the template is refused
+            // like a value-carrying INSERT and an UPDATE SET template.
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> Dsl.NLC.insert("id", "id").into("account"));
+            assertTrue(e.getMessage().startsWith("Duplicate assignment to column: id"), e.getMessage());
 
             // iBATIS (#{...}) path: same routing through nextNamedParameterName.
             String ibatisClean = Dsl.MLC.insert("firstName").into("account").build().query();
             assertTrue(ibatisClean.contains("VALUES (#{firstName})"), "Unexpected iBATIS INSERT SQL: " + ibatisClean);
 
-            String ibatisDup = Dsl.MLC.insert("id", "id").into("account").build().query();
-            assertTrue(ibatisDup.contains("VALUES (#{id}, #{id_2})"), "Duplicate iBATIS placeholders not de-duplicated: " + ibatisDup);
+            e = assertThrows(IllegalArgumentException.class, () -> Dsl.MLC.insert("id", "id").into("account"));
+            assertTrue(e.getMessage().startsWith("Duplicate assignment to column: id"), e.getMessage());
         }
 
         // Regression: parentheses inside a dollar-quoted DISTINCT ON expression closed (or extended) its list and leaked
@@ -2400,11 +2403,18 @@ public class AbstractQueryBuilderTest extends TestBase {
                     .from(BlankAliasChildOwner.class)
                     .unionSelect(List.of("x", "y", "z"))
                     .from("other")
-                    .orderByDesc("child", "id", "child")
+                    .orderByDesc("child", "id", "child.streetName")
                     .build();
+            // A repeated sort key is rejected, so the label reuse is checked through a nested property of the expanded sub-entity.
             assertSql("SELECT p.id AS \"id\", blank_alias_child.id AS \"child.id\", blank_alias_child.street_name AS \"child.streetName\""
                     + " FROM blank_alias_parent p UNION SELECT x, y, z FROM other ORDER BY \"child.id\" DESC, \"child.streetName\" DESC, \"id\" DESC,"
-                    + " \"child.id\" DESC, \"child.streetName\" DESC", List.of(), sp);
+                    + " \"child.streetName\" DESC", List.of(), sp);
+            assertThrows(IllegalArgumentException.class,
+                    () -> PSC.select("id", "child")
+                            .from(BlankAliasChildOwner.class)
+                            .unionSelect(List.of("x", "y", "z"))
+                            .from("other")
+                            .orderByDesc("child", "id", "child"));
         }
 
         @Test
@@ -3086,23 +3096,28 @@ public class AbstractQueryBuilderTest extends TestBase {
         }
 
         @Test
-        void testParenthesizedSelectScannerRequiresACompleteOperand() throws Exception {
-            final var scan = AbstractQueryBuilder.class.getDeclaredMethod("isParenthesizedSelect", String.class, int.class);
-            scan.setAccessible(true);
-            for (final String sql : List.of("((SELECT (1)))", "(SELECT 1) -- trailing\n", "(SELECT 1) # trailing\n", "(SELECT 1) /* trailing */")) {
-                assertEquals(true, scan.invoke(null, sql, sql.indexOf("SELECT")), sql);
+        void testParenthesizedSelectOperandMustBeComplete() {
+            final SqlBuilder mysql = Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of("MySQL")).build())
+                    .select("id")
+                    .from("t");
+            for (final String sql : List.of("((SELECT (1)))", "(SELECT 1) -- trailing\n", "(SELECT 1) /* trailing */")) {
+                assertEquals("SELECT id FROM t UNION " + sql, PSC.select("id").from("t").union(sql).build().query(), sql);
             }
-            for (final String sql : List.of(" SELECT 1", "(SELECT 1))", "(SELECT 1) + 2", "(SELECT 1) /* unfinished")) {
-                assertEquals(false, scan.invoke(null, sql, sql.indexOf("SELECT")), sql);
+            assertEquals("SELECT id FROM t UNION (SELECT 1) # trailing\n", mysql.union("(SELECT 1) # trailing\n").build().query());
+            for (final String sql : List.of("(SELECT 1))", "(SELECT 1) + 2", "(SELECT 1) /* unfinished")) {
+                assertThrows(IllegalArgumentException.class, () -> PSC.select("id").from("t").union(sql), sql);
             }
         }
 
         @Test
-        void testQualifiedColumnAliasIsKeptUnlessItMatchesTheTableAlias() {
-            for (final String table : List.of("people", "people p", "people person")) {
+        void testExplicitQualifiedColumnAliasIsKeptEvenWhenItMatchesTheTableAlias() {
+            for (final String table : List.of("people", "people p", "people person", "people u")) {
                 assertSql("SELECT u.id AS \"u.id\" FROM " + table, List.of(), PSC.select(Map.of("u.id", "u.id")).from(table).build());
             }
-            assertSql("SELECT u.id FROM people u", List.of(), PSC.select(Map.of("u.id", "u.id")).from("people u").build());
+            // The database labels "u.id" as "id"; an explicitly requested "u.id" label must not be dropped.
+            assertSql("SELECT u.name AS \"u.name\" FROM account u", List.of(), PSB.select(Map.of("u.name", "u.name")).from("account u").build());
+            // Without an explicit alias, an item qualified by the builder's own table alias keeps its database label.
+            assertSql("SELECT u.id FROM people u", List.of(), PSC.select("u.id").from("people u").build());
         }
 
         @Test
@@ -3233,12 +3248,16 @@ public class AbstractQueryBuilderTest extends TestBase {
                     PSC.selectFrom(Selection.builder(AliasedOrder.class).includedPropNames(List.of("id", " customer.name")).build()).build().query());
             assertEquals("aliased_orders, aliased_customer c", AbstractQueryBuilder.getFromClause(
                     List.of(Selection.builder(AliasedOrder.class).includedPropNames(List.of("id", "customer ")).build()), NamingPolicy.SNAKE_CASE));
-            assertTrue(AbstractQueryBuilder.listsSubEntityTable(Selection.builder(AliasedOrder.class).includedPropNames(List.of("id", "CUSTOMER")).build(),
-                    NamingPolicy.SNAKE_CASE));
+            assertTrue(AbstractQueryBuilder
+                    .getFromClause(List.of(Selection.builder(AliasedOrder.class).includedPropNames(List.of("id", "CUSTOMER")).build()), NamingPolicy.SNAKE_CASE)
+                    .contains("aliased_customer"));
 
             // An aliased root is not expanded, so its table is still not listed.
-            assertFalse(AbstractQueryBuilder.listsSubEntityTable(
-                    Selection.builder(AliasedOrder.class).includedPropNames(List.of("id", "customer AS c2")).build(), NamingPolicy.SNAKE_CASE));
+            assertFalse(
+                    AbstractQueryBuilder
+                            .getFromClause(List.of(Selection.builder(AliasedOrder.class).includedPropNames(List.of("id", "customer AS c2")).build()),
+                                    NamingPolicy.SNAKE_CASE)
+                            .contains("aliased_customer"));
 
             // The same-table check of select(...).from(Class) sees a padded root too.
             final IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
@@ -3289,8 +3308,8 @@ public class AbstractQueryBuilderTest extends TestBase {
             assertSql("SELECT id AS \"id\", customer_id AS \"customer_id\" FROM policy_orders", List.of(), PSC.selectFrom(selection).build());
             assertSql("SELECT o.id, c.id AS \"customer_id.id\", c.name AS \"customer_id.name\" FROM policy_orders o, aliased_customer c", List.of(),
                     PSB.selectFrom(selection).build());
-            assertFalse(AbstractQueryBuilder.listsSubEntityTable(selection, NamingPolicy.SNAKE_CASE));
-            assertTrue(AbstractQueryBuilder.listsSubEntityTable(selection, NamingPolicy.NO_CHANGE));
+            assertFalse(AbstractQueryBuilder.getFromClause(List.of(selection), NamingPolicy.SNAKE_CASE).contains("aliased_customer"));
+            assertTrue(AbstractQueryBuilder.getFromClause(List.of(selection), NamingPolicy.NO_CHANGE).contains("aliased_customer"));
         }
 
         @Test
@@ -3510,8 +3529,11 @@ public class AbstractQueryBuilderTest extends TestBase {
             // Self-referencing sub-entity: its cyclic paths are not selected and add no table.
             assertEquals("SELECT n.id AS \"id\", n.name AS \"name\" FROM node n", PSC.selectFrom(SubEntityNode.class, true).build().query());
             assertEquals("SELECT x.id AS \"id\", x.name AS \"name\" FROM node x", PSC.selectFrom(SubEntityNode.class, "x", true).build().query());
-            assertEquals(Arrays.asList("node n"), PSC.select("id")
+            // No sub-entity table is listed, so the @Table alias fallback is unused (and left unvalidated): no table references.
+            assertEquals(List.of(), PSC.select("id")
                     .buildValidatedSubEntityFromTableRefs(SubEntityNode.class, null, QueryUtil.selectPropNames(SubEntityNode.class, true, null)));
+            assertEquals(Arrays.asList("node x"), PSC.select("id")
+                    .buildValidatedSubEntityFromTableRefs(SubEntityNode.class, "x", QueryUtil.selectPropNames(SubEntityNode.class, true, null)));
             assertEquals("node x", AbstractQueryBuilder.getFromClause(
                     List.of(Selection.builder(SubEntityNode.class).tableAlias("x").includeSubEntityProperties(true).build()), NamingPolicy.SNAKE_CASE));
             assertEquals(Arrays.asList("id", "name"), QueryUtil.selectPropNames(SubEntityNode.class, true, null));
@@ -7765,10 +7787,6 @@ public class AbstractQueryBuilderTest extends TestBase {
         @Test
         void testProtectedHelpersRejectNullArgumentsWithIllegalArgumentException() {
             // previously threw NullPointerException
-            assertThrows(IllegalArgumentException.class, () -> AbstractQueryBuilder.isInlineQuery((String[]) null));
-            assertThrows(IllegalArgumentException.class, () -> AbstractQueryBuilder.isInlineQuery((String) null));
-            assertFalse(AbstractQueryBuilder.isInlineQuery(new String[] { null, null }));
-
             assertThrows(IllegalArgumentException.class, () -> AbstractQueryBuilder.parseInsertEntity(null, "id", null));
             assertThrows(IllegalArgumentException.class, () -> AbstractQueryBuilder.getFromClause(null, NamingPolicy.SNAKE_CASE));
             assertThrows(IllegalArgumentException.class, () -> AbstractQueryBuilder.hasSubEntityToInclude(null, true));
@@ -8151,9 +8169,9 @@ public class AbstractQueryBuilderTest extends TestBase {
 
             ex = assertThrows(IllegalArgumentException.class, () -> PSC.select("id").from("users").union("(SELECT 1) + 2"));
             assertTrue(ex.getMessage().contains("SELECT sub-query"));
-            assertFalse(AbstractQueryBuilder.isInlineQuery("(SELECT 1) + 2"));
-            assertFalse(AbstractQueryBuilder.isInlineQuery("(SELECT 1) 'not trivia'"));
-            assertFalse(AbstractQueryBuilder.isInlineQuery("(SELECT 1) /* unterminated"));
+            for (final String operand : List.of("(SELECT 1) 'not trivia'", "(SELECT 1) /* unterminated")) {
+                assertThrows(IllegalArgumentException.class, () -> PSC.select("id").from("users").union(operand), operand);
+            }
         }
 
         @Test
@@ -8250,6 +8268,55 @@ public class AbstractQueryBuilderTest extends TestBase {
 
                 assertEquals("SELECT a FROM t WHERE id = :id UNION SELECT a[1] FROM t WHERE (id = :id_2) AND (b = :b) AND (x[1] = 0)", sql, separator);
             }
+        }
+
+        // Every grouped branch of a compound operand gets the trailing check the first one gets: a scalar tail after a
+        // later branch is not a query either.
+        @Test
+        void testLaterGroupedSetOperandBranchRejectsScalarTail() {
+            for (final String operand : List.of("(SELECT 1) UNION (SELECT 2) + 1", "(SELECT 1) UNION ((SELECT 2)) * 3",
+                    "(SELECT 1) UNION ALL (SELECT 2) INTERSECT /* c */ (SELECT 3) - 1", "(SELECT 1) EXCEPT DISTINCT (SELECT 2) 'x'")) {
+                final IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> PSC.select("id").from("t").union(operand), operand);
+                assertTrue(e.getMessage().contains("SELECT sub-query"), e.getMessage());
+            }
+            for (final String operand : List.of("(SELECT 1) UNION (SELECT 2) ORDER BY 1", "(SELECT 1) UNION ALL ((SELECT 2)) UNION (SELECT 3)",
+                    "(SELECT 1) UNION (SELECT 2) LIMIT 1", "(SELECT 1) UNION SELECT 2 + 1")) {
+                assertEquals("SELECT id FROM t UNION " + operand, PSC.select("id").from("t").union(operand).build().query(), operand);
+            }
+        }
+
+        // The LIMIT-before-OFFSET dialect advice must not hide a clause-position error, as in offset(int)/offsetRows(int).
+        @Test
+        void testLimitAfterForUpdateReportsThePositionErrorBeforeTheOffsetOrdering() {
+            IllegalStateException e = assertThrows(IllegalStateException.class, () -> PSC.select("*").from("a").offset(2).forUpdate().limit(3));
+            assertEquals("'LIMIT' must be added before 'FOR UPDATE'", e.getMessage());
+
+            e = assertThrows(IllegalStateException.class,
+                    () -> PSC.select("*").from("a").offset(2).forUpdate().append(Filters.limit("FETCH FIRST 99999999999 ROWS ONLY")));
+            assertTrue(e.getMessage().endsWith("must be added before 'FOR UPDATE'"), e.getMessage());
+
+            // Without a later clause, the ordering advice is still reported.
+            e = assertThrows(IllegalStateException.class, () -> PSC.select("*").from("a").offset(2).limit(3));
+            assertTrue(e.getMessage().contains("must be added before 'OFFSET'"), e.getMessage());
+        }
+
+        // On H2 a DISTINCT ON list ending in a '//' comment is repaired the same way on every select-modifier path.
+        @Test
+        void testH2DistinctOnSlashCommentRepairedOnEverySelectModifierPath() {
+            final Dsl h2 = Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of("H2")).build());
+            final String expected = "SELECT DISTINCT ON (a // c\n) a FROM t";
+
+            assertEquals(expected, h2.select("a").from("t").selectModifier("DISTINCT ON (a // c)").build().query());
+            assertEquals(expected, h2.select("a").selectModifier("DISTINCT ON (a // c)").from("t").build().query());
+            assertEquals(expected, h2.select("a").from("t").selectModifier("distinct  on(a // c)").build().query());
+            assertEquals(expected, h2.select("a").from("t").append(Criteria.builder().selectModifier("distinct on (a // c)").build()).build().query());
+            assertEquals(expected, h2.select("a").from("t").append(Criteria.builder().selectModifier("DISTINCT ON (a // c)").build()).build().query());
+            assertEquals(expected, h2.select("a").from("t").distinctOn("a // c").build().query());
+            // A comment-only list becomes plain DISTINCT, as distinctOn renders it.
+            assertEquals("SELECT DISTINCT a FROM t", h2.select("a").from("t").selectModifier("DISTINCT ON (// c)").build().query());
+            // Not a DISTINCT ON modifier, or not H2: unchanged (a trailing comment is still ended after the modifier).
+            assertEquals("SELECT DISTINCTON (a // c)\n a FROM t", h2.select("a").from("t").selectModifier("DISTINCTON (a // c)").build().query());
+            assertEquals("SELECT DISTINCT ON (a // c) a FROM t", PSC.select("a").from("t").selectModifier("DISTINCT ON (a // c)").build().query());
         }
     }
 
@@ -11771,8 +11838,8 @@ public class AbstractQueryBuilderTest extends TestBase {
                         PSC.select("*").from("users u").join(joinExpr).on("o.uid = u.id").build().query(), joinExpr);
             }
 
-            // A connector after a top-level comma cannot belong to the builder's JOIN.
-            assertThrows(IllegalStateException.class, () -> PSC.select("*").from("users u").join("orders o, items i ON i.oid = o.id").where("u.id = 1"));
+            // A connector after a top-level comma cannot belong to the builder's JOIN: the expression is rejected at once.
+            assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from("users u").join("orders o, items i ON i.oid = o.id"));
 
             // The connector count follows MySQL's '\n'-only line comments: there "-- x\r" swallows the second ON.
             final String hidden = "b JOIN c ON c.id = b.id -- x\rON b.id = a.id";
@@ -11925,7 +11992,7 @@ public class AbstractQueryBuilderTest extends TestBase {
 
         @Test
         void testReviewFixesForJoinsLimitsAliasesDialectsAndComments() {
-            // Trailing unconditioned JOIN inside a single join(...) expression leaves _joinConditionAllowed = true.
+            // Trailing unconditioned JOIN inside a single join(...) expression leaves a connector owed (_owedJoinConnectors > 0).
             final SqlBuilder trailingJoin = PSC.select("*").from("users u").join("orders o ON o.user_id = u.id JOIN items i");
             assertThrows(IllegalStateException.class, () -> trailingJoin.where("u.id = 1"));
             assertEquals("SELECT * FROM users u JOIN orders o ON o.user_id = u.id JOIN items i ON i.oid = o.id",
@@ -12382,6 +12449,544 @@ public class AbstractQueryBuilderTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> sqlServerQuery.append(new Limit("LIMIT 0 OFFSET 99999999999")));
             assertThrows(IllegalArgumentException.class, () -> sqlServerQuery.append(new Limit("OFFSET 99999999999 ROWS FETCH NEXT 0 ROWS ONLY")));
             assertEquals("SELECT * FROM users ORDER BY id OFFSET 0 ROWS FETCH NEXT 5 ROWS ONLY", sqlServerQuery.limit(5).build().query());
+        }
+
+        // Outside MySQL "emp#" is an identifier (Oracle, SQL Server, DB2), so a stray ')' or a marker after it must not hide
+        // behind a hash "comment" in the structural subquery guards; the default dialect checks both readings.
+        @Test
+        void testIdentifierHashDoesNotHideStructuralSubQueryDefects() {
+            for (final Dsl dsl : List.of(PSC, lexDialect(PSC, "Oracle"), lexDialect(PSC, "Microsoft SQL Server"), lexDialect(PSC, "DB2"))) {
+                final String product = String.valueOf(dsl.sqlDialect().productInfo());
+                assertThrows(IllegalArgumentException.class,
+                        () -> dsl.select("id").from("t").where(Filters.exists(Filters.subQuery("u", List.of("id"), "WHERE emp# = 1) OR (1 = 1"))).build(),
+                        product);
+                assertThrows(IllegalArgumentException.class, () -> dsl.select("a").from("t").union("SELECT a FROM u WHERE emp# = 1) OR (1 = 1").build(),
+                        product);
+                final IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                        () -> dsl.select("id")
+                                .from("t")
+                                .where(Filters.and(Filters.exists(Filters.subQuery("u", List.of("id"), "WHERE emp# = ?")), Filters.eq("b", 5)))
+                                .build(),
+                        product);
+                assertTrue(e.getMessage().startsWith("A raw subquery clause cannot supply parameter bindings"), e.getMessage());
+
+                assertEquals("SELECT id FROM t WHERE EXISTS (SELECT id FROM u WHERE emp# = 1\n)",
+                        dsl.select("id").from("t").where(Filters.exists(Filters.subQuery("u", List.of("id"), "WHERE emp# = 1"))).build().query(), product);
+            }
+
+            // MySQL reads every such '#' as a comment, so a ')' after it is commented out.
+            assertEquals("SELECT id FROM t WHERE EXISTS (SELECT id FROM u WHERE x = 1# note )\n)",
+                    lexDialect(PSC, "MySQL").select("id")
+                            .from("t")
+                            .where(Filters.exists(Filters.subQuery("u", List.of("id"), "WHERE x = 1# note )")))
+                            .build()
+                            .query());
+        }
+
+        // Without ANSI_QUOTES, MySQL reads "lit" as a string literal: it cannot be the INSERT ... SELECT target column.
+        @Test
+        void testMySqlDoubleQuotedLiteralIsNotAnInsertSelectTarget() {
+            final Dsl mysql = lexDialect(PSC, "MySQL");
+            assertEquals("INSERT INTO t (c) SELECT \"lit\" AS c FROM s", mysql.select("\"lit\" AS c").into("t").from("s").build().query());
+            assertEquals("INSERT INTO t (c) SELECT 'lit' AS c FROM s", mysql.select("'lit' AS c").into("t").from("s").build().query());
+
+            // A double-quoted identifier keeps its own name elsewhere, and on MySQL configured with double-quote identifiers.
+            final Dsl ansiQuotes = Dsl.forDialect(mysql.sqlDialect().toBuilder().identifierQuote(IdentifierQuote.DOUBLE_QUOTE).build());
+            for (final Dsl dsl : List.of(PSC, lexDialect(PSC, "PostgreSQL"), ansiQuotes)) {
+                assertEquals("INSERT INTO t (\"lit\") SELECT \"lit\" AS c FROM s", dsl.select("\"lit\" AS c").into("t").from("s").build().query());
+            }
+        }
+
+        // A literal or the last token of a multi-token temporal or sampling tail is never an implicit table alias.
+        @Test
+        void testFromLiteralAndTemporalTailTokensAreNotAliases() {
+            for (final String table : List.of("account FOR SYSTEM_TIME AS OF TIMESTAMP '2016-10-09 08:07:06'",
+                    "account FOR SYSTEM_TIME FROM TIMESTAMP '2020-01-01' TO TIMESTAMP '2021-01-01'", "account FOR SYSTEM_TIME AS OF TRANSACTION 75",
+                    "account FOR SYSTEM_TIME AS OF NOW() - INTERVAL 1 DAY", "account VERSIONS BETWEEN SCN MINVALUE AND MAXVALUE", "account SAMPLE 10",
+                    "account AS OF TIMESTAMP ts", "account AS OF SCN s", "account FINAL", "account a FINAL", "account 'x'", "account 123")) {
+                assertSql("SELECT first_name AS \"firstName\" FROM " + table + " WHERE first_name = ?", List.of("A"),
+                        PSC.select("firstName").from(table, Account.class).where(Filters.eq("firstName", "A")).build());
+            }
+
+            for (final String table : List.of("account FOR SYSTEM_TIME AS OF TIMESTAMP '2016-10-09 08:07:06' a", "account FOR SYSTEM_TIME AS OF '2020' a",
+                    "account FOR SYSTEM_TIME AS OF TRANSACTION 75 a", "account FOR SYSTEM_TIME AS OF NOW() - INTERVAL 1 DAY a", "account AS OF TIMESTAMP ts a",
+                    "account AS OF SCN s a", "account VERSIONS BETWEEN SCN MINVALUE AND MAXVALUE a", "account TABLESAMPLE SYSTEM (10) a",
+                    "account a USE INDEX (i)")) {
+                assertSql("SELECT a.first_name AS \"firstName\" FROM " + table + " WHERE a.first_name = ?", List.of("A"),
+                        PSC.select("firstName").from(table, Account.class).where(Filters.eq("firstName", "A")).build());
+            }
+        }
+
+        // ClickHouse ARRAY JOIN, DuckDB POSITIONAL JOIN and PASTE JOIN on either product need no connector.
+        @Test
+        void testJoinFormsWithoutConnectorDoNotOweOne() {
+            final Dsl clickHouse = lexDialect(PSC, "ClickHouse");
+            final Dsl duckDb = lexDialect(PSC, "DuckDB");
+            assertEquals("SELECT * FROM t JOIN u ON u.id = t.id ARRAY JOIN u.tags AS tag WHERE x = 1",
+                    clickHouse.select("*").from("t").join("u ON u.id = t.id ARRAY JOIN u.tags AS tag").where("x = 1").build().query());
+            assertEquals("SELECT * FROM t JOIN u ON u.id = t.id LEFT ARRAY JOIN u.tags AS tag",
+                    clickHouse.select("*").from("t").join("u ON u.id = t.id LEFT ARRAY JOIN u.tags AS tag").build().query());
+            assertEquals("SELECT * FROM a CROSS JOIN b PASTE JOIN c", clickHouse.select("*").from("a").crossJoin("b PASTE JOIN c").build().query());
+            assertThrows(IllegalStateException.class, () -> clickHouse.select("*").from("a").join("u array ON u.id = array.id JOIN v").where("1=1"));
+            assertThrows(IllegalStateException.class, () -> clickHouse.select("*").from("a").join("u ON u.x = ARRAY[] JOIN v").build());
+            assertThrows(IllegalStateException.class, () -> duckDb.select("*").from("a").join("u paste ON u.id = paste.id JOIN v").build());
+            for (final String tail : List.of("POSITIONAL JOIN v", "PASTE JOIN v")) {
+                assertEquals("SELECT * FROM t JOIN u ON u.id = t.id " + tail, duckDb.select("*").from("t").join("u ON u.id = t.id " + tail).build().query());
+            }
+            assertEquals("SELECT * FROM t JOIN u ON u.id = t.id ARRAY JOIN u.tags AS tag WHERE x = 1",
+                    clickHouse.select("*").from("t").join("u").append("ON u.id = t.id ARRAY JOIN u.tags AS tag").where("x = 1").build().query());
+
+            // A later qualified JOIN still owes its connector, also after an ARRAY[...] constructor.
+            assertThrows(IllegalStateException.class, () -> clickHouse.select("*").from("t").join("u ON a = b ARRAY JOIN x JOIN v").build());
+            assertThrows(IllegalStateException.class,
+                    () -> lexDialect(PSC, "PostgreSQL").select("*").from("t").join("u ON u.tags && ARRAY[1] JOIN v").where("1 = 1"));
+            assertEquals("SELECT * FROM t JOIN u ON u.tags && ARRAY[1,2] JOIN v ON v.id = u.id",
+                    PSC.select("*").from("t").join("u ON u.tags && ARRAY[1,2] JOIN v ON v.id = u.id").build().query());
+        }
+
+        // Outside ClickHouse/DuckDB (an unknown product included), array/positional/paste before JOIN is a table alias, so
+        // the nested JOIN it precedes still owes its own connector: the builder's JOIN stays incomplete (fails closed).
+        @Test
+        void testJoinModifierWordsAreAliasesOutsideTheirServer() {
+            for (final Dsl dsl : List.of(PSC, lexDialect(PSC, "Oracle"), lexDialect(PSC, "MySQL"), lexDialect(PSC, "Microsoft SQL Server"),
+                    lexDialect(PSC, "DuckDB"))) {
+                assertThrows(IllegalStateException.class, () -> dsl.select("*").from("a").leftJoin("b array JOIN c ON c.i = array.i").build());
+            }
+            final Dsl clickHouse = lexDialect(PSC, "ClickHouse");
+            for (final Dsl dsl : List.of(PSC, lexDialect(PSC, "Oracle"), lexDialect(PSC, "MySQL"), clickHouse)) {
+                for (final String alias : dsl == clickHouse ? List.of("positional") : List.of("paste", "positional")) {
+                    assertThrows(IllegalStateException.class,
+                            () -> dsl.select("*").from("a").leftJoin("b " + alias + " JOIN c ON c.i = " + alias + ".i").build(), alias);
+                }
+            }
+            // The alias reading needs (and accepts) the builder's own connector.
+            assertEquals("SELECT * FROM a LEFT JOIN b paste JOIN c ON c.i = paste.i ON paste.i = a.i",
+                    lexDialect(PSC, "Oracle").select("*").from("a").leftJoin("b paste JOIN c ON c.i = paste.i ON paste.i = a.i").build().query());
+            assertEquals("SELECT * FROM a CROSS JOIN b ARRAY JOIN c ON 1 = 1",
+                    lexDialect(PSC, "MySQL").select("*").from("a").crossJoin("b ARRAY JOIN c ON 1 = 1").build().query());
+        }
+
+        // Oracle, SQL Server and DB2 read '#' inside an identifier (emp#) as identifier text, so the ON after it completes
+        // the JOIN; the dialect-agnostic default may target MySQL, where it starts a comment, so it still fails closed.
+        @Test
+        void testIdentifierHashDoesNotHideJoinConnectorOnServersWithoutHashComments() {
+            for (final String product : List.of("Oracle", "Microsoft SQL Server", "DB2")) {
+                final Dsl dsl = lexDialect(PSC, product);
+                assertEquals("SELECT id FROM a CROSS JOIN b JOIN emp# e ON e.i = b.i\n",
+                        dsl.select("id").from("a").crossJoin("b JOIN emp# e ON e.i = b.i").build().query(), product);
+                assertEquals("SELECT id FROM a LEFT JOIN emp# e ON e.i = a.i\n WHERE x = 1",
+                        dsl.select("id").from("a").leftJoin("emp# e ON e.i = a.i").where("x = 1").build().query(), product);
+                // A JOIN that owes its connector under the identifier reading is still incomplete.
+                assertThrows(IllegalStateException.class, () -> dsl.select("id").from("a").crossJoin("b JOIN emp# e").build(), product);
+            }
+            for (final Dsl dsl : List.of(PSC, lexDialect(PSC, "MySQL"))) {
+                assertThrows(IllegalStateException.class, () -> dsl.select("id").from("a").crossJoin("b JOIN emp# e ON e.i = b.i").build());
+                assertThrows(IllegalStateException.class, () -> dsl.select("id").from("a").leftJoin("emp# e ON e.i = a.i").build());
+            }
+        }
+
+        // PostgreSQL accepts U&"x"UESCAPE'!' without whitespace: the closing quote delimits the keyword.
+        @Test
+        void testUsingUnicodeIdentifierEscapeClauseWithoutWhitespace() {
+            final Dsl pg = lexDialect(PSC, "PostgreSQL");
+            assertEquals("SELECT * FROM a JOIN b USING (u&\"x\"UESCAPE'!')", pg.select("*").from("a").join("b").using("U&\"x\"UESCAPE'!'").build().query());
+            assertEquals("SELECT * FROM a JOIN b USING (id,u&\"b\"uescape '#')",
+                    pg.select("*").from("a").join("b").using("id,U&\"b\"UESCAPE '#'").build().query());
+            assertEquals("SELECT * FROM a JOIN b USING (u&\"x\" uescape E'!')",
+                    pg.select("*").from("a").join("b").using("U&\"x\" UESCAPE E'!'").build().query());
+            // "UESCAPEE" is one word, not UESCAPE followed by an E'..' literal.
+            assertThrows(IllegalArgumentException.class, () -> pg.select("*").from("a").join("b").using("U&\"x\"UESCAPEE'!'"));
+        }
+
+        // The duplicate sort-key check runs after the clause-state and per-key checks, and ignores whitespace padding.
+        @Test
+        void testDuplicateSortKeyCheckOrderAndPadding() {
+            assertThrows(IllegalStateException.class, () -> PSC.select("a").groupBy("a", "a"));
+            final IllegalArgumentException comment = assertThrows(IllegalArgumentException.class,
+                    () -> PSC.select("a").from("t").orderBy("id /* c */", "id /* c */"));
+            assertTrue(comment.getMessage().contains("comment"), comment.getMessage());
+            assertThrows(IllegalArgumentException.class, () -> PSC.select("a").from("t").orderBy("a", " a"));
+            assertThrows(IllegalArgumentException.class, () -> PSC.select("a").from("t").groupBy(List.of("a", "a　")));
+            final SqlBuilder builder = PSB.select("a").from("t");
+            assertThrows(IllegalArgumentException.class, () -> builder.orderBy("a", "a "));
+            // The rejected call left nothing behind, and the comparison stays case-sensitive.
+            assertEquals("SELECT a FROM t ORDER BY a, A", builder.orderBy("a", "A").build().query());
+
+            // The Map overloads apply the same padded-duplicate rule, and a rejected map leaves nothing behind either.
+            final Map<String, SortDirection> padded = new LinkedHashMap<>();
+            padded.put("a", SortDirection.ASC);
+            padded.put(" a", SortDirection.DESC);
+            final SqlBuilder mapBuilder = PSB.select("a").from("t");
+            assertThrows(IllegalArgumentException.class, () -> mapBuilder.orderBy(padded));
+            assertThrows(IllegalArgumentException.class, () -> PSB.select("a").from("t").groupBy(padded));
+            assertEquals("SELECT a FROM t ORDER BY a DESC", mapBuilder.orderBy(Map.of("a", SortDirection.DESC)).build().query());
+        }
+
+        // On servers without '#' comments, a connector after an identifier-continuing '#' is visible, so CROSS/NATURAL JOIN
+        // reject it there just as they reject "b ON 1 = 1"; MySQL reads the '#' as a comment and hides it.
+        @Test
+        void testCrossAndNaturalJoinRejectConnectorAfterIdentifierHash() {
+            for (final String product : List.of("Oracle", "Microsoft SQL Server", "DB2")) {
+                final Dsl dsl = lexDialect(PSC, product);
+                assertThrows(IllegalArgumentException.class, () -> dsl.select("*").from("a").crossJoin("b emp# ON 1 = 1"), product);
+                assertThrows(IllegalArgumentException.class, () -> dsl.select("*").from("a").naturalJoin("b emp# USING (id)"), product);
+                // A nested join that owes its ON still accepts it.
+                assertEquals("SELECT * FROM a CROSS JOIN b JOIN emp# e ON e.i = b.i\n",
+                        dsl.select("*").from("a").crossJoin("b JOIN emp# e ON e.i = b.i").build().query(), product);
+            }
+            assertEquals("SELECT * FROM a CROSS JOIN b emp# ON 1 = 1\n",
+                    lexDialect(PSC, "MySQL").select("*").from("a").crossJoin("b emp# ON 1 = 1").build().query());
+        }
+
+        // Map-selection items are qualified with the selection's alias unless the name is a pseudo-column or niladic
+        // function of the target server; "level", "uid" and "oid" are ordinary columns elsewhere.
+        @Test
+        void testMapSelectionPseudoColumnsFollowTheTargetServer() {
+            // Per-row system columns (PostgreSQL ctid/oid, Oracle/SQLite rowid) take a table qualifier ("m.ctid", "t.rowid"),
+            // so they are qualified on every server.
+            final List<String> names = List.of("level", "uid", "oid", "user", "current_date", "ctid", "rowid");
+            final Selection selection = Selection.builder(Map.class).tableAlias("m").includedPropNames(names).build();
+
+            assertEquals(
+                    "SELECT m.level AS `level`, m.uid AS `uid`, m.oid AS `oid`, m.user AS `user`, current_date, m.ctid AS `ctid`, m.rowid AS `rowid` FROM t m",
+                    lexDialect(PSC, "MySQL").select(selection).from("t m").build().query());
+            assertEquals(
+                    "SELECT m.level AS \"level\", m.uid AS \"uid\", m.oid AS \"oid\", user, current_date, m.ctid AS \"ctid\", m.rowid AS \"rowid\" FROM t m",
+                    lexDialect(PSC, "PostgreSQL").select(selection).from("t m").build().query());
+            assertEquals("SELECT level, uid, m.oid AS \"oid\", user, current_date, m.ctid AS \"ctid\", m.rowid AS \"rowid\" FROM t m",
+                    lexDialect(PSC, "Oracle").select(selection).from("t m").build().query());
+            assertEquals(
+                    "SELECT m.level AS \"level\", m.uid AS \"uid\", m.oid AS \"oid\", m.user AS \"user\", current_date, m.ctid AS \"ctid\", m.rowid AS \"rowid\" FROM t m",
+                    lexDialect(PSC, "SQLite").select(selection).from("t m").build().query());
+            // An unknown product may be Oracle or MySQL, so none of their unqualifiable names is qualified.
+            assertEquals("SELECT level, uid, m.oid AS \"oid\", user, current_date, m.ctid AS \"ctid\", m.rowid AS \"rowid\" FROM t m",
+                    PSC.select(selection).from("t m").build().query());
+        }
+
+        // ClickHouse accepts a per-SELECT WITH clause after a set operator; other dialects need it parenthesized.
+        @Test
+        void testBareWithSetOperandAcceptedOnlyOnClickHouse() {
+            final String cte = "WITH x AS (SELECT 1 AS id) SELECT id FROM x";
+            assertEquals("SELECT id FROM t UNION ALL " + cte, lexDialect(PSC, "ClickHouse").select("id").from("t").unionAll(cte).build().query());
+            for (final Dsl dsl : List.of(PSC, lexDialect(PSC, "PostgreSQL"), lexDialect(PSC, "MySQL"), lexDialect(PSC, "DuckDB"))) {
+                assertThrows(IllegalArgumentException.class, () -> dsl.select("id").from("t").unionAll(cte));
+                assertEquals("SELECT id FROM t UNION ALL (" + cte + ")", dsl.select("id").from("t").unionAll("(" + cte + ")").build().query());
+            }
+        }
+
+        // A nested qualified JOIN inside a CROSS/NATURAL JOIN fragment owes its own connector.
+        @Test
+        void testCrossAndNaturalJoinWithNestedQualifiedJoin() {
+            assertEquals("SELECT * FROM a CROSS JOIN b JOIN c ON c.id = b.id", PSC.select("*").from("a").crossJoin("b JOIN c ON c.id = b.id").build().query());
+            assertEquals("SELECT * FROM a NATURAL JOIN b JOIN c USING (id)", PSC.select("*").from("a").naturalJoin("b JOIN c USING (id)").build().query());
+            assertEquals("SELECT * FROM a CROSS JOIN b JOIN c ON c.id = b.id WHERE x = 1",
+                    PSC.select("*").from("a").crossJoin("b JOIN c").on("c.id = b.id").where("x = 1").build().query());
+            assertThrows(IllegalStateException.class, () -> PSC.select("*").from("a").crossJoin("b JOIN c").where("1 = 1"));
+            assertThrows(IllegalStateException.class, () -> PSC.select("*").from("a").crossJoin("b").on("b.id = a.id"));
+
+            final String message = "CROSS JOIN and NATURAL JOIN expressions must not contain a top-level ON or USING connector";
+            for (final String expr : List.of("b ON b.id = a.id", "b JOIN c ON x = y ON y = z", "b USING (id)")) {
+                assertEquals(message, assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from("a").crossJoin(expr)).getMessage());
+                assertEquals(message, assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from("a").naturalJoin(expr)).getMessage());
+            }
+        }
+
+        // MySQL/MariaDB run the body of an executable comment, so its connector counts for CROSS/NATURAL JOIN.
+        @Test
+        void testCrossJoinRejectsConnectorInExecutableComment() {
+            for (final Dsl dsl : List.of(PSC, lexDialect(PSC, "MySQL"), lexDialect(PSC, "MariaDB"))) {
+                assertThrows(IllegalArgumentException.class, () -> dsl.select("*").from("t").crossJoin("orders o /*! ON 1=1 */"));
+                assertThrows(IllegalArgumentException.class, () -> dsl.select("*").from("t").naturalJoin("orders o /*M!100000 USING (id) */"));
+                assertEquals("SELECT * FROM t CROSS JOIN orders o /*+ hint ON */",
+                        dsl.select("*").from("t").crossJoin("orders o /*+ hint ON */").build().query());
+            }
+            // Elsewhere it is an ordinary comment.
+            assertEquals("SELECT * FROM t CROSS JOIN orders o /*! ON 1=1 */",
+                    lexDialect(PSC, "PostgreSQL").select("*").from("t").crossJoin("orders o /*! ON 1=1 */").build().query());
+        }
+
+        // A "/*!" inside a quoted identifier or string must not pair with the real executable comment's "*/" and so hide its body.
+        @Test
+        void testCrossJoinFindsExecutableCommentConnectorAfterQuotedOpener() {
+            for (final Dsl dsl : List.of(PSC, lexDialect(PSC, "MySQL"))) {
+                for (final String expr : List.of("b `/*!` /*! ON 1=1 */", "b '/*!' /*! ON 1=1 */", "b 'it''s /*!' /*! USING (id) */")) {
+                    assertThrows(IllegalArgumentException.class, () -> dsl.select("*").from("a").crossJoin(expr), expr);
+                }
+                assertEquals("SELECT * FROM a CROSS JOIN b `/*!` /*! STRAIGHT */",
+                        dsl.select("*").from("a").crossJoin("b `/*!` /*! STRAIGHT */").build().query());
+            }
+        }
+
+        @Test
+        void testExecutableCommentsInMySqlJoinAccounting() {
+            final Dsl mysql = lexDialect(PSC, "MySQL");
+            for (final String entity : List.of("fn(#{x}) b /*! ON 1=1 */", "(SELECT #{x} AS x) b /*! ON 1=1 */", "fn(#{x}) b /*M! USING (id) */")) {
+                assertThrows(IllegalArgumentException.class, () -> lexDialect(MSC, "MySQL").select("*").from("a").crossJoin(entity), entity);
+                assertThrows(IllegalArgumentException.class, () -> mysql.select("*").from("a").naturalJoin(entity), entity);
+            }
+            for (final String entity : List.of("b JOIN c /*! ON c.id = b.id */", "b JOIN c /*! USING (id) */", "b /*! JOIN c ON c.id=b.id */")) {
+                assertEquals("SELECT * FROM a CROSS JOIN " + entity, mysql.select("*").from("a").crossJoin(entity).build().query());
+                assertThrows(IllegalStateException.class, () -> mysql.select("*").from("a").crossJoin(entity).on("1=1"));
+            }
+            assertEquals("SELECT * FROM a JOIN b /*! ON b.id=a.id */", mysql.select("*").from("a").join("b /*! ON b.id=a.id */").build().query());
+            for (final String entity : List.of("b JOIN c /*!99999 ON 1=1 */", "b JOIN c /*M! ON 1=1 */", "b JOIN c /* ON 1=1 */", "b /*! JOIN c */")) {
+                assertThrows(IllegalStateException.class, () -> mysql.select("*").from("a").crossJoin(entity).build(), entity);
+            }
+            assertThrows(IllegalStateException.class, () -> PSC.select("*").from("a").crossJoin("b JOIN c /*! ON 1=1 */").build());
+        }
+
+        @Test
+        void testExecutableCommentAfterBackslashTerminatedQuote() {
+            for (final String expr : List.of("b AS \"name\\\" /*! ON 1=1 */", "b AS \"name\\\" /*M!100000 USING (id) */",
+                    "(SELECT 'x\\' AS v) AS b /*! ON 1=1 */", "(SELECT 'a\\'b') AS \"name\\\" /*! ON 1=1 */")) {
+                assertThrows(IllegalArgumentException.class, () -> new CrossJoin(expr), expr);
+                for (final Dsl dsl : List.of(PSC, lexDialect(PSC, "MySQL"), lexDialect(PSC, "MariaDB"))) {
+                    assertThrows(IllegalArgumentException.class, () -> dsl.select("*").from("a").crossJoin(expr), expr);
+                    assertThrows(IllegalArgumentException.class, () -> dsl.select("*").from("a").naturalJoin(expr), expr);
+                }
+            }
+            final String quoted = "b AS \"name\\\" /*! STRAIGHT */";
+            assertEquals("SELECT * FROM a CROSS JOIN " + quoted, lexDialect(PSC, "MySQL").select("*").from("a").crossJoin(quoted).build().query());
+        }
+
+        @Test
+        void testCriteriaJoinCannotConsumeOuterPredicate() {
+            for (final String entity : List.of("b JOIN c", "b JOIN c JOIN d", "b JOIN c, d", "b /*! JOIN c */")) {
+                for (final Join join : List.of(new CrossJoin(entity), new LeftJoin(entity, Filters.on("a.id", "b.id")))) {
+                    final SqlBuilder builder = PSC.select("*").from("a");
+                    final Criteria criteria = Criteria.builder().join(join).build();
+                    assertThrows(IllegalArgumentException.class, () -> builder.append(criteria), entity);
+                    assertEquals("SELECT * FROM a WHERE x = 1", builder.where("x = 1").build().query());
+                }
+            }
+            for (final String entity : List.of("b CROSS JOIN c", "b NATURAL JOIN c", "(b JOIN c ON b.id=c.id)", "b /* JOIN c */")) {
+                assertEquals("SELECT * FROM a CROSS JOIN " + entity,
+                        PSC.select("*").from("a").append(Criteria.builder().join(new CrossJoin(entity)).build()).build().query());
+            }
+        }
+
+        @Test
+        void testProtectedJoinFlagTracksPendingConnectorsAndRollback() throws Exception {
+            final var field = AbstractQueryBuilder.class.getDeclaredField("_joinConditionAllowed");
+            assertTrue(java.lang.reflect.Modifier.isProtected(field.getModifiers()));
+            assertEquals(boolean.class, field.getType());
+            final SqlBuilder builder = PSC.select("*").from("a");
+            assertFalse(builder._joinConditionAllowed);
+            builder.join("b JOIN c");
+            assertTrue(builder._joinConditionAllowed);
+            assertThrows(IllegalArgumentException.class, () -> builder.using("b.id"));
+            assertTrue(builder._joinConditionAllowed);
+            builder.on("c.id=b.id");
+            assertTrue(builder._joinConditionAllowed);
+            builder.using("id");
+            assertFalse(builder._joinConditionAllowed);
+            builder.join("d").append("ON a.id=d.id");
+            assertFalse(builder._joinConditionAllowed);
+            builder.build();
+        }
+
+        // Each unconditioned qualified JOIN of a raw JOIN expression owes its own connector; on()/using() pay one each.
+        @Test
+        void testRawJoinExpressionOwesOneConnectorPerUnconditionedJoin() {
+            // Two owed, one given: incomplete.
+            assertThrows(IllegalStateException.class, () -> PSC.select("*").from("a").crossJoin("b JOIN c JOIN d").on("d.id = c.id").build());
+            assertThrows(IllegalStateException.class, () -> PSC.select("*").from("a").join("b JOIN c").on("c.id = b.id").build());
+            final IllegalStateException e = assertThrows(IllegalStateException.class,
+                    () -> PSC.select("*").from("a").join("b JOIN c").where(Filters.eq("x", 1)));
+            assertTrue(e.getMessage().contains("2 ON/USING connectors are still owed"), e.getMessage());
+            assertThrows(IllegalStateException.class, () -> PSC.select("*").from("a").join("b JOIN c").append("ON c.id = b.id").build());
+
+            // Paid in full, innermost first.
+            assertEquals("SELECT * FROM a CROSS JOIN b JOIN c JOIN d ON d.id = c.id ON c.id = b.id",
+                    PSC.select("*").from("a").crossJoin("b JOIN c JOIN d").on("d.id = c.id").on("c.id = b.id").build().query());
+            assertEquals("SELECT * FROM a JOIN b JOIN c ON c.id = b.id ON b.id = a.id WHERE x = ?",
+                    PSC.select("*").from("a").join("b JOIN c").on("c.id = b.id").on("b.id = a.id").where(Filters.eq("x", 1)).build().query());
+            assertEquals("SELECT * FROM a JOIN b JOIN c USING (x) USING (y)", PSC.select("*").from("a").join("b JOIN c").using("x").using("y").build().query());
+            assertEquals("SELECT * FROM a JOIN b JOIN c ON c.id = b.id ON b.id = a.id",
+                    PSC.select("*").from("a").join("b JOIN c").append("ON c.id = b.id").append("ON b.id = a.id").build().query());
+            assertEquals("SELECT * FROM a JOIN b JOIN c ON c.id = b.id ON b.id = a.id",
+                    PSC.select("*").from("a").join("b JOIN c ON c.id = b.id").on("b.id = a.id").build().query());
+            assertEquals("SELECT * FROM a CROSS JOIN b JOIN c ON c.id = b.id",
+                    PSC.select("*").from("a").crossJoin("b JOIN c").on("c.id = b.id").build().query());
+            assertEquals("SELECT * FROM a JOIN (b JOIN c ON c.id = b.id) ON b.id = a.id",
+                    PSC.select("*").from("a").join("(b JOIN c ON c.id = b.id)").on("b.id = a.id").build().query());
+            assertEquals("SELECT * FROM a LEFT JOIN b ON b.id = a.id ARRAY JOIN arr, arr2",
+                    lexDialect(PSC, "ClickHouse").select("*").from("a").leftJoin("b ON b.id = a.id ARRAY JOIN arr, arr2").build().query());
+            assertEquals("SELECT * FROM a CROSS JOIN b ARRAY JOIN arr AS x, arr2 AS y",
+                    lexDialect(PSC, "ClickHouse").select("*").from("a").crossJoin("b ARRAY JOIN arr AS x, arr2 AS y").build().query());
+            assertEquals("SELECT * FROM a JOIN b ON b.id = a.id, c", PSC.select("*").from("a").join("b ON b.id = a.id, c").build().query());
+            // A complete JOIN accepts no further connector.
+            assertThrows(IllegalStateException.class, () -> PSC.select("*").from("a").join("b JOIN c").on("c.id = b.id").on("b.id = a.id").on("x"));
+
+            // A comma introduced by a later append also makes the earlier connector impossible to supply.
+            final SqlBuilder broken = PSC.select("*").from("a").join("b").append("ON b.id = a.id JOIN c, d");
+            assertThrows(IllegalStateException.class, () -> broken.on("c.id = d.id"));
+            assertThrows(IllegalStateException.class, () -> broken.append("ON c.id = d.id").build());
+
+            // A top-level comma after a JOIN that still owes its connector can never be completed: rejected at the JOIN.
+            assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from("a").crossJoin("b JOIN c, d"));
+            for (final String expr : List.of("b JOIN c, d", "b, c", "b JOIN c ON c.id = b.id, d")) {
+                assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from("a").join(expr), expr);
+            }
+            assertEquals("SELECT * FROM a CROSS JOIN b, c", PSC.select("*").from("a").crossJoin("b, c").build().query());
+        }
+
+        // On H2 a trailing space after the DISTINCT ON list's ')' does not end its '//' comment, so the ')' is still repaired.
+        @Test
+        void testH2DistinctOnModifierWithTrailingWhitespaceEndsTheSlashComment() {
+            final Dsl h2 = lexDialect(PSC, "H2");
+            for (final String modifier : List.of("DISTINCT ON (a // c)", "DISTINCT ON (a // c) ", "DISTINCT ON (a // c)\t\n")) {
+                assertEquals("SELECT DISTINCT ON (a // c\n) a FROM t", h2.select("a").selectModifier(modifier).from("t").build().query(), modifier);
+            }
+        }
+
+        // Every top-level parenthesized branch of a set-operation operand must be a whole branch, not a scalar operand.
+        @Test
+        void testSetOperationOperandRejectsArithmeticAfterAnyGroupedBranch() {
+            for (final String operand : List.of("SELECT 1 UNION (SELECT 2) + 1", "(SELECT 1) UNION SELECT 2 UNION (SELECT 3) * 4", "SELECT 1 UNION (42)",
+                    "SELECT 1 UNION ((SELECT 2) + 1)", "SELECT 1 UNION (SELECT 2 UNION (SELECT 3) + 4)", "SELECT 1 UNION ALL (/* c */ (SELECT 2) * 4)",
+                    "((SELECT 1) + 2)", "SELECT 1 UNION ((SELECT 2)", "SELECT 1 EXCEPT DISTINCT (SELECT 2) - 1", "SELECT 1 INTERSECT ALL (SELECT 2) || 'x'")) {
+                assertThrows(IllegalArgumentException.class, () -> PSC.select("1").from("t").union(operand), operand);
+            }
+            for (final String operand : List.of("SELECT 1 UNION (SELECT 2) ORDER BY 1", "SELECT 1 UNION ALL (SELECT 2) UNION (SELECT 3)",
+                    "SELECT 1 UNION ((SELECT 2) UNION (SELECT 3))", "(SELECT 1 UNION (SELECT 2) ORDER BY 1)", "SELECT 1 UNION ((SELECT (SELECT 2) + 1))",
+                    "SELECT 1 UNION (/* c */ WITH x AS (SELECT 2) SELECT * FROM x)", "(SELECT 1) UNION SELECT 2 UNION (SELECT 3)",
+                    "SELECT union_col FROM t2 WHERE x IN (SELECT 1 UNION (SELECT 2)) + 1 > 0")) {
+                assertEquals("SELECT 1 FROM t UNION " + operand, PSC.select("1").from("t").union(operand).build().query(), operand);
+            }
+        }
+
+        // A column-only INSERT template naming one target column twice is rejected like a value-carrying INSERT.
+        @Test
+        void testInsertTemplateRejectsDuplicateTargetColumns() {
+            for (final SqlBuilder builder : List.of(PSC.insert("firstName", "first_name"), PSC.insert(List.of("firstName", "first_name")))) {
+                final IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> builder.into("t"));
+                assertEquals("Duplicate assignment to column: first_name", e.getMessage());
+            }
+            assertEquals("INSERT INTO t (first_name, last_name) VALUES (?, ?)", PSC.insert("firstName", "lastName").into("t").build().query());
+        }
+
+        @Test
+        void testSetOperationExpressionAndNestedQueryOperands() {
+            assertEquals("SELECT id FROM u WHERE EXISTS (SELECT * EXCEPT (a) FROM t)",
+                    PSC.select("id").from("u").where(Filters.exists(PSC.select("* EXCEPT (a)").from("t").toSubQuery())).build().query());
+            for (final Dsl dsl : List.of(PSC, lexDialect(PSC, "PostgreSQL"))) {
+                for (final String sql : List.of("SELECT * EXCEPT (a) FROM t", "SELECT t.* /*x*/ EXCEPT (a, b) FROM t", "SELECT minus(a, b) FROM t",
+                        "SELECT x FROM t WHERE minus(a,b) > 0", "SELECT minus((SELECT 1), 2) FROM t", "SELECT 1 UNION (VALUES (1))",
+                        "SELECT 1 UNION ALL ((TABLE t))")) {
+                    assertEquals("SELECT id FROM u UNION " + sql, dsl.select("id").from("u").union(sql).build().query());
+                }
+                for (final String sql : List.of("SELECT 1 UNION WITH x AS (SELECT 2) SELECT * FROM x", "SELECT 1 UNION ALL /*c*/ WITH x AS (SELECT 2) SELECT 1",
+                        "SELECT 1 MINUS (42)", "SELECT 1 MINUS (SELECT 2) + 1", "SELECT 1 EXCEPT (42)", "SELECT 1 UNION ((VALUES (1)) + 2)",
+                        "SELECT 1 UNION (TABLE t) * 4")) {
+                    assertThrows(IllegalArgumentException.class, () -> dsl.select("id").from("u").union(sql), sql);
+                }
+            }
+            final String bare = "SELECT 1 UNION ALL WITH x AS (SELECT 2) SELECT * FROM x";
+            assertEquals("SELECT id FROM u UNION " + bare, lexDialect(PSC, "ClickHouse").select("id").from("u").union(bare).build().query());
+        }
+
+        @Test
+        void testClickHouseProjectionOrFunctionIsNotASetOperation() {
+            final Dsl clickHouse = lexDialect(PSC, "ClickHouse");
+            for (final String operand : List.of("SELECT * EXCEPT (internal_id) FROM b", "SELECT minus(x, y) FROM b", "SELECT x FROM b WHERE minus(x,y) > 10",
+                    "SELECT * EXCEPT (x) REPLACE (a AS b) FROM t")) {
+                assertEquals("SELECT x FROM a UNION ALL " + operand, clickHouse.select("x").from("a").unionAll(operand).build().query());
+            }
+            assertThrows(IllegalArgumentException.class, () -> clickHouse.select("x").from("a").union("SELECT 1 EXCEPT (SELECT 2) + 1"));
+        }
+
+        // Each USING item must be a single (optionally quoted) column name, as Using requires.
+        @Test
+        void testUsingRejectsMultiTokenItems() {
+            for (final String expr : List.of("a AS b", "x, y z", "x UNION SELECT 1", "a;b", "*", "?", ":id", "a b", "(a, b c)")) {
+                final IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from("a").join("b").using(expr));
+                assertEquals("USING column names must each be a single column name: " + expr, e.getMessage());
+            }
+            assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from(Account.class).join("b").using("firstName AS fn"));
+            assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from("a").join("b").using("x", "y z"));
+
+            assertEquals("SELECT * FROM a JOIN b USING (\"first name\", v$session, café)",
+                    PSC.select("*").from("a").join("b").using("\"first name\", v$session, café").build().query());
+            assertEquals("SELECT * FROM a JOIN b USING (x , y)", PSC.select("*").from("a").join("b").using("(x , y)").build().query());
+            assertEquals("SELECT * FROM a JOIN b USING ([a b])",
+                    lexDialect(PSC, "Microsoft SQL Server").select("*").from("a").join("b").using("[a b]").build().query());
+        }
+
+        // The builder's USING list follows the same name rule as Using: identifier characters ($, @, #) are kept, while a
+        // hyphen, a leading digit, a positional "$1" marker and a single-quoted literal are rejected; quoted identifiers pass.
+        @Test
+        void testUsingRejectsNonIdentifierItemsAndKeepsIdentifierCharacters() {
+            assertEquals("SELECT * FROM a JOIN b USING ($tag_name)", PSC.select("*").from("a").join("b").using("$tag_name").build().query());
+            assertEquals("SELECT * FROM a JOIN b USING ($, $tag_name)", PSC.select("*").from("a").join("b").using("$", "$tag_name").build().query());
+            assertEquals("SELECT * FROM a JOIN b USING ($, $tag_name)", PSC.select("*").from("a").join("b").on(new Using("$", "$tag_name")).build().query());
+            assertEquals("SELECT * FROM a JOIN b USING (@id, ##tmp, col1)", PSC.select("*").from("a").join("b").using("(@id, ##tmp, col1)").build().query());
+            assertEquals("SELECT * FROM a JOIN b USING (col$1, v$a)", PSC.select("*").from("a").join("b").using("(col$1, v$a)").build().query());
+            assertEquals("SELECT * FROM a JOIN b USING (\"a-b\", `1`, [x y])",
+                    PSC.select("*").from("a").join("b").using("(\"a-b\", `1`, [x y])").build().query());
+
+            // A hyphen is an operator ("a-b" is a - b), a leading digit makes a number, a '$' that does not continue an
+            // identifier before a digit is a positional parameter marker, and '...' is a string literal: none is a name.
+            for (final String expr : List.of("-a", "a-", "a -b", "a- b", "a+b", "(a, -b)", "a-b", "$tag-name", "1", "1a", "(x, 2)", "$1", "##$1", "'foo'",
+                    "(x, 'y')")) {
+                assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from("a").join("b").using(expr), expr);
+                assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from("a").join("b").using(List.of("x", expr)), expr);
+            }
+        }
+
+        @Test
+        void testUsingControlCharactersAndUnicodeEscapeBoundaries() {
+            for (final String control : List.of("\u0085", "\u007f")) {
+                assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from("a").join("b").using("id" + control));
+                assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from("a").join("b").using(List.of("k", "id" + control)));
+            }
+            for (final String product : List.of("MySQL", "Oracle", "Microsoft SQL Server", "SQLite", "ClickHouse")) {
+                assertThrows(IllegalArgumentException.class, () -> lexDialect(PSC, product).select("*").from("a").join("b").using("U&\"a\""), product);
+            }
+            final Dsl pg = lexDialect(PSC, "PostgreSQL");
+            for (final String bad : List.of("U&\"a\" UESCAPE E'\\'' x", "U&\"a\" UESCAPE ''", "U&\"a\" UESCAPE E'\\'")) {
+                assertThrows(IllegalArgumentException.class, () -> pg.select("*").from("a").join("b").using(bad), bad);
+            }
+            assertTrue(pg.select("*").from("a").join("b").using("U&\"a\" UESCAPE E'\\\\'").build().query().contains("E'\\\\'"));
+        }
+
+        // A PostgreSQL Unicode identifier, with or without its own UESCAPE clause, is one USING column name;
+        // a token after it (or after its UESCAPE literal) is still a second token.
+        @Test
+        void testUsingAcceptsUnicodeIdentifierWithEscapeClauseAsOneName() {
+            for (final String expr : List.of("U&\"caf\\00e9\"", "u&\"caf!00e9\" UESCAPE '!'", "(U&\"a.b\" uescape '.', U&\"c[00e9\" UESCAPE '[')",
+                    "U&\"x\" UESCAPE E'!'")) {
+                final String expected = expr.startsWith("(") ? "SELECT * FROM a JOIN b USING " + expr : "SELECT * FROM a JOIN b USING (" + expr + ")";
+                // The U&/UESCAPE keywords may be re-cased by the naming policy (PostgreSQL accepts either case).
+                final String actual = PSC.select("*").from("a").join("b").using(expr).build().query();
+                assertTrue(expected.equalsIgnoreCase(actual), expr + " -> " + actual);
+            }
+
+            for (final String expr : List.of("U&\"x\" y", "U&\"x\" UESCAPE '!' y", "U&\"x\" UESCAPE", "U&\"x\" UESCAPE y", "aU&\"x\"", "U& \"x\"")) {
+                assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from("a").join("b").using(expr), expr);
+            }
+        }
+
+        // The builder's ORDER BY / GROUP BY list overloads reject a repeated key like OrderBy, GroupBy, Filters and Criteria do.
+        @Test
+        void testSortListsRejectDuplicateNames() {
+            final List<UnaryOperator<SqlBuilder>> calls = List.of(b -> b.orderBy("a", "b", "a"), b -> b.orderBy(List.of("a", "a")),
+                    b -> b.orderBy(List.of("a", "a"), SortDirection.DESC), b -> b.orderByAsc("a", "a"), b -> b.orderByAsc(List.of("a", "a")),
+                    b -> b.orderByDesc("a", "a"), b -> b.orderByDesc(List.of("a", "a")), b -> b.groupBy("a", "a"), b -> b.groupBy(List.of("a", "a")),
+                    b -> b.groupBy(List.of("a", "a"), SortDirection.ASC), b -> b.groupByAsc("a", "a"), b -> b.groupByAsc(List.of("a", "a")),
+                    b -> b.groupByDesc("a", "a"), b -> b.groupByDesc(List.of("a", "a")),
+                    b -> b.orderBy("c0", "c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9", "a", "a"));
+
+            for (final UnaryOperator<SqlBuilder> call : calls) {
+                final SqlBuilder builder = PSC.select("*").from("t");
+                final IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> call.apply(builder));
+                assertEquals("Duplicate property name: a", e.getMessage());
+                // Nothing was emitted, so the builder can still take a valid ORDER BY.
+                assertEquals("SELECT * FROM t ORDER BY a, b", builder.orderBy("a", "b").build().query());
+            }
+
+            assertEquals("SELECT * FROM t GROUP BY a, b ORDER BY a ASC, b ASC",
+                    PSC.select("*").from("t").groupBy("a", "b").orderByAsc(List.of("a", "b")).build().query());
         }
     }
 

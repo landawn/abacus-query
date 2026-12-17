@@ -98,7 +98,8 @@ public class NotEqual extends Binary {
      *                                  {@code propValue} is an ordinary predicate or query clause (any
      *                                  {@link Condition} other than an {@link SqlExpression}, a scalar
      *                                  {@link SubQuery}, or a direct {@link All}/{@link Any}/{@link Some} operand),
-     *                                  or a {@link SqlExpression} with no SQL tokens or an unterminated block comment; or if a structured subquery has a known,
+     *                                  or a {@link SqlExpression} with no SQL tokens, that starts with a recognized clause (such as {@code WHERE})
+     *                                  or {@code ON}/{@code USING}, or that contains an unterminated block comment; or if a structured subquery has a known,
      *                                  non-wildcard projection with a column count other than one; or if {@code propValue}
      *                                  is a {@link NamedProperty} or a cyclic object array
      */

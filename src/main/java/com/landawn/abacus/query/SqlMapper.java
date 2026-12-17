@@ -252,7 +252,7 @@ public final class SqlMapper {
      * @throws IllegalArgumentException if {@code filePaths} is {@code null}, empty, or resolves to no non-blank paths
      *         after splitting, if no file can be found for one of the paths, or if a loaded {@code <sql>} element has
      *         an invalid id (missing, empty, containing whitespace, exceeding {@link #MAX_ID_LENGTH} UTF-16 code units, or duplicated),
-     *         a SQL body that {@link ParsedSql#parse(String)} rejects (blank, mixed parameter styles, or a malformed
+     *         a SQL body that {@link ParsedSql#parse(String)} rejects (blank, mixed parameter styles, an ambiguous {@code #} line, or a malformed
      *         {@code #{...}} marker), a {@code <sql>} attribute whose name is not a valid non-namespace XML name
      *         or whose value is {@code null}, or (in a document whose XML version is not 1.0) an id, SQL body, or
      *         attribute value containing a character that XML 1.0 cannot represent; the message names the offending
@@ -304,7 +304,7 @@ public final class SqlMapper {
      *         is {@code null} or contains a {@code null}, empty, or blank element, if no file can be found for one of the
      *         paths, or if a loaded {@code <sql>} element has an invalid id (missing, empty, containing whitespace, exceeding
      *         {@link #MAX_ID_LENGTH} UTF-16 code units, or duplicated), a SQL body that {@link ParsedSql#parse(String)} rejects
-     *         (blank, mixed parameter styles, or a malformed {@code #{...}} marker), a {@code <sql>} attribute whose
+     *         (blank, mixed parameter styles, an ambiguous {@code #} line, or a malformed {@code #{...}} marker), a {@code <sql>} attribute whose
      *         name is not a valid non-namespace XML name or whose value is {@code null}, or (in a document whose XML
      *         version is not 1.0) an id, SQL body, or attribute value containing a character that XML 1.0 cannot
      *         represent; the message names the offending definition and file
@@ -346,7 +346,7 @@ public final class SqlMapper {
      * @param filePath the XML mapper path to resolve and load
      * @throws IllegalArgumentException if no file can be found for {@code filePath}, or if a loaded
      *         {@code <sql>} has a missing, whitespace-containing, overlong, or duplicate id; a blank SQL body,
-     *         mixed parameter styles, or malformed parameter text; an invalid or namespace-qualified XML
+     *         mixed parameter styles, an ambiguous {@code #} line, or malformed parameter text; an invalid or namespace-qualified XML
      *         attribute name or a null attribute value; or (in a non-1.0 XML document) a character that XML 1.0
      *         cannot represent
      * @throws SecurityException if access to {@code filePath} or a searched configuration directory is denied
@@ -381,7 +381,7 @@ public final class SqlMapper {
      * @throws IllegalArgumentException if {@code files} is {@code null} or empty, if any element of {@code files} is
      *         {@code null}, or if a loaded {@code <sql>} element has an invalid id (missing, empty, containing whitespace,
      *         exceeding {@link #MAX_ID_LENGTH} UTF-16 code units, or duplicated), a SQL body that
-     *         {@link ParsedSql#parse(String)} rejects (blank, mixed parameter styles, or a malformed
+     *         {@link ParsedSql#parse(String)} rejects (blank, mixed parameter styles, an ambiguous {@code #} line, or a malformed
      *         {@code #{...}} marker), an attribute whose name is not a valid non-namespace XML name
      *         or whose value is {@code null}, or (in a document whose XML version is not 1.0) an id, SQL body, or
      *         attribute value containing a character that XML 1.0 cannot represent; the message names the offending
@@ -431,7 +431,7 @@ public final class SqlMapper {
      * @return a new SqlMapper instance loaded with SQL definitions from the stream
      * @throws IllegalArgumentException if {@code inputStream} is {@code null}, or if a loaded {@code <sql>} element has an invalid
      *         id (missing, empty, containing whitespace, exceeding {@link #MAX_ID_LENGTH} UTF-16 code units, or duplicated), a SQL body that
-     *         {@link ParsedSql#parse(String)} rejects (blank, mixed parameter styles, or a malformed {@code #{...}} marker),
+     *         {@link ParsedSql#parse(String)} rejects (blank, mixed parameter styles, an ambiguous {@code #} line, or a malformed {@code #{...}} marker),
      *         an attribute whose name is not a valid non-namespace XML name or whose value is {@code null}, or (in a
      *         document whose XML version is not 1.0) an id, SQL body, or attribute value containing a character that
      *         XML 1.0 cannot represent; the message names the offending definition
@@ -467,7 +467,7 @@ public final class SqlMapper {
      * @throws UncheckedException if the XML parser cannot be configured to load or validate the mapper document
      * @throws ParsingException if the XML content is invalid or does not have an unnamespaced {@code <sqlMapper>} as its root element
      * @throws IllegalArgumentException if a loaded {@code <sql>} has a missing, whitespace-containing, overlong,
-     *         or duplicate id; a blank SQL body, mixed parameter styles, or malformed parameter text; an
+     *         or duplicate id; a blank SQL body, mixed parameter styles, an ambiguous {@code #} line, or malformed parameter text; an
      *         invalid or namespace-qualified XML attribute name or a null attribute value; or (in a non-1.0 XML
      *         document) a character that XML 1.0 cannot represent
      */
@@ -500,7 +500,7 @@ public final class SqlMapper {
      *         has a child element other than an unnamespaced {@code <sql>} or non-whitespace text under the root, or has an element
      *         nested inside a {@code <sql>}
      * @throws IllegalArgumentException if a loaded {@code <sql>} has a missing, whitespace-containing, overlong,
-     *         or duplicate id; a blank SQL body, mixed parameter styles, or malformed parameter text; an
+     *         or duplicate id; a blank SQL body, mixed parameter styles, an ambiguous {@code #} line, or malformed parameter text; an
      *         invalid or namespace-qualified XML attribute name or a null attribute value; or (in a non-1.0 XML
      *         document) a character that XML 1.0 cannot represent
      */
@@ -820,7 +820,7 @@ public final class SqlMapper {
      * @param sql the SQL string to parse and store (must not be {@code null} or blank)
      * @throws IllegalArgumentException if {@code id} is {@code null}/empty, contains whitespace, exceeds
      *                                  {@link #MAX_ID_LENGTH} UTF-16 code units, or already exists, or if {@code sql} is {@code null}
-     *                                  or is rejected by {@link ParsedSql#parse(String)} (blank SQL, mixed parameter styles,
+     *                                  or is rejected by {@link ParsedSql#parse(String)} (blank SQL, mixed parameter styles, an ambiguous {@code #} line,
      *                                  or malformed parameters)
      */
     public void add(final String id, final String sql) {
@@ -848,7 +848,7 @@ public final class SqlMapper {
      *              The key {@code "id"} ({@link #ID}) is reserved for the identifier and must not be supplied
      * @throws IllegalArgumentException if {@code id} is {@code null}/empty, contains whitespace, exceeds
      *                                  {@link #MAX_ID_LENGTH} UTF-16 code units, or already exists; if {@code sql} is {@code null}
-     *                                  or is rejected by {@link ParsedSql#parse(String)} (blank SQL, mixed parameter styles,
+     *                                  or is rejected by {@link ParsedSql#parse(String)} (blank SQL, mixed parameter styles, an ambiguous {@code #} line,
      *                                  or malformed parameters); or if {@code attributes} contains a {@code null}/empty/invalid
      *                                  or namespace-qualified XML attribute name, a duplicate name, the reserved name {@code "id"}, or a
      *                                  null or non-string value

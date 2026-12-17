@@ -115,7 +115,7 @@ public abstract class ComposableCondition extends AbstractCondition {
      * @throws IllegalArgumentException if {@code this} is non-composable, if {@code condition} is {@code null}, or if {@code condition}
      *                                  is or contains a non-composable component — a condition with a {@code null} operator,
      *                                  a {@link Criteria}, a SQL clause, an {@code ON}/{@code USING} connector, a
-     *                                  {@code SqlExpression} whose text begins with a SQL clause keyword or with
+     *                                  {@code SqlExpression} whose text begins with a recognized clause (such as {@code WHERE}) or with
      *                                  {@code ON}/{@code USING}, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery
      *                                  operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted),
      *                                  a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
@@ -146,7 +146,7 @@ public abstract class ComposableCondition extends AbstractCondition {
      * @throws IllegalArgumentException if {@code this} is non-composable, if {@code condition} is {@code null}, or if {@code condition}
      *                                  is or contains a non-composable component — a condition with a {@code null} operator,
      *                                  a {@link Criteria}, a SQL clause, an {@code ON}/{@code USING} connector, a
-     *                                  {@code SqlExpression} whose text begins with a SQL clause keyword or with
+     *                                  {@code SqlExpression} whose text begins with a recognized clause (such as {@code WHERE}) or with
      *                                  {@code ON}/{@code USING}, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery
      *                                  operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted),
      *                                  a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
@@ -187,7 +187,7 @@ public abstract class ComposableCondition extends AbstractCondition {
      * @throws IllegalArgumentException if {@code this} is non-composable, if {@code condition} is {@code null}, or if {@code condition}
      *                                  is or contains a non-composable component — a condition with a {@code null} operator,
      *                                  a {@link Criteria}, a SQL clause, an {@code ON}/{@code USING} connector, a
-     *                                  {@code SqlExpression} whose text begins with a SQL clause keyword or with
+     *                                  {@code SqlExpression} whose text begins with a recognized clause (such as {@code WHERE}) or with
      *                                  {@code ON}/{@code USING}, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery
      *                                  operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted),
      *                                  a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment

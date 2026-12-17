@@ -68,7 +68,8 @@ import com.landawn.abacus.util.Strings;
  *       A qualifying dot or a JSON entry separator keeps the bracketed identifier interpretation
  *       even across comments or whitespace ({@code t. [:a/*]}, {@code JSON_OBJECT(:key : [?--])}).
  *       Outside these subscript groups, block comments end at the first closing delimiter. PostgreSQL
- *       dollar-quoting ({@code $$...$$}) is not supported by the tokenizer.</li>
+ *       dollar-quoting ({@code $$...$$}) is not supported by the tokenizer at top level; inside such a subscript group
+ *       a dollar-quoted literal is skipped, so its brackets do not end the group ({@code x[$$]$$]} is one token).</li>
  *   <li>With the built-in separator configuration, ASCII space, horizontal tab, line feed,
  *       carriage return, and form feed are whitespace separators. Runs of those characters between
  *       emitted tokens are collapsed into a single space token ({@code " "}); leading whitespace
@@ -196,7 +197,7 @@ public final class SqlParser {
         separators.add("!");
         separators.add("@");
         separators.add("^");
-        // Registered so isSeparator('#') stays true, but a bare '#' is in practice always consumed
+        // Registered as a separator, but a bare '#' is in practice always consumed
         // as a MySQL hash comment (or merged into a hash-prefixed identifier / #{...} marker) by the
         // scanners before the separator branch, except for an operator immediately before a binding (##{key}).
         separators.add("#");
@@ -773,7 +774,8 @@ public final class SqlParser {
              * {@code RESTORE}, {@code BULK}, {@code WRITETEXT}, {@code UPDATETEXT}, {@code RECONFIGURE},
              * {@code CHECKPOINT}, {@code SETUSER}, {@code ADD}, {@code BEGIN}, {@code IF}, {@code WHILE},
              * {@code WAITFOR}, {@code COMMIT} or {@code ROLLBACK} (or {@code DISABLE}/{@code ENABLE} before
-             * {@code TRIGGER}, {@code END} before {@code CONVERSATION}, and the Service Broker {@code RECEIVE},
+             * {@code TRIGGER}, {@code COPY} before {@code INTO}, {@code RENAME} before {@code OBJECT} or
+             * {@code DATABASE}, {@code END} before {@code CONVERSATION}, and the Service Broker {@code RECEIVE},
              * {@code SEND} or {@code MOVE} right after a T-SQL label), that follows a statement's own verb (outside
              * parentheses, quotes, brackets and comments, and other than the {@code UPDATE} of a {@code FOR UPDATE}
              * clause) starts a new statement that is classified like one after a {@code ;}. Such a word followed by
@@ -1219,6 +1221,20 @@ public final class SqlParser {
         return tokenize(sql, tokenizer.tokenizerConfig, TokenMode.PARAMETERS);
     }
 
+    /**
+     * The token stream that {@link ParsedSql} rebuilds into the statement it executes. Like
+     * {@link #tokenizeForParameters(String)}, but it also keeps, verbatim, comments that are code to some database:
+     * MySQL/MariaDB executable comments ({@code /*!...*}{@code /}, {@code /*M!...*}{@code /}), optimizer hints
+     * ({@code /*+...*}{@code /}) and a {@code '#'} line after SQL text, which PostgreSQL reads as an operator
+     * ({@code flags # 4 WHERE id = 5}). Dropping them would change what the database runs (see
+     * {@link #isRetainedHashCommentToken(String)} for the shape of a kept {@code '#'} line). A kept {@code '#'} line ended
+     * by a lone carriage return runs through the next line feed, as MySQL reads the comment; {@link ParsedSql} rejects
+     * such a line if text follows the carriage return, which other databases read as SQL.
+     */
+    static List<String> tokenizeForRebuild(final String sql) {
+        return tokenize(sql, DEFAULT_TOKENIZER_CONFIG, TokenMode.PARAMETERS, -1, true);
+    }
+
     // Public tokenization and its cursor use flat block comments. SQL emitted by the renderers
     // and parameter parser must keep a complete nested block opaque, including any "--" in it.
     private enum TokenMode {
@@ -1261,7 +1277,12 @@ public final class SqlParser {
         return span;
     }
 
-    private static List<String> tokenize(final String sql, final TokenizerConfig tokenizerConfig, final TokenMode mode, int keepComments) {
+    private static List<String> tokenize(final String sql, final TokenizerConfig tokenizerConfig, final TokenMode mode, final int keepComments) {
+        return tokenize(sql, tokenizerConfig, mode, keepComments, false);
+    }
+
+    private static List<String> tokenize(final String sql, final TokenizerConfig tokenizerConfig, final TokenMode mode, int keepComments,
+            final boolean keepCodeComments) {
         final boolean forParameters = mode == TokenMode.PARAMETERS;
         final boolean hashComments = mode != TokenMode.POSTGRES_EXPRESSION;
         final int sqlLength = sql.length();
@@ -1279,6 +1300,11 @@ public final class SqlParser {
         int tokenStart = -1;
         int afterSubscript = -1;
         int pendingPropertyPath = -1;
+        // Rebuild mode only: whether a token other than whitespace or a comment precedes the scan position (a '#' line
+        // after SQL text is kept), and how many tokens were already inspected for it, so the check stays linear.
+        boolean sqlTextSeen = false;
+        int sqlTextScan = 0;
+        int partitionCommaSize = -1;
 
         for (int index = 0; index < sqlLength; index++) {
             if (tokens.size() >= sampleAt) {
@@ -1358,10 +1384,45 @@ public final class SqlParser {
                     tokenStart = -1;
                 }
                 final int end = lineCommentEnd(sql, index + 1);
-                if (forParameters && ch == '-' && !tokens.isEmpty() && !isMySqlDashCommentStart(sql, sqlLength, index)) {
-                    // MySQL can read "--debit WHERE ..." as arithmetic. Dropping that line can
-                    // remove a write restriction. Keep the terminator too for comment dialects.
-                    final int after = end == sqlLength ? end : end + (sql.startsWith("\r\n", end) ? 2 : 1);
+                int after = end == sqlLength ? end : end + (sql.startsWith("\r\n", end) ? 2 : 1);
+                if (keepCodeComments && ch == '#') {
+                    if (!sqlTextSeen) {
+                        while (sqlTextScan < tokens.size() && !sqlTextSeen) {
+                            sqlTextSeen = !isCommentOrSpaceToken(tokens.get(sqlTextScan++));
+                        }
+                    }
+
+                    // PostgreSQL reads '#' as XOR ("flags # 4 WHERE id = 5", "flags#4 WHERE id = 5"): after SQL text,
+                    // dropping the line can remove a write restriction, so keep its text and terminator; MySQL still
+                    // reads a comment. The token must keep a shape isRetainedHashCommentToken recognizes (never a
+                    // #temp-like word), so a line that ends the SQL with neither a terminator nor whitespace after
+                    // its '#' ("flags#4 WHERE id = 5") gets a "\n" (dropped again by ParsedSql's trailing trim).
+                    // MySQL ends a '#' comment only at LF, so a line ended by a lone CR is kept through the next LF (or the
+                    // end), as MySQL reads it: collapsing the whitespace after the CR could drop that LF. ParsedSql rejects
+                    // such a line if text follows the CR ("# c\r AND y = ?"), which the other readings run as SQL.
+                    // At a MySQL partition-list comma there is no left operand for XOR. Drop
+                    // consecutive comments without rescanning a long partition list for each one.
+                    if (sqlTextSeen && (after != end + 1 || sql.charAt(end) != '\r')
+                            && (partitionCommaSize == tokens.size() || afterPartitionSelectionComma(tokens))) {
+                        partitionCommaSize = tokens.size();
+                        index = end - 1;
+                        continue;
+                    }
+                    if (sqlTextSeen) {
+                        if (after == end + 1 && sql.charAt(end) == '\r') {
+                            final int lineFeed = sql.indexOf('\n', after);
+                            after = lineFeed < 0 ? sqlLength : lineFeed + 1;
+                        }
+
+                        final boolean recognizable = sql.charAt(after - 1) == '\n' || sql.charAt(after - 1) == '\r'
+                                || index + 1 < sqlLength && isTokenWhitespace(sql.charAt(index + 1));
+                        tokens.add(recognizable ? sql.substring(index, after) : sql.substring(index, after) + '\n');
+                        index = after - 1;
+                        continue;
+                    }
+                } else if (forParameters && ch == '-' && !tokens.isEmpty() && !isMySqlDashCommentStart(sql, sqlLength, index)) {
+                    // MySQL can read "--debit WHERE ..." as arithmetic. Dropping that line can remove a write
+                    // restriction, so keep its text and terminator: comment dialects still ignore it.
                     tokens.add(sql.substring(index, after));
                     index = after - 1;
                     continue;
@@ -1392,6 +1453,14 @@ public final class SqlParser {
                         index = after - 1;
                         continue;
                     }
+                }
+                if (keepCodeComments && keepComments == 0 && isCodeBlockComment(sql, index)) {
+                    // MySQL runs the text of "/*! ... */" and "/*M! ... */", and "/*+ ... */" carries optimizer
+                    // hints: dropping them would change the executed statement ("SET a = 1 /*! WHERE id = 5 */").
+                    final int after = close < 0 ? sqlLength : close + 2;
+                    tokens.add(sql.substring(index, after));
+                    index = after - 1;
+                    continue;
                 }
                 if (keepComments == 1) {
                     tokens.add(sql.substring(index, close < 0 ? sqlLength : close + 2));
@@ -1477,6 +1546,33 @@ public final class SqlParser {
             tokens[i] = String.valueOf((char) i);
         }
         return tokens;
+    }
+
+    /** Whether the last SQL tokens are a MySQL PARTITION (name, ...) clause followed by a comma. */
+    private static boolean afterPartitionSelectionComma(final List<String> tokens) {
+        int i = tokens.size() - 1;
+        while (i >= 0 && isCommentOrSpaceToken(tokens.get(i))) {
+            i--;
+        }
+        if (i < 0 || !tokens.get(i--).equals(",")) {
+            return false;
+        }
+        while (i >= 0 && isCommentOrSpaceToken(tokens.get(i))) {
+            i--;
+        }
+        if (i < 0 || !tokens.get(i--).equals(")")) {
+            return false;
+        }
+        // Partition lists contain names, never nested calls. Stop at the first parenthesis.
+        while (i >= 0 && !tokens.get(i).equals("(")) {
+            if (tokens.get(i--).equals(")")) {
+                return false;
+            }
+        }
+        do {
+            i--;
+        } while (i >= 0 && isCommentOrSpaceToken(tokens.get(i)));
+        return i > 0 && "PARTITION".equalsIgnoreCase(tokens.get(i));
     }
 
     private static String singleCharToken(final char ch) {
@@ -1575,7 +1671,34 @@ public final class SqlParser {
         // Configured separators such as CRLF are emitted verbatim. They must preserve the
         // same subscript chains and qualification dots as a collapsed space.
         final char first = word.charAt(0);
-        return first <= ' ' && isTokenWhitespaceOnly(word) || first == '-' && word.startsWith("--") || first == '/' && word.startsWith("/*");
+        return first <= ' ' && isTokenWhitespaceOnly(word) || first == '-' && word.startsWith("--") || first == '/' && word.startsWith("/*")
+                || first == '#' && isRetainedHashCommentToken(word);
+    }
+
+    /**
+     * Whether {@code word}, which starts with {@code '#'}, is a {@code '#'} line that {@link #tokenizeForRebuild(String)}
+     * kept as text: it ends with its line terminator, or whitespace follows the {@code '#'}. No other token has either
+     * shape: a {@code #temp} name, a MyBatis <code>#{</code> opener and a hash operator ({@code ##}, {@code #>}, {@code #-})
+     * hold no whitespace. A {@code '#'} line glued to text and ending the SQL ({@code "... #note"}) is kept with an
+     * added {@code "\n"} to have the first shape.
+     */
+    static boolean isRetainedHashCommentToken(final String word) {
+        final int len = word.length();
+        if (len < 2) {
+            return false;
+        }
+        final char last = word.charAt(len - 1);
+        return last == ENTER || last == ENTER_2 || isTokenWhitespace(word.charAt(1));
+    }
+
+    /** Whether the block comment at {@code index} is code to a database: {@code /*!}, {@code /*M!} or {@code /*+}. */
+    private static boolean isCodeBlockComment(final String sql, final int index) {
+        final int next = index + 2;
+        if (next >= sql.length()) {
+            return false;
+        }
+        final char ch = sql.charAt(next);
+        return ch == '!' || ch == '+' || (ch == 'M' || ch == 'm') && next + 1 < sql.length() && sql.charAt(next + 1) == '!';
     }
 
     /** Whether another block opener starts before the first closing delimiter (whose star is at {@code close}). */
@@ -2709,43 +2832,9 @@ public final class SqlParser {
     }
 
     /**
-     * Checks if a character at a specific position in a SQL string is a separator.
-     * This method performs context-aware checking, handling special cases like
-     * MyBatis/iBatis parameter markers (#{...}).
-     *
-     * <p>Special handling:</p>
-     * <ul>
-     *   <li>{@code #} followed by <code>{</code> is not considered a separator (MyBatis/iBatis {@code #{...}} syntax)</li>
-     *   <li>{@code #} or {@code ##} that starts a hash-prefixed identifier (e.g. a SQL Server
-     *       local or global temp-table name appearing
-     *       after {@code FROM}, {@code JOIN}, {@code INTO}, {@code UPDATE} or {@code TABLE}, as a {@code MERGE ... USING}
-     *       source, or as an {@code INSERT}, {@code UPDATE}, {@code DELETE} or {@code MERGE} target after an optional {@code TOP} clause,
-     *       with optional qualifiers ({@code tempdb..#t}) and whitespace/comments in between, including as a later element of a
-     *       comma-separated list such as {@code "FROM #t1, #t2"}, crossing block and line comments within
-     *       or between earlier list elements) is not considered a separator</li>
-     *   <li>All configured single-character and multi-character separators are checked</li>
-     * </ul>
-     *
-     * <p>Behavior (internal helper): for the SQL {@code "SELECT * FROM users"}, the {@code '*'} at index 7
-     * and the space at index 6 are both separators, while the {@code '#'} in a {@code #{...}} marker is not.</p>
-     *
-     * <p>The method may inspect characters surrounding {@code index} (notably the next char to
-     * disambiguate {@code #{...}}, and previous characters to detect a hash-prefixed identifier
-     * context), in addition to checking {@code ch} against the configured separator set.</p>
-     *
-     * @param str the SQL string being parsed
-     * @param len the exclusive upper bound for scanning (normally the length of {@code str})
-     * @param index the current position in the string (0-based)
-     * @param ch the character to check; expected to equal {@code str.charAt(index)}
-     * @return {@code true} if the character is a separator in this context, {@code false} otherwise
-     * @throws NullPointerException if {@code str} is {@code null}
-     * @throws IndexOutOfBoundsException if an invalid {@code index} or {@code len} causes separator
-     *         or hash-identifier scanning to access a character outside {@code str}
+     * Whether the character {@code ch} at {@code index} is a separator in context: a {@code '#'} that opens a
+     * MyBatis <code>#{...}</code> marker or a hash-prefixed identifier ({@code #temp}, {@code ##global}) is not.
      */
-    static boolean isSeparator(final String str, final int len, final int index, final char ch) {
-        return isSeparator(str, len, index, ch, DEFAULT_TOKENIZER_CONFIG, new HashScanMemo(str));
-    }
-
     private static boolean isSeparator(final String str, final int len, final int index, final char ch, final TokenizerConfig tokenizerConfig,
             final HashScanMemo memo) {
         // for Ibatis/Mybatis
@@ -3711,17 +3800,28 @@ public final class SqlParser {
 
         final int previousStart = identifierWordStart(str, beforeWord);
 
-        if (previousStart < 0) {
-            return 0;
+        if (previousStart >= 0) {
+            if (matchesToken(str, previousStart, beforeWord + 1, "TABLESAMPLE", false)
+                    && (matchesToken(str, wordStart, wordEnd + 1, "SYSTEM", false) || matchesToken(str, wordStart, wordEnd + 1, "BERNOULLI", false))) {
+                return elementTrailer(ELEMENT_TRAILER_SAMPLE, skipBackwardHashContextTrivia(str, previousStart - 1, tokenizerConfig, memo));
+            }
+
+            if (matchesToken(str, previousStart, beforeWord + 1, SK.AS, false)) {
+                return elementTrailer(ELEMENT_TRAILER_COLUMN_ALIASES, wordEnd);
+            }
         }
 
-        if (matchesToken(str, previousStart, beforeWord + 1, "TABLESAMPLE", false)
-                && (matchesToken(str, wordStart, wordEnd + 1, "SYSTEM", false) || matchesToken(str, wordStart, wordEnd + 1, "BERNOULLI", false))) {
-            return elementTrailer(ELEMENT_TRAILER_SAMPLE, skipBackwardHashContextTrivia(str, previousStart - 1, tokenizerConfig, memo));
-        }
-
-        if (matchesToken(str, previousStart, beforeWord + 1, SK.AS, false)) {
-            return elementTrailer(ELEMENT_TRAILER_COLUMN_ALIASES, wordEnd);
+        // SQL Server's legacy table hint without WITH after an alias ("FROM Orders o (NOLOCK), #ids i"). Counted as a
+        // unit, the group left no budget for the table name, the walk stopped at it, and the #ids after the comma became
+        // a MySQL comment that hid the rest of its line. Keep the alias as the alias when a table name in a FROM/JOIN
+        // list precedes it, as for a table-valued function's alias column list above.
+        // MySQL PARTITION (p0) is a table suffix, never this alias plus hint. Treating it as one
+        // turns the following # comment into a temporary table and loses the terminating newline.
+        if (beforeWord >= 0 && !matchesToken(str, wordStart, wordEnd + 1, "PARTITION", false)) {
+            final int beforeTable = skipBackwardTableName(str, beforeWord, tokenizerConfig, memo, 4);
+            if (beforeTable != NO_TABLE_NAME && isFromListBoundary(str, skipBackwardHashContextTrivia(str, beforeTable, tokenizerConfig, memo))) {
+                return elementTrailer(ELEMENT_TRAILER_COLUMN_ALIASES, wordEnd);
+            }
         }
 
         return 0;
@@ -4762,8 +4862,8 @@ public final class SqlParser {
     /**
      * Returns the index of the {@code :} that ends a T-SQL label starting with the {@code '#'} at {@code index} (a run of
      * label characters such as {@code #x}, {@code ##x}, or the {@code #} alone), or -1 if there is none.
-     * Also check a named label separated from its colon by horizontal spaces or inline block comments.
-     * A double colon continues a cast ({@code #x::int}).
+     * Also check a label, including the lone {@code #}, separated from its colon by horizontal spaces or inline block
+     * comments on the same line ({@code #x :}, {@code # :}). A double colon continues a cast ({@code #x::int}).
      */
     private static int tsqlHashLabelColon(final String sql, final int index) {
         final int len = sql.length();
@@ -4775,30 +4875,29 @@ public final class SqlParser {
 
         // Keep the lookahead on this line. The next line may begin with a named parameter,
         // and repeatedly searching to EOF for an unclosed block comment would be quadratic.
-        if (colon > index + 1) {
-            while (colon < len) {
-                final char ch = sql.charAt(colon);
-                if (ch == ' ' || ch == TAB || ch == FORM_FEED) {
-                    colon++;
-                } else if (ch == '/' && sql.startsWith("/*", colon)) {
-                    // Labels may span nested inline comments, but never a line break.
-                    colon += 2;
-                    int depth = 1;
-                    while (colon < len && depth > 0) {
-                        final char part = sql.charAt(colon++);
-                        if (part == ENTER || part == ENTER_2) {
-                            return -1;
-                        } else if (part == '/' && colon < len && sql.charAt(colon) == '*') {
-                            colon++;
-                            depth++;
-                        } else if (part == '*' && colon < len && sql.charAt(colon) == '/') {
-                            colon++;
-                            depth--;
-                        }
+        // The lone '#' is a label name too, so "# : DELETE ..." must expose its statement exactly like "#x : DELETE ...".
+        while (colon < len) {
+            final char ch = sql.charAt(colon);
+            if (ch == ' ' || ch == TAB || ch == FORM_FEED) {
+                colon++;
+            } else if (ch == '/' && sql.startsWith("/*", colon)) {
+                // Labels may span nested inline comments, but never a line break.
+                colon += 2;
+                int depth = 1;
+                while (colon < len && depth > 0) {
+                    final char part = sql.charAt(colon++);
+                    if (part == ENTER || part == ENTER_2) {
+                        return -1;
+                    } else if (part == '/' && colon < len && sql.charAt(colon) == '*') {
+                        colon++;
+                        depth++;
+                    } else if (part == '*' && colon < len && sql.charAt(colon) == '/') {
+                        colon++;
+                        depth--;
                     }
-                } else {
-                    break;
                 }
+            } else {
+                break;
             }
         }
         return colon < len && sql.charAt(colon) == ':' && (colon + 1 >= len || sql.charAt(colon + 1) != ':') ? colon : -1;
@@ -5045,7 +5144,7 @@ public final class SqlParser {
      * {@code SELECT ... INTO ...} clause. The {@code INTO} check is limited to the SELECT list
      * before that SELECT's {@code FROM}; table names after {@code FROM} and qualified identifiers
      * such as {@code t.into} do not count as {@code SELECT ... INTO}. A target with omitted name
-     * parts ({@code SELECT a INTO ..t} or {@code SELECT a INTO .dbo.t}) still counts. MySQL's file-writing
+     * parts ({@code SELECT a INTO .t}, {@code SELECT a INTO ..t} or {@code SELECT a INTO .dbo.t}) still counts. MySQL's file-writing
      * {@code INTO OUTFILE} / {@code INTO DUMPFILE} are rejected wherever they appear, including
      * in the trailing position after {@code FROM}. Keyword matching ignores
      * occurrences inside quoted string literals, quoted identifiers, SQL comments, named parameters
@@ -5098,7 +5197,7 @@ public final class SqlParser {
      * {@code q'[...]'}, with that literal (which may contain {@code '}) read as one; and as SQL Server, with no
      * {@code #} comments at all, so {@code #name} and a lone {@code #} are names and the rest of their line is SQL
      * (a leading {@code #} is still read as a MySQL comment by default, even when it could name a temporary
-     * procedure. A potential T-SQL label such as {@code #x:}, {@code #x :} or {@code #:} exposes the following statement.
+     * procedure. A potential T-SQL label such as {@code #x:}, {@code #x :}, {@code #:} or {@code # :} exposes the following statement.
      * A MySQL comment line such as {@code #TODO: delete later} that opens a statement is therefore rejected, while
      * {@code # TODO: delete later}, with a space after the {@code #}, stays a comment). For the same reason a
      * {@code #} glued to the leading verb is rejected: SQL Server reads {@code SELECT#note} as one name, so
@@ -5442,7 +5541,7 @@ public final class SqlParser {
      * {@code q'[...]'}, with that literal (which may contain {@code '}) read as one; and as SQL Server, with no
      * {@code #} comments at all, so {@code #name} and a lone {@code #} are names and the rest of their line is SQL
      * (a leading {@code #} is still read as a MySQL comment by default, even when it could name a temporary
-     * procedure. A potential T-SQL label such as {@code #x:}, {@code #x :} or {@code #:} exposes the following statement.
+     * procedure. A potential T-SQL label such as {@code #x:}, {@code #x :}, {@code #:} or {@code # :} exposes the following statement.
      * A MySQL comment line such as {@code #TODO: delete later} that opens a statement is therefore rejected, while
      * {@code # TODO: delete later}, with a space after the {@code #}, stays a comment). For the same reason a
      * {@code #} glued to the leading verb is rejected: SQL Server reads {@code SELECT#note} as one name, so
@@ -7837,7 +7936,7 @@ public final class SqlParser {
                     canStartMainGroup = false;
 
                     if (isBatchStatementVerb(sql, index, end, sqlLength, tokenizerConfig, memo)
-                            && !isDotQualifiedToken(sql, index, end, tokenizerConfig, memo)) {
+                            && !isReservedWordQualifier(sql, index, end, tokenizerConfig, memo)) {
                         // The first verb of a statement is its own verb (also after a CTE list); a later one
                         // that is not part of a clause starts the next statement of a semicolon-less batch.
                         if (mainVerbSeen && !isBatchVerbClauseContext(sql, index, end, previousWordStart, previousWordEnd, tokenizerConfig, memo)) {
@@ -7877,8 +7976,9 @@ public final class SqlParser {
      * a semicolon-less batch. {@code EXEC}/{@code EXECUTE}, the T-SQL control-flow words {@code IF}, {@code WHILE},
      * {@code WAITFOR} and {@code BEGIN}, and {@code COMMIT}/{@code ROLLBACK} count even when followed by {@code (};
      * every other verb followed by {@code (} is a function call ({@code TRUNCATE(x, 2)}, also across whitespace and
-     * comments) and is ignored. The non-reserved {@code DISABLE}/{@code ENABLE} count only before {@code TRIGGER}, and
-     * {@code END} only before {@code CONVERSATION}. The Service Broker {@code RECEIVE}, {@code SEND} and {@code MOVE},
+     * comments) and is ignored. The non-reserved {@code DISABLE}/{@code ENABLE} count only before {@code TRIGGER},
+     * {@code COPY} only before {@code INTO}, {@code RENAME} only before {@code OBJECT} or {@code DATABASE} (Azure Synapse /
+     * Fabric Warehouse), and {@code END} only before {@code CONVERSATION}. The Service Broker {@code RECEIVE}, {@code SEND} and {@code MOVE},
      * which SQL Server accepts only after a {@code ;} or at the start of a batch, count only as the next token after a
      * T-SQL label ({@code lbl:RECEIVE}; whitespace and comments between the colon and the word, as well as before the
      * colon when it is not glued to the verb as in {@code lbl : RECEIVE}, are skipped, as in
@@ -7916,6 +8016,27 @@ public final class SqlParser {
             final int next = skipLeadingWhitespaceAndComments(sql, end, tokenizerConfig, memo);
 
             return next < sqlLength && matchesToken(sql, next, identifierEnd(sql, next), "TRIGGER", false);
+        }
+
+        // Azure Synapse / Fabric Warehouse statements on non-reserved words: COPY INTO bulk-loads a table, and
+        // RENAME OBJECT / RENAME DATABASE (optionally followed by "::") rename one. The reserved INTO, and OBJECT or
+        // DATABASE in that position, cannot follow a column or alias named copy/rename, so only these pairs count.
+        if (end - start == 4 && matchesToken(sql, start, end, "COPY", false)) {
+            final int next = skipLeadingWhitespaceAndComments(sql, end, tokenizerConfig, memo);
+
+            return next < sqlLength && matchesToken(sql, next, identifierEnd(sql, next), "INTO", false);
+        }
+
+        if (end - start == 6 && matchesToken(sql, start, end, "RENAME", false)) {
+            final int next = skipLeadingWhitespaceAndComments(sql, end, tokenizerConfig, memo);
+
+            if (next >= sqlLength) {
+                return false;
+            }
+
+            final int nextEnd = identifierEnd(sql, next);
+
+            return matchesToken(sql, next, nextEnd, "OBJECT", false) || matchesToken(sql, next, nextEnd, "DATABASE", false);
         }
 
         // END closes a CASE expression (or an IF/BEGIN block that is already a split), so a bare END cannot be a verb;
@@ -8258,7 +8379,7 @@ public final class SqlParser {
         final char ch = sql.charAt(next);
 
         if (ch == '.') {
-            return startsLeadingDotProcedureReference(sql, wordStart, next, tokenizerConfig, memo);
+            return startsLeadingDotProcedureReference(sql, wordStart, next, NESTED_VERB_NONE, tokenizerConfig, memo);
         }
 
         if (Character.isLetter(ch)) {
@@ -8287,9 +8408,15 @@ public final class SqlParser {
      * or a sign stays a call: {@code RETURNING exec.a} at the end reads equally as SQL Server's complete
      * {@code EXEC .a}, and a procedure argument may be a signed constant ({@code EXEC .dbo.p -1}). An {@code EXEC}
      * directly after an operator or {@code ,} is an expression operand, never INSERT's procedure source.</p>
+     *
+     * <p>The same test decides whether a nested data-change verb ({@code (DELETE .t OUTPUT ...)}) starts a statement on
+     * a name with an omitted leading part. {@code NESTED_VERB_NONE} denotes a procedure, which can take a signed
+     * argument. For nested statements, signs, subscripts and PostgreSQL operators continue a column. A bracketed
+     * name immediately followed by the verb's own {@code USING}, {@code SET} or {@code OUTPUT} clause is
+     * conservatively treated as part of a statement target.</p>
      */
-    private static boolean startsLeadingDotProcedureReference(final String sql, final int wordStart, int index, final TokenizerConfig tokenizerConfig,
-            final HashScanMemo memo) {
+    private static boolean startsLeadingDotProcedureReference(final String sql, final int wordStart, int index, final byte nestedVerb,
+            final TokenizerConfig tokenizerConfig, final HashScanMemo memo) {
         final int previous = skipBackwardWhitespaceAndComments(sql, wordStart - 1, tokenizerConfig, memo);
 
         if (previous >= 0 && "=<>+-*/%|&^!,".indexOf(sql.charAt(previous)) >= 0) {
@@ -8323,19 +8450,40 @@ public final class SqlParser {
         }
 
         if (index >= length) {
-            return true;
+            // A MySQL hash comment can mask the tail of "(delete.data #> ...)". With
+            // no closing group a lone qualified name cannot complete nested DML.
+            return nestedVerb == NESTED_VERB_NONE;
         }
 
         final char ch = sql.charAt(index);
 
         if (Character.isLetter(ch)) {
-            return !isReservedExpressionContinuation(sql, index);
+            // MERGE can give its target an explicit AS alias before USING.
+            return nestedVerb == NESTED_VERB_MERGE && matchesToken(sql, index, identifierEnd(sql, index), SK.AS, false)
+                    || !isReservedExpressionContinuation(sql, index);
         }
 
         if (ch == ':') {
             return index + 1 >= length || sql.charAt(index + 1) != ':';
         }
 
+        if (ch == '[' && (nestedVerb == NESTED_VERB_MERGE || nestedVerb == NESTED_VERB_UPDATE || nestedVerb == NESTED_VERB_IMMEDIATE)) {
+            // SQL Server MERGE allows a bracketed target alias with no AS or intervening whitespace.
+            // For UPDATE and DELETE, reject the statement shape even if the dialect disallows
+            // an alias here. Only inspect the next token so a later clause in a subquery
+            // cannot turn a column subscript such as merge.x[1] into a statement target.
+            final String clause = nestedVerb == NESTED_VERB_MERGE ? SK.USING : nestedVerb == NESTED_VERB_UPDATE ? SK.SET : "OUTPUT";
+            final int afterBracket = skipLeadingWhitespaceAndComments(sql, skipBracketQuotedIdentifier(sql, index), tokenizerConfig, memo);
+            return afterBracket < length && matchesToken(sql, afterBracket, identifierEnd(sql, afterBracket), clause, false);
+        }
+
+        // These continue a qualified expression, e.g. delete.x[1], delete.x ~ 'a', delete.doc @> '{}'.
+        // A procedure can instead take a parameter or a signed argument after its name.
+        if (nestedVerb != NESTED_VERB_NONE && ("+-[~?".indexOf(ch) >= 0 || isOperatorPair(sql, index)
+        // The SQL Server identifier reading replaces '#' in '#>' with '_'.
+                || ch == '_' && sql.startsWith("_>", index) || ch == '#' && index + 1 < length && ">-#".indexOf(sql.charAt(index + 1)) >= 0)) {
+            return false;
+        }
         return "=<>*/%|&^!,)".indexOf(ch) < 0;
     }
 
@@ -8746,7 +8894,8 @@ public final class SqlParser {
                         && (depth < 64 ? (selectBeforeFromMask & (1L << depth)) != 0
                                 : selectBeforeFromOverflow != null && selectBeforeFromOverflow.get(depth - 64))
                         && (ch != '$' || !followsQualifierDot(sql, index, tokenizerConfig, memo))
-                        && !isDotQualifiedToken(sql, ch == '$' ? index + 1 : index, end, tokenizerConfig, memo)) {
+                        // The money sign of "$INTO" is itself a value before the INTO ("SELECT $INTO .t" = "SELECT $ INTO .t").
+                        && !isReservedWordQualifier(sql, ch == '$' ? index + 1 : index, end, tokenizerConfig, memo)) {
                     return true;
                 }
 
@@ -8799,20 +8948,64 @@ public final class SqlParser {
         if (nextIndex >= sql.length() || sql.charAt(nextIndex) != '.') {
             return false;
         }
-        if (!hasOmittedNamePart(sql, nextIndex, tokenizerConfig, memo)) {
-            return true;
-        }
 
         // Allow a qualified expression such as SELECT into.schema.col. A preceding value
         // instead leaves room for a verb followed by a name with omitted leading parts.
+        return !hasOmittedNamePart(sql, nextIndex, tokenizerConfig, memo) || followsOperandSlot(sql, startIndex, tokenizerConfig, memo);
+    }
+
+    /**
+     * Whether the reserved word at {@code [startIndex, endIndex)} (the {@code INTO} of SELECT ... INTO or a batch
+     * statement verb) is part of a qualified name ({@code into.t}, {@code x.into},
+     * {@code delete.x}) rather than the keyword. Unlike {@link #isDotQualifiedToken(String, int, int, TokenizerConfig, HashScanMemo)},
+     * a single dot after the word does not settle it: SQL Server reads an empty leading name part as the default
+     * schema, so {@code SELECT a INTO .t FROM s} creates {@code t} just like {@code INTO ..t}, and
+     * {@code SELECT a FROM s DELETE .t} is a second statement. As the word is reserved, it can only be a qualifier in
+     * an operand position ({@code SELECT into.t}, {@code a, into.t}, {@code x = delete.y}); after a value
+     * ({@code a INTO .t}, {@code s DELETE .t}) it is the keyword (fail closed).
+     */
+    private static boolean isReservedWordQualifier(final String sql, final int startIndex, final int endIndex, final TokenizerConfig tokenizerConfig,
+            final HashScanMemo memo) {
+        if (followsQualifierDot(sql, startIndex, tokenizerConfig, memo)) {
+            return true;
+        }
+
+        final int nextIndex = skipLeadingWhitespaceAndComments(sql, endIndex, tokenizerConfig, memo);
+
+        return nextIndex < sql.length() && sql.charAt(nextIndex) == '.' && followsOperandSlot(sql, startIndex, tokenizerConfig, memo);
+    }
+
+    /**
+     * Whether the word at {@code startIndex} is in an operand position: at the start of the text, after an operator,
+     * {@code (} or {@code ,}, or after a keyword that a select-list or predicate operand follows ({@code SELECT},
+     * {@code FROM}, {@code DISTINCT}, {@code ALL}, {@code BY}, {@code WHERE}), rather than after a value. Anything
+     * else, including other keywords, is treated as a value (fail closed).
+     */
+    private static boolean followsOperandSlot(final String sql, final int startIndex, final TokenizerConfig tokenizerConfig, final HashScanMemo memo) {
         final int before = skipBackwardWhitespaceAndComments(sql, startIndex - 1, tokenizerConfig, memo);
+
         if (before < 0 || "(,=<>+-/%|&^!".indexOf(sql.charAt(before)) >= 0) {
             return true;
         }
+
         final int previous = identifierWordStart(sql, before);
-        return previous >= 0 && (matchesToken(sql, previous, before + 1, "SELECT", false) || matchesToken(sql, previous, before + 1, "FROM", false)
-                || matchesToken(sql, previous, before + 1, "DISTINCT", false) || matchesToken(sql, previous, before + 1, "ALL", false)
-                || matchesToken(sql, previous, before + 1, "BY", false) || matchesToken(sql, previous, before + 1, "WHERE", false));
+
+        // A column, variable or temp table spelled like a keyword ("t.by", "#from") is a value, not the keyword.
+        if (previous < 0 || !isWordStart(sql, previous) || followsQualifierDot(sql, previous, tokenizerConfig, memo)) {
+            return false;
+        }
+
+        final int end = before + 1;
+
+        return switch (end - previous) {
+            case 2 -> matchesToken(sql, previous, end, "BY", false);
+            case 3 -> matchesToken(sql, previous, end, "ALL", false);
+            case 4 -> matchesToken(sql, previous, end, "FROM", false);
+            case 5 -> matchesToken(sql, previous, end, "WHERE", false);
+            case 6 -> matchesToken(sql, previous, end, "SELECT", false);
+            case 8 -> matchesToken(sql, previous, end, "DISTINCT", false);
+            default -> false;
+        };
     }
 
     /** Distinguishes a single qualifying dot from a possible SQL Server target such as ..t or .dbo.t. */
@@ -8877,7 +9070,7 @@ public final class SqlParser {
      * token. With {@code bareExponent}, an {@code e}/{@code E} without exponent digits is consumed too, as SQL Server
      * reads {@code 1e} as a float.
      */
-    private static int numericLiteralEnd(final String sql, final int index, final boolean bareExponent) {
+    static int numericLiteralEnd(final String sql, final int index, final boolean bareExponent) {
         final int len = sql.length();
         int i = sql.charAt(index) == '$' ? index + 1 : index;
 
@@ -9444,7 +9637,8 @@ public final class SqlParser {
      * a verb's name as a statement: PostgreSQL and MySQL do not reserve {@code MERGE}, {@code INSERT} or {@code UPSERT},
      * PostgreSQL not even {@code UPDATE} or {@code DELETE}, and H2 none of them, and junction rendering wraps every
      * condition in parentheses ({@code (merge IS NULL) AND (a = ?)}). So the word is not a statement verb when it is
-     * followed by {@code ,}, {@code )}, {@code .}, an operator (including {@code ?} and PostgreSQL's {@code @>}), a
+     * followed by a dot and a qualified column continuing an expression (an omitted leading part of a statement
+     * target is checked separately), {@code ,}, {@code )}, an operator (including {@code ?} and PostgreSQL's {@code @>}), a
      * {@code ':'} (a {@code ::} cast, the key separator of {@code JSON_OBJECT(delete:1)} or a named parameter) or one of
      * the keywords {@code IS},
      * {@code IN}, {@code NOT}, {@code LIKE}, {@code BETWEEN}, {@code AND}, {@code OR} and {@code AS}, which every target
@@ -9529,11 +9723,15 @@ public final class SqlParser {
 
             // Comments were skipped above, so a '-' or '/' here is an operator. Any character not listed (a name, a
             // quote, '[', '@', '#', a non-Java space such as NBSP) may continue a statement: T-SQL "DELETE #t", "DELETE @t".
-            if (ch == '.' && hasOmittedNamePart(sql, next, tokenizerConfig, memo)
-                    && (verb == NESTED_VERB_MERGE || startsLeadingDotProcedureReference(sql, index, next, tokenizerConfig, memo))) {
-                return verb;
+            if (ch == '.') {
+                // SQL Server reads an empty leading name part as the default database or schema, so "(DELETE .t OUTPUT ...)"
+                // runs like "(DELETE ..t OUTPUT ...)". What follows the name chain tells that statement from a column of a
+                // table named delete ("(delete.x = 1)", "(delete.x IS NULL)", "(delete.x)"). A MERGE target
+                // may carry an AS alias, but a column operator must not leave a pending MERGE for a later USING.
+                return startsLeadingDotProcedureReference(sql, index, next, verb, tokenizerConfig, memo) ? verb : NESTED_VERB_NONE;
             }
-            if (ch == '(' ? function : ",).=<>!+-*/%^&|~?:".indexOf(ch) >= 0 || isOperatorPair(sql, next)) {
+
+            if (ch == '(' ? function : ",)=<>!+-*/%^&|~?:".indexOf(ch) >= 0 || isOperatorPair(sql, next)) {
                 return NESTED_VERB_NONE;
             }
 
@@ -9902,7 +10100,9 @@ public final class SqlParser {
 
         // Whitespace-separated initial words have the same bounds in every mode. Resolve these
         // without scanning the statement body, even when the remaining text is malformed.
-        int next = 0;
+        // A leading prefix of whitespace, '(' and plain block comments reads the same in every mode too, so it does
+        // not force the mode loop below to mask the whole text.
+        int next = plainLeadingPrefixEnd(sql);
         for (int i = 0; i < keywords.length; i++) {
             while (next < sql.length() && Character.isWhitespace(sql.charAt(next))) {
                 next++;
@@ -9986,6 +10186,65 @@ public final class SqlParser {
 
         final int start = getLeadingQueryKeywordIndex(sql, config, memo);
         return start >= 0 && matchesLeadingKeywords(sql, start, keywords, config, memo);
+    }
+
+    /**
+     * Returns the end of the longest leading run of whitespace, {@code (}, block comments and {@code -- } line comments
+     * that every lexical mode of {@link #hasLeadingKeywords(String, String[])} reads alike: each block comment is
+     * terminated and contains no nested {@code /*} (so flat and nesting readings close it at the same
+     * {@code *}{@code /}), and each line comment has a space or tab after {@code --} (a comment under the MySQL rule too)
+     * and ends at a LF. Quotes, {@code #}, other {@code --} and anything else end the run, as their reading depends on
+     * the mode.
+     */
+    private static int plainLeadingPrefixEnd(final String sql) {
+        final int len = sql.length();
+        int index = 0;
+
+        while (index < len) {
+            final char ch = sql.charAt(index);
+
+            if (Character.isWhitespace(ch) || ch == '(') {
+                index++;
+            } else if (ch == '/' && index + 1 < len && sql.charAt(index + 1) == '*') {
+                int close = -1;
+
+                // Scan only this comment's body (a whole-text indexOf per comment would be quadratic). A nested opener
+                // is checked first: in "/* a /*/" the flat reading closes at the '*' that the nesting reading opens with.
+                for (int j = index + 2; j + 1 < len; j++) {
+                    final char part = sql.charAt(j);
+
+                    if (part == '/' && sql.charAt(j + 1) == '*') {
+                        return index;
+                    } else if (part == '*' && sql.charAt(j + 1) == '/') {
+                        close = j;
+                        break;
+                    }
+                }
+
+                if (close < 0) {
+                    return index;
+                }
+
+                index = close + 2;
+            } else if (ch == '-' && index + 2 < len && sql.charAt(index + 1) == '-' && (sql.charAt(index + 2) == ' ' || sql.charAt(index + 2) == TAB)) {
+                // "-- " is a line comment under the MySQL rule too. Stop at a CR, whose line-ending role differs by dialect.
+                int lineEnd = index + 3;
+
+                while (lineEnd < len && sql.charAt(lineEnd) != ENTER && sql.charAt(lineEnd) != ENTER_2) {
+                    lineEnd++;
+                }
+
+                if (lineEnd >= len || sql.charAt(lineEnd) != ENTER) {
+                    return index;
+                }
+
+                index = lineEnd + 1;
+            } else {
+                break;
+            }
+        }
+
+        return index;
     }
 
     private static boolean matchesLeadingKeywords(final String sql, int start, final String[] keywords, final TokenizerConfig config, final HashScanMemo memo) {

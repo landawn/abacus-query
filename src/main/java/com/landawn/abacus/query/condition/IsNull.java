@@ -110,7 +110,7 @@ public class IsNull extends Is {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      */
     public IsNull(final String propName) {
-        super(propName, NULL);
+        super(propName, NULL, true);
     }
 
 }

@@ -141,9 +141,6 @@ public class ComposableConditionTest extends TestBase {
             assertFalse(AbstractCondition.containsNonPredicateComponent(expanded));
             assertTrue(expanded.hasValidatedOperands());
             assertFalse(expanded.operandsToCheck().hasNext());
-            if (i == 8) {
-                assertFalse(AbstractCondition.containsOnOrUsing(expanded));
-            }
             previous = expanded;
         }
 

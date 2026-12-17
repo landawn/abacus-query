@@ -1468,4 +1468,56 @@ public class NamedPropertyTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> uninitialized.gtAndLe(1, 10));
         }
     }
+
+    @Test
+    void testEqualsAnyReportsRejectedElementByPositionLikeIn() {
+        final NamedProperty x = NamedProperty.of("x");
+
+        final IllegalArgumentException varargs = assertThrows(IllegalArgumentException.class, () -> x.equalsAny(NamedProperty.of("y"), 1));
+        assertTrue(varargs.getMessage().startsWith("values[0] "), varargs.getMessage());
+        final IllegalArgumentException inEx = assertThrows(IllegalArgumentException.class, () -> x.in(NamedProperty.of("y"), 1));
+        assertTrue(inEx.getMessage().startsWith("values[0] "), inEx.getMessage());
+
+        final IllegalArgumentException collection = assertThrows(IllegalArgumentException.class, () -> x.equalsAny(List.of(1, Filters.eq("a", 1))));
+        assertTrue(collection.getMessage().startsWith("values[1] "), collection.getMessage());
+
+        // Valid condition-typed elements still build the same Equal as the public constructor.
+        assertEquals(new Or(new Equal("x", 1), new Equal("x", Filters.expr("y + 1"))), x.equalsAny(1, Filters.expr("y + 1")));
+
+        // The caller's array is read once and not retained: later mutation does not affect the result.
+        final Object[] values = { 1, 2 };
+        final Or or = x.equalsAny(values);
+        values[0] = 99;
+        assertEquals("((x = 1) OR (x = 2))", or.toString());
+    }
+
+    @Test
+    void testEqualsAnySnapshotsCallerArrayBeforeValidatingElements() {
+        final NamedProperty x = NamedProperty.of("x");
+        final Object[] values = new Object[2];
+        final int[] literalReads = { 0 };
+
+        // Validating element 0 runs custom code that rewrites the caller's later slot.
+        final SqlExpression rewriting = new SqlExpression("b") {
+            @Override
+            public String literal() {
+                literalReads[0]++;
+                values[1] = 77;
+                return "b";
+            }
+        };
+
+        values[0] = rewriting;
+        values[1] = 2;
+        literalReads[0] = 0;
+
+        final Or or = x.equalsAny(values);
+
+        assertEquals(1, literalReads[0], "each element is validated once");
+        assertEquals(List.of(2), or.parameters());
+
+        // An Object[] passed as the single Object value list is snapshotted as well.
+        values[1] = 2;
+        assertEquals(List.of(2), x.equalsAny((Object) values).parameters());
+    }
 }

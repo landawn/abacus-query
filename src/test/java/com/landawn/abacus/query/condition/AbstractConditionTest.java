@@ -472,80 +472,6 @@ public class AbstractConditionTest extends TestBase {
         }
 
         @Test
-        void testConcatPropNamesArray() {
-            // Test empty array
-            String result = AbstractCondition.concatPropNames();
-            assertEquals("", result);
-
-            // Test single element
-            result = AbstractCondition.concatPropNames("name");
-            assertEquals("name", result);
-
-            // Test two elements
-            result = AbstractCondition.concatPropNames("city", "state");
-            assertEquals("(city, state)", result);
-
-            // Test three elements
-            result = AbstractCondition.concatPropNames("a", "b", "c");
-            assertEquals("(a, b, c)", result);
-
-            // Test more than three elements
-            result = AbstractCondition.concatPropNames("col1", "col2", "col3", "col4", "col5");
-            assertEquals("(col1, col2, col3, col4, col5)", result);
-        }
-
-        @Test
-        void testConcatPropNamesCollection() {
-            // Test empty collection
-            List<String> empty = new ArrayList<>();
-            String result = AbstractCondition.concatPropNames(empty);
-            assertEquals("", result);
-
-            // Test single element
-            List<String> single = Arrays.asList("name");
-            result = AbstractCondition.concatPropNames(single);
-            assertEquals("name", result);
-
-            // Test two elements
-            List<String> two = Arrays.asList("city", "state");
-            result = AbstractCondition.concatPropNames(two);
-            assertEquals("(city, state)", result);
-
-            // Test three elements
-            List<String> three = Arrays.asList("a", "b", "c");
-            result = AbstractCondition.concatPropNames(three);
-            assertEquals("(a, b, c)", result);
-
-            // Test more than three elements
-            List<String> many = Arrays.asList("col1", "col2", "col3", "col4", "col5");
-            result = AbstractCondition.concatPropNames(many);
-            assertEquals("(col1, col2, col3, col4, col5)", result);
-        }
-
-        @Test
-        void testConcatPropNamesTerminatesCommentsBeforeSeparatorsAndClosingParenthesis() {
-            assertEquals("a -- alone", AbstractCondition.concatPropNames("a -- alone"));
-            assertEquals("(a -- first\n, b -- last\n)", AbstractCondition.concatPropNames("a -- first", "b -- last"));
-            assertEquals("(a, b # middle\n, c)", AbstractCondition.concatPropNames("a", "b # middle", "c"));
-            final List<String> keys = List.of("a -- first", "\"b--c\"", "c # comment\n", "d -- last");
-            final String expected = "(a -- first\n, \"b--c\", c # comment\n, d -- last\n)";
-            assertEquals(expected, AbstractCondition.concatPropNames(keys.toArray(String[]::new)));
-            assertEquals(expected, AbstractCondition.concatPropNames(keys));
-        }
-
-        @Test
-        void testConcatPropNamesWithSet() {
-            // Test with LinkedHashSet to maintain order
-            Set<String> props = new LinkedHashSet<>();
-            props.add("first");
-            props.add("second");
-            props.add("third");
-
-            String result = AbstractCondition.concatPropNames(props);
-            assertEquals("(first, second, third)", result);
-        }
-
-        @Test
         void testCreateSortExpression_CollectionRejectsEmptyProperty() {
             assertThrows(IllegalArgumentException.class,
                     () -> AbstractCondition.createSortSpec(Arrays.asList("id", ""), com.landawn.abacus.query.SortDirection.ASC));
@@ -826,10 +752,9 @@ public class AbstractConditionTest extends TestBase {
         void testProtectedHelpers_NullArgumentsThrowIllegalArgumentException() {
             // previously threw NullPointerException
             assertThrows(IllegalArgumentException.class, () -> AbstractCondition.formatNumberLiteral(null));
-            assertThrows(IllegalArgumentException.class, () -> AbstractCondition.validateNonQuantifiedValueOperands(null, "values"));
+            assertThrows(IllegalArgumentException.class, () -> AbstractCondition.validateScalarExpression(null, "values"));
 
             assertEquals("42", AbstractCondition.formatNumberLiteral(42));
-            AbstractCondition.validateNonQuantifiedValueOperands(Arrays.asList(1, null, "a"), "values");
         }
 
         @Test
@@ -998,7 +923,7 @@ public class AbstractConditionTest extends TestBase {
         }
 
         @Test
-        void testReferenceArraySnapshotsCopyMutableLeavesAndAllowRepeatedReferences() {
+        void testReferenceArraySnapshotsCopyMutableLeavesAndPreserveRepeatedReferences() {
             final Calendar calendar = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
             calendar.setTimeInMillis(1_000L);
             final Date date = new Date(2_000L);
@@ -1008,7 +933,9 @@ public class AbstractConditionTest extends TestBase {
             final Object[][] copy = (Object[][]) AbstractCondition.snapshotMutableValue(input);
             assertNotSame(input, copy);
             assertNotSame(shared, copy[0]);
-            assertNotSame(copy[0], copy[1]);
+            // A repeated (shared) sub-array is copied once, so the snapshot mirrors the input's aliasing and
+            // stays linear in size for DAG-shaped input.
+            assertSame(copy[0], copy[1]);
             assertEquals(input.getClass(), copy.getClass());
             assertNull(copy[0][3]);
 
@@ -1016,11 +943,10 @@ public class AbstractConditionTest extends TestBase {
             ((Date) copy[0][1]).setTime(9_000L);
             ((Calendar) copy[0][2]).setTimeInMillis(9_000L);
 
-            for (final Object[] row : new Object[][] { shared, copy[1] }) {
-                assertArrayEquals(new byte[] { 1, 2 }, (byte[]) row[0]);
-                assertEquals(2_000L, ((Date) row[1]).getTime());
-                assertEquals(1_000L, ((Calendar) row[2]).getTimeInMillis());
-            }
+            // The caller's arrays and mutable leaves are never shared with the snapshot.
+            assertArrayEquals(new byte[] { 1, 2 }, (byte[]) shared[0]);
+            assertEquals(2_000L, ((Date) shared[1]).getTime());
+            assertEquals(1_000L, ((Calendar) shared[2]).getTimeInMillis());
         }
 
         @Test
@@ -1164,6 +1090,30 @@ public class AbstractConditionTest extends TestBase {
             return List.of(new Equal("data", value), new Between("data", value, 7), new In("data", values), new Binary("data", Operator.NOT_IN, values),
                     new In(List.of("data", "id"), List.of(List.of(value, 7))), new SubQuery("SELECT ?", values),
                     Dsl.PSC.select("id").from("items").where(new Equal("data", value)).toSubQuery());
+        }
+
+        @Test
+        void testSharedAndDistinctArrayOperandsHaveTheSameValueSemantics() {
+            final int[] leaf = new int[100];
+            final Object[] shared = { leaf, new Object[] { leaf } };
+            final Object[] distinct = { leaf.clone(), new Object[] { leaf.clone() } };
+            assertTrue(ConditionValues.copyArray(shared).shared());
+            assertFalse(ConditionValues.copyArray(distinct).shared());
+            final List<Condition> a = bindingPredicates(shared);
+            final List<Condition> b = bindingPredicates(distinct);
+            assertEquals(a, b);
+            assertEquals(b, a);
+            assertEquals(a.hashCode(), b.hashCode());
+
+            // Either bound or row can contain sharing. Copying the next operand must
+            // preserve the result of the earlier one in both orders.
+            final List<Condition> mixed = List.of(new Between("x", shared, distinct), new In("x", List.of(distinct, shared)),
+                    new In(List.of("x", "y"), List.of(List.of(shared, distinct))), new SubQuery("SELECT ?, ?", List.of(distinct, shared)));
+            final List<Condition> separate = List.of(new Between("x", distinct, distinct), new In("x", List.of(distinct, distinct)),
+                    new In(List.of("x", "y"), List.of(List.of(distinct, distinct))), new SubQuery("SELECT ?, ?", List.of(distinct, distinct)));
+            assertEquals(mixed, separate);
+            assertEquals(separate, mixed);
+            assertEquals(mixed.hashCode(), separate.hashCode());
         }
 
         @Test
@@ -1868,24 +1818,23 @@ public class AbstractConditionTest extends TestBase {
         }
 
         @Test
-        void testContainsOnOrUsingDescendsThroughWrappersAndJunctions() {
+        void testContainsNonPredicateComponentFindsConnectorsInWrappersAndJunctions() {
             final Condition predicate = Filters.eq("active", true);
             final On on = new On("a.id", "b.id");
             final Using using = new Using("id");
-            assertFalse(AbstractCondition.containsOnOrUsing(null));
-            assertFalse(AbstractCondition.containsOnOrUsing(predicate));
-            assertFalse(AbstractCondition.containsOnOrUsing(new And(predicate, Filters.eq("id", 1))));
-            assertTrue(AbstractCondition.containsOnOrUsing(on));
-            assertTrue(AbstractCondition.containsOnOrUsing(using));
-            assertTrue(AbstractCondition.containsOnOrUsing(new Cell(Operator.NOT, on) {
+            assertFalse(AbstractCondition.containsNonPredicateComponent(predicate));
+            assertFalse(AbstractCondition.containsNonPredicateComponent(new And(predicate, Filters.eq("id", 1))));
+            assertTrue(AbstractCondition.containsNonPredicateComponent(on));
+            assertTrue(AbstractCondition.containsNonPredicateComponent(using));
+            assertTrue(AbstractCondition.containsNonPredicateComponent(new Cell(Operator.NOT, on) {
             }));
-            assertTrue(AbstractCondition.containsOnOrUsing(new ComposableCell(Operator.NOT, using) {
+            assertTrue(AbstractCondition.containsNonPredicateComponent(new ComposableCell(Operator.NOT, using) {
             }));
 
             // Exercise traversal on an internally assembled tree, before public predicate validation rejects connectors.
             final Junction nested = new Junction(Operator.AND, Arrays.asList(predicate, new Cell(Operator.NOT, using) {
             }), true);
-            assertTrue(AbstractCondition.containsOnOrUsing(nested));
+            assertTrue(AbstractCondition.containsNonPredicateComponent(nested));
         }
 
         @Test
@@ -1939,7 +1888,7 @@ public class AbstractConditionTest extends TestBase {
                 final String single = rejectionMessage(() -> AbstractCondition.validateNonQuantifiedValueOperand(sample, "x[0]"));
                 final String indexed = rejectionMessage(() -> AbstractCondition.validateNonQuantifiedValueOperand(sample, "x", 0));
                 final String rowSingle = rejectionMessage(() -> AbstractCondition.validateNonQuantifiedValueOperand(sample, "x[0][0]"));
-                final String row = rejectionMessage(() -> AbstractCondition.validateNonQuantifiedValueOperands(Collections.singletonList(sample), "x", 0));
+                final String row = rejectionMessage(() -> AbstractCondition.validateNonQuantifiedValueOperand(sample, "x", 0, 0));
 
                 assertEquals(single, indexed, String.valueOf(sample));
                 assertEquals(rowSingle, row, String.valueOf(sample));
@@ -2048,13 +1997,9 @@ public class AbstractConditionTest extends TestBase {
             assertDoesNotThrow(() -> AbstractCondition.validateSubQuerySelectArity(1, new SubQuery("t", List.of("'a\\' , b'"), null)));
             assertDoesNotThrow(() -> AbstractCondition.validateSubQuerySelectArity(2, new SubQuery("t", List.of("'a\\' , b'"), null)));
 
-            final IllegalArgumentException nullArg = assertThrows(IllegalArgumentException.class,
-                    () -> AbstractCondition.validateNonQuantifiedValueOperands(null, "myArg"));
-            assertTrue(nullArg.getMessage().contains("myArg"), nullArg.getMessage());
-
             final SubQuery oneCol = new SubQuery("SELECT 1");
             final IllegalArgumentException indexedArg = assertThrows(IllegalArgumentException.class,
-                    () -> AbstractCondition.validateNonQuantifiedValueOperands(Arrays.asList(1, 2, new Any(oneCol)), "myArg"));
+                    () -> AbstractCondition.validateNonQuantifiedValueOperand(new Any(oneCol), "myArg", 2));
             assertTrue(indexedArg.getMessage().startsWith("myArg[2]"), indexedArg.getMessage());
         }
 
@@ -2357,24 +2302,9 @@ public class AbstractConditionTest extends TestBase {
     }
 
     @Test
-    void testConcatPropNamesHandlesLiveCollectionAndNullArgumentNameInOperandValidation() {
-        final java.util.Collection<String> growing = new java.util.AbstractCollection<>() {
-            @Override
-            public java.util.Iterator<String> iterator() {
-                return java.util.List.of("a", "b").iterator();
-            }
-
-            @Override
-            public int size() {
-                return 0;
-            }
-        };
-        assertEquals("(a, b)", AbstractCondition.concatPropNames(growing));
-
-        assertEquals("null", AbstractCondition.concatPropNames(java.util.Collections.singletonList((String) null)));
-
+    void testNullArgumentNameInIndexedOperandValidation() {
         final IllegalArgumentException nullArgName = assertThrows(IllegalArgumentException.class,
-                () -> AbstractCondition.validateNonQuantifiedValueOperands(java.util.List.of(NamedProperty.of("x")), null));
+                () -> AbstractCondition.validateNonQuantifiedValueOperand(NamedProperty.of("x"), null, 0));
         assertTrue(nullArgName.getMessage().contains("values[0]"), nullArgName.getMessage());
     }
 
@@ -2446,7 +2376,7 @@ public class AbstractConditionTest extends TestBase {
 
             assertFalse(AbstractCondition.isClause(SqlExpression.of(String.valueOf(ctrl))), label);
             assertFalse(AbstractCondition.isOnOrUsing(SqlExpression.of(String.valueOf(ctrl))), label);
-            assertTrue(AbstractCondition.isEmptyPredicate(SqlExpression.of(String.valueOf(ctrl))), label);
+            assertTrue(AbstractCondition.isEmptyLiteral(String.valueOf(ctrl)), label);
         }
     }
 
@@ -2461,7 +2391,7 @@ public class AbstractConditionTest extends TestBase {
 
         assertTrue(AbstractCondition.isOnOrUsing(disguisedUsing));
         assertFalse(AbstractCondition.isClause(disguisedUsing));
-        assertTrue(AbstractCondition.containsOnOrUsing(disguisedUsing));
+        assertTrue(AbstractCondition.containsNonPredicateComponent(disguisedUsing));
         assertEquals(AbstractCondition.SQL_EXPR_ON_OR_USING, AbstractCondition.classifySqlExpression(disguisedUsing));
 
         final IllegalArgumentException whereEx = assertThrows(IllegalArgumentException.class, () -> Criteria.builder().where(disguisedUsing));
@@ -2473,21 +2403,9 @@ public class AbstractConditionTest extends TestBase {
     }
 
     @Test
-    void testValidateNonQuantifiedValueOperandsIndexedOverloadsWithNullArgumentName() {
-        final IllegalArgumentException nullCollection = assertThrows(IllegalArgumentException.class,
-                () -> AbstractCondition.validateNonQuantifiedValueOperands(null, null));
-        assertTrue(nullCollection.getMessage().contains("values"), nullCollection.getMessage());
-
-        final IllegalArgumentException nullRow = assertThrows(IllegalArgumentException.class,
-                () -> AbstractCondition.validateNonQuantifiedValueOperands(null, null, 2));
-        assertTrue(nullRow.getMessage().contains("values[2]"), nullRow.getMessage());
-
-        final IllegalArgumentException firstElementInRow = assertThrows(IllegalArgumentException.class,
-                () -> AbstractCondition.validateNonQuantifiedValueOperands(List.of(NamedProperty.of("x")), null, 2));
-        assertTrue(firstElementInRow.getMessage().contains("values[2][0]"), firstElementInRow.getMessage());
-
+    void testValidateNonQuantifiedValueOperandIndexedOverloadsWithNullArgumentName() {
         final IllegalArgumentException secondElementInRow = assertThrows(IllegalArgumentException.class,
-                () -> AbstractCondition.validateNonQuantifiedValueOperands(List.of("ok", new Equal("a", 1)), null, 2));
+                () -> AbstractCondition.validateNonQuantifiedValueOperand(new Equal("a", 1), null, 2, 1));
         assertTrue(secondElementInRow.getMessage().contains("values[2][1]"), secondElementInRow.getMessage());
 
         final IllegalArgumentException indexedSingle = assertThrows(IllegalArgumentException.class,
@@ -2506,50 +2424,7 @@ public class AbstractConditionTest extends TestBase {
     }
 
     @Test
-    void testConcatPropNamesEdgeCasesAndCreateSortSpecPairOverloads() {
-        assertEquals("null", AbstractCondition.concatPropNames(new String[] { null }));
-        assertEquals("", AbstractCondition.concatPropNames((String[]) null));
-        assertEquals("", AbstractCondition.concatPropNames((Collection<String>) null));
-
-        final Collection<String> shrinkingToEmpty = new AbstractCollection<>() {
-            @Override
-            public Iterator<String> iterator() {
-                return Collections.emptyIterator();
-            }
-
-            @Override
-            public int size() {
-                return 3;
-            }
-        };
-        assertEquals("", AbstractCondition.concatPropNames(shrinkingToEmpty));
-
-        final Collection<String> shrinkingToOne = new AbstractCollection<>() {
-            @Override
-            public Iterator<String> iterator() {
-                return List.of("only").iterator();
-            }
-
-            @Override
-            public int size() {
-                return 3;
-            }
-        };
-        assertEquals("only", AbstractCondition.concatPropNames(shrinkingToOne));
-
-        final Collection<String> growingFromOne = new AbstractCollection<>() {
-            @Override
-            public Iterator<String> iterator() {
-                return List.of("a", "b", "c").iterator();
-            }
-
-            @Override
-            public int size() {
-                return 1;
-            }
-        };
-        assertEquals("(a, b, c)", AbstractCondition.concatPropNames(growingFromOne));
-
+    void testCreateSortSpecPairOverloads() {
         // 2-pair createSortSpec: normal, trailing "--" comments, and duplicate p1 == p2.
         assertEquals("a ASC, b DESC", AbstractCondition.createSortSpec("a", SortDirection.ASC, "b", SortDirection.DESC));
         assertEquals("a -- c1\n ASC, b -- c2\n DESC", AbstractCondition.createSortSpec("a -- c1", SortDirection.ASC, "b -- c2", SortDirection.DESC));
@@ -2570,5 +2445,69 @@ public class AbstractConditionTest extends TestBase {
         final IllegalArgumentException dup3SecondThird = assertThrows(IllegalArgumentException.class,
                 () -> AbstractCondition.createSortSpec("a", SortDirection.ASC, "b", SortDirection.DESC, "b", SortDirection.ASC));
         assertEquals("Duplicate property name: b", dup3SecondThird.getMessage());
+    }
+
+    @Test
+    void testCreateSortSpecListFormsRejectDuplicatesLikePairForms() {
+        for (final Runnable call : List.<Runnable> of(() -> AbstractCondition.createSortSpec("a", "a"), () -> AbstractCondition.createSortSpec("a", "b", "a"),
+                () -> AbstractCondition.createSortSpec(List.of("a", "a")), () -> AbstractCondition.createSortSpec(List.of("b", "a", "a")),
+                () -> AbstractCondition.createSortSpec(List.of("a", "a"), SortDirection.ASC),
+                () -> AbstractCondition.createSortSpec(List.of("b", "a", "b"), SortDirection.DESC))) {
+            final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, call::run);
+            assertTrue(ex.getMessage().startsWith("Duplicate property name: "), ex.getMessage());
+        }
+
+        // Distinct names (including names differing only in case) are still accepted.
+        assertEquals("a, A, b", AbstractCondition.createSortSpec("a", "A", "b"));
+        assertEquals("a, b", AbstractCondition.createSortSpec(List.of("a", "b")));
+        assertEquals("a ASC, b ASC", AbstractCondition.createSortSpec(List.of("a", "b"), SortDirection.ASC));
+        assertEquals("a ASC", AbstractCondition.createSortSpec(List.of("a"), SortDirection.ASC));
+    }
+
+    @Test
+    void testSnapshotOfCustomComposableCellKeepsItsParentheses() {
+        final class MyNot extends ComposableCell {
+            MyNot(final Condition c) {
+                super(Operator.NOT, c);
+            }
+        }
+
+        final Condition custom = new MyNot(Filters.expr("a = 1 OR b = 2"));
+        assertEquals("NOT (a = 1 OR b = 2)", custom.toString());
+
+        final Condition snapshot = AbstractCondition.snapshotPredicate(custom, "WHERE", null);
+        assertEquals(custom.toString(), snapshot.toString());
+        assertTrue(snapshot instanceof ComposableCell, snapshot.getClass().getName());
+
+        final String rendered = SqlExpression.equal("x", Filters.and(custom, Filters.expr("z = 1")));
+        assertTrue(rendered.contains("NOT (a = 1 OR b = 2)"), rendered);
+
+        // A custom Cell keeps the unparenthesized Cell rendering.
+        final Cell cell = new Cell(Operator.NOT, Filters.eq("a", 1)) {
+        };
+        assertEquals(cell.toString(), AbstractCondition.snapshotPredicate(cell, "WHERE", null).toString());
+    }
+
+    @Test
+    void testValidateScalarExpressionNullUsesArgumentName() {
+        final IllegalArgumentException named = assertThrows(IllegalArgumentException.class, () -> AbstractCondition.validateScalarExpression(null, "value"));
+        assertTrue(named.getMessage().contains("value"), named.getMessage());
+        assertFalse(named.getMessage().contains("'expr'"), named.getMessage());
+
+        final IllegalArgumentException unnamed = assertThrows(IllegalArgumentException.class, () -> AbstractCondition.validateScalarExpression(null, null));
+        assertTrue(unnamed.getMessage().contains("expr"), unnamed.getMessage());
+    }
+
+    @Test
+    void testSqlExpressionSubclassIsParameterlessEverywhere() {
+        final SqlExpression subclass = new SqlExpression("a = 1") {
+        };
+        final Condition and = Filters.and(subclass, Filters.eq("b", 2));
+        assertEquals(List.of(2), and.parameters());
+        final List<Object> appended = new ArrayList<>();
+        AbstractCondition.appendParametersOf(subclass, appended);
+        assertTrue(appended.isEmpty());
+        assertEquals(List.of(), AbstractCondition.snapshotPredicate(subclass, "WHERE", null).parameters());
+        assertEquals(List.of(2), AbstractCondition.snapshotPredicate(and, "WHERE", null).parameters());
     }
 }

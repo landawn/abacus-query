@@ -171,7 +171,7 @@ class QueryUtilityTuningTest {
         final String source = first + ", #lost\n DESC, lastName";
         final String rendered = first + ", DESC, last_name";
         final IllegalArgumentException failure = assertThrows(IllegalArgumentException.class, () -> QueryUtil.checkRenderedSortItems(source, rendered, true));
-        assertEquals("Each GROUP BY or ORDER BY item must contain more than comments: " + rendered, failure.getMessage());
+        assertEquals("Each GROUP BY or ORDER BY item must contain more than comments: " + source, failure.getMessage());
 
         // A direction can itself be a column name in an item unaffected by stripping.
         QueryUtil.checkRenderedSortItems(first + ", DESC, name # tail", first + ", DESC, name", true);

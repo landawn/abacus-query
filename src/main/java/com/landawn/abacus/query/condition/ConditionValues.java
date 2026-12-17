@@ -16,19 +16,29 @@ package com.landawn.abacus.query.condition;
 
 import java.lang.reflect.Array;
 import java.lang.reflect.Modifier;
-import java.sql.Timestamp;
 import java.util.Calendar;
 import java.util.Collection;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 
 import com.landawn.abacus.util.N;
 
 /**
  * Shared value semantics for scalar bindings, membership lists and row tuples.
  * Arrays are compared by content at every depth. The structural depth counts only the surrounding
- * SQL lists (zero, one or two). A collection in a scalar position keeps its own equality contract.
+ * SQL lists (zero, one or two). A collection in a scalar position keeps its own equality contract,
+ * except that {@link Date} values (in any value or array position, and as elements of {@link List}s, nested ones
+ * included) are equal only to a value of the exact same class, because {@code java.util.Date}, {@code java.sql.Date},
+ * {@code java.sql.Time} and {@code java.sql.Timestamp} of the same instant render and bind differently. Inside a
+ * {@link java.util.Set}, {@link Map} or other non-{@code List} collection, elements keep their own {@code equals} (a
+ * {@code java.util.Date} and a {@code java.sql.Date} of the same instant match there), but such containers must be equal
+ * in both directions, so the comparison stays symmetric ({@code Set<Date>} vs {@code Set<Timestamp>}).
  */
 final class ConditionValues {
     private ConditionValues() {
@@ -98,7 +108,7 @@ final class ConditionValues {
 
         if (value.getClass().isArray()) {
             return switch (value) {
-                case final Object[] a -> copyArray(a);
+                case final Object[] a -> copyArray(a).values();
                 case final byte[] a -> a.clone();
                 case final int[] a -> a.clone();
                 case final long[] a -> a.clone();
@@ -126,29 +136,41 @@ final class ConditionValues {
                 || Calendar.class.isAssignableFrom(component));
     }
 
-    private static Object[] copyArray(final Object[] source) {
+    // The copy already checks every child identity. Retain that result for the owning
+    // condition so a wide array of distinct primitive leaves needs no per-call map.
+    record ArraySnapshot(Object[] values, boolean shared) {
+    }
+
+    static ArraySnapshot copyArray(final Object[] source) {
         final Object[] result = source.clone();
         if (!needsElementCopies(source)) {
-            return result;
+            return new ArraySnapshot(result, false);
         }
 
         record Parent(Object[] original, Object[] copy, int next, Parent previous) {
         }
 
-        // Track only the active path. Repeated references in sibling positions need independent
-        // snapshots, whereas returning to an ancestor is a cycle. Flat arrays allocate no stack or map.
+        // Returning to an ancestor on the active path is a cycle. A nested array that is merely shared (a DAG), or a
+        // primitive / final-component array repeated in several slots, is copied once and its finished copy reused,
+        // so the snapshot keeps the input's sharing and stays linear in size instead of expanding into a tree
+        // (exponential in depth) or into one copy per slot. Reads copy the snapshot again, so a caller only ever sees
+        // the same aliasing its own input had, never an array shared with this condition.
+        // Arrays without nested arrays allocate no stack or map.
         IdentityHashMap<Object[], Boolean> active = null;
+        IdentityHashMap<Object, Object> done = null;
         Parent parent = null;
         Object[] original = source;
         Object[] copy = result;
         int index = 0;
+        boolean shared = false;
 
         while (true) {
             if (index == copy.length) {
                 if (parent == null) {
-                    return result;
+                    return new ArraySnapshot(result, shared);
                 }
                 active.remove(original);
+                done.put(original, copy);
                 original = parent.original();
                 copy = parent.copy();
                 index = parent.next();
@@ -157,11 +179,21 @@ final class ConditionValues {
             }
 
             final Object element = copy[index];
-            if (element instanceof final Object[] nested) {
-                if (!needsElementCopies(nested)) {
-                    copy[index++] = nested.clone();
-                    continue;
+            if (element != null && element.getClass().isArray()) {
+                if (done == null) {
+                    done = new IdentityHashMap<>();
+                } else {
+                    // A finished sub-array is never on the active path, so reusing its copy cannot hide a
+                    // cycle: any cycle through it was already detected while it was being copied.
+                    final Object finished = done.get(element);
+                    if (finished != null) {
+                        shared = true;
+                        copy[index++] = finished;
+                        continue;
+                    }
                 }
+            }
+            if (element instanceof final Object[] nested && needsElementCopies(nested)) {
                 if (active == null) {
                     active = new IdentityHashMap<>();
                     active.put(source, Boolean.TRUE);
@@ -177,12 +209,20 @@ final class ConditionValues {
                 copy = nestedCopy;
                 index = 0;
             } else {
-                copy[index++] = snapshot(element);
+                final Object elementCopy = snapshot(element);
+                if (element != null && element.getClass().isArray()) {
+                    done.put(element, elementCopy);
+                }
+                copy[index++] = elementCopy;
             }
         }
     }
 
     static boolean same(final Object left, final Object right, final int structuralDepth) {
+        return same(left, right, structuralDepth, false);
+    }
+
+    static boolean same(final Object left, final Object right, final int structuralDepth, final boolean unshared) {
         if (left == right) {
             return true;
         }
@@ -193,23 +233,110 @@ final class ConditionValues {
 
             final Iterator<?> rightIterator = b.iterator();
             for (final Object value : a) {
-                if (!same(value, rightIterator.next(), structuralDepth - 1)) {
+                if (!same(value, rightIterator.next(), structuralDepth - 1, unshared)) {
                     return false;
                 }
             }
             return true;
         }
-        return left instanceof final Object[] a && right instanceof final Object[] b ? sameArrays(a, b) : sameLeaf(left, right);
+        return left instanceof final Object[] a && right instanceof final Object[] b ? sameArrays(a, b, unshared) : sameLeaf(left, right);
     }
 
     private static boolean sameLeaf(final Object left, final Object right) {
-        // Date.equals accepts a Timestamp at the same millisecond, but Timestamp.equals only accepts another Timestamp.
-        return (left instanceof Timestamp) == (right instanceof Timestamp) && N.deepEquals(left, right);
+        if (left instanceof final List<?> a && right instanceof final List<?> b) {
+            return sameListElements(a, b);
+        }
+
+        if (isUnorderedContainer(left) || isUnorderedContainer(right)) {
+            return sameUnorderedContainers(left, right);
+        }
+
+        return sameDateKind(left, right) && N.deepEquals(left, right);
+    }
+
+    // A Set, Map or other non-List collection keeps its own equals (so its hashCode stays consistent), and so does a Date
+    // inside it. That equals can be asymmetric (Set<Date> vs Set<Timestamp>: Date.equals accepts a Timestamp,
+    // Timestamp.equals does not), so equality is required in both directions, which keeps the comparison symmetric.
+    private static boolean isUnorderedContainer(final Object value) {
+        return value instanceof Map || value instanceof Collection && !(value instanceof List);
+    }
+
+    private static boolean sameUnorderedContainers(final Object left, final Object right) {
+        return left != null && right != null && left.equals(right) && right.equals(left);
+    }
+
+    // java.util.Date, java.sql.Date, java.sql.Time and java.sql.Timestamp at the same millisecond compare equal
+    // through Date.equals (Timestamp.equals even asymmetrically), yet they render and bind differently. Requiring
+    // the exact class keeps equality symmetric and type-aware; hashCode stays consistent because it only narrows
+    // equality.
+    private static boolean sameDateKind(final Object left, final Object right) {
+        return !(left instanceof Date || right instanceof Date) || (left != null && right != null && left.getClass() == right.getClass());
+    }
+
+    // A list in a scalar position keeps List.equals semantics (element equals, so List.hashCode stays consistent),
+    // except that Date-typed elements must also have the same class, so the comparison is symmetric. Nested lists
+    // are compared the same way, and Sets/Maps inside a list in both directions (see sameUnorderedContainers).
+    // Every narrowing implies List.equals, so equal values still hash alike.
+    private static boolean sameListElements(final List<?> a, final List<?> b) {
+        if (a.size() != b.size()) {
+            return false;
+        }
+
+        final Iterator<?> rightIterator = b.iterator();
+        for (final Object left : a) {
+            final Object right = rightIterator.next();
+            if (left == right) {
+                continue;
+            }
+            if (left instanceof final List<?> nestedLeft && right instanceof final List<?> nestedRight) {
+                if (!sameListElements(nestedLeft, nestedRight)) {
+                    return false;
+                }
+            } else if (isUnorderedContainer(left) || isUnorderedContainer(right)) {
+                if (!sameUnorderedContainers(left, right)) {
+                    return false;
+                }
+            } else if (!(sameDateKind(left, right) && Objects.equals(left, right))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Tiny primitive leaves cost less to process directly than to record in a map.
+    private static final int DIRECT_LEAF_LIMIT = 64;
+    private static final int MAX_SHARING_LOOKAHEAD = 16;
+
+    // For shared or unclassified snapshots, a short flat array can still rule out sharing
+    // with a few identity checks. Bound the lookahead so wide arrays still take linear time.
+    // A nested array may contain the same leaf, and an existing map may already hold it.
+    private static boolean needsPrimitiveMemo(final Object[] array, final int next, final Object value, final boolean hasMemo) {
+        if (Array.getLength(value) <= DIRECT_LEAF_LIMIT) {
+            return false;
+        }
+        if (hasMemo || array.length - next > MAX_SHARING_LOOKAHEAD) {
+            return true;
+        }
+        for (int i = next; i < array.length; i++) {
+            if (array[i] == value || array[i] instanceof Object[]) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Pair of two arrays under comparison. Arrays inherit Object.equals/hashCode, so the record's generated
+    // equals/hashCode are identity-based, as the memo below requires.
+    private record IdentityPair(Object left, Object right) {
     }
 
     // The snapshots are acyclic. Iterate through nested reference arrays instead of letting
     // Arrays.deepEquals recurse once per level. A final child needs no return frame.
-    private static boolean sameArrays(Object[] a, Object[] b) {
+    // Snapshots keep their input's sharing (a DAG), so each nontrivial array pair already entered is remembered and skipped
+    // when met again: otherwise a shared sub-array would be compared once per path to it (exponential in depth).
+    // Skipping is sound because any mismatch inside an entered pair already returns false for the whole comparison;
+    // a pair can only be met again while still in progress through a cycle, which snapshots reject.
+    private static boolean sameArrays(Object[] a, Object[] b, final boolean unshared) {
         if (a.length != b.length) {
             return false;
         }
@@ -217,6 +344,7 @@ final class ConditionValues {
         record Parent(Object[] left, Object[] right, int next, Parent previous) {
         }
 
+        Set<IdentityPair> entered = null;
         Parent parent = null;
         int index = 0;
         while (true) {
@@ -236,7 +364,18 @@ final class ConditionValues {
             if (left == right) {
                 continue;
             }
-            if (left instanceof final Object[] nestedLeft && right instanceof final Object[] nestedRight) {
+            final boolean arrayPair = left != null && right != null && left.getClass().isArray() && right.getClass().isArray();
+            // A pair cannot recur when the left snapshot contains each primitive leaf once.
+            // Always track reference arrays so the hint never controls deep traversal.
+            if (arrayPair && (left instanceof Object[] || !unshared && needsPrimitiveMemo(a, index, left, entered != null))) {
+                if (entered == null) {
+                    entered = new HashSet<>();
+                }
+                if (!entered.add(new IdentityPair(left, right))) {
+                    continue;
+                }
+            }
+            if (arrayPair && left instanceof final Object[] nestedLeft && right instanceof final Object[] nestedRight) {
                 if (nestedLeft.length != nestedRight.length) {
                     return false;
                 }
@@ -253,20 +392,27 @@ final class ConditionValues {
     }
 
     static int hash(final Object value, final int structuralDepth) {
+        return hash(value, structuralDepth, false);
+    }
+
+    static int hash(final Object value, final int structuralDepth, final boolean unshared) {
         if (structuralDepth > 0 && value instanceof final Collection<?> values) {
             int hash = 1;
             for (final Object element : values) {
-                hash = 31 * hash + hash(element, structuralDepth - 1);
+                hash = 31 * hash + hash(element, structuralDepth - 1, unshared);
             }
             return hash;
         }
-        return value instanceof final Object[] array ? arrayHash(array) : N.deepHashCode(value);
+        return value instanceof final Object[] array ? arrayHash(array, unshared) : N.deepHashCode(value);
     }
 
-    private static int arrayHash(Object[] array) {
+    // Same value as Arrays.deepHashCode. Each nontrivial nested array's finished hash is memoized by identity, so a sub-array
+    // shared by many slots of a snapshot DAG is hashed once instead of once per path to it (exponential in depth).
+    private static int arrayHash(Object[] array, final boolean unshared) {
         record Parent(Object[] array, int next, int hash, Parent previous) {
         }
 
+        IdentityHashMap<Object, Integer> finished = null;
         Parent parent = null;
         int index = 0;
         int hash = 1;
@@ -275,6 +421,7 @@ final class ConditionValues {
                 if (parent == null) {
                     return hash;
                 }
+                finished.put(array, hash);
                 hash = 31 * parent.hash() + hash;
                 array = parent.array();
                 index = parent.next();
@@ -282,13 +429,29 @@ final class ConditionValues {
                 continue;
             }
             final Object value = array[index++];
+            if (!(value instanceof Object[])
+                    && (unshared || value == null || !value.getClass().isArray() || !needsPrimitiveMemo(array, index, value, finished != null))) {
+                hash = 31 * hash + N.deepHashCode(value);
+                continue;
+            }
+            if (finished == null) {
+                finished = new IdentityHashMap<>();
+            } else {
+                final Integer known = finished.get(value);
+                if (known != null) {
+                    hash = 31 * hash + known;
+                    continue;
+                }
+            }
             if (value instanceof final Object[] nested) {
                 parent = new Parent(array, index, hash, parent);
                 array = nested;
                 index = 0;
                 hash = 1;
             } else {
-                hash = 31 * hash + N.deepHashCode(value);
+                final int leafHash = N.deepHashCode(value);
+                finished.put(value, leafHash);
+                hash = 31 * hash + leafHash;
             }
         }
     }

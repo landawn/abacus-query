@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -474,9 +475,10 @@ public class InTest extends TestBase {
     }
 
     @Test
-    void testMultiColumn_RejectsPrimitiveArrayRow() {
-        // A primitive int[] is not a supported row form (only Collection, Iterable, Object[], Map or bean).
-        assertThrows(IllegalArgumentException.class, () -> new In(Arrays.asList("a", "b"), Arrays.asList(new int[] { 1, 2 })));
+    void testMultiColumn_AcceptsPrimitiveArrayRow() {
+        // A primitive int[] row is positional like an Object[] row; a row of the wrong width is still rejected.
+        assertEquals("(a, b) IN ((1, 2))", new In(Arrays.asList("a", "b"), Arrays.asList(new int[] { 1, 2 })).toString());
+        assertThrows(IllegalArgumentException.class, () -> new In(Arrays.asList("a", "b"), Arrays.asList(new int[] { 1 })));
     }
 
     @Test
@@ -953,9 +955,9 @@ public class InTest extends TestBase {
     }
 
     @Test
-    void testOfPlainScalarsDirectValidationAndFastPath() {
+    void testPlainScalarListConstructorValidationAndSnapshot() {
         final List<Object> callerList = new ArrayList<>(List.of(10, 20, 30));
-        final In in = In.ofPlainScalars("userId", callerList);
+        final In in = new In("userId", callerList);
 
         // Mutating the caller's list afterwards must not affect the constructed In condition.
         callerList.set(0, 999);
@@ -975,13 +977,34 @@ public class InTest extends TestBase {
         assertEquals(equivalent, in);
         assertEquals(equivalent.hashCode(), in.hashCode());
 
-        assertThrows(IllegalArgumentException.class, () -> In.ofPlainScalars("userId", Arrays.asList(1, null)));
-        assertThrows(IllegalArgumentException.class, () -> In.ofPlainScalars("userId", List.of(Filters.eq("x", 1))));
-        assertThrows(IllegalArgumentException.class, () -> In.ofPlainScalars("userId", null));
-        assertThrows(IllegalArgumentException.class, () -> In.ofPlainScalars("userId", List.of()));
-        assertThrows(IllegalArgumentException.class, () -> In.ofPlainScalars("userId", Collections.emptyList()));
-        assertThrows(IllegalArgumentException.class, () -> In.ofPlainScalars(null, List.of(1)));
-        assertThrows(IllegalArgumentException.class, () -> In.ofPlainScalars("   ", List.of(1)));
-        assertThrows(IllegalArgumentException.class, () -> In.ofPlainScalars("/* c */", List.of(1)));
+        assertThrows(IllegalArgumentException.class, () -> new In("userId", Arrays.asList(1, null)));
+        assertThrows(IllegalArgumentException.class, () -> new In("userId", List.of(Filters.eq("x", 1))));
+        assertThrows(IllegalArgumentException.class, () -> new In("userId", (Collection<?>) null));
+        assertThrows(IllegalArgumentException.class, () -> new In("userId", List.of()));
+        assertThrows(IllegalArgumentException.class, () -> new In("userId", Collections.emptyList()));
+        assertThrows(IllegalArgumentException.class, () -> new In((String) null, List.of(1)));
+        assertThrows(IllegalArgumentException.class, () -> new In("   ", List.of(1)));
+        assertThrows(IllegalArgumentException.class, () -> new In("/* c */", List.of(1)));
+    }
+
+    @Test
+    void testRowValuePrimitiveArrayRows() {
+        final In ints = new In(List.of("a", "b"), List.of(new int[] { 1, 2 }, new int[] { 3, 4 }));
+        assertEquals("(a, b) IN ((1, 2), (3, 4))", ints.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals(List.of(1, 2, 3, 4), ints.parameters());
+        assertEquals(new In(List.of("a", "b"), List.of(new Integer[] { 1, 2 }, new Integer[] { 3, 4 })), ints);
+
+        final In longs = new In(List.of("a", "b"), List.of(new long[] { 1L, 2L }));
+        assertEquals("(a, b) IN ((1, 2))", longs.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals(List.of(1L, 2L), longs.parameters());
+
+        final In bytes = new In(List.of("a"), List.of(new byte[] { 7 }));
+        assertEquals(List.of((byte) 7), bytes.parameters());
+
+        // Width is checked before boxing, so an empty primitive row reports the width mismatch.
+        final IllegalArgumentException tooWide = assertThrows(IllegalArgumentException.class, () -> new In(List.of("a", "b"), List.of(new int[] { 1, 2, 3 })));
+        assertTrue(tooWide.getMessage().contains("2"), tooWide.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> new In(List.of("a", "b"), List.of(new int[0])));
+        assertThrows(IllegalArgumentException.class, () -> new In(List.of("a", "b"), List.of(new double[] { 1.0 })));
     }
 }

@@ -786,8 +786,9 @@ public class SqlExpressionTest extends TestBase {
                 }
             };
 
-            assertAll(() -> assertEquals("null + 1", SqlExpression.plus(condition, 1)),
-                    () -> assertEquals("value BETWEEN null AND 10", SqlExpression.between("value", condition, 10)),
+            // A custom predicate operand is grouped like a built-in one; its null rendering stays the literal "null".
+            assertAll(() -> assertEquals("(null) + 1", SqlExpression.plus(condition, 1)),
+                    () -> assertEquals("value BETWEEN (null) AND 10", SqlExpression.between("value", condition, 10)),
                     () -> assertThrows(IllegalArgumentException.class, () -> SqlExpression.plus(customNumber(null), 1)));
         }
 
@@ -2779,5 +2780,58 @@ public class SqlExpressionTest extends TestBase {
                 SqlExpression.like("name -- col", new SubQuery("SELECT pat FROM patterns -- tail")));
         assertEquals("name -- col\n NOT LIKE (SELECT pat FROM patterns -- tail\n)",
                 SqlExpression.notLike("name -- col", new SubQuery("SELECT pat FROM patterns -- tail")));
+    }
+
+    @Test
+    void testCustomConditionOperandIsGroupedLikeComposablePredicates() {
+        final Condition custom = new Condition() {
+            @Override
+            public Operator operator() {
+                return Operator.EQUAL;
+            }
+
+            @Override
+            public ImmutableList<Object> parameters() {
+                return ImmutableList.empty();
+            }
+
+            @Override
+            public String toSql(final NamingPolicy namingPolicy) {
+                return "x = 1";
+            }
+        };
+        final AbstractCondition customAbstract = new AbstractCondition(Operator.EQUAL) {
+            @Override
+            public ImmutableList<Object> parameters() {
+                return ImmutableList.empty();
+            }
+
+            @Override
+            public String toSql(final NamingPolicy namingPolicy) {
+                return "y = 2 -- c";
+            }
+        };
+
+        assertEquals("a = (x = 1)", SqlExpression.equal("a", custom));
+        assertEquals("a + (x = 1)", SqlExpression.plus(SqlExpression.of("a"), custom));
+        assertEquals("a = (y = 2 -- c\n)", SqlExpression.equal("a", customAbstract));
+        // Matches the grouping of a built-in predicate operand.
+        assertEquals("a = (x = 1)", SqlExpression.equal("a", Filters.eq("x", 1)));
+    }
+
+    @Test
+    void testParameterHooksAreFinal() throws Exception {
+        assertTrue(java.lang.reflect.Modifier.isFinal(SqlExpression.class.getMethod("parameters").getModifiers()));
+        assertTrue(java.lang.reflect.Modifier.isFinal(SqlExpression.class.getDeclaredMethod("appendParametersTo", List.class).getModifiers()));
+        assertTrue(new SqlExpression("?") {
+        }.parameters().isEmpty());
+    }
+
+    @Test
+    void testDefaultKeywordKeepsSpellingInAnyCase() {
+        assertEquals("dEfAuLt", SqlExpression.of("dEfAuLt").toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("dEfAuLt", SqlExpression.of("dEfAuLt").toSql(NamingPolicy.SCREAMING_SNAKE_CASE));
+        assertEquals("unknown", SqlExpression.of("unknown").toSql(NamingPolicy.SCREAMING_SNAKE_CASE));
+        assertEquals("my_col", SqlExpression.of("myCol").toSql(NamingPolicy.SNAKE_CASE));
     }
 }

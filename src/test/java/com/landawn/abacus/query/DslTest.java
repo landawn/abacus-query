@@ -1,6 +1,7 @@
 package com.landawn.abacus.query;
 
 import static com.landawn.abacus.query.Dsl.NSC;
+import static com.landawn.abacus.query.Dsl.PSB;
 import static com.landawn.abacus.query.Dsl.PSC;
 import static com.landawn.abacus.query.QueryTestSupport.assertSql;
 import static com.landawn.abacus.query.QueryTestSupport.selection;
@@ -1086,6 +1087,120 @@ public class DslTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> PSC.selectFrom(CommentAliasParent.class, (String) null, true));
             assertThrows(IllegalArgumentException.class, () -> PSC.selectFrom(CommentAliasParent.class, "", true));
             assertTrue(PSC.selectFrom(CommentAliasParent.class, "p", true).build().query().contains("FROM par p"));
+        }
+
+        // A Map-typed selection's table alias qualifies its plain column names, as a bean selection's does; it used to be
+        // dropped silently, leaving a column shared with a joined table ambiguous.
+        @Test
+        void testMapSelectionTableAliasQualifiesPlainColumns() {
+            assertEquals(
+                    "SELECT m.id AS \"row.id\", m.name AS \"row.name\", c.id AS \"child.id\", c.label AS \"child.label\""
+                            + " FROM other m INNER JOIN plain_sub_child c ON c.id = m.id",
+                    PSC.select(List.of(Selection.builder(Map.class).tableAlias("m").classAlias("row").includedPropNames(List.of("id", "name")).build(),
+                            Selection.builder(PlainSubChild.class).tableAlias("c").classAlias("child").build()))
+                            .from("other m")
+                            .innerJoin("plain_sub_child c")
+                            .on("c.id = m.id")
+                            .build()
+                            .query());
+            assertEquals("SELECT m.first_name AS \"firstName\" FROM t m",
+                    PSC.select(Selection.builder(Map.class).tableAlias("m").includedPropNames(List.of("firstName")).build()).from("t m").build().query());
+            assertEquals("SELECT m.firstName FROM t m",
+                    PSB.select(Selection.builder(Map.class).tableAlias("m").includedPropNames(List.of("firstName")).build()).from("t m").build().query());
+            // Expressions, qualified names and keywords are rendered as written; without a table alias nothing changes.
+            assertEquals("SELECT COUNT(*), x.id AS \"x.id\", NULL FROM t m",
+                    PSC.select(Selection.builder(Map.class).tableAlias("m").includedPropNames(List.of("COUNT(*)", "x.id", "NULL")).build())
+                            .from("t m")
+                            .build()
+                            .query());
+            assertEquals("SELECT first_name AS \"firstName\" FROM t",
+                    PSC.select(Selection.builder(Map.class).includedPropNames(List.of("firstName")).build()).from("t").build().query());
+        }
+
+        // Only the Map selection's own select items take its table alias: WHERE/GROUP BY/ORDER BY references may name a
+        // joined table's column, and pseudo-columns / niladic functions cannot be qualified at all.
+        @Test
+        void testMapSelectionTableAliasQualifiesOnlyItsOwnPlainSelectItems() {
+            assertEquals("SELECT m.id AS \"id\", m.name AS \"name\" FROM t m JOIN orders o ON o.mid = m.id WHERE amount > ? GROUP BY status ORDER BY amount",
+                    PSC.select(List.of(Selection.builder(Map.class).tableAlias("m").includedPropNames(List.of("id", "name")).build()))
+                            .from("t m")
+                            .join("orders o")
+                            .on("o.mid = m.id")
+                            .where(Filters.gt("amount", 1))
+                            .groupBy("status")
+                            .orderBy("amount")
+                            .build()
+                            .query());
+            assertEquals("SELECT m.id AS \"id\" FROM t m WHERE rownum < ?",
+                    PSC.select(Selection.builder(Map.class).tableAlias("m").includedPropNames(List.of("id")).build())
+                            .from("t m")
+                            .where(Filters.lt("rownum", 10))
+                            .build()
+                            .query());
+            // Pseudo-columns and niladic functions in the select list stay unqualified (any case); a per-row system column
+            // that takes a qualifier (PostgreSQL's ctid) is qualified like any other column.
+            assertEquals(
+                    "SELECT m.id AS \"id\", rownum, sysdate AS \"SYSDATE\", current_date, level AS \"Level\", m.ctid AS \"ctid\", user, CURRENT_USER FROM t m",
+                    PSC.select(Selection.builder(Map.class)
+                            .tableAlias("m")
+                            .includedPropNames(List.of("id", "rownum", "SYSDATE", "current_date", "Level", "ctid", "user", "CURRENT_USER"))
+                            .build()).from("t m").build().query());
+            // A second (bean) selection's WHERE reference is not qualified with the Map selection's alias either.
+            assertTrue(PSC
+                    .select(List.of(Selection.builder(Map.class).tableAlias("m").includedPropNames(List.of("id")).build(),
+                            Selection.builder(PlainSubChild.class).tableAlias("c").build()))
+                    .from("t m, plain_sub_child c")
+                    .where(Filters.gt("status", 1))
+                    .build()
+                    .query()
+                    .endsWith(" WHERE status > ?"));
+        }
+
+        // selectFrom(Class, null, true, excluded) falls back to the @Table alias only when a sub-entity table is listed,
+        // exactly as the equivalent selectFrom(Selection) does.
+        @Test
+        void testSelectFromClassAndSelectionAgreeOnTableAliasFallbackWhenEverySubEntityIsExcluded() {
+            final String expected = "SELECT id AS \"id\" FROM safe_sub_parent WHERE id = ?";
+            assertEquals(expected, PSC.selectFrom(SafeSubParent.class, (String) null, true, Set.of("child")).where(Filters.eq("id", 1)).build().query());
+            assertEquals(expected,
+                    PSC.selectFrom(Selection.builder(SafeSubParent.class).includeSubEntityProperties(true).excludedPropNames(Set.of("child")).build())
+                            .where(Filters.eq("id", 1))
+                            .build()
+                            .query());
+            // With the sub-entity listed, both fall back to the @Table alias.
+            assertEquals(PSC.selectFrom(Selection.builder(SafeSubParent.class).includeSubEntityProperties(true).build()).build().query(),
+                    PSC.selectFrom(SafeSubParent.class, (String) null, true, null).build().query());
+            assertTrue(PSC.selectFrom(SafeSubParent.class, (String) null, true, null).build().query().contains("FROM safe_sub_parent sp, plain_sub_child c"));
+        }
+
+        // An invalid @Table alias fallback is validated only when it is used: with every sub-entity excluded the class
+        // overload succeeds like the Selection overload; with a sub-entity listed both reject it.
+        @Test
+        void testSelectFromClassValidatesUnusedTableAliasFallbackLikeSelection() {
+            final String expected = "SELECT id AS \"id\" FROM multi_token_fallback_parent";
+            assertEquals(expected, PSC.selectFrom(MultiTokenFallbackAliasParent.class, (String) null, true, Set.of("child")).build().query());
+            assertEquals(expected,
+                    PSC.selectFrom(
+                            Selection.builder(MultiTokenFallbackAliasParent.class).includeSubEntityProperties(true).excludedPropNames(Set.of("child")).build())
+                            .build()
+                            .query());
+            final IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> PSC.selectFrom(MultiTokenFallbackAliasParent.class, (String) null, true, null));
+            assertEquals("Table alias for 'MultiTokenFallbackAliasParent' must be one identifier after an optional AS: a b", e.getMessage());
+        }
+
+        // FINAL is a reserved non-alias word only as ClickHouse's table modifier, and never after an explicit AS.
+        @Test
+        void testFinalTableAliasQualifiesColumnsOutsideClickHouseModifierPosition() {
+            final Dsl postgres = Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of("PostgreSQL")).build());
+            final Dsl clickHouse = Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of("ClickHouse")).build());
+            assertEquals("SELECT final.id AS \"id\", final.label AS \"label\" FROM plain_sub_child AS final WHERE final.label = ?",
+                    postgres.select(PlainSubChild.class).from("plain_sub_child AS final").where(Filters.eq("label", 1)).build().query());
+            assertEquals("SELECT final.id AS \"id\", final.label AS \"label\" FROM plain_sub_child final WHERE final.label = ?",
+                    postgres.select(PlainSubChild.class).from("plain_sub_child final").where(Filters.eq("label", 1)).build().query());
+            assertTrue(clickHouse.select(PlainSubChild.class).from("plain_sub_child AS final").build().query().contains("final.label"));
+            // ClickHouse's "t FINAL" modifier is not an alias.
+            assertFalse(clickHouse.select(PlainSubChild.class).from("plain_sub_child FINAL").build().query().contains("FINAL."));
         }
     }
 

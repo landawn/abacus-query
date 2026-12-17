@@ -4447,4 +4447,41 @@ public class FiltersTest extends TestBase {
             assertEquals(expectedBlankMsg, assertThrows(IllegalArgumentException.class, () -> Filters.on(blank), String.valueOf(blank)).getMessage());
         }
     }
+
+    @Test
+    public void testBinaryWithoutValueReportsInvalidPropNameBeforeRejectedOperator() {
+        final String nameMessage = assertThrows(IllegalArgumentException.class, () -> Filters.binary(" ", Operator.EQUAL)).getMessage();
+
+        for (final Operator operator : List.of(Operator.IN, Operator.NOT_IN, Operator.IS, Operator.IS_NOT)) {
+            assertEquals(nameMessage, assertThrows(IllegalArgumentException.class, () -> Filters.binary(" ", operator)).getMessage(), operator.name());
+            assertEquals(nameMessage, assertThrows(IllegalArgumentException.class, () -> Filters.binary(null, operator)).getMessage(), operator.name());
+        }
+
+        // A valid name still reports the operator rejection.
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> Filters.binary("x", Operator.IN)).getMessage().contains("Filters.in(...)"));
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> Filters.binary("x", Operator.IS_NOT)).getMessage().contains("Filters.is(...)"));
+    }
+
+    @Test
+    public void testNullLikePatternReportsTheSameMessageAcrossTheLikeFamily() {
+        final String likeMessage = assertThrows(IllegalArgumentException.class, () -> Filters.like("x", (String) null)).getMessage();
+        assertEquals(likeMessage, assertThrows(IllegalArgumentException.class, () -> Filters.like("x", (Object) null)).getMessage());
+        assertEquals(likeMessage, assertThrows(IllegalArgumentException.class, () -> Filters.contains("x", null)).getMessage());
+        assertEquals(likeMessage, assertThrows(IllegalArgumentException.class, () -> Filters.startsWith("x", null)).getMessage());
+        assertEquals(likeMessage, assertThrows(IllegalArgumentException.class, () -> Filters.endsWith("x", null)).getMessage());
+
+        final String notLikeMessage = assertThrows(IllegalArgumentException.class, () -> Filters.notLike("x", (String) null)).getMessage();
+        assertEquals(notLikeMessage, assertThrows(IllegalArgumentException.class, () -> Filters.notLike("x", (Object) null)).getMessage());
+        assertEquals(notLikeMessage, assertThrows(IllegalArgumentException.class, () -> Filters.notContains("x", null)).getMessage());
+        assertEquals(notLikeMessage, assertThrows(IllegalArgumentException.class, () -> Filters.notStartsWith("x", null)).getMessage());
+        assertEquals(notLikeMessage, assertThrows(IllegalArgumentException.class, () -> Filters.notEndsWith("x", null)).getMessage());
+
+        assertTrue(likeMessage.contains("LIKE") && !likeMessage.contains("NOT LIKE"), likeMessage);
+        assertTrue(notLikeMessage.contains("NOT LIKE"), notLikeMessage);
+
+        // An invalid name is still reported first.
+        final String nameMessage = assertThrows(IllegalArgumentException.class, () -> Filters.like(" ", "a%")).getMessage();
+        assertEquals(nameMessage, assertThrows(IllegalArgumentException.class, () -> Filters.contains(" ", null)).getMessage());
+        assertEquals(nameMessage, assertThrows(IllegalArgumentException.class, () -> Filters.notEndsWith(" ", null)).getMessage());
+    }
 }

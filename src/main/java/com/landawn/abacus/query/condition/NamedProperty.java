@@ -276,16 +276,24 @@ public class NamedProperty {
         return equalsAnyArray(values.clone());
     }
 
+    // Callers pass a private snapshot: validating an element can run custom code (e.g. an overridden
+    // SqlExpression.literal()) that could otherwise rewrite a later slot of the caller's array.
     private Or equalsAnyArray(final Object[] values) {
         N.checkArgNotEmpty(values, cs.values);
         AbstractCondition.checkPropName(propName);
 
         final List<Condition> conditions = new ArrayList<>(values.length);
 
-        for (final Object propValue : values) {
-            // Reuse the validated name for plain literals. Other values still need the full operand
-            // checks, defensive copies and per-call parameter policy of the public constructor.
-            if (AbstractCondition.isRejectableValueOperand(propValue) || AbstractCondition.isSnapshotMutableValue(propValue)) {
+        for (int i = 0; i < values.length; i++) {
+            final Object propValue = values[i];
+
+            if (AbstractCondition.isRejectableValueOperand(propValue)) {
+                // Validate once, reporting a rejected element by its list position like in/notIn ("values[i] ..."),
+                // then skip the public constructor's identical re-validation (a custom operand could answer differently).
+                AbstractCondition.validateValueOperand(propValue, cs.values + "[" + i + "]");
+                conditions.add(Equal.ofValidatedOperand(propName, (Condition) propValue));
+            } else if (AbstractCondition.isSnapshotMutableValue(propValue)) {
+                // Arrays, dates and calendars need the public constructor's defensive copy and per-call parameter policy.
                 conditions.add(new Equal(propName, propValue));
             } else {
                 conditions.add(new Equal(propName, propValue, true));

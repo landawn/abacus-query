@@ -1435,8 +1435,10 @@ public class CriteriaTest extends TestBase {
             assertEquals(" GROUP BY a ASC, b ASC, c DESC",
                     Criteria.builder().groupBy("a", SortDirection.ASC, "b", SortDirection.ASC, "c", SortDirection.DESC).build().toSql(NamingPolicy.NO_CHANGE));
 
-            // The varargs sibling deliberately keeps repeated names.
-            assertEquals(" ORDER BY a, a", Criteria.builder().orderBy("a", "a").build().toSql(NamingPolicy.NO_CHANGE));
+            // The varargs and collection siblings reject repeated names the same way.
+            assertEquals("Duplicate property name: a", assertThrows(IllegalArgumentException.class, () -> Criteria.builder().orderBy("a", "a")).getMessage());
+            assertEquals("Duplicate property name: a",
+                    assertThrows(IllegalArgumentException.class, () -> Criteria.builder().groupBy(List.of("a", "a"), SortDirection.ASC)).getMessage());
         }
 
         @Test
@@ -2612,7 +2614,7 @@ public class CriteriaTest extends TestBase {
             assertAll(() -> assertEquals(" DISTINCT -- trailing comment\n WHERE active = true", customModifier.toString()),
                     () -> assertEquals(" DISTINCT ON (id -- trailing comment\n) WHERE active = true", distinctOn.toString()),
                     () -> assertEquals("DISTINCT -- trailing comment", customModifier.selectModifier()),
-                    () -> assertEquals(" DISTINCT -- trailing comment", Criteria.builder().selectModifier("DISTINCT -- trailing comment").build().toString()),
+                    () -> assertEquals(" DISTINCT -- trailing comment\n", Criteria.builder().selectModifier("DISTINCT -- trailing comment").build().toString()),
                     () -> assertEquals(" DISTINCT ON (\"id--suffix\")", Criteria.builder().distinctOn("\"id--suffix\"").build().toString()));
         }
 
@@ -2759,7 +2761,7 @@ public class CriteriaTest extends TestBase {
         @Test
         void testSelectModifierLineCommentWithZeroOneAndMultipleClauses() {
             final Criteria empty = Criteria.builder().selectModifier("DISTINCT -- note").build();
-            assertEquals(" DISTINCT -- note", empty.toSql(NamingPolicy.NO_CHANGE));
+            assertEquals(" DISTINCT -- note\n", empty.toSql(NamingPolicy.NO_CHANGE));
 
             final Criteria single = Criteria.builder().selectModifier("DISTINCT -- note").where(Filters.eq("active", true)).build();
             assertEquals(" DISTINCT -- note\n WHERE active = true", single.toSql(NamingPolicy.NO_CHANGE));
@@ -2914,9 +2916,10 @@ public class CriteriaTest extends TestBase {
 
     private static void invokeCheckCondition(final Criteria.Builder builder, final Condition condition) {
         try {
-            java.lang.reflect.Method method = Criteria.Builder.class.getDeclaredMethod("checkCondition", Condition.class);
+            // The builder validates each stored clause with Criteria's own private validator.
+            java.lang.reflect.Method method = Criteria.class.getDeclaredMethod("validateCriteriaCondition", Condition.class);
             method.setAccessible(true);
-            method.invoke(builder, condition);
+            method.invoke(null, condition);
         } catch (java.lang.reflect.InvocationTargetException e) {
             throw (RuntimeException) e.getCause();
         } catch (ReflectiveOperationException e) {
@@ -2956,9 +2959,9 @@ public class CriteriaTest extends TestBase {
         assertFalse(anonError.getMessage().contains("  "), anonError.getMessage());
         assertTrue(anonError.getMessage().contains("CriteriaTest"), anonError.getMessage());
 
-        // SelectModifier-only Criteria preserves its modifier without a trailing newline, while clause-bearing Criteria terminates it.
+        // A trailing line comment in the select modifier is terminated whether or not clauses follow, so callers may append SQL.
         final Criteria modifierOnly = Criteria.builder().selectModifier("DISTINCT -- note").build();
-        assertEquals(" DISTINCT -- note", modifierOnly.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals(" DISTINCT -- note\n", modifierOnly.toSql(NamingPolicy.NO_CHANGE));
         final Criteria modifierWithWhere = Criteria.builder().selectModifier("DISTINCT -- note").where(Filters.eq("a", 1)).build();
         assertEquals(" DISTINCT -- note\n WHERE a = 1", modifierWithWhere.toSql(NamingPolicy.NO_CHANGE));
     }
@@ -3282,10 +3285,11 @@ public class CriteriaTest extends TestBase {
     }
 
     @Test
-    void testToSqlTerminatesTrailingLineCommentOnSingleAndLastClauseButNotSelectModifierOnly() {
-        // SelectModifier-only Criteria (size == 0) does NOT append a trailing newline.
+    void testToSqlTerminatesTrailingLineCommentOnSingleAndLastClauseAndSelectModifierOnly() {
+        // SelectModifier-only Criteria (size == 0) terminates the modifier's trailing line comment too, so appended SQL stays live.
         final Criteria modifierOnly = Criteria.builder().selectModifier("DISTINCT -- mod").build();
-        assertEquals(" DISTINCT -- mod", modifierOnly.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals(" DISTINCT -- mod\n", modifierOnly.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals(" DISTINCT", Criteria.builder().selectModifier("DISTINCT").build().toSql(NamingPolicy.NO_CHANGE));
 
         // Single-clause Criteria (size == 1) terminates a trailing line comment on its clause, with or without selectModifier.
         final Criteria singleUnion = Criteria.builder().union(new SubQuery("SELECT id FROM t -- single")).build();
@@ -3313,5 +3317,37 @@ public class CriteriaTest extends TestBase {
                 .build();
         assertEquals(" DISTINCT -- mod\n WHERE active = true -- where comment\n UNION SELECT id FROM t -- last\n",
                 multiAllComments.toSql(NamingPolicy.NO_CHANGE));
+    }
+
+    @Test
+    void testStringWhereAndHavingReportTheSameDiagnosticsAsExpressionOverloads() {
+        for (final String text : List.of("-- x", "/* c */", "ORDER BY x", "LIMIT 1", "a = 1 /* open", "ON a = b")) {
+            final String whereExpr = assertThrows(IllegalArgumentException.class, () -> Criteria.builder().where(Filters.expr(text))).getMessage();
+            final String whereText = assertThrows(IllegalArgumentException.class, () -> Criteria.builder().where(text)).getMessage();
+            assertEquals(whereExpr, whereText, text);
+
+            final String havingExpr = assertThrows(IllegalArgumentException.class, () -> Criteria.builder().having(Filters.expr(text))).getMessage();
+            final String havingText = assertThrows(IllegalArgumentException.class, () -> Criteria.builder().having(text)).getMessage();
+            assertEquals(havingExpr, havingText, text);
+        }
+
+        assertEquals("Invalid condition for where: empty predicates are not supported",
+                assertThrows(IllegalArgumentException.class, () -> Criteria.builder().where("-- x")).getMessage());
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> Criteria.builder().having("ORDER BY x")).getMessage()
+                .startsWith("Invalid condition for having:"));
+
+        // Accepted text is unchanged, and the String form still replaces an accumulated WHERE.
+        assertEquals(" WHERE a > 1", Criteria.builder().add(Filters.eq("b", 2)).where("a > 1").build().toSql(NamingPolicy.NO_CHANGE));
+        assertEquals(" HAVING COUNT(*) > 1", Criteria.builder().having("COUNT(*) > 1").build().toSql(NamingPolicy.NO_CHANGE));
+        assertEquals(Criteria.builder().where(Filters.expr("a > 1")).build(), Criteria.builder().where("a > 1").build());
+    }
+
+    @Test
+    void testAddLimitMatchesLimitOverload() {
+        final Limit limit = new Limit(10);
+        assertEquals(Criteria.builder().limit(limit).build(), Criteria.builder().add(limit).build());
+        assertEquals(" LIMIT 10", Criteria.builder().add(limit).build().toSql(NamingPolicy.NO_CHANGE));
+        // A second LIMIT replaces the first, as for limit(Limit).
+        assertEquals(" LIMIT 5", Criteria.builder().add(limit).add(new Limit(5)).build().toSql(NamingPolicy.NO_CHANGE));
     }
 }

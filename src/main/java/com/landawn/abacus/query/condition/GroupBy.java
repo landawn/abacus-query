@@ -110,7 +110,8 @@ public class GroupBy extends Clause {
      * @throws IllegalArgumentException if {@code condition} is {@code null}, has (or recursively contains) a null operator,
      *             is or contains a {@link Criteria}, a standalone {@link SubQuery}, or another clause, contains an
      *             {@code ON}/{@code USING} condition or an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery
-     *             operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), or is or contains a {@link SqlExpression} with no SQL tokens
+     *             operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), or is or contains a {@link SqlExpression}
+     *             whose text begins with a recognized clause (such as {@code WHERE}) or with {@code ON}/{@code USING}, or one with no SQL tokens
      *             or an unterminated block comment — none of which can be nested inside a clause.
      *             An empty {@link Junction} is accepted and renders its Boolean identity (for example {@code GROUP BY 1 = 1})
      * @see Filters#expr(String)
@@ -141,7 +142,7 @@ public class GroupBy extends Clause {
      *
      * @param propNames the property names to group by, in order. Must not be {@code null} or empty and must not contain {@code null}, empty, or blank elements.
      * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements or an element that ends inside an
-     *                                  unterminated block comment
+     *                                  unterminated block comment, or repeats a property name after stripping surrounding whitespace and control padding
      */
     public GroupBy(final String... propNames) {
         super(Operator.GROUP_BY, SqlExpression.of(AbstractCondition.createSortSpec(propNames)), true);
@@ -171,7 +172,7 @@ public class GroupBy extends Clause {
      * @param propNames the collection of property names to group by, in iteration order. Must not be {@code null} or empty and must not contain {@code null},
      *                  empty, or blank elements.
      * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, yields no elements when iterated, or contains {@code null}, empty, blank, or comment-only elements or an element that ends inside an
-     *                                  unterminated block comment
+     *                                  unterminated block comment, or repeats a property name after stripping surrounding whitespace and control padding
      */
     public GroupBy(final Collection<String> propNames) {
         super(Operator.GROUP_BY, SqlExpression.of(AbstractCondition.createSortSpec(propNames)), true);
@@ -225,7 +226,7 @@ public class GroupBy extends Clause {
      * @param direction the sort direction to apply to all properties. Must not be {@code null}.
      * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, yields no elements when iterated, or contains
      *                                  {@code null}, empty, blank, or comment-only elements or an element that ends inside an
-     *                                  unterminated block comment,
+     *                                  unterminated block comment, or repeats a property name after stripping surrounding whitespace and control padding,
      *                                  or if {@code direction} is {@code null}
      */
     public GroupBy(final Collection<String> propNames, final SortDirection direction) {
@@ -262,7 +263,8 @@ public class GroupBy extends Clause {
      *                  {@code null}.
      * @throws IllegalArgumentException if {@code groupings} is {@code null}, empty, yields no entries when iterated, contains a {@code null} entry,
      *                                  or contains {@code null}, empty, blank, or comment-only keys, keys that end inside an
-     *                                  unterminated block comment, or {@code null} values
+     *                                  unterminated block comment, {@code null} values, or two distinct keys that are equal once
+     *                                  surrounding whitespace padding is ignored (such as {@code "a"} and {@code " a"})
      */
     public GroupBy(final Map<String, SortDirection> groupings) {
         super(Operator.GROUP_BY, SqlExpression.of(AbstractCondition.createSortSpec(groupings, cs.groupings)), true);
@@ -286,6 +288,7 @@ public class GroupBy extends Clause {
      * @param direction2 the second sort direction
      * @return a new {@link GroupBy} for the two distinct property/direction pairs
      * @throws IllegalArgumentException if either property name is invalid, either direction is {@code null}, or both property names are equal
+     *                                  once surrounding whitespace padding is ignored ({@code "a"} and {@code " a"})
      */
     @Internal
     public static GroupBy of(final String propName1, final SortDirection direction1, final String propName2, final SortDirection direction2) {
@@ -304,6 +307,7 @@ public class GroupBy extends Clause {
      * @param direction3 the third sort direction
      * @return a new {@link GroupBy} for the three distinct property/direction pairs
      * @throws IllegalArgumentException if any property name is invalid, any direction is {@code null}, or any two property names are equal
+     *                                  once surrounding whitespace padding is ignored ({@code "a"} and {@code " a"})
      */
     @Internal
     public static GroupBy of(final String propName1, final SortDirection direction1, final String propName2, final SortDirection direction2,

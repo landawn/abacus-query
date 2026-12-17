@@ -112,7 +112,7 @@ public class IsNotInfinite extends IsNot {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      */
     public IsNotInfinite(final String propName) {
-        super(propName, INFINITE);
+        super(propName, INFINITE, true);
     }
 
 }

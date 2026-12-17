@@ -395,4 +395,28 @@ public class OrTest extends TestBase {
         final IllegalArgumentException nullEx = assertThrows(IllegalArgumentException.class, () -> Or.ofValidated(null));
         assertTrue(nullEx.getMessage().contains("conditions"), nullEx.getMessage());
     }
+
+    @Test
+    void testOfValidatedRejectsNullElementsAndNonPredicateExpressions() {
+        assertThrows(IllegalArgumentException.class, () -> Or.ofValidated(Arrays.asList(new Equal("a", 1), null)));
+        assertThrows(IllegalArgumentException.class, () -> Or.ofValidated(List.of(Filters.expr("ON a = b"))));
+        assertThrows(IllegalArgumentException.class, () -> Or.ofValidated(List.of(Filters.expr("WHERE a = 1"))));
+        assertThrows(IllegalArgumentException.class, () -> new Where(Or.ofValidated(List.of(Filters.expr("ORDER BY a")))));
+
+        assertEquals(new Or(new Equal("a", 1), Filters.expr("b > 2")), Or.ofValidated(List.of(new Equal("a", 1), Filters.expr("b > 2"))));
+    }
+
+    @Test
+    void testOrChainWithCustomOperandIsLinear() {
+        Or chain = new Or(new Equal("x", -1) {
+        });
+
+        // Each append used to re-walk the whole prefix once it held a custom operand.
+        final long start = System.nanoTime();
+        for (int i = 0; i < 20_000; i++) {
+            chain = chain.or(new Equal("x", i));
+        }
+        assertTrue(System.nanoTime() - start < 3_000_000_000L, "chain took too long");
+        assertEquals(20_001, chain.conditions().size());
+    }
 }

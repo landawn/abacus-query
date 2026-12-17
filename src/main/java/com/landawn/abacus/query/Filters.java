@@ -118,16 +118,22 @@ import com.landawn.abacus.util.SK;
  *   <li><b>Range/Collection:</b> {@code between}, {@code notBetween}, {@code in}, {@code notIn}
  *       (range/keyword factories intentionally have <b>no</b> short alias; the former {@code bt}
  *       alias for {@code between} was removed)</li>
+ *   <li><b>Half-open ranges:</b> {@code gtAndLt}, {@code geAndLt}, {@code geAndLe}, {@code gtAndLe}</li>
+ *   <li><b>Multi-column equality:</b> {@code anyEqual}, {@code allEqual}, {@code anyOfAllEqual}, {@code idToCond}</li>
  *   <li><b>Pattern Matching:</b> {@code like}, {@code notLike}, {@code contains}, {@code notContains},
  *       {@code startsWith}, {@code notStartsWith}, {@code endsWith}, {@code notEndsWith}</li>
  *   <li><b>Null/Boolean Checks:</b> {@code isNull}, {@code isNotNull}, {@code isTrue}, {@code isFalse}</li>
- *   <li><b>Logical:</b> {@code and}, {@code or}, {@code not}</li>
+ *   <li><b>IS predicates:</b> {@code is}, {@code isNot}, {@code isNaN}, {@code isNotNaN}, {@code isInfinite},
+ *       {@code isNotInfinite}, {@code isNullOrEmpty}, {@code isNullOrZero}, {@code isNotNullAndNotEmpty},
+ *       {@code isNotNullAndNotZero}</li>
+ *   <li><b>Logical:</b> {@code and}, {@code or}, {@code not}, {@code junction}, {@code alwaysTrue}, {@code alwaysFalse}</li>
+ *   <li><b>Generic:</b> {@code binary}, {@code expr}, {@code namedProperty}</li>
  *   <li><b>Subquery:</b> {@code subQuery}, {@code exists}, {@code notExists}, {@code in(String, SubQuery)}, {@code notIn(String, SubQuery)},
  *       and the quantified operands {@code all}, {@code any}, {@code some} (used as the right-hand side of a comparison)</li>
  *   <li><b>Joins:</b> {@code join}, {@code leftJoin}, {@code rightJoin}, {@code innerJoin},
  *       {@code fullJoin}, {@code crossJoin}, {@code naturalJoin}</li>
- *   <li><b>Clauses:</b> {@code where}, {@code having}, {@code groupBy}, {@code orderBy},
- *       {@code limit}, {@code on}, {@code using}</li>
+ *   <li><b>Clauses:</b> {@code where}, {@code having}, {@code groupBy}, {@code groupByAsc}, {@code groupByDesc},
+ *       {@code orderBy}, {@code orderByAsc}, {@code orderByDesc}, {@code limit}, {@code on}, {@code using}</li>
  *   <li><b>Set operations:</b> {@code union}, {@code unionAll}, {@code intersect}, {@code except}, {@code minus}</li>
  * </ul>
  *
@@ -398,11 +404,15 @@ public final class Filters {
      * @see #binary(String, Operator, Object)
      */
     public static Binary binary(final String propName, final Operator operator) {
+        // The Binary constructor validates propName itself, so the name is checked here only on the operator-rejection
+        // paths: that keeps signature-order errors without validating a valid name twice.
         if (operator == Operator.IN || operator == Operator.NOT_IN) {
+            AbstractCondition.checkPropName(propName);
             throw new IllegalArgumentException("Use Filters.in(...) or Filters.notIn(...) for membership conditions");
         }
 
         if (operator == Operator.IS || operator == Operator.IS_NOT) {
+            AbstractCondition.checkPropName(propName);
             throw new IllegalArgumentException(
                     "Use Filters.is(...)/isNot(...) (or isNull/isNotNull/isTrue/isFalse) for IS predicates; 'propName IS ?' is not valid SQL");
         }
@@ -2077,7 +2087,7 @@ public final class Filters {
      *                  {@link SubQuery} (must not be {@code null})
      * @return a {@link Like} condition
      * @throws IllegalArgumentException if the property name is null, blank, comment-only or contains
-     *         an unterminated block comment, or the pattern is null, a cyclic array, a {@link NamedProperty},
+     *         an unterminated block comment, or {@code propValue} is null, a cyclic array, a {@link NamedProperty},
      *         an invalid scalar expression, a subquery of known width other than one, or a condition
      *         other than a scalar expression or subquery
      */
@@ -2136,7 +2146,7 @@ public final class Filters {
      *                  {@link SubQuery} (must not be {@code null})
      * @return a {@link NotLike} condition
      * @throws IllegalArgumentException if the property name is null, blank, comment-only or contains
-     *         an unterminated block comment, or the pattern is null, a cyclic array, a {@link NamedProperty},
+     *         an unterminated block comment, or {@code propValue} is null, a cyclic array, a {@link NamedProperty},
      *         an invalid scalar expression, a subquery of known width other than one, or a condition
      *         other than a scalar expression or subquery
      */
@@ -2181,7 +2191,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code propValue} is {@code null}
      */
     public static Like contains(final String propName, final String propValue) {
-        checkPatternArgs(propName, propValue);
+        checkPatternArgs(propName, propValue, Operator.LIKE);
         return new Like(propName, SK._PERCENT + propValue + SK._PERCENT);
     }
 
@@ -2204,7 +2214,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code propValue} is {@code null}
      */
     public static NotLike notContains(final String propName, final String propValue) {
-        checkPatternArgs(propName, propValue);
+        checkPatternArgs(propName, propValue, Operator.NOT_LIKE);
         return new NotLike(propName, SK._PERCENT + propValue + SK._PERCENT);
     }
 
@@ -2227,7 +2237,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code propValue} is {@code null}
      */
     public static Like startsWith(final String propName, final String propValue) {
-        checkPatternArgs(propName, propValue);
+        checkPatternArgs(propName, propValue, Operator.LIKE);
         return new Like(propName, propValue + SK._PERCENT);
     }
 
@@ -2250,7 +2260,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code propValue} is {@code null}
      */
     public static NotLike notStartsWith(final String propName, final String propValue) {
-        checkPatternArgs(propName, propValue);
+        checkPatternArgs(propName, propValue, Operator.NOT_LIKE);
         return new NotLike(propName, propValue + SK._PERCENT);
     }
 
@@ -2273,7 +2283,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code propValue} is {@code null}
      */
     public static Like endsWith(final String propName, final String propValue) {
-        checkPatternArgs(propName, propValue);
+        checkPatternArgs(propName, propValue, Operator.LIKE);
         return new Like(propName, SK._PERCENT + propValue);
     }
 
@@ -2296,7 +2306,7 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, or if {@code propValue} is {@code null}
      */
     public static NotLike notEndsWith(final String propName, final String propValue) {
-        checkPatternArgs(propName, propValue);
+        checkPatternArgs(propName, propValue, Operator.NOT_LIKE);
         return new NotLike(propName, SK._PERCENT + propValue);
     }
 
@@ -2305,14 +2315,16 @@ public final class Filters {
      *
      * @param propName the property name
      * @param propValue the value to be wrapped with {@code %} wildcards
+     * @param operator {@link Operator#LIKE} or {@link Operator#NOT_LIKE}, named in the null-value message
      * @throws IllegalArgumentException if {@code propValue} is {@code null}, reporting an invalid {@code propName} first
      */
-    private static void checkPatternArgs(final String propName, final String propValue) {
+    private static void checkPatternArgs(final String propName, final String propValue, final Operator operator) {
         // The Like/NotLike constructor validates propName itself, so the name is checked here only on the null-value
-        // error path: that keeps signature-order errors without validating a valid name twice.
+        // error path: that keeps signature-order errors without validating a valid name twice. The message matches
+        // the one like(...)/notLike(...) report for a null operand, so the whole LIKE family reads the same.
         if (propValue == null) {
             AbstractCondition.checkPropName(propName);
-            N.checkArgNotNull(propValue, cs.propValue);
+            throw new IllegalArgumentException("propValue must not be null for " + operator + "; use an IS NULL/IS NOT NULL condition instead");
         }
     }
 
@@ -2828,7 +2840,8 @@ public final class Filters {
      *
      * @param propNames the property/column names to group by ascending
      * @return a {@link GroupBy} clause
-     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment)
+     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment),
+     *                                  or if a property name is repeated
      */
     public static GroupBy groupByAsc(final String... propNames) {
         return new GroupBy(propNames == null ? Collections.emptyList() : Arrays.asList(propNames), SortDirection.ASC);
@@ -2847,7 +2860,8 @@ public final class Filters {
      * @param propNames collection of property/column names to group by ascending
      * @return a {@link GroupBy} clause
      * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields an empty snapshot,
-     *                                  or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment)
+     *                                  if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment),
+     *                                  or if a property name is repeated
      */
     public static GroupBy groupByAsc(final Collection<String> propNames) {
         return new GroupBy(propNames, SortDirection.ASC);
@@ -2881,7 +2895,8 @@ public final class Filters {
      *
      * @param propNames the property/column names to group by descending
      * @return a {@link GroupBy} clause
-     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment)
+     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment),
+     *                                  or if a property name is repeated
      */
     public static GroupBy groupByDesc(final String... propNames) {
         return new GroupBy(propNames == null ? Collections.emptyList() : Arrays.asList(propNames), SortDirection.DESC);
@@ -2900,7 +2915,8 @@ public final class Filters {
      * @param propNames collection of property/column names to group by descending
      * @return a {@link GroupBy} clause
      * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields an empty snapshot,
-     *                                  or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment)
+     *                                  if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment),
+     *                                  or if a property name is repeated
      */
     public static GroupBy groupByDesc(final Collection<String> propNames) {
         return new GroupBy(propNames, SortDirection.DESC);
@@ -2919,7 +2935,8 @@ public final class Filters {
      *
      * @param propNames the property/column names to group by
      * @return a {@link GroupBy} clause
-     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment)
+     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment),
+     *                                  or if a property name is repeated
      */
     public static GroupBy groupBy(final String... propNames) {
         return new GroupBy(propNames);
@@ -2941,7 +2958,8 @@ public final class Filters {
      * @param propNames collection of property/column names to group by
      * @return a {@link GroupBy} clause
      * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields an empty snapshot,
-     *                                  or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment)
+     *                                  if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment),
+     *                                  or if a property name is repeated
      */
     public static GroupBy groupBy(final Collection<String> propNames) {
         return new GroupBy(propNames);
@@ -2960,7 +2978,8 @@ public final class Filters {
      * @param direction the sort direction ({@code ASC} or {@code DESC})
      * @return a {@link GroupBy} clause
      * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields an empty snapshot,
-     *                                  if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment), or if {@code direction} is {@code null}
+     *                                  if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment),
+     *                                  if a property name is repeated, or if {@code direction} is {@code null}
      */
     public static GroupBy groupBy(final Collection<String> propNames, final SortDirection direction) {
         return new GroupBy(propNames, direction);
@@ -3001,7 +3020,8 @@ public final class Filters {
      * @throws IllegalArgumentException if a property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment), or its direction is {@code null}
      *                                  (names and directions are checked pair by pair in signature order, before distinctness), or if the
      *                                  property names are not distinct: each pair assigns that property's direction, so a name may appear
-     *                                  only once (names are compared exactly and case-sensitively)
+     *                                  only once (names are compared case-sensitively, ignoring surrounding whitespace padding, so
+     *                                  {@code "a"} and {@code " a"} are the same name)
      */
     public static GroupBy groupBy(final String propName1, final SortDirection direction1, final String propName2, final SortDirection direction2) {
         return GroupBy.of(propName1, direction1, propName2, direction2);
@@ -3026,7 +3046,8 @@ public final class Filters {
      * @throws IllegalArgumentException if a property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment), or its direction is {@code null}
      *                                  (names and directions are checked pair by pair in signature order, before distinctness), or if the
      *                                  property names are not distinct: each pair assigns that property's direction, so a name may appear
-     *                                  only once (names are compared exactly and case-sensitively)
+     *                                  only once (names are compared case-sensitively, ignoring surrounding whitespace padding, so
+     *                                  {@code "a"} and {@code " a"} are the same name)
      */
     public static GroupBy groupBy(final String propName1, final SortDirection direction1, final String propName2, final SortDirection direction2,
             final String propName3, final SortDirection direction3) {
@@ -3049,7 +3070,8 @@ public final class Filters {
      * @param groupings map of property names to sort directions (should be a {@link java.util.LinkedHashMap} to preserve order)
      * @return a {@link GroupBy} clause
      * @throws IllegalArgumentException if {@code groupings} is {@code null} or empty, if any map entry is {@code null},
-     *                                  if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment), or if any sort direction is {@code null}
+     *                                  if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment), if any sort direction is {@code null},
+     *                                  or if two distinct keys are equal once surrounding whitespace padding is ignored (such as {@code "a"} and {@code " a"})
      */
     public static GroupBy groupBy(final Map<String, SortDirection> groupings) {
         return new GroupBy(groupings);
@@ -3154,7 +3176,8 @@ public final class Filters {
      *
      * @param propNames the property/column names to order by ascending
      * @return an {@link OrderBy} clause
-     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment)
+     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment),
+     *                                  or if a property name is repeated
      */
     public static OrderBy orderByAsc(final String... propNames) {
         return new OrderBy(propNames == null ? Collections.emptyList() : Arrays.asList(propNames), SortDirection.ASC);
@@ -3173,7 +3196,8 @@ public final class Filters {
      * @param propNames collection of property/column names to order by ascending
      * @return an {@link OrderBy} clause
      * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields an empty snapshot,
-     *                                  or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment)
+     *                                  if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment),
+     *                                  or if a property name is repeated
      */
     public static OrderBy orderByAsc(final Collection<String> propNames) {
         return new OrderBy(propNames, SortDirection.ASC);
@@ -3207,7 +3231,8 @@ public final class Filters {
      *
      * @param propNames the property/column names to order by descending
      * @return an {@link OrderBy} clause
-     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment)
+     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment),
+     *                                  or if a property name is repeated
      */
     public static OrderBy orderByDesc(final String... propNames) {
         return new OrderBy(propNames == null ? Collections.emptyList() : Arrays.asList(propNames), SortDirection.DESC);
@@ -3226,7 +3251,8 @@ public final class Filters {
      * @param propNames collection of property/column names to order by descending
      * @return an {@link OrderBy} clause
      * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields an empty snapshot,
-     *                                  or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment)
+     *                                  if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment),
+     *                                  or if a property name is repeated
      */
     public static OrderBy orderByDesc(final Collection<String> propNames) {
         return new OrderBy(propNames, SortDirection.DESC);
@@ -3244,7 +3270,8 @@ public final class Filters {
      *
      * @param propNames the property/column names to order by
      * @return an {@link OrderBy} clause
-     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment)
+     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment),
+     *                                  or if a property name is repeated
      */
     public static OrderBy orderBy(final String... propNames) {
         return new OrderBy(propNames);
@@ -3267,7 +3294,8 @@ public final class Filters {
      * @param propNames collection of property/column names to order by
      * @return an {@link OrderBy} clause
      * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields an empty snapshot,
-     *                                  or if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment)
+     *                                  if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment),
+     *                                  or if a property name is repeated
      */
     public static OrderBy orderBy(final Collection<String> propNames) {
         return new OrderBy(propNames);
@@ -3286,7 +3314,8 @@ public final class Filters {
      * @param direction the sort direction ({@code ASC} or {@code DESC})
      * @return an {@link OrderBy} clause
      * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields an empty snapshot,
-     *                                  if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment), or if {@code direction} is {@code null}
+     *                                  if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment),
+     *                                  if a property name is repeated, or if {@code direction} is {@code null}
      */
     public static OrderBy orderBy(final Collection<String> propNames, final SortDirection direction) {
         return new OrderBy(propNames, direction);
@@ -3327,7 +3356,8 @@ public final class Filters {
      * @throws IllegalArgumentException if a property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment), or its direction is {@code null}
      *                                  (names and directions are checked pair by pair in signature order, before distinctness), or if the
      *                                  property names are not distinct: each pair assigns that property's direction, so a name may appear
-     *                                  only once (names are compared exactly and case-sensitively)
+     *                                  only once (names are compared case-sensitively, ignoring surrounding whitespace padding, so
+     *                                  {@code "a"} and {@code " a"} are the same name)
      */
     public static OrderBy orderBy(final String propName1, final SortDirection direction1, final String propName2, final SortDirection direction2) {
         return OrderBy.of(propName1, direction1, propName2, direction2);
@@ -3352,7 +3382,8 @@ public final class Filters {
      * @throws IllegalArgumentException if a property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment), or its direction is {@code null}
      *                                  (names and directions are checked pair by pair in signature order, before distinctness), or if the
      *                                  property names are not distinct: each pair assigns that property's direction, so a name may appear
-     *                                  only once (names are compared exactly and case-sensitively)
+     *                                  only once (names are compared case-sensitively, ignoring surrounding whitespace padding, so
+     *                                  {@code "a"} and {@code " a"} are the same name)
      */
     public static OrderBy orderBy(final String propName1, final SortDirection direction1, final String propName2, final SortDirection direction2,
             final String propName3, final SortDirection direction3) {
@@ -3376,7 +3407,8 @@ public final class Filters {
      * @param orders map of property names to sort directions (should be a {@link java.util.LinkedHashMap} to preserve order)
      * @return an {@link OrderBy} clause
      * @throws IllegalArgumentException if {@code orders} is {@code null} or empty, if any map entry is {@code null},
-     *                                  if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment), or if any sort direction is {@code null}
+     *                                  if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment), if any sort direction is {@code null},
+     *                                  or if two distinct keys are equal once surrounding whitespace padding is ignored (such as {@code "a"} and {@code " a"})
      */
     public static OrderBy orderBy(final Map<String, SortDirection> orders) {
         return new OrderBy(orders);
@@ -3521,8 +3553,10 @@ public final class Filters {
      * @return a {@link Using} clause
      * @throws IllegalArgumentException if the array is null or empty or any element is null, blank,
      *         qualified, or contains a comma or parenthesis. Quotes and brackets must delimit the whole
-     *         name and must close unambiguously. Unquoted SQL comment tokens, dollar-quote delimiters and
-     *         non-whitespace control characters are rejected. See {@link Using#Using(String...)}
+     *         name and must close unambiguously. Unquoted SQL comment tokens, dollar-quote delimiters,
+     *         non-whitespace control characters, numeric and single-quoted literals, positional markers such as {@code $1},
+     *         and unquoted names containing several tokens or operators (such as {@code a AS b} or {@code a-b}) are rejected.
+     *         Mixed digit-led names such as {@code 1st_col} require a MySQL/MariaDB builder. See {@link Using#Using(String...)}
      */
     @Beta
     public static Using using(final String... columnNames) {
@@ -4128,7 +4162,7 @@ public final class Filters {
      * The tuple of property values must match one of the supplied value rows.
      *
      * <p>Each element of {@code valueRows} is one row and may be supplied as a {@link Collection} or other
-     * {@link Iterable}, an object array, a {@link Map} or a bean. Map keys and bean properties are
+     * {@link Iterable}, an object or primitive array, a {@link Map} or a bean. Map keys and bean properties are
      * read by name and must exist. Map lookups use the map's own key comparison rules, so keep the
      * mapping stable during construction. Every tuple element must be non-null.</p>
      *
@@ -4148,7 +4182,7 @@ public final class Filters {
      *
      * @param propNames the property/column names (must not be {@code null} or empty and must not contain {@code null}/blank names)
      * @param valueRows collection of value rows; each row must resolve to exactly {@code propNames.size()} non-{@code null} values.
-     *               A row may be a {@link Collection}, {@link Iterable}, object array, {@link Map} or bean
+     *               A row may be a {@link Collection}, {@link Iterable}, object or primitive array, {@link Map} or bean
      * @return an {@link In} condition
      * @throws IllegalArgumentException if either collection is null or empty, a name is null, blank,
      *         comment-only or contains an unterminated block comment, a row is null, unsupported or
@@ -4412,7 +4446,7 @@ public final class Filters {
      * The tuple of property values must not match any of the supplied value rows.
      *
      * <p>Each element of {@code valueRows} is one row and may be supplied as a {@link Collection} or other
-     * {@link Iterable}, an object array, a {@link Map} or a bean. Map keys and bean properties are
+     * {@link Iterable}, an object or primitive array, a {@link Map} or a bean. Map keys and bean properties are
      * read by name and must exist. Map lookups use the map's own key comparison rules, so keep the
      * mapping stable during construction. Every tuple element must be non-null.</p>
      *
@@ -4432,7 +4466,7 @@ public final class Filters {
      *
      * @param propNames the property/column names (must not be {@code null} or empty and must not contain {@code null}/blank names)
      * @param valueRows collection of value rows to exclude; each row must resolve to exactly {@code propNames.size()}
-     *               non-{@code null} values. A row may be a {@link Collection}, {@link Iterable}, object array, {@link Map} or bean
+     *               non-{@code null} values. A row may be a {@link Collection}, {@link Iterable}, object or primitive array, {@link Map} or bean
      * @return a {@link NotIn} condition
      * @throws IllegalArgumentException if either collection is null or empty, a name is null, blank,
      *         comment-only or contains an unterminated block comment, a row is null, unsupported or

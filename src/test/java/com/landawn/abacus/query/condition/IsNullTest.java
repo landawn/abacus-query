@@ -284,4 +284,23 @@ public class IsNullTest extends TestBase {
         IsNull assigneeCheck = new IsNull("assigned_to");
         assertEquals("assigned_to", assigneeCheck.propName());
     }
+
+    @Test
+    void testSentinelFastPathStillValidatesNameAndMatchesGenericIs() {
+        assertThrows(IllegalArgumentException.class, () -> new IsNull(null));
+        assertThrows(IllegalArgumentException.class, () -> new IsNull(" "));
+        assertThrows(IllegalArgumentException.class, () -> new IsNull("a /*"));
+        assertThrows(IllegalArgumentException.class, () -> new IsNaN("/* c */"));
+        assertThrows(IllegalArgumentException.class, () -> new IsInfinite(""));
+
+        final IsNull isNull = new IsNull("x");
+        final Is generic = new Is("x", IsNull.NULL);
+        assertEquals(generic.toSql(NamingPolicy.NO_CHANGE), isNull.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals(generic.hashCode(), isNull.hashCode());
+        assertSame(IsNull.NULL, isNull.propValue());
+        assertTrue(isNull.parameters().isEmpty());
+        assertEquals(new IsNull("x"), isNull);
+        assertEquals("x IS NAN", new IsNaN("x").toString());
+        assertEquals("x IS INFINITE", new IsInfinite("x").toString());
+    }
 }

@@ -483,7 +483,12 @@ public class UsingTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> new Using(left + closer + closer));
 
             final String escaped = left + closer + closer + right;
-            assertEquals("USING (" + escaped + ", id)", new Using(escaped, "id").toString());
+            if ("'".equals(opener)) {
+                // A single-quoted item is a string literal, never a column name.
+                assertThrows(IllegalArgumentException.class, () -> new Using(escaped, "id"));
+            } else {
+                assertEquals("USING (" + escaped + ", id)", new Using(escaped, "id").toString());
+            }
         }
 
         assertThrows(IllegalArgumentException.class, () -> new Using("id]"));
@@ -527,11 +532,30 @@ public class UsingTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> Filters.using(columnNames));
         }
 
-        // Still accepted: comment openers inside quoted identifiers, and names whose rendering changes only whitespace.
+        // Still accepted: comment openers inside quoted identifiers, and names padded with whitespace.
         assertEquals("USING (\"a/* x */\")", new Using("\"a/* x */\"").toString());
         assertEquals("USING ([a--b], id)", new Using("[a--b]", "id").toString());
-        assertEquals("USING (a b)", new Using("a\tb").toString());
         assertEquals("USING (##tmp)", new Using("##tmp").toString());
+        // Inner whitespace makes two tokens, not one column name.
+        assertThrows(IllegalArgumentException.class, () -> new Using("a\tb"));
+    }
+
+    // An unquoted entry that is several tokens or holds a non-identifier character rendered verbatim inside USING (...)
+    // while columnNames() reported a single name.
+    @Test
+    void testUsingRejectsMultiTokenAndNonIdentifierColumnNames() {
+        for (final String bad : List.of("a b", "a OR 1", "a;b", "a AS b", "*", "?", ":id", "x UNION SELECT 1", "a b", "a=b")) {
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> new Using(bad), bad);
+            assertEquals("USING column names must each be a single column name: " + bad, e.getMessage());
+            e = assertThrows(IllegalArgumentException.class, () -> new Using(List.of("id", bad)), bad);
+            assertEquals("USING column names must each be a single column name: " + bad, e.getMessage());
+            assertThrows(IllegalArgumentException.class, () -> Filters.using("id", bad), bad);
+        }
+
+        // Single identifiers and quoted names stay valid.
+        assertEquals("USING (v$session, ##tmp, \"a b\", [x y], café, @p)", new Using("v$session", "##tmp", "\"a b\"", "[x y]", "café", "@p").toString());
+        // An escaped "]]" followed by a quote delimiter is still the more specific ambiguity error.
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> new Using("[a]]'b]")).getMessage().startsWith("Ambiguous quoted USING column name"));
     }
 
     @Test
@@ -552,6 +576,39 @@ public class UsingTest extends TestBase {
         // SQL Server and SQLite read [...] as a quoted identifier, whose dot is part of the name.
         for (final String product : List.of("Microsoft SQL Server", "SQLite")) {
             assertEquals("SELECT a FROM t1 JOIN t2 USING ([a.b])", dsl(product).select("a").from("t1").join("t2").using("([a.b])").build().query(), product);
+        }
+    }
+
+    @Test
+    void testPostgresUsingColumnIdentifiers() {
+        final var pg = dsl("PostgreSQL");
+        for (final String bad : List.of("@id", "a@b", "$col", "$1", "\"\"", "U&\"\"", "[id]", "`id`", "1st_col")) {
+            assertThrows(IllegalArgumentException.class, () -> pg.select("*").from("a").join("b").using(bad), bad);
+            assertThrows(IllegalArgumentException.class, () -> pg.select("*").from("a").join("b").using("(id," + bad + ")"), bad);
+        }
+        for (final String name : List.of("\uD801\uDC00$1", "a\uD801\uDC00$1", "col$1", "_id", "\"@id\"", "\"$col\"", "\"a@b\"")) {
+            final String expected = "SELECT * FROM a JOIN b USING (" + name + ")";
+            assertEquals(expected, pg.select("*").from("a").join("b").using(name).build().query());
+            assertEquals(expected, pg.select("*").from("a").join("b").on(new Using(name)).build().query());
+        }
+        assertThrows(IllegalArgumentException.class, () -> pg.select("*").from("a").join("b").on(new Using("@id")));
+    }
+
+    @Test
+    void testMySqlUsingDigitLedColumnNames() {
+        for (final String product : List.of("MySQL", "MariaDB")) {
+            final var mysql = dsl(product);
+            for (final String name : List.of("1a", "1st_col", "2024_total")) {
+                final String expected = "SELECT * FROM a JOIN b USING (" + name + ")";
+                assertEquals(expected, mysql.select("*").from("a").join("b").using(name).build().query());
+                assertEquals(expected, mysql.select("*").from("a").join("b").on(new Using(name)).build().query());
+            }
+            assertEquals("SELECT * FROM a JOIN b USING (1st_col, 2024_total)",
+                    mysql.select("*").from("a").join("b").using("1st_col", "2024_total").build().query());
+            for (final String bad : List.of("1", "1e5", "42", "0xFF", "0b101")) {
+                assertThrows(IllegalArgumentException.class, () -> mysql.select("*").from("a").join("b").using(bad), bad);
+                assertThrows(IllegalArgumentException.class, () -> new Using(bad), bad);
+            }
         }
     }
 
@@ -612,13 +669,17 @@ public class UsingTest extends TestBase {
             assertEquals("Dollar-quote delimiter is not allowed in USING column names: " + dollarQuoted, ex.getMessage());
         }
 
-        // Valid dollar-containing identifiers (single '$', embedded '$tag$' continuing an identifier, and Unicode combining marks) and digit-led '$1$a' are accepted.
+        // Valid dollar-containing identifiers include a single '$', an embedded '$tag$' or Unicode combining marks.
         for (final String validDollarName : List.of("v$session", "customer$us$id", "col1$us$id", "a$b$c", "caf\u00E9$us$id", "cafe\u0301$us$id",
-                "cafe\u0301$$id", "a\u0300b$tag$c", "$1$a")) {
+                "cafe\u0301$$id", "a\u0300b$tag$c")) {
             final Using col = new Using(validDollarName);
             assertEquals("USING (" + validDollarName + ")", col.toSql(NamingPolicy.NO_CHANGE), validDollarName);
             assertEquals("USING (" + validDollarName + ")", col.toSql(NamingPolicy.SNAKE_CASE), validDollarName);
         }
+
+        // A leading "$<digit>" is a PostgreSQL positional parameter marker, not a column name.
+        final IllegalArgumentException positional = assertThrows(IllegalArgumentException.class, () -> new Using("$1$a"));
+        assertEquals("Positional parameter marker is not allowed in USING column names: $1$a", positional.getMessage());
     }
 
     @Test
@@ -651,5 +712,21 @@ public class UsingTest extends TestBase {
             }
         };
         assertEquals("USING (custom_col)", overridingSubclass.toSql(NamingPolicy.SNAKE_CASE));
+    }
+
+    @Test
+    public void testSingleNameRuleKeepsIdentifierCharactersAndRejectsLiteralsAndOperators() {
+        // Identifier characters stay legal inside one column name, including a '$' or digit after the first character.
+        assertEquals("USING ($, $tag_name, col$1, a1)", new Using("$", "$tag_name", "col$1", "a1").toString());
+        assertEquals("USING (v$session, ##tmp, @id, 名前, _1)", new Using("v$session", "##tmp", "@id", "名前", "_1").toString());
+        // Quoted identifiers may hold any of the rejected characters.
+        assertEquals("USING (\"a-b\", `1`, [$1])", new Using("\"a-b\"", "`1`", "[$1]").toString());
+
+        // Multi-token items, stray operators (any hyphen included), numbers, positional markers and string literals are rejected.
+        for (final String name : List.of("a b", "a AS b", "a;b", "*", "?", "x UNION SELECT 1", "-a", "a-", "a -b", "a- b", "a--b", "a+b", "a-b", "$tag-name",
+                "1", "1e5", "$1", "##$1", "@$2", "'foo'", "'a''b'")) {
+            assertThrows(IllegalArgumentException.class, () -> new Using(name), name);
+            assertThrows(IllegalArgumentException.class, () -> new Using(List.of("id", name)), name);
+        }
     }
 }

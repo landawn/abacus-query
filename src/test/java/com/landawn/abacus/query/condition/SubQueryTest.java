@@ -28,6 +28,7 @@ import com.landawn.abacus.TestBase;
 import com.landawn.abacus.annotation.Table;
 import com.landawn.abacus.query.Dsl;
 import com.landawn.abacus.query.Filters;
+import com.landawn.abacus.query.ParsedSql;
 import com.landawn.abacus.query.QueryUtil;
 import com.landawn.abacus.query.SqlDialect;
 import com.landawn.abacus.util.NamingPolicy;
@@ -1415,6 +1416,18 @@ public class SubQueryTest extends TestBase {
         }
 
         @Test
+        void testRawSubQueryBindingCountAfterRowLimitOrJsonFunction() {
+            for (final String sql : List.of("SELECT TOP (1) ?-1 FROM t WHERE id = ?", "SELECT TOP ((?)) ? x FROM t", "SELECT TOP (1 + ?) ? x FROM t")) {
+                assertEquals(List.of(3, 7), new SubQuery(sql, List.of(3, 7)).parameters());
+                assertThrows(IllegalArgumentException.class, () -> new SubQuery(sql, List.of(3)), sql);
+            }
+            final String json = "SELECT top(?) ? 'key' FROM t";
+            assertEquals(List.of(3), new SubQuery(json, List.of(3)).parameters());
+            assertThrows(IllegalArgumentException.class, () -> new SubQuery(json, List.of(3, 7)));
+            assertThrows(IllegalArgumentException.class, () -> new SubQuery("SELECT flags # 4, 'first\n:literal' FROM t WHERE id=?", List.of(7)));
+        }
+
+        @Test
         void testRawSqlPlaceholderScannerIgnoresQuotedMarkersAndJsonQuestionOperator() {
             SubQuery quoted = Filters.subQuery("SELECT '?' AS marker, ':name' AS named_marker");
             SubQuery json = Filters.subQuery("SELECT payload ? 'key' FROM documents");
@@ -1442,12 +1455,17 @@ public class SubQueryTest extends TestBase {
         @Test
         void testRawSubQueryNamedMarkersInUnrecognizedTextAreRejected() {
             for (final String sql : Arrays.asList("FROM u SELECT a WHERE b = :x", "FROM u SELECT a WHERE b=:x", "FROM u SELECT a WHERE b = #{x}",
-                    "PIVOT t ON c USING sum(v) WHERE k = :k", "FROM u SELECT a WHERE b = #{ x }", "FROM u SELECT a WHERE b = #{x",
-                    "FROM u SELECT a WHERE b = (:x)", "FROM u SELECT $$:x$$, :real", "FROM u SELECT $q$:x$q$, #{real}")) {
+                    "PIVOT t ON c USING sum(v) WHERE k = :k", "FROM u SELECT a WHERE b = #{ x }", "'?' -- c\r :x", "FROM u SELECT a WHERE b = (:x)",
+                    "FROM u SELECT $$:x$$, :real", "FROM u SELECT $q$:x$q$, #{real}")) {
                 IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> new SubQuery(sql), sql);
                 assertTrue(e.getMessage().contains("named and MyBatis placeholders are not supported"), e.getMessage());
                 e = assertThrows(IllegalArgumentException.class, () -> new SubQuery(sql, Arrays.asList(1)), sql);
                 assertTrue(e.getMessage().contains("named and MyBatis placeholders are not supported"), e.getMessage());
+            }
+
+            for (final String text : List.of("FROM u SELECT a WHERE b = #{x", "'?' + 1 # c\r x")) {
+                final IllegalArgumentException cause = assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("SELECT " + text));
+                assertEquals(cause.getMessage(), assertThrows(IllegalArgumentException.class, () -> new SubQuery(text)).getMessage());
             }
 
             // Still accepted, as in a recognized query: casts, assignment operators, slices, quoted or commented markers,
@@ -1507,7 +1525,11 @@ public class SubQueryTest extends TestBase {
 
             // A '?' that is only inside a comment needs no binding, and accepts none.
             assertEquals("FROM t SELECT a -- ?\n", new SubQuery("FROM t SELECT a -- ?\n").rawSql());
-            assertEquals("FROM t SELECT a # ?\n", new SubQuery("FROM t SELECT a # ?\n").rawSql());
+            // A '?' on a '#' line is not: PostgreSQL reads that '#' as XOR and the '?' as a placeholder.
+            assertThrows(IllegalArgumentException.class, () -> new SubQuery("FROM t SELECT a # ?\n"));
+            assertThrows(IllegalArgumentException.class, () -> new SubQuery("SELECT a FROM t # ?\n"));
+            assertThrows(IllegalArgumentException.class, () -> new SubQuery("SELECT a FROM t # ?\n", Arrays.asList(1)));
+            assertEquals("SELECT a FROM t # x\n", new SubQuery("SELECT a FROM t # x\n").rawSql());
             assertThrows(IllegalArgumentException.class, () -> new SubQuery("FROM t SELECT a -- ?\n", Arrays.asList(1)));
 
             // Trade-off: in unrecognized text a '?' in a bracket identifier or a JSON operator cannot be told from a placeholder,
@@ -2056,8 +2078,11 @@ public class SubQueryTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> new SubQuery("FROM t SELECT 'a\\'b', ?"));
             assertTrue(new SubQuery("FROM t SELECT 1 -- what?\n, 2").parameters().isEmpty());
 
-            // A '#' hides the rest of the line only where the tokenizer reads a comment, never a SQL Server temporary table.
+            // A terminal question mark attached to a single word is punctuation. A standalone
+            // question mark can still be a binding after XOR, or after a SQL Server temporary table.
             assertTrue(new SubQuery("FROM t SELECT a # what?\n").parameters().isEmpty());
+            assertThrows(IllegalArgumentException.class, () -> new SubQuery("FROM t SELECT a # ?\n"));
+            assertTrue(new SubQuery("FROM t SELECT a # what\n").parameters().isEmpty());
             assertThrows(IllegalArgumentException.class, () -> new SubQuery("FROM #t SELECT ?"));
         }
 
@@ -2466,5 +2491,61 @@ public class SubQueryTest extends TestBase {
         final SubQuery validSnapshot = new BuilderSnapshotSubQuery("SELECT 1 FROM t", true, null);
         assertEquals("SELECT 1 FROM t", validSnapshot.toSql(NamingPolicy.NO_CHANGE));
         assertTrue(validSnapshot.parameters().isEmpty());
+    }
+
+    @Test
+    public void testUnrecognizedRawTextRejectsPlaceholderAnEmbeddingQueryReads() {
+        // The local '?' scan reads "[O'Brien]" as an open quote and a "$$" after a Unicode space as a dollar quote, but the
+        // enclosing statement a builder embeds the text in reads the '?' as a live placeholder: fail closed.
+        for (final String text : List.of("COALESCE([O'Brien], ?)", "[O'Brien] + ?", "EXEC p [it's], ?", " SELECT [O'Brien] FROM t WHERE x = ?", " $$?$$",
+                "　$a$?|::#>>$a$")) {
+            final IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> new SubQuery(text), text);
+            assertTrue(e.getMessage().startsWith("Raw subquery text is not a recognized query"), e.getMessage());
+            assertThrows(IllegalArgumentException.class, () -> new SubQuery(text, List.of(7)), text);
+            assertEquals(1, ParsedSql.parse("SELECT " + text).parameterCount(), text);
+        }
+
+        // Text whose '?' stays quoted or commented under the embedded reading too is still accepted without bindings.
+        for (final String text : List.of("[$$?$$]", "x -- ?\n", "'it''s ?'", "E'\\' ?'", "\"?\"", "`?`", "q'{?}'", "nq'<?>'", "x $a$ ? $a$",
+                "COALESCE([O'Brien], 1)")) {
+            assertEquals(text, new SubQuery(text).rawSql(), text);
+        }
+
+        // A '#' line after SQL text is a MySQL comment but a PostgreSQL XOR: the embedding query keeps it as written and
+        // rejects a marker on it, so the raw text is rejected too.
+        for (final String text : List.of("FROM t SELECT a # ?", "ARRAY[1, 2] # ?")) {
+            assertThrows(IllegalArgumentException.class, () -> new SubQuery(text), text);
+            assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("SELECT " + text), text);
+        }
+
+        // A recognized query with a bracketed identifier is validated by ParsedSql directly.
+        assertEquals(List.of(1), new SubQuery("SELECT [O'Brien] FROM t WHERE x = ?", List.of(1)).parameters());
+    }
+
+    @Test
+    public void testRawPlaceholderScanIsLinearInDistinctUnterminatedDollarTags() {
+        final StringBuilder sb = new StringBuilder("x");
+        for (int i = 0; i < 48_000; i++) {
+            sb.append(" $t").append(i).append('$');
+        }
+        final String unrecognized = sb.append(" ?").toString();
+        final String query = "SELECT 1 /* a */ /* b */ ," + unrecognized.substring(1, unrecognized.length() - 2) + " WHERE x = ?";
+
+        final long start = System.nanoTime();
+        assertThrows(IllegalArgumentException.class, () -> new SubQuery(unrecognized));
+        assertEquals(List.of(1), new SubQuery(query, List.of(1)).parameters());
+        final long elapsedMillis = (System.nanoTime() - start) / 1_000_000;
+
+        // Each unterminated tag used to search to the end of the text: several seconds here. The memoized scan is linear.
+        assertTrue(elapsedMillis < 3_000, "elapsed " + elapsedMillis + " ms");
+
+        // Terminated dollar quotes among unterminated tags still hide their content, after the tag index is built.
+        assertEquals(List.of(1), new SubQuery(query.replace(" WHERE x = ?", " $zz$ ? $zz$ WHERE x = ?"), List.of(1)).parameters());
+        final String quotedMarker = unrecognized.substring(0, unrecognized.length() - 2) + " $zz$ ? $zz$";
+        assertEquals(quotedMarker, new SubQuery(quotedMarker).rawSql());
+        // After the unterminated "$q$", "$u$ $v$ $u$" is still a closed quote, but the last "$v$" recurs only before itself,
+        // so it is unterminated and the '?' after it is visible.
+        assertThrows(IllegalArgumentException.class, () -> new SubQuery("x $q$ $u$ $v$ $u$ $v$ ?"));
+        assertEquals("x $q$ $u$ ? $u$", new SubQuery("x $q$ $u$ ? $u$").rawSql());
     }
 }

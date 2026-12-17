@@ -112,6 +112,7 @@ public class Or extends Junction {
      *             an {@code ON}/{@code USING} connector, an
      *             {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as
      *             {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery},
+     *             a {@link SqlExpression} whose text begins with a recognized clause (such as {@code WHERE}) or with {@code ON}/{@code USING},
      *             or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     public Or(final Condition... conditions) {
@@ -151,6 +152,7 @@ public class Or extends Junction {
      *             an {@code ON}/{@code USING} connector, an
      *             {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as
      *             {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery},
+     *             a {@link SqlExpression} whose text begins with a recognized clause (such as {@code WHERE}) or with {@code ON}/{@code USING},
      *             or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
      */
     public Or(final Collection<? extends Condition> conditions) {
@@ -177,11 +179,14 @@ public class Or extends Junction {
      *
      * @param validatedConditions an already-validated, caller-owned list of conditions (must not be {@code null} or contain {@code null} elements) that will not be mutated afterwards
      * @return a new {@link Or} wrapping {@code validatedConditions} directly
-     * @throws IllegalArgumentException if {@code validatedConditions} is {@code null}
+     * @throws IllegalArgumentException if {@code validatedConditions} is {@code null}, contains a {@code null} element, or
+     *             contains a {@link SqlExpression} that is not a predicate (one whose text begins with a recognized clause (such as {@code WHERE}) or with
+     *             {@code ON}/{@code USING}, has no SQL tokens, or has an unterminated block comment)
      */
     @Internal
     public static Or ofValidated(final List<? extends Condition> validatedConditions) {
         N.checkArgNotNull(validatedConditions, "conditions");
+        checkTrustedOperands(validatedConditions);
         final Or result = new Or(validatedConditions, true);
         result.markOperandsValidated();
         return result;
@@ -232,7 +237,7 @@ public class Or extends Junction {
      * @throws IllegalArgumentException if {@code this} is non-composable, if {@code condition} is {@code null}, or if {@code condition} is or contains a
      *             non-composable component — a condition with a {@code null} operator, a {@link Criteria}, a {@link Clause}
      *             condition (such as {@link Where} or {@link OrderBy}), an {@code ON}/{@code USING} connector, a
-     *             {@link SqlExpression} whose text begins with a SQL clause keyword or with {@code ON}/{@code USING}, an
+     *             {@link SqlExpression} whose text begins with a recognized clause (such as {@code WHERE}) or with {@code ON}/{@code USING}, an
      *             {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as
      *             {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens
      *             or an unterminated block comment

@@ -102,7 +102,8 @@ public class Equal extends Binary {
      *                                  {@code propValue} is an ordinary predicate or query clause (any
      *                                  {@link Condition} other than an {@link SqlExpression}, a scalar
      *                                  {@link SubQuery}, or a direct {@link All}/{@link Any}/{@link Some} operand),
-     *                                  or a {@link SqlExpression} with no SQL tokens or an unterminated block comment; or if a structured subquery has a known,
+     *                                  or a {@link SqlExpression} with no SQL tokens, that starts with a recognized clause (such as {@code WHERE})
+     *                                  or {@code ON}/{@code USING}, or that contains an unterminated block comment; or if a structured subquery has a known,
      *                                  non-wildcard projection with a column count other than one; or if {@code propValue}
      *                                  is a {@link NamedProperty} or a cyclic object array
      */
@@ -116,5 +117,21 @@ public class Equal extends Binary {
      */
     Equal(final String validatedPropName, final Object validatedScalarOrExpr, @SuppressWarnings("unused") final boolean trusted) {
         super(validatedPropName, Operator.EQUAL, validatedScalarOrExpr, false, false, false);
+    }
+
+    private Equal(final String validatedPropName, final Condition validatedOperand, final boolean rebuildParametersPerCall,
+            @SuppressWarnings("unused") final boolean trusted) {
+        super(validatedPropName, Operator.EQUAL, validatedOperand, false, false, rebuildParametersPerCall);
+    }
+
+    /**
+     * Creates an Equal for an already-validated property name and a condition operand that already passed
+     * {@code validateValueOperand} (an {@link SqlExpression}, scalar {@link SubQuery} or direct
+     * {@link All}/{@link Any}/{@link Some} operand). Mirrors the public constructor's state for such an operand
+     * without re-running the validation (used by {@link NamedProperty#equalsAny}).
+     */
+    static Equal ofValidatedOperand(final String validatedPropName, final Condition validatedOperand) {
+        // Same per-call parameter policy as Binary's public constructor: only a SqlExpression operand is not rebuilt per call.
+        return new Equal(validatedPropName, validatedOperand, !(validatedOperand instanceof SqlExpression), true);
     }
 }

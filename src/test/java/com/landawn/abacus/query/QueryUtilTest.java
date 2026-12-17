@@ -2502,8 +2502,10 @@ public class QueryUtilTest extends TestBase {
             assertEquals("U&\"a b\" UESCAPE '!'", QueryUtil.convertPropName("U&\"a b\" UESCAPE '!'", snake));
             assertEquals("first_name.\"unterminated.LastName", QueryUtil.convertPropName("firstName.\"unterminated.LastName", snake));
 
-            for (final String name : List.of("firstName", "_firstName", "t.__v", "acc.Id", "myAcc.Id", "#temp.firstName", "@var", "$x", "t.\"X\".y",
-                    "\"Exact.Name\"", "[a]]b]", "a..b", ".a", "a.", "TRUE", String.valueOf((char) 0x540D) + (char) 0x524D + ".firstName")) {
+            // "@var", "$x" and keywords such as "TRUE" are kept verbatim instead, as the builders keep them
+            // (see testConvertPropNameKeepsVariablesMarkersAndKeywordsLikeBuilders).
+            for (final String name : List.of("firstName", "_firstName", "t.__v", "acc.Id", "myAcc.Id", "#temp.firstName", "a$X", "t.\"X\".y", "\"Exact.Name\"",
+                    "[a]]b]", "a..b", ".a", "a.", "trueValue", String.valueOf((char) 0x540D) + (char) 0x524D + ".firstName")) {
                 for (final NamingPolicy policy : NamingPolicy.values()) {
                     assertEquals(QueryUtil.convertIdentifier(name, policy), QueryUtil.convertPropName(name, policy), policy + ": " + name);
                 }
@@ -4525,5 +4527,134 @@ public class QueryUtilTest extends TestBase {
                 w -> QueryUtil.convertIdentifier(w, NamingPolicy.SNAKE_CASE), w -> QueryUtil.convertIdentifier(w, NamingPolicy.SNAKE_CASE));
         assertEquals(exprWithLiteral.indexOf("'c\\'d'"), verbatimFrom2);
         assertEquals("# 'a\\'b'\nfirst_name = 'c\\'d' AND lastName = 1", sb2.toString());
+    }
+
+    @Test
+    public void testConvertPropNameKeepsVariablesMarkersAndKeywordsLikeBuilders() {
+        // Under SNAKE_CASE @rowNum and @row_num are different variables, and CURRENT_USER must stay a keyword.
+        assertEquals("@rowNum", QueryUtil.convertPropName("@rowNum", NamingPolicy.SNAKE_CASE));
+        assertEquals("@@rowCount", QueryUtil.convertPropName("@@rowCount", NamingPolicy.SCREAMING_SNAKE_CASE));
+        assertEquals("$myVar", QueryUtil.convertPropName("$myVar", NamingPolicy.SCREAMING_SNAKE_CASE));
+        assertEquals("CURRENT_USER", QueryUtil.convertPropName("CURRENT_USER", NamingPolicy.CAMEL_CASE));
+        assertEquals("CURRENT_TIMESTAMP", QueryUtil.convertPropName("CURRENT_TIMESTAMP", NamingPolicy.SNAKE_CASE));
+        assertEquals("DAY_HOUR", QueryUtil.convertPropName("DAY_HOUR", NamingPolicy.CAMEL_CASE));
+        assertEquals("Default", QueryUtil.convertPropName("Default", NamingPolicy.SNAKE_CASE));
+        for (final NamingPolicy policy : NamingPolicy.values()) {
+            for (final String name : List.of("@var", "$x", "TRUE")) {
+                assertEquals(name, QueryUtil.convertPropName(name, policy), policy + ": " + name);
+            }
+        }
+        assertEquals("@rowNum = 1", Filters.eq("@rowNum", 1).toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("CURRENT_USER = 1", Filters.eq("CURRENT_USER", 1).toSql(NamingPolicy.CAMEL_CASE));
+
+        // Each of them renders as the builders render it.
+        for (final String name : new String[] { "@rowNum", "$myVar", "CURRENT_USER", "t.@xY", "x@yZ", "ORDER", "a$bC", "t.firstName" }) {
+            final String query = PSC.select("id").from("t").where(Filters.eq(name, 1)).build().query();
+            assertEquals(query.substring(query.indexOf("WHERE ") + 6, query.length() - 4), QueryUtil.convertPropName(name, NamingPolicy.SNAKE_CASE), name);
+        }
+
+        // Plain names, '$' inside a name and temporary tables are still converted.
+        assertEquals("a$b_c", QueryUtil.convertPropName("a$bC", NamingPolicy.SNAKE_CASE));
+        assertEquals("#temp.first_name", QueryUtil.convertPropName("#temp.firstName", NamingPolicy.SNAKE_CASE));
+        assertEquals("user_name", QueryUtil.convertPropName("userName", NamingPolicy.SNAKE_CASE));
+        assertEquals("order", QueryUtil.convertPropName("order", NamingPolicy.SNAKE_CASE));
+    }
+
+    @Test
+    public void testMayStartArrayAccessAndAppendBindingsValidateArguments() {
+        assertThrows(IllegalArgumentException.class, () -> QueryUtil.mayStartArrayAccess(null, 0));
+        assertThrows(IndexOutOfBoundsException.class, () -> QueryUtil.mayStartArrayAccess("a[", -1));
+        assertThrows(IndexOutOfBoundsException.class, () -> QueryUtil.mayStartArrayAccess("a[", 2));
+        assertTrue(QueryUtil.mayStartArrayAccess("ARRAY[", 5));
+        assertFalse(QueryUtil.mayStartArrayAccess("[a]", 0));
+
+        assertThrows(IllegalArgumentException.class, () -> QueryUtil.appendBindings(null, List.of()));
+        assertThrows(IllegalArgumentException.class, () -> QueryUtil.appendBindings(null, List.of(1)));
+        assertThrows(IllegalArgumentException.class, () -> QueryUtil.appendBindings(new ArrayList<>(), null));
+        final List<Object> target = new ArrayList<>();
+        QueryUtil.appendBindings(target, Arrays.asList(1, null));
+        assertEquals(Arrays.asList(1, null), target);
+    }
+
+    @Test
+    public void testRetainedCompactLineCommentDoesNotHideUnaffectedSortItems() {
+        // The tokenizer keeps the compact "--x" comment (MySQL arithmetic) as one token. It must still align, so only the
+        // item that held the '#' is checked: "DESC" there is a column name, not a lost key's direction.
+        assertDoesNotThrow(() -> QueryUtil.checkRenderedSortItems("a --x\n, b # c\n, DESC", "a --x\n, b , DESC"));
+        assertDoesNotThrow(() -> QueryUtil.checkRenderedSortItems("a, b # c\n, DESC", "a, b , DESC"));
+        assertEquals("SELECT id FROM t GROUP BY a , b , DESC",
+                PSC.select("id").from("t").append(Filters.groupBy(Filters.expr("a --x\n, b # c\n, DESC"))).build().query());
+
+        // An item that lost its key to a hash comment is still rejected, and the message names the caller's text.
+        final IllegalArgumentException lost = assertThrows(IllegalArgumentException.class, () -> QueryUtil.checkRenderedSortItems("a, # c\n DESC", "a, DESC"));
+        assertEquals("Each GROUP BY or ORDER BY item must contain more than comments: a, # c\n DESC", lost.getMessage());
+        final IllegalArgumentException empty = assertThrows(IllegalArgumentException.class,
+                () -> new com.landawn.abacus.query.condition.GroupBy("#temp.id").toString());
+        assertEquals("Each GROUP BY or ORDER BY item must contain more than comments: #temp.id", empty.getMessage());
+    }
+
+    @Test
+    public void testLineCommentReadingsDoNotWaitForTheirTrigger() {
+        // Oracle (q'...'), BigQuery ('''...''') and CockroachDB (b'\'...') readings run even before their trigger appears.
+        assertTrue(AbstractQueryBuilder.endsInsideLineCommentUnderAnyReading("x = e'\\' -- c"));
+        assertTrue(AbstractQueryBuilder.endsInsideLineCommentUnderAnyReading("` AS \\` WHERE `--"));
+        assertTrue(AbstractQueryBuilder.endsInsideLineCommentUnderAnyReading("' HAVING ''e'?#'\n AND ' UNION '--+"));
+        assertTrue(AbstractQueryBuilder.endsInsideLineCommentUnderAnyReading("' WHERE '#'\n GROUP BY '--\r"));
+        assertTrue(AbstractQueryBuilder.endsInsideLineCommentUnderAnyReading("#x'\n//"));
+        // Ordinary text stays clear.
+        assertFalse(AbstractQueryBuilder.endsInsideLineCommentUnderAnyReading("x = '-- c' AND y = q'[a]'"));
+        assertFalse(AbstractQueryBuilder.endsInsideLineCommentUnderAnyReading("x = 'a -- b' AND y = '#c'"));
+        assertFalse(AbstractQueryBuilder.endsInsideLineCommentUnderAnyReading("price - 1 AND tag = '$a'"));
+    }
+
+    // Shared by Join and the query builder: blanks only the delimiters of MySQL/MariaDB executable comments.
+    @Test
+    public void testWithExecutableCommentDelimitersBlanked() {
+        assertNull(QueryUtil.withExecutableCommentDelimitersBlanked("orders o"));
+        assertNull(QueryUtil.withExecutableCommentDelimitersBlanked("orders o /* plain! */"));
+        assertEquals("orders o     ON 1=1   ", QueryUtil.withExecutableCommentDelimitersBlanked("orders o /*! ON 1=1 */"));
+        // "/*M!100000" (10 characters) and "*/" become spaces; the body, including its surrounding spaces, is kept.
+        assertEquals("o " + " ".repeat(10) + " USING (x) " + "  ", QueryUtil.withExecutableCommentDelimitersBlanked("o /*M!100000 USING (x) */"));
+        // An unterminated executable comment keeps its body and loses only the opener.
+        assertEquals("o " + "   " + " ON 1", QueryUtil.withExecutableCommentDelimitersBlanked("o /*! ON 1"));
+        assertThrows(IllegalArgumentException.class, () -> QueryUtil.withExecutableCommentDelimitersBlanked(null));
+        assertEquals("fn(#{x}) b     ON 1=1   ", QueryUtil.withExecutableCommentDelimitersBlanked("fn(#{x}) b /*! ON 1=1 */"));
+        assertNull(QueryUtil.withExecutableCommentDelimitersBlanked("b #{} /*! ON 1=1 */"));
+    }
+
+    @Test
+    public void testExecutableCommentReadingsCheckEachDistinctExpansionOnce() {
+        assertThrows(IllegalArgumentException.class, () -> QueryUtil.matchesExecutableComment(null, s -> true));
+        assertThrows(IllegalArgumentException.class, () -> QueryUtil.matchesExecutableComment("b", null));
+        for (final String text : List.of("b AS \"a\\\" /*! ON 1=1 */", "b 'a\\' /*! ON 1=1 */", "(SELECT 'a\\'b') AS \"n\\\" /*! ON 1=1 */")) {
+            final List<String> seen = new ArrayList<>();
+            assertFalse(QueryUtil.matchesExecutableComment(text, sql -> {
+                seen.add(sql);
+                return false;
+            }));
+            assertEquals(List.of(text.replace("/*!", "   ").replace("*/", "  ")), seen);
+            assertTrue(QueryUtil.matchesExecutableComment(text, sql -> sql.contains(" ON ")));
+        }
+    }
+
+    // MySQL's lexical rules decide which "/*!" opens an executable comment: one inside a quote, an ordinary block comment or a
+    // line comment opens nothing, so it cannot pair with the real comment's "*/" and leave the real opener in place.
+    @Test
+    public void testWithExecutableCommentDelimitersBlankedSkipsQuotesAndComments() {
+        assertEquals("b `/*!`     ON 1=1   ", QueryUtil.withExecutableCommentDelimitersBlanked("b `/*!` /*! ON 1=1 */"));
+        assertEquals("b '/*!'     ON 1=1   ", QueryUtil.withExecutableCommentDelimitersBlanked("b '/*!' /*! ON 1=1 */"));
+        assertEquals("b \"/*!\"     ON 1=1   ", QueryUtil.withExecutableCommentDelimitersBlanked("b \"/*!\" /*! ON 1=1 */"));
+        // Doubled quotes and (outside backticks) backslash escapes stay inside the quote.
+        assertEquals("b 'it''s /*!'     x   ", QueryUtil.withExecutableCommentDelimitersBlanked("b 'it''s /*!' /*! x */"));
+        assertEquals("b 'a\\' /*!'     x   ", QueryUtil.withExecutableCommentDelimitersBlanked("b 'a\\' /*!' /*! x */"));
+        assertEquals("b `a``/*!`     x   ", QueryUtil.withExecutableCommentDelimitersBlanked("b `a``/*!` /*! x */"));
+        // Ordinary block comments (not nested) and "--"/"#" line comments (ended only by '\n').
+        assertEquals("b /* /*! x */     y   ", QueryUtil.withExecutableCommentDelimitersBlanked("b /* /*! x */ /*! y */"));
+        assertEquals("b -- /*! x */\n     y   ", QueryUtil.withExecutableCommentDelimitersBlanked("b -- /*! x */\n /*! y */"));
+        assertNull(QueryUtil.withExecutableCommentDelimitersBlanked("b # /*! x \r /*! y */"));
+        // "--" without a following space is no comment in MySQL.
+        assertEquals("b --x     y   ", QueryUtil.withExecutableCommentDelimitersBlanked("b --x /*! y */"));
+        // Inside the body quotes are still skipped: a quoted "*/" does not close the comment.
+        assertEquals("b     a '*/' b    c", QueryUtil.withExecutableCommentDelimitersBlanked("b /*! a '*/' b */ c"));
     }
 }

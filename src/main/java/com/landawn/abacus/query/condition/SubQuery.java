@@ -20,6 +20,7 @@ import static com.landawn.abacus.util.SK._SPACE;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -222,8 +223,10 @@ public class SubQuery extends AbstractCondition {
      *         such as an unclosed {@code #{...}} marker; contains a named ({@code :name}) or MyBatis {@code #{...}} placeholder
      *         (in text that does not start with a recognized query keyword, any such marker outside quoted text and comments);
      *         contains a positional placeholder without a corresponding binding (including a {@code ?} outside quoted text and
-     *         comments in text that does not start with a recognized query keyword); contains a {@code ?} whose visibility
-     *         depends on whether block comments nest; or contains an unterminated block comment
+     *         comments, or one that a query embedding the text would read as a placeholder, in text that does not start with a
+     *         recognized query keyword); contains a {@code ?} whose visibility depends on whether block comments nest (a
+     *         {@code /*} inside a bracketed identifier such as {@code [a/*b]} counts as a comment opener for this check);
+     *         or contains an unterminated block comment
      */
     public SubQuery(final String sql) {
         this(Strings.EMPTY, sql, Collections.emptyList(), true);
@@ -271,9 +274,12 @@ public class SubQuery extends AbstractCondition {
      *         the SQL contains a named ({@code :name}) or MyBatis {@code #{...}} placeholder (in text that does not start with
      *         a recognized query keyword, any such marker outside quoted text and comments); the number of positional
      *         placeholders differs from the number of bindings; a {@code ?} is commented out under only one of the flat and
-     *         nesting readings of block comments; the SQL is not a statement {@link ParsedSql} recognizes (a
+     *         nesting readings of block comments (a {@code /*} inside a bracketed identifier such as {@code [a/*b]} counts as
+     *         a comment opener for this check); the SQL is not a statement {@link ParsedSql} recognizes (a
      *         query such as {@code SELECT}, {@code WITH}, {@code VALUES} or {@code TABLE}, or a DML statement) but contains
-     *         a {@code ?} outside quoted text and comments; an object-array binding contains a cycle; a binding is
+     *         a {@code ?} outside quoted text and comments, or one that a query embedding the text would read as a
+     *         placeholder (as after the bracketed identifier in {@code COALESCE([O'Brien], ?)}); an object-array binding
+     *         contains a cycle; a binding is
      *         a {@link NamedProperty} (use an explicit {@link SqlExpression} for a column reference) or a
      *         {@link SqlExpression} that is blank, comment-only, starts with a clause or join connector, contains an unterminated block comment
      *         or contains parameter markers of its own (such as
@@ -308,8 +314,10 @@ public class SubQuery extends AbstractCondition {
      *         such as an unclosed {@code #{...}} marker; contains a named ({@code :name}) or MyBatis {@code #{...}} placeholder
      *         (in text that does not start with a recognized query keyword, any such marker outside quoted text and comments);
      *         contains a positional placeholder without a corresponding binding (including a {@code ?} outside quoted text and
-     *         comments in text that does not start with a recognized query keyword); contains a {@code ?} whose visibility
-     *         depends on whether block comments nest; or contains an unterminated block comment
+     *         comments, or one that a query embedding the text would read as a placeholder, in text that does not start with a
+     *         recognized query keyword); contains a {@code ?} whose visibility depends on whether block comments nest (a
+     *         {@code /*} inside a bracketed identifier such as {@code [a/*b]} counts as a comment opener for this check);
+     *         or contains an unterminated block comment
      * @deprecated the entity name is unused when rendering raw query-expression text; it is only exposed by
      *             {@link #entityName()} and participates in {@link #equals(Object)}/{@link #hashCode()}. Use
      *             {@link #SubQuery(String)} for raw text, or
@@ -405,7 +413,7 @@ public class SubQuery extends AbstractCondition {
         for (int i = 0, size = bindings.size(); i < size; i++) {
             final Object value = bindings.get(i);
             if (isSnapshotMutableValue(value)) {
-                bindings.set(i, snapshotMutableValue(value));
+                bindings.set(i, snapshotOperand(value));
                 hasMutableBinding = true;
             }
         }
@@ -1576,7 +1584,8 @@ public class SubQuery extends AbstractCondition {
      * @throws IllegalArgumentException if SQL placeholder syntax is malformed, named or MyBatis placeholders
      *         are present (also in text {@link ParsedSql} does not recognize as a data operation statement), the text is
      *         not a statement ParsedSql recognizes as a data operation (a query or DML statement) yet contains a {@code ?}
-     *         outside quoted or dollar-quoted text and comments, a {@code ?} is commented out under only one of the flat and
+     *         outside quoted or dollar-quoted text and comments (under this class's scan or once embedded in a query),
+     *         a {@code ?} is commented out under only one of the flat and
      *         nesting readings of block comments, or the positional placeholder count differs from the binding count
      */
     private static void validateRawBindings(final String sql, final Collection<?> parameters) {
@@ -1588,19 +1597,19 @@ public class SubQuery extends AbstractCondition {
             throw new IllegalArgumentException("Raw subqueries support positional '?' bindings only; named and MyBatis placeholders are not supported");
         }
 
-        // ParsedSql inspects placeholders only in a statement it recognizes (SELECT, WITH, VALUES, TABLE, ...); for
-        // other text its count is 0 without inspection, so an unquoted '?' there is unverifiable: it would reach the
-        // driver as an unbound placeholder, or leave a binding without one. Fail closed instead of trusting that 0.
-        if (!parsedSql.isDataOperation() && sql.indexOf('?') >= 0 && hasUnquotedQuestionMarkOutsideComments(sql)) {
-            throw new IllegalArgumentException("Raw subquery text is not a recognized query (such as SELECT, WITH, VALUES or TABLE),"
-                    + " so its '?' placeholders cannot be validated against the bindings: " + sql);
-        }
-
-        // The named-parameter list of such text is empty without inspection too, yet a builder embeds the text in a recognized
-        // statement, whose parse reads a ':x' or '#{x}' in it as a marker that collides with the builder's generated names
-        // ("x = :x ... b = :x"). Reject those markers as for a recognized query.
-        if (!parsedSql.isDataOperation() && (sql.indexOf(':') >= 0 || sql.indexOf("#{") >= 0) && containsNamedOrIbatisMarker(sql)) {
-            throw new IllegalArgumentException("Raw subqueries support positional '?' bindings only; named and MyBatis placeholders are not supported: " + sql);
+        // Unrecognized text gets no marker scan until embedded in a query. Parse it once with
+        // that context, keeping any diagnostics (e.g. ambiguous '#' lines) from ParsedSql.
+        if (!parsedSql.isDataOperation() && (sql.indexOf('?') >= 0 || sql.indexOf(':') >= 0 || sql.contains("#{"))) {
+            final ParsedSql embedded = ParsedSql.parse("SELECT " + sql);
+            if (!embedded.namedParameters().isEmpty()) {
+                throw new IllegalArgumentException(
+                        "Raw subqueries support positional '?' bindings only; named and MyBatis placeholders are not supported: " + sql);
+            }
+            // Either reading can see a positional marker the other misses, e.g. after [O'Brien].
+            if (embedded.parameterCount() > 0 || sql.indexOf('?') >= 0 && hasUnquotedQuestionMarkOutsideComments(sql)) {
+                throw new IllegalArgumentException("Raw subquery text is not a recognized query (such as SELECT, WITH, VALUES or TABLE),"
+                        + " so its '?' placeholders cannot be validated against the bindings: " + sql);
+            }
         }
 
         // ParsedSql preserves complete nested comments. Databases that stop at the first closing delimiter
@@ -1620,7 +1629,8 @@ public class SubQuery extends AbstractCondition {
     /**
      * Returns whether {@code sql} holds a {@code ?} outside quoted text (including Oracle {@code q} and {@code nq}
      * literals), dollar-quoted strings ({@code $$?$$} or
-     * {@code $tag$?$tag$}, wherever they start: {@code [$$?$$]} is a DuckDB list) and {@code --} or block comments, in one
+     * {@code $tag$?$tag$}, wherever the builders read an opener: {@code [$$?$$]} is a DuckDB list, but the {@code $} of
+     * {@code x$$} continues a name) and {@code --} or block comments, in one
      * linear pass. The check must fail closed, so a {@code ?} counts if it is outside under either escape reading of
      * {@code '...'} and {@code "..."} (doubled quotes only, or backslash escapes as well); a line comment ends at a CR as
      * well as an LF; a block comment ends at its first closer; an unterminated dollar quote hides nothing; and
@@ -1628,6 +1638,8 @@ public class SubQuery extends AbstractCondition {
      * control/DEL, or EOF). A {@code #}
      * is as often a SQL Server temporary table as a MySQL comment, so it starts a comment only where the tokenizer's
      * context-aware reading drops the text after it ({@code "FROM t SELECT a # ?"}, but not {@code "FROM #t SELECT ?"}).
+     * Bracketed identifiers are not recognized, so a quote or comment opener inside one ({@code [O'Brien]}) can hide a
+     * later {@code ?} from this scan; the caller also checks the embedded reading for that.
      *
      * @param sql the raw text, which ParsedSql does not recognize as a query
      * @return {@code true} if an unquoted, uncommented {@code ?} is present
@@ -1658,6 +1670,9 @@ public class SubQuery extends AbstractCondition {
      * flat and nested block comments under any supported quote-escape, MySQL dash-comment, or
      * hash-comment dialect reading (for example Oracle flat comments without {@code #} comments,
      * MySQL flat comments where {@code --?} is not a comment, or PostgreSQL nested comments).
+     * Bracketed identifiers are deliberately not treated as opaque: a standalone {@code [...]} can also be a DuckDB list
+     * whose comments are real, so a {@code /*} inside {@code [a/*b]} counts as an opener and such text is rejected
+     * (fail closed) even though bracket-identifier dialects see no ambiguity.
      *
      * @param sql the raw text
      * @return {@code true} if flat and nested block-comment readings disagree on any {@code ?}
@@ -1744,6 +1759,7 @@ public class SubQuery extends AbstractCondition {
             final boolean mysqlDashComments, final int[] droppedRanges, final IntList offsets) {
         int droppedRange = 0;
         final QueryUtil.QuotedRegions quotes = new QueryUtil.QuotedRegions(sql);
+        DollarQuoteEnds dollarQuotes = null;
         boolean oracleQuotes = true;
 
         for (int i = 0, len = sql.length(); i < len; i++) {
@@ -1777,7 +1793,11 @@ public class SubQuery extends AbstractCondition {
                     i = close;
                 }
             } else if (ch == '$') {
-                final int end = QueryUtil.dollarQuoteEnd(sql, i);
+                if (dollarQuotes == null) {
+                    dollarQuotes = new DollarQuoteEnds(sql);
+                }
+
+                final int end = dollarQuotes.end(i);
 
                 if (end > 0) {
                     i = end - 1;
@@ -1802,19 +1822,70 @@ public class SubQuery extends AbstractCondition {
     }
 
     /**
-     * Returns whether {@link ParsedSql} reads a named or MyBatis marker in {@code sql} once the text is part of a recognized
-     * query, as when a builder embeds it. ParsedSql inspects markers only in a statement it recognizes, so its own scan
-     * (casts, delimiters, quoted and commented text) runs on the text behind a {@code SELECT} keyword; the
-     * separating space leaves every token of {@code sql} as it was. A marker ParsedSql rejects as malformed (an unclosed
-     * <code>#{</code>) counts as one.
-     *
-     * @param sql the raw text, which ParsedSql does not recognize as a query
-     * @return {@code true} if the text holds a named or MyBatis marker
+     * {@link QueryUtil#dollarQuoteEnd(String, int)} for one scan of {@code sql}, linear over many distinct unterminated tags.
+     * Every unterminated tag would otherwise search to the end of the text ({@code $t0$ $t1$ ... $tN$} is quadratic). After
+     * the first failed search, the last start of every span between consecutive {@code $} characters that can spell a tag
+     * is indexed (a tag body holds no {@code $}, so each occurrence of a tag is such a span); a tag with no later
+     * occurrence cannot be closed, so its search is skipped. The result is the same as the uncached call's, except that an
+     * unterminated quote may report {@code 0} instead of {@code -1}; both mean that nothing is hidden.
      */
-    private static boolean containsNamedOrIbatisMarker(final String sql) {
-        try {
-            return !ParsedSql.parse("SELECT " + sql).namedParameters().isEmpty();
-        } catch (final IllegalArgumentException e) {
+    private static final class DollarQuoteEnds {
+        private final String sql;
+        private Map<String, Integer> lastTagStarts;
+
+        DollarQuoteEnds(final String sql) {
+            this.sql = sql;
+        }
+
+        int end(final int index) {
+            if (lastTagStarts != null) {
+                final int tagEnd = sql.indexOf('$', index + 1);
+
+                // A tag occurrence after this one is required for a closer; without one, the quote (if any) is unterminated.
+                if (tagEnd < 0 || !canSpellDollarQuoteTagBody(sql, index + 1, tagEnd)
+                        || lastTagStarts.getOrDefault(sql.substring(index, tagEnd + 1), -1) <= tagEnd) {
+                    return 0;
+                }
+            }
+
+            final int end = QueryUtil.dollarQuoteEnd(sql, index);
+
+            if (end < 0 && lastTagStarts == null) {
+                lastTagStarts = indexTagSpans(sql);
+            }
+
+            return end;
+        }
+
+        private static Map<String, Integer> indexTagSpans(final String sql) {
+            final Map<String, Integer> result = new HashMap<>();
+
+            for (int i = sql.indexOf('$'), j; i >= 0; i = j) {
+                j = sql.indexOf('$', i + 1);
+
+                if (j < 0) {
+                    break;
+                }
+
+                if (canSpellDollarQuoteTagBody(sql, i + 1, j)) {
+                    result.put(sql.substring(i, j + 1), i);
+                }
+            }
+
+            return result;
+        }
+
+        // A superset of PostgreSQL's tag characters (ASCII letters and digits, '_', and any non-ASCII character), so no
+        // real tag is left out of the index.
+        private static boolean canSpellDollarQuoteTagBody(final String sql, final int start, final int end) {
+            for (int k = start; k < end; k++) {
+                final char ch = sql.charAt(k);
+
+                if (ch < 0x80 && ch != '_' && !(ch >= 'a' && ch <= 'z') && !(ch >= 'A' && ch <= 'Z') && !(ch >= '0' && ch <= '9')) {
+                    return false;
+                }
+            }
+
             return true;
         }
     }
@@ -2164,7 +2235,7 @@ public class SubQuery extends AbstractCondition {
         h = (h * 31) + ((entityClass == null) ? 0 : entityClass.hashCode());
         h = (h * 31) + ((propNames == null) ? 0 : propNames.hashCode());
         h = (h * 31) + ((condition == null) ? 0 : condition.hashCode());
-        h = (h * 31) + ConditionValues.hash(rawParameters, 1);
+        h = (h * 31) + operandHash(rawParameters, 1);
 
         return h == 0 ? 1 : h;
     }
@@ -2221,6 +2292,6 @@ public class SubQuery extends AbstractCondition {
 
         final SubQuery other = (SubQuery) obj;
         return N.equals(sql, other.sql) && N.equals(entityName, other.entityName) && N.equals(entityClass, other.entityClass)
-                && N.equals(propNames, other.propNames) && N.equals(condition, other.condition) && ConditionValues.same(rawParameters, other.rawParameters, 1);
+                && N.equals(propNames, other.propNames) && N.equals(condition, other.condition) && sameOperand(rawParameters, other.rawParameters, 1);
     }
 }
