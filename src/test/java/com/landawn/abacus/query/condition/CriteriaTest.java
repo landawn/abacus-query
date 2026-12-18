@@ -3000,7 +3000,8 @@ public class CriteriaTest extends TestBase {
         // Unterminated block comment in SqlExpression is rejected in every position (1st, 2nd, 3rd predicate & other clauses).
         final SqlExpression unclosed = Filters.expr("a = 1 /* open");
         final IllegalArgumentException whereUnclosed = assertThrows(IllegalArgumentException.class, () -> Criteria.builder().where(unclosed));
-        assertEquals("Condition SqlExpression \"a = 1 /* open\" cannot be nested inside a clause", whereUnclosed.getMessage());
+        assertEquals("Condition SqlExpression \"a = 1 /* open\" contains an unterminated block comment and cannot be wrapped in a clause",
+                whereUnclosed.getMessage());
         assertThrows(IllegalArgumentException.class, () -> Criteria.builder().where("a = 1 /* open"));
         assertThrows(IllegalArgumentException.class, () -> Criteria.builder().add(unclosed));
         assertThrows(IllegalArgumentException.class, () -> Criteria.builder().where(e1).add(unclosed));

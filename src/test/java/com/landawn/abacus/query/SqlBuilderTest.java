@@ -7784,4 +7784,30 @@ public class SqlBuilderTest extends TestBase {
         assertSql("SELECT * FROM users WHERE active = ?", List.of(true), returnsMismatchedPolicy.where(Filters.eq("active", true)).build());
         assertEquals(activeBefore, AbstractQueryBuilder.activeStringBuilderCounter.get());
     }
+
+    // A customized In whose values() is empty or null bypasses the constructor check; the scalar IN path rejects it
+    // rather than render "id IN ()", as the row-value path rejects empty tuples.
+    @Test
+    public void testScalarInWithEmptyCustomValuesIsRejected() {
+        final In emptyIn = new In("id", List.of(1)) {
+            @Override
+            public ImmutableList<?> values() {
+                return ImmutableList.empty();
+            }
+        };
+        final In nullIn = new In("id", List.of(1)) {
+            @Override
+            public ImmutableList<?> values() {
+                return null;
+            }
+        };
+
+        for (final In in : List.of(emptyIn, nullIn)) {
+            assertThrows(IllegalArgumentException.class, () -> PSC.select("a").from("t").where(in).build());
+            assertThrows(IllegalArgumentException.class, () -> NSC.select("a").from("t").where(in).build());
+            assertThrows(IllegalArgumentException.class, () -> PSC.select("a").from("t").where(Filters.and(Filters.eq("b", 1), in)).build());
+        }
+
+        assertSql("SELECT a FROM t WHERE id IN (?)", List.of(1), PSC.select("a").from("t").where(new In("id", List.of(1))).build());
+    }
 }

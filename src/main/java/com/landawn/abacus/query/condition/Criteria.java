@@ -185,7 +185,7 @@ public class Criteria extends AbstractCondition {
         }
 
         if (QueryUtil.hasUnterminatedBlockComment(stripped)) {
-            throw new IllegalArgumentException("selectModifier must not contain an unterminated block comment: " + modifier);
+            throw new IllegalArgumentException("selectModifier must not contain " + unterminatedBlockCommentDefect(stripped) + ": " + modifier);
         }
 
         return stripped;
@@ -853,6 +853,11 @@ public class Criteria extends AbstractCondition {
      * The exception is {@link #add(Condition)} with a plain predicate, which is ANDed into an existing WHERE clause.
      * For JOINs and set operations, multiple calls accumulate.</p>
      *
+     * <p>Wherever a method documents rejecting text or a {@link SqlExpression} that contains an unterminated block comment,
+     * the same check also rejects a MyBatis {@code #{...}} marker whose body holds a quote, comment or escape character,
+     * or an escaped <code>\#{</code> (for example {@code a = #{b,jdbcTypeName='} AND c = 1 -- '}): MyBatis replaces such a
+     * marker with {@code ?}, which changes where quotes and comments end.</p>
+     *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
      * Criteria criteria = Criteria.builder()
@@ -939,7 +944,7 @@ public class Criteria extends AbstractCondition {
         public Builder distinctOn(final String columnNames) {
             // An unclosed "/*" would silently turn DISTINCT ON (...) into a plain DISTINCT (or swallow the select list), so reject it.
             if (columnNames != null && QueryUtil.hasUnterminatedBlockComment(columnNames)) {
-                throw new IllegalArgumentException("columnNames must not contain an unterminated block comment: " + columnNames);
+                throw new IllegalArgumentException("columnNames must not contain " + unterminatedBlockCommentDefect(columnNames) + ": " + columnNames);
             }
 
             // Comment-only or Unicode-space-only text ("-- x", "/* x */", "-- Keep comments\n/* x */", "\u00A0") is treated like
@@ -1550,7 +1555,8 @@ public class Criteria extends AbstractCondition {
          * @return this Builder instance for method chaining
          * @throws IllegalArgumentException if {@code condition} is {@code null}, is or contains a {@link Criteria},
          *                                  uses or contains {@code ON}/{@code USING}, is or contains a {@link SqlExpression} with no SQL tokens
-         *                                  or an unterminated block comment, is or contains an {@code ANY}/{@code ALL}/{@code SOME}
+         *                                  or an unterminated block comment or ambiguous MyBatis {@code #{...}} marker (see {@link Builder}),
+         *                                  is or contains an {@code ANY}/{@code ALL}/{@code SOME}
          *                                  quantified operand, is or contains a standalone {@link SubQuery}, reports or contains a {@code null} operator,
          *                                  reports the {@code WHERE} operator without being a {@link Where}, or is or contains a clause condition
          *                                  with an operator other than {@code WHERE} (an {@link SqlExpression} whose literal
@@ -1591,7 +1597,8 @@ public class Criteria extends AbstractCondition {
          *
          * @param expr the WHERE condition as a string (must not be {@code null}, empty, or blank)
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only, contains an unterminated block comment,
+         * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only, contains an unterminated block comment
+         *                                  or an ambiguous MyBatis {@code #{...}} marker (see {@link Builder}),
          *                                  or starts with a
          *                                  clause keyword (e.g. {@code WHERE}, {@code ORDER BY}, {@code GROUP BY},
          *                                  {@code HAVING}, {@code LIMIT}, a JOIN or set-operation keyword) or with an
@@ -1758,7 +1765,8 @@ public class Criteria extends AbstractCondition {
          * @return this Builder instance for method chaining
          * @throws IllegalArgumentException if {@code condition} is {@code null}, is or contains a {@link Criteria},
          *                                  uses or contains {@code ON}/{@code USING}, is or contains a {@link SqlExpression} with no SQL tokens
-         *                                  or an unterminated block comment, is or contains an {@code ANY}/{@code ALL}/{@code SOME}
+         *                                  or an unterminated block comment or ambiguous MyBatis {@code #{...}} marker (see {@link Builder}),
+         *                                  is or contains an {@code ANY}/{@code ALL}/{@code SOME}
          *                                  quantified operand, is or contains a standalone {@link SubQuery}, reports or contains a {@code null} operator,
          *                                  reports the {@code GROUP_BY} operator without being a {@link GroupBy}, or is or contains a clause condition
          *                                  with an operator other than {@code GROUP_BY} (an {@link SqlExpression} whose literal
@@ -1985,7 +1993,8 @@ public class Criteria extends AbstractCondition {
          * @return this Builder instance for method chaining
          * @throws IllegalArgumentException if {@code condition} is {@code null}, is or contains a {@link Criteria},
          *                                  uses or contains {@code ON}/{@code USING}, is or contains a {@link SqlExpression} with no SQL tokens
-         *                                  or an unterminated block comment, is or contains an {@code ANY}/{@code ALL}/{@code SOME}
+         *                                  or an unterminated block comment or ambiguous MyBatis {@code #{...}} marker (see {@link Builder}),
+         *                                  is or contains an {@code ANY}/{@code ALL}/{@code SOME}
          *                                  quantified operand, is or contains a standalone {@link SubQuery}, reports or contains a {@code null} operator,
          *                                  reports the {@code HAVING} operator without being a {@link Having}, or is or contains a clause condition
          *                                  with an operator other than {@code HAVING} (an {@link SqlExpression} whose literal
@@ -2027,7 +2036,8 @@ public class Criteria extends AbstractCondition {
          *
          * @param expr the HAVING condition as a string (must not be {@code null}, empty, or blank)
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only, contains an unterminated block comment,
+         * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only, contains an unterminated block comment
+         *                                  or an ambiguous MyBatis {@code #{...}} marker (see {@link Builder}),
          *                                  or starts with a
          *                                  clause keyword (e.g. {@code WHERE}, {@code ORDER BY}, {@code GROUP BY},
          *                                  {@code HAVING}, {@code LIMIT}, a JOIN or set-operation keyword) or with an
@@ -2194,7 +2204,8 @@ public class Criteria extends AbstractCondition {
          * @return this Builder instance for method chaining
          * @throws IllegalArgumentException if {@code condition} is {@code null}, is or contains a {@link Criteria},
          *                                  uses or contains {@code ON}/{@code USING}, is or contains a {@link SqlExpression} with no SQL tokens
-         *                                  or an unterminated block comment, is or contains an {@code ANY}/{@code ALL}/{@code SOME}
+         *                                  or an unterminated block comment or ambiguous MyBatis {@code #{...}} marker (see {@link Builder}),
+         *                                  is or contains an {@code ANY}/{@code ALL}/{@code SOME}
          *                                  quantified operand, is or contains a standalone {@link SubQuery}, reports or contains a {@code null} operator,
          *                                  reports the {@code ORDER_BY} operator without being an {@link OrderBy}, or is or contains a clause condition
          *                                  with an operator other than {@code ORDER_BY} (an {@link SqlExpression} whose literal
@@ -2687,7 +2698,8 @@ public class Criteria extends AbstractCondition {
          *         is or contains a nested {@link Criteria}, uses or contains an
          *         {@code ON}/{@code USING} operator, is or contains an {@code ANY}/{@code ALL}/{@code SOME} quantified operand,
          *         is or contains a standalone {@link SubQuery},
-         *         is or contains a {@link SqlExpression} with no SQL tokens or an unterminated block comment, reports a routed
+         *         is or contains a {@link SqlExpression} with no SQL tokens or an unterminated block comment or ambiguous MyBatis
+         *         {@code #{...}} marker (see {@link Builder}), reports a routed
          *         operator without being the corresponding clause type, is a set-operation clause whose {@code subQuery()} is
          *         {@code null}, reports a {@code null} operator, or differs from its wrapped {@code condition()},
          *         is a clause condition that cannot be
@@ -2846,9 +2858,14 @@ public class Criteria extends AbstractCondition {
                 switch (classifySqlExpression(expr, expectedOperator)) {
                     case SQL_EXPR_ON_OR_USING -> throw new IllegalArgumentException(
                             "Invalid condition for " + methodName + ": ON/USING conditions are not supported");
-                    case SQL_EXPR_EMPTY -> throw new IllegalArgumentException("Invalid condition for " + methodName + ": empty predicates are not supported");
-                    case SQL_EXPR_UNTERMINATED_BLOCK_COMMENT -> throw new IllegalArgumentException(
-                            "Condition " + describeForMessage(cond) + " cannot be nested inside a clause");
+                    case SQL_EXPR_EMPTY -> {
+                        // "/* x" is classified as tokenless before comment termination is checked; name the real defect.
+                        if (QueryUtil.hasUnterminatedBlockComment(expr.literal())) {
+                            throw Clause.unterminatedBlockCommentOperand(cond);
+                        }
+                        throw new IllegalArgumentException("Invalid condition for " + methodName + ": empty predicates are not supported");
+                    }
+                    case SQL_EXPR_UNTERMINATED_BLOCK_COMMENT -> throw Clause.unterminatedBlockCommentOperand(cond);
                     case SQL_EXPR_CLAUSE -> {
                         final String actual = typeName(cond) + " \"" + expr.literal() + "\"";
                         if (expectedOperator == null) {

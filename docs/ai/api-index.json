@@ -2,10 +2,10 @@
   "library": {
     "name": "abacus-query",
     "version": "4.10.1",
-    "generated_at": "2026-12-16",
+    "generated_at": "2026-12-17",
     "java_target": "21",
     "source": {
-      "git_sha": "b989db878151b87f21710847c38e0aea8d1a11bc"
+      "git_sha": "03b7fedcd5b89adc329b4f2c9f0c9723e3596d97"
     }
   },
   "packages": [
@@ -248,7 +248,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if expressions contains an unterminated block comment (/* without a closing */)"
+                  "condition": "if expressions contains an unterminated block comment (/* without a closing */) or an ambiguous MyBatis marker (see QueryUtil#hasAmbiguousMyBatisMarker(String))"
                 }
               ],
               "javadoc_summary": "Adds PostgreSQL-style DISTINCT ON (expressions) to the SELECT statement.",
@@ -311,7 +311,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if selectModifier is non-empty but blank (whitespace only), or contains an unterminated block comment"
+                  "condition": "if selectModifier is non-empty but blank (whitespace only), or contains an unterminated block comment or an ambiguous MyBatis marker (see QueryUtil#hasAmbiguousMyBatisMarker(String))"
                 }
               ],
               "javadoc_summary": "Adds a pre-select modifier to the SELECT statement.",
@@ -348,7 +348,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if tableNames is null or empty, contains a null, empty, or blank element, an element consisting only of comments or control and space characters, or an element that contains an unterminated block comment, if an INSERT ... SELECT projection names a sub-entity property (see #into(String)), or if a staged select column name contains a SQL comment token or has an explicit top-level AS alias containing a quote character, line break, or SQL comment token, or if a staged Selection table alias contains H2's // comment token, or if a selected column is qualified with an included sub-entity's @Table alias that contains a line break or a SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block comment, or ends inside a line comment)"
+                  "condition": "if tableNames is null or empty, contains a null, empty, or blank element, an element consisting only of comments or control and space characters, or an element that contains an unterminated block comment or an ambiguous MyBatis marker, if an INSERT ... SELECT projection names a sub-entity property (see #into(String)), or if a staged select column name contains a SQL comment token or has an explicit top-level AS alias containing a quote character, line break, or SQL comment token, or if a staged Selection table alias contains H2's // comment token, or if a selected column is qualified with an included sub-entity's @Table alias that contains a line break or a SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block comment, or ends inside a line comment)"
                 },
                 {
                   "type": "java.lang.UnsupportedOperationException",
@@ -387,7 +387,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if tableNames is null or empty, contains a null, empty, or blank element, an element consisting only of comments or control and space characters, or an element that contains an unterminated block comment, if an INSERT ... SELECT projection names a sub-entity property (see #into(String)), or if a staged select column name contains a SQL comment token or has an explicit top-level AS alias containing a quote character, line break, or SQL comment token, or if a staged Selection table alias contains H2's // comment token, or if a selected column is qualified with an included sub-entity's @Table alias that contains a line break or a SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block comment, or ends inside a line comment)"
+                  "condition": "if tableNames is null or empty, contains a null, empty, or blank element, an element consisting only of comments or control and space characters, or an element that contains an unterminated block comment or an ambiguous MyBatis marker, if an INSERT ... SELECT projection names a sub-entity property (see #into(String)), or if a staged select column name contains a SQL comment token or has an explicit top-level AS alias containing a quote character, line break, or SQL comment token, or if a staged Selection table alias contains H2's // comment token, or if a selected column is qualified with an included sub-entity's @Table alias that contains a line break or a SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block comment, or ends inside a line comment)"
                 },
                 {
                   "type": "java.lang.UnsupportedOperationException",
@@ -426,7 +426,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if expr is null, empty, or blank, consists only of control or space characters, contains only comments, or contains an unterminated block comment, if an INSERT ... SELECT projection names a sub-entity property (see #into(String)), or if a staged select column name contains a SQL comment token or has an explicit top-level AS alias containing a quote character, line break, or SQL comment token, or if a staged Selection table alias contains H2's // comment token, or if a selected column is qualified with an included sub-entity's @Table alias that contains a line break or a SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block comment, or ends inside a line comment)"
+                  "condition": "if expr is null, empty, or blank, consists only of control or space characters, contains only comments, or contains an unterminated block comment or an ambiguous MyBatis marker (see QueryUtil#hasAmbiguousMyBatisMarker(String)), if an INSERT ... SELECT projection names a sub-entity property (see #into(String)), or if a staged select column name contains a SQL comment token or has an explicit top-level AS alias containing a quote character, line break, or SQL comment token, or if a staged Selection table alias contains H2's // comment token, or if a selected column is qualified with an included sub-entity's @Table alias that contains a line break or a SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block comment, or ends inside a line comment)"
                 },
                 {
                   "type": "java.lang.UnsupportedOperationException",
@@ -524,7 +524,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if expr is null, empty, or blank, consists only of control or space characters, contains only comments, or contains an unterminated block comment, if entityClass is not a valid entity bean class, or if, for an INSERT ... SELECT (select(...).into(...)), a select item names a sub-entity property of entityClass or one of its root.prop paths (see #into(String)), or if a staged select column name contains a SQL comment token or has an explicit top-level AS alias containing a quote character, line break, or SQL comment token, or if a staged Selection table alias contains H2's // comment token, or if a selected column is qualified with an included sub-entity's @Table alias that contains a line break or a SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block comment, or ends inside a line comment)"
+                  "condition": "if expr is null, empty, or blank, consists only of control or space characters, contains only comments, or contains an unterminated block comment or an ambiguous MyBatis marker (see QueryUtil#hasAmbiguousMyBatisMarker(String)), if entityClass is not a valid entity bean class, or if, for an INSERT ... SELECT (select(...).into(...)), a select item names a sub-entity property of entityClass or one of its root.prop paths (see #into(String)), or if a staged select column name contains a SQL comment token or has an explicit top-level AS alias containing a quote character, line break, or SQL comment token, or if a staged Selection table alias contains H2's // comment token, or if a selected column is qualified with an included sub-entity's @Table alias that contains a line break or a SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block comment, or ends inside a line comment)"
                 },
                 {
                   "type": "java.lang.UnsupportedOperationException",
@@ -653,7 +653,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if joinExpr is null, empty, or blank, consists only of control or space characters, contains an unterminated block comment, holds nothing but comments (such as \"-- c\"), or has a top-level comma after a JOIN that still owes its ON/USING connector (such as \"b, c\" or \"b JOIN c, d\")"
+                  "condition": "if joinExpr is null, empty, or blank, consists only of control or space characters, contains an unterminated block comment or an ambiguous MyBatis marker (see QueryUtil#hasAmbiguousMyBatisMarker(String)), holds nothing but comments (such as \"-- c\"), or has a top-level comma after a JOIN that still owes its ON/USING connector (such as \"b, c\" or \"b JOIN c, d\")"
                 }
               ],
               "javadoc_summary": "Adds a JOIN clause to the SQL statement.",
@@ -774,7 +774,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if joinExpr is null, empty, or blank, consists only of control or space characters, contains an unterminated block comment, holds nothing but comments (such as \"-- c\"), or has a top-level comma after a JOIN that still owes its ON/USING connector (such as \"b, c\" or \"b JOIN c, d\")"
+                  "condition": "if joinExpr is null, empty, or blank, consists only of control or space characters, contains an unterminated block comment or an ambiguous MyBatis marker (see QueryUtil#hasAmbiguousMyBatisMarker(String)), holds nothing but comments (such as \"-- c\"), or has a top-level comma after a JOIN that still owes its ON/USING connector (such as \"b, c\" or \"b JOIN c, d\")"
                 }
               ],
               "javadoc_summary": "Adds an INNER JOIN clause to the SQL statement.",
@@ -893,7 +893,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if joinExpr is null, empty, or blank, consists only of control or space characters, contains an unterminated block comment, holds nothing but comments (such as \"-- c\"), or has a top-level comma after a JOIN that still owes its ON/USING connector (such as \"b, c\" or \"b JOIN c, d\")"
+                  "condition": "if joinExpr is null, empty, or blank, consists only of control or space characters, contains an unterminated block comment or an ambiguous MyBatis marker (see QueryUtil#hasAmbiguousMyBatisMarker(String)), holds nothing but comments (such as \"-- c\"), or has a top-level comma after a JOIN that still owes its ON/USING connector (such as \"b, c\" or \"b JOIN c, d\")"
                 }
               ],
               "javadoc_summary": "Adds a LEFT JOIN clause to the SQL statement.",
@@ -1012,7 +1012,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if joinExpr is null, empty, or blank, consists only of control or space characters, contains an unterminated block comment, holds nothing but comments (such as \"-- c\"), or has a top-level comma after a JOIN that still owes its ON/USING connector (such as \"b, c\" or \"b JOIN c, d\")"
+                  "condition": "if joinExpr is null, empty, or blank, consists only of control or space characters, contains an unterminated block comment or an ambiguous MyBatis marker (see QueryUtil#hasAmbiguousMyBatisMarker(String)), holds nothing but comments (such as \"-- c\"), or has a top-level comma after a JOIN that still owes its ON/USING connector (such as \"b, c\" or \"b JOIN c, d\")"
                 }
               ],
               "javadoc_summary": "Adds a RIGHT JOIN clause to the SQL statement.",
@@ -1131,7 +1131,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if joinExpr is null, empty, or blank, consists only of control or space characters, contains an unterminated block comment, holds nothing but comments (such as \"-- c\"), or has a top-level comma after a JOIN that still owes its ON/USING connector (such as \"b, c\" or \"b JOIN c, d\")"
+                  "condition": "if joinExpr is null, empty, or blank, consists only of control or space characters, contains an unterminated block comment or an ambiguous MyBatis marker (see QueryUtil#hasAmbiguousMyBatisMarker(String)), holds nothing but comments (such as \"-- c\"), or has a top-level comma after a JOIN that still owes its ON/USING connector (such as \"b, c\" or \"b JOIN c, d\")"
                 }
               ],
               "javadoc_summary": "Adds a FULL JOIN clause to the SQL statement.",
@@ -1250,7 +1250,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if joinExpr is null, empty, or blank, consists only of control or space characters, contains an unterminated block comment, holds nothing but comments (such as \"-- c\"), contains a top-level ON/USING connector that no nested qualified JOIN of joinExpr owes, or has a top-level comma after a nested JOIN that still owes its connector (such as \"b JOIN c, d\")"
+                  "condition": "if joinExpr is null, empty, or blank, consists only of control or space characters, contains an unterminated block comment or an ambiguous MyBatis marker (see QueryUtil#hasAmbiguousMyBatisMarker(String)), holds nothing but comments (such as \"-- c\"), contains a top-level ON/USING connector that no nested qualified JOIN of joinExpr owes, or has a top-level comma after a nested JOIN that still owes its connector (such as \"b JOIN c, d\")"
                 }
               ],
               "javadoc_summary": "Adds a CROSS JOIN clause to the SQL statement.",
@@ -1369,7 +1369,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if joinExpr is null, empty, or blank, consists only of control or space characters, contains an unterminated block comment, holds nothing but comments (such as \"-- c\"), contains a top-level ON/USING connector that no nested qualified JOIN of joinExpr owes, or has a top-level comma after a nested JOIN that still owes its connector (such as \"b JOIN c, d\")"
+                  "condition": "if joinExpr is null, empty, or blank, consists only of control or space characters, contains an unterminated block comment or an ambiguous MyBatis marker (see QueryUtil#hasAmbiguousMyBatisMarker(String)), holds nothing but comments (such as \"-- c\"), contains a top-level ON/USING connector that no nested qualified JOIN of joinExpr owes, or has a top-level comma after a nested JOIN that still owes its connector (such as \"b JOIN c, d\")"
                 }
               ],
               "javadoc_summary": "Adds a NATURAL JOIN clause to the SQL statement.",
@@ -1488,7 +1488,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if expr is null, empty, blank, comment-only or contains an unterminated block comment, or on SQL Server contains a temporary-table identifier (#name) together with a SQL comment token"
+                  "condition": "if expr is null, empty, blank, comment-only or contains an unterminated block comment, or holds a MyBatis #{...} marker whose body hides a quote or comment delimiter, or an escaped \\#{ (see QueryUtil#hasAmbiguousMyBatisMarker(String)), or leaves a quoted literal or identifier open under every reading of this builder's dialect, or on SQL Server contains a temporary-table identifier (#name) together with a SQL comment token"
                 }
               ],
               "javadoc_summary": "Adds an ON clause for join conditions.",
@@ -1523,7 +1523,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if exprs is null or empty, or contains a null, empty, blank, or comment-only element, an element with an unterminated block comment, or, on a SQL Server dialect, an element that contains a temporary-table identifier (#name) together with a SQL comment token"
+                  "condition": "if exprs is null or empty, or contains a null, empty, blank, or comment-only element, an element with an unterminated block comment, with an ambiguous MyBatis #{...} marker (see QueryUtil#hasAmbiguousMyBatisMarker(String)) or with a quoted literal or identifier left open under every reading of this builder's dialect, or, on a SQL Server dialect, an element that contains a temporary-table identifier (#name) together with a SQL comment token"
                 }
               ],
               "javadoc_summary": "Adds an ON clause for a composite join condition, joining the given expressions with AND.",
@@ -1560,7 +1560,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if condition is null, if an explicit On/Using is uninitialized or has an invalid operator, or if any other condition has a null operator or is/contains a Criteria, standalone SubQuery, SQL clause, JOIN, ON/USING connector, quantified-subquery operand, or SqlExpression with no SQL tokens or an unterminated block comment. An empty com.landawn.abacus.query.condition.Junction is accepted and renders its Boolean identity (for example ON 1 = 1). A Using connector is rendered like #using(String), so it is also rejected when a column maps to a qualified name, which USING (...) does not accept; or if a rendered condition contains an unsupported condition type, a sub-entity where a scalar column is required, an unsafe column fragment, a comment-only raw expression, an incompatible subquery parameter policy, or an invalid raw numeric literal; see #appendCondition(Condition)."
+                  "condition": "if condition is null, if an explicit On/Using is uninitialized or has an invalid operator, or if any other condition has a null operator or is/contains a Criteria, standalone SubQuery, SQL clause, JOIN, ON/USING connector, quantified-subquery operand, or SqlExpression with no SQL tokens or an unterminated block comment. An empty com.landawn.abacus.query.condition.Junction is accepted and renders its Boolean identity (for example ON 1 = 1). A Using connector is rendered like #using(String), so it is also rejected when a column maps to a qualified name, which USING (...) does not accept; or if a rendered condition contains an unsupported condition type, a sub-entity where a scalar column is required, an unsafe column fragment, a comment-only raw expression, an ambiguous MyBatis marker (see QueryUtil#hasAmbiguousMyBatisMarker(String)), an incompatible subquery parameter policy, or an invalid raw numeric literal; see #appendCondition(Condition)."
                 },
                 {
                   "type": "java.lang.UnsupportedOperationException",
@@ -1603,7 +1603,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if expr is null, empty, or blank, contains a SQL comment token, has an unmatched quote or bracket, a missing column or misplaced parentheses, an item that is not a single (optionally quoted) column name (such as a AS b, a b, a-b, ? or *), a single-quoted string literal ('a'), an unquoted name starting with a digit or a positional parameter marker such as $1, names a self-referencing or empty sub-entity property, or renders a qualified column name (a dot outside a quoted identifier), which USING (...) does not accept"
+                  "condition": "if expr is null, empty, or blank, contains a SQL comment token, has an unmatched quote or bracket, a missing column or misplaced parentheses, an item that is not a single (optionally quoted) column name (such as a AS b, a b, a-b, ? or *), a string or numeric literal, a positional marker such as $1, a digit-led unquoted name outside MySQL/MariaDB, an unquoted non-whitespace control, an unsupported Unicode identifier, an empty quoted identifier (\"\", [] or two backticks) outside SQLite, or (on PostgreSQL) an improperly delimited identifier, names a self-referencing or empty sub-entity property, or renders a qualified column name (a dot outside a quoted identifier), which USING (...) does not accept"
                 },
                 {
                   "type": "java.lang.UnsupportedOperationException",
@@ -1642,7 +1642,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propOrColumnNames is null or empty, contains a null, empty, or blank element, a missing column, misplaced parentheses, a SQL comment token or an unmatched quote or bracket, an item that is not a single (optionally quoted) column name (such as a AS b, a b, a-b, ? or *), a single-quoted string literal ('a'), an unquoted name starting with a digit or a positional parameter marker such as $1, names a self-referencing or empty sub-entity property, or renders a qualified column name (a dot outside a quoted identifier), which USING (...) does not accept"
+                  "condition": "if propOrColumnNames is null or empty, contains a null, empty, or blank element, a missing column, misplaced parentheses, a SQL comment token or an unmatched quote or bracket, an item that is not a single (optionally quoted) column name (such as a AS b, a b, a-b, ? or *), a string or numeric literal, a positional marker such as $1, a digit-led unquoted name outside MySQL/MariaDB, an unquoted non-whitespace control, an unsupported Unicode identifier, an empty quoted identifier (\"\", [] or two backticks) outside SQLite, or (on PostgreSQL) an improperly delimited identifier, names a self-referencing or empty sub-entity property, or renders a qualified column name (a dot outside a quoted identifier), which USING (...) does not accept"
                 },
                 {
                   "type": "java.lang.UnsupportedOperationException",
@@ -1681,7 +1681,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propOrColumnNames is null or empty, contains a null, empty, or blank element, a missing column, misplaced parentheses, a SQL comment token or an unmatched quote or bracket, an item that is not a single (optionally quoted) column name (such as a AS b, a b, a-b, ? or *), a single-quoted string literal ('a'), an unquoted name starting with a digit or a positional parameter marker such as $1, names a self-referencing or empty sub-entity property, or renders a qualified column name (a dot outside a quoted identifier), which USING (...) does not accept"
+                  "condition": "if propOrColumnNames is null or empty, contains a null, empty, or blank element, a missing column, misplaced parentheses, a SQL comment token or an unmatched quote or bracket, an item that is not a single (optionally quoted) column name (such as a AS b, a b, a-b, ? or *), a string or numeric literal, a positional marker such as $1, a digit-led unquoted name outside MySQL/MariaDB, an unquoted non-whitespace control, an unsupported Unicode identifier, an empty quoted identifier (\"\", [] or two backticks) outside SQLite, or (on PostgreSQL) an improperly delimited identifier, names a self-referencing or empty sub-entity property, or renders a qualified column name (a dot outside a quoted identifier), which USING (...) does not accept"
                 },
                 {
                   "type": "java.lang.UnsupportedOperationException",
@@ -1720,7 +1720,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if expr is null, empty, blank, comment-only or contains an unterminated block comment, or on SQL Server contains a temporary-table identifier (#name) together with a SQL comment token; or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment."
+                  "condition": "if expr is null, empty, blank, comment-only or contains an unterminated block comment, or holds a MyBatis #{...} marker whose body hides a quote or comment delimiter, or an escaped \\#{ (see QueryUtil#hasAmbiguousMyBatisMarker(String)), or leaves a quoted literal or identifier open under every reading of this builder's dialect, or on SQL Server contains a temporary-table identifier (#name) together with a SQL comment token; or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment."
                 },
                 {
                   "type": "java.lang.RuntimeException",
@@ -1759,7 +1759,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if condition is null, has a null operator, or is/contains a Criteria, standalone SubQuery, SQL clause, JOIN, ON/USING connector, quantified-subquery operand, or SqlExpression with no SQL tokens or an unterminated block comment. An empty com.landawn.abacus.query.condition.Junction is accepted and renders its Boolean identity (for example WHERE 1 = 1); or if a rendered condition contains an unsupported condition type, a sub-entity where a scalar column is required, an unsafe column fragment, a comment-only raw expression, an incompatible subquery parameter policy, or an invalid raw numeric literal; see #appendCondition(Condition); or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment."
+                  "condition": "if condition is null, has a null operator, or is/contains a Criteria, standalone SubQuery, SQL clause, JOIN, ON/USING connector, quantified-subquery operand, or SqlExpression with no SQL tokens or an unterminated block comment. An empty com.landawn.abacus.query.condition.Junction is accepted and renders its Boolean identity (for example WHERE 1 = 1); or if a rendered condition contains an unsupported condition type, a sub-entity where a scalar column is required, an unsafe column fragment, a comment-only raw expression, an ambiguous MyBatis marker (see QueryUtil#hasAmbiguousMyBatisMarker(String)), an incompatible subquery parameter policy, or an invalid raw numeric literal; see #appendCondition(Condition); or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment."
                 },
                 {
                   "type": "java.lang.UnsupportedOperationException",
@@ -2284,7 +2284,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if expr is null, empty, blank, comment-only or contains an unterminated block comment, or on SQL Server contains a temporary-table identifier (#name) together with a SQL comment token"
+                  "condition": "if expr is null, empty, blank, comment-only or contains an unterminated block comment, or holds a MyBatis #{...} marker whose body hides a quote or comment delimiter, or an escaped \\#{ (see QueryUtil#hasAmbiguousMyBatisMarker(String)), or leaves a quoted literal or identifier open under every reading of this builder's dialect, or on SQL Server contains a temporary-table identifier (#name) together with a SQL comment token"
                 }
               ],
               "javadoc_summary": "Adds a HAVING clause with a string expression.",
@@ -2319,7 +2319,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if condition is null, has a null operator, or is/contains a Criteria, standalone SubQuery, SQL clause, JOIN, ON/USING connector, quantified-subquery operand, or SqlExpression with no SQL tokens or an unterminated block comment. An empty com.landawn.abacus.query.condition.Junction is accepted and renders its Boolean identity (for example HAVING 1 = 1); or if a rendered condition contains an unsupported condition type, a sub-entity where a scalar column is required, an unsafe column fragment, a comment-only raw expression, an incompatible subquery parameter policy, or an invalid raw numeric literal; see #appendCondition(Condition)."
+                  "condition": "if condition is null, has a null operator, or is/contains a Criteria, standalone SubQuery, SQL clause, JOIN, ON/USING connector, quantified-subquery operand, or SqlExpression with no SQL tokens or an unterminated block comment. An empty com.landawn.abacus.query.condition.Junction is accepted and renders its Boolean identity (for example HAVING 1 = 1); or if a rendered condition contains an unsupported condition type, a sub-entity where a scalar column is required, an unsafe column fragment, a comment-only raw expression, an ambiguous MyBatis marker (see QueryUtil#hasAmbiguousMyBatisMarker(String)), an incompatible subquery parameter policy, or an invalid raw numeric literal; see #appendCondition(Condition)."
                 },
                 {
                   "type": "java.lang.UnsupportedOperationException",
@@ -3132,7 +3132,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if condition is null, if a predicate position contains a non-predicate condition, if a Criteria select modifier contains an unterminated block comment, if a Criteria join entity contains a top-level ON/USING connector, if a generic clause uses an operator that requires a dedicated builder method or condition type, or if a set-operation operand (standalone or carried by a Criteria; a structured SubQuery, or under RAW_SQL a raw one whose bindings are inlined, is also judged by the SQL this builder renders for it) is not a complete, lexically SELECT-only SELECT query, contains a semicolon outside quoted text or comments, or requires explicit branch isolation, or if a Criteria JOIN's Using connector renders a qualified column name, or if, on H2, a GROUP BY or ORDER BY clause (standalone or carried by a Criteria) holds a raw expression, such as the sort keys of Filters.orderBy(...), containing a // line comment outside quoted text (as #orderBy(String) rejects a SQL comment token in a sort key), or if such a raw sort list renders a comma-separated item of nothing but comments under this builder's dialect; or if a Limit (standalone or carried by a Criteria) has a row count of 0 on SQL Server; or if a rendered condition contains an unsupported condition type, a sub-entity where a scalar column is required, an unsafe column fragment, a comment-only raw expression, a raw subquery operand with a semicolon outside quoted text or comments (checked fail-closed, so also one that only a PostgreSQL dollar-quoted string quotes, such as $$;$$; bind such a value as a parameter instead), an incompatible subquery parameter policy, or an invalid raw numeric literal; see #appendCondition(Condition)."
+                  "condition": "if condition is null, if a predicate position contains a non-predicate condition, if a Criteria select modifier contains an unterminated block comment, if a Criteria join entity contains a top-level ON/USING connector or a nested JOIN missing its connector, or a Criteria join condition opens a top-level JOIN missing its connector, if a generic clause uses an operator that requires a dedicated builder method or condition type, or if a set-operation operand (standalone or carried by a Criteria; a structured SubQuery, or under RAW_SQL a raw one whose bindings are inlined, is also judged by the SQL this builder renders for it) is not a complete, lexically SELECT-only SELECT query, contains a semicolon outside quoted text or comments, or requires explicit branch isolation, or if a Criteria JOIN's Using connector renders a qualified column name, or if, on H2, a GROUP BY or ORDER BY clause (standalone or carried by a Criteria) holds a raw expression, such as the sort keys of Filters.orderBy(...), containing a // line comment outside quoted text (as #orderBy(String) rejects a SQL comment token in a sort key), or if such a raw sort list renders a comma-separated item of nothing but comments under this builder's dialect; or if a Limit (standalone or carried by a Criteria) has a row count of 0 on SQL Server; or if a rendered condition contains an unsupported condition type, a sub-entity where a scalar column is required, an unsafe column fragment, a comment-only raw expression, an ambiguous MyBatis marker (see QueryUtil#hasAmbiguousMyBatisMarker(String)), a raw subquery operand with a semicolon outside quoted text or comments (checked fail-closed, so also one that only a PostgreSQL dollar-quoted string quotes, such as $$;$$; bind such a value as a parameter instead), an incompatible subquery parameter policy, or an invalid raw numeric literal; see #appendCondition(Condition)."
                 },
                 {
                   "type": "java.lang.UnsupportedOperationException",
@@ -3179,7 +3179,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if expr is null, empty, or blank, or contains an unterminated block comment; or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment."
+                  "condition": "if expr is null, empty, or blank, or contains an unterminated block comment; or if it holds, or completes from a marker an earlier fragment left open, a MyBatis #{...} marker whose body hides a quote or comment delimiter, or an escaped \\#{ (see QueryUtil#hasAmbiguousMyBatisMarker(String)); or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment."
                 },
                 {
                   "type": "java.lang.RuntimeException",
@@ -3461,7 +3461,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if query is null, empty, blank, contains a semicolon outside quoted text or comments, or is not a complete, lexically SELECT-only SELECT sub-query"
+                  "condition": "if query is null, empty, blank, contains a semicolon outside quoted text or comments, or is not a complete, lexically SELECT-only SELECT sub-query; or if it holds (or completes from a marker the emitted SQL left open) an ambiguous MyBatis #{...} marker, as #append(String) rejects"
                 }
               ],
               "javadoc_summary": "Adds a UNION clause with a SQL query string.",
@@ -3572,7 +3572,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if query is null, empty, blank, contains a semicolon outside quoted text or comments, or is not a complete, lexically SELECT-only SELECT sub-query"
+                  "condition": "if query is null, empty, blank, contains a semicolon outside quoted text or comments, or is not a complete, lexically SELECT-only SELECT sub-query; or if it holds (or completes from a marker the emitted SQL left open) an ambiguous MyBatis #{...} marker, as #append(String) rejects"
                 }
               ],
               "javadoc_summary": "Adds a UNION ALL clause with a SQL query string.",
@@ -3683,7 +3683,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if query is null, empty, blank, contains a semicolon outside quoted text or comments, or is not a complete, lexically SELECT-only SELECT sub-query"
+                  "condition": "if query is null, empty, blank, contains a semicolon outside quoted text or comments, or is not a complete, lexically SELECT-only SELECT sub-query; or if it holds (or completes from a marker the emitted SQL left open) an ambiguous MyBatis #{...} marker, as #append(String) rejects"
                 }
               ],
               "javadoc_summary": "Adds an INTERSECT clause with a SQL query string.",
@@ -3794,7 +3794,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if query is null, empty, blank, contains a semicolon outside quoted text or comments, or is not a complete, lexically SELECT-only SELECT sub-query"
+                  "condition": "if query is null, empty, blank, contains a semicolon outside quoted text or comments, or is not a complete, lexically SELECT-only SELECT sub-query; or if it holds (or completes from a marker the emitted SQL left open) an ambiguous MyBatis #{...} marker, as #append(String) rejects"
                 }
               ],
               "javadoc_summary": "Adds an EXCEPT clause with a SQL query string.",
@@ -3905,7 +3905,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if query is null, empty, blank, contains a semicolon outside quoted text or comments, or is not a complete, lexically SELECT-only SELECT sub-query"
+                  "condition": "if query is null, empty, blank, contains a semicolon outside quoted text or comments, or is not a complete, lexically SELECT-only SELECT sub-query; or if it holds (or completes from a marker the emitted SQL left open) an ambiguous MyBatis #{...} marker, as #append(String) rejects"
                 }
               ],
               "javadoc_summary": "Adds a MINUS clause with a SQL query string (Oracle syntax).",
@@ -5058,7 +5058,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if props is null or empty, or contains a non-string, blank, or duplicate key"
+                  "condition": "if props is null or empty, or contains a non-string, blank, or duplicate key. The subsequent into(...) call also rejects distinct keys that render as the same target column, such as firstName and first_name under snake case."
                 }
               ],
               "javadoc_summary": "Creates an INSERT statement from a map of property names and values.",
@@ -5659,7 +5659,7 @@
               "returns": "a new SqlBuilder instance configured for SELECT operation",
               "contract": [
                 "This method is useful for complex select expressions, aggregate functions, or when selecting computed values.",
-                "A comma-separated list is not split, and an alias must be introduced with AS: under a naming policy that changes the text (for example snake_case), an implicit alias such as \"firstName fn\" is treated as part of the expression and the whole text is aliased as a single column (rendering first_name fn AS \"firstName fn\"), a comma list such as \"firstName, lastName\" is aliased as one column, and identifiers after the first top-level AS are left unconverted.",
+                "A comma-separated list is not split, and an alias must be introduced with AS: under a naming policy that changes the text (for example snake_case; line breaks and other whitespace that the rendering only collapses to single spaces do not count), an implicit alias such as \"firstName fn\" is treated as part of the expression and the whole text is aliased as a single column (rendering first_name fn AS \"firstName fn\"), a comma list such as \"firstName, lastName\" is aliased as one column, and identifiers after the first top-level AS are left unconverted.",
                 "When into(...) derives INSERT target columns from a comma list, it renders the corresponding source items separately.",
                 "The builder rejects p.* AS result when from(...) renders the projection."
               ],
@@ -6474,7 +6474,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if selection is null, has a null, empty, or blank included property name, carries a blank (including Unicode space and ASCII control characters), quoted, invalid as a qualifier, or comment-bearing table or class alias, resolves to no selectable property, or has an entity class that is not a valid entity bean class and lists no included property names (or that is neither a bean nor a Map type and has a table alias; otherwise the included property names of a non-bean class are rendered as written); two included sub-entity properties that would read the same table reference (same table and alias), or a selected sub-entity property that references the entity's own class, are rejected by the from(...) call that renders the selection"
+                  "condition": "if selection is null, has a null, empty, or blank included property name, carries a blank (including Unicode space and ASCII control characters), quoted, invalid as a qualifier, or comment-bearing table or class alias, resolves to no selectable property, or has an entity class that is not a valid entity bean class and lists no included property names (or that is neither a bean nor a Map type and has a table alias). A Map selection with a table alias qualifies its plain column names with that alias. Two included sub-entity properties that would read the same table reference (same table and alias), or a selected sub-entity property that references the entity's own class, are rejected by the from(...) call that renders the selection"
                 },
                 {
                   "type": "java.lang.UnsupportedOperationException",
@@ -6514,7 +6514,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if selections is null or empty, contains a null or non-Selection element, a null, empty, or blank included property name, or a blank (including Unicode space and ASCII control characters), quoted, invalid as a qualifier, or comment-bearing table or class alias, resolves to no properties in total, or contains a selection whose entity class is not a valid entity bean class and that lists no included property names (or whose class is neither a bean nor a Map type and that has a table alias; otherwise the included property names of a non-bean class are rendered as written); two included sub-entity properties that would read the same table reference (same table and alias), or a selected sub-entity property that references the entity's own class, are rejected by the from(...) call that renders the selections"
+                  "condition": "if selections is null or empty, contains a null or non-Selection element, a null, empty, or blank included property name, or a blank (including Unicode space and ASCII control characters), quoted, invalid as a qualifier, or comment-bearing table or class alias, resolves to no properties in total, or contains a selection whose entity class is not a valid entity bean class and that lists no included property names (or whose class is neither a bean nor a Map type and that has a table alias). A Map selection with a table alias qualifies its plain column names with that alias. Two included sub-entity properties that would read the same table reference (same table and alias), or a selected sub-entity property that references the entity's own class, are rejected by the from(...) call that renders the selections"
                 },
                 {
                   "type": "java.lang.UnsupportedOperationException",
@@ -7602,7 +7602,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if query is null, empty, blank, or contains an unterminated block comment"
+                  "condition": "if query is null, empty, blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Adds a UNION operator to combine results with another query.",
@@ -7637,7 +7637,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if query is null, empty, blank, or contains an unterminated block comment"
+                  "condition": "if query is null, empty, blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Adds a UNION ALL operator to combine results with another query.",
@@ -7672,7 +7672,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if query is null, empty, blank, or contains an unterminated block comment"
+                  "condition": "if query is null, empty, blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Adds an INTERSECT operator to find common rows between queries.",
@@ -7707,7 +7707,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if query is null, empty, blank, or contains an unterminated block comment"
+                  "condition": "if query is null, empty, blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Adds an EXCEPT operator to find rows in the first query but not in the second.",
@@ -7742,7 +7742,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if query is null, empty, blank, or contains an unterminated block comment"
+                  "condition": "if query is null, empty, blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Adds a MINUS operator to find rows in the first query but not in the second.",
@@ -7777,7 +7777,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if textToAppend is null, empty, blank, or contains an unterminated block comment"
+                  "condition": "if textToAppend is null, empty, blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Appends a raw, database-specific SQL clause or fragment verbatim to the end of the query.",
@@ -7823,7 +7823,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if b is true and textToAppend is null, empty, or blank, or contains an unterminated block comment"
+                  "condition": "if b is true and textToAppend is null, empty, or blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Conditionally appends a raw SQL clause or fragment verbatim to the end of the query.",
@@ -7874,7 +7874,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if textToAppendWhenTrue or textToAppendWhenFalse is null, empty, or blank, or contains an unterminated block comment"
+                  "condition": "if textToAppendWhenTrue or textToAppendWhenFalse is null, empty, or blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Appends one of two raw SQL clauses verbatim to the end of the query based on a boolean condition.",
@@ -7907,7 +7907,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if combining the fragments exposes an unterminated block comment"
+                  "condition": "if combining the fragments exposes an unterminated block comment, or forms a MyBatis marker whose body holds a quote, comment or escape character (see the class documentation)"
                 }
               ],
               "javadoc_summary": "Builds the final SQL string from all the components and releases resources.",
@@ -7962,7 +7962,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if column is null, empty, blank, or contains an unterminated block comment"
+                  "condition": "if column is null, empty, blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Appends a single column to the SELECT clause.",
@@ -8003,7 +8003,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if column or alias is null, empty, or blank, or contains an unterminated block comment"
+                  "condition": "if column or alias is null, empty, or blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Appends a column with an alias to the SELECT clause.",
@@ -8038,7 +8038,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if any captured element is not a string, is null, empty or blank, or contains an unterminated block comment"
+                  "condition": "if any captured element is not a string, is null, empty or blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Appends multiple columns to the SELECT clause.",
@@ -8076,7 +8076,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if a non-empty input yields an empty snapshot, or any snapshotted key or value is not a string (a raw Map), is null, empty, blank, or contains an unterminated block comment"
+                  "condition": "if a non-empty input yields an empty snapshot, or any snapshotted key or value is not a string (a raw Map), is null, empty, blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Appends multiple columns with their aliases to the SELECT clause.",
@@ -8120,7 +8120,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if b is true and textToAppend is null, empty, or blank, or contains an unterminated block comment"
+                  "condition": "if b is true and textToAppend is null, empty, or blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Conditionally appends a string to the SELECT clause based on a boolean condition.",
@@ -8169,7 +8169,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if textToAppendWhenTrue or textToAppendWhenFalse is null, empty, or blank, or contains an unterminated block comment"
+                  "condition": "if textToAppendWhenTrue or textToAppendWhenFalse is null, empty, or blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Appends one of two strings to the SELECT clause based on a boolean condition.",
@@ -8262,7 +8262,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if table or alias is null, empty, or blank, or contains an unterminated block comment, consists only of comments, lacks an identifier with or without an optional AS, repeats the optional AS in the alias, has an empty or unterminated quoted alias, or ends with an incomplete qualifier"
+                  "condition": "if table or alias is null, empty, or blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker, consists only of comments, lacks an identifier with or without an optional AS, repeats the optional AS in the alias, has an empty or unterminated quoted alias, or ends with an incomplete qualifier"
                 }
               ],
               "javadoc_summary": "Appends a table with an alias to the FROM clause.",
@@ -8299,7 +8299,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if any captured element is not a string, is null, empty or blank, or contains an unterminated block comment"
+                  "condition": "if any captured element is not a string, is null, empty or blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Appends multiple tables to the FROM clause.",
@@ -8343,7 +8343,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if joinExpr or expr is null, empty, or blank, or contains an unterminated block comment"
+                  "condition": "if joinExpr or expr is null, empty, or blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Adds a JOIN clause (implicit INNER JOIN) with the specified table and join condition.",
@@ -8384,7 +8384,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if joinExpr or expr is null, empty, or blank, or contains an unterminated block comment"
+                  "condition": "if joinExpr or expr is null, empty, or blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Adds an INNER JOIN clause with the specified table and join condition.",
@@ -8425,7 +8425,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if joinExpr or expr is null, empty, or blank, or contains an unterminated block comment"
+                  "condition": "if joinExpr or expr is null, empty, or blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Adds a LEFT JOIN clause with the specified table and join condition.",
@@ -8466,7 +8466,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if joinExpr or expr is null, empty, or blank, or contains an unterminated block comment"
+                  "condition": "if joinExpr or expr is null, empty, or blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Adds a RIGHT JOIN clause with the specified table and join condition.",
@@ -8507,7 +8507,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if joinExpr or expr is null, empty, or blank, or contains an unterminated block comment"
+                  "condition": "if joinExpr or expr is null, empty, or blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Adds a FULL JOIN clause with the specified table and join condition.",
@@ -8542,7 +8542,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if joinExpr is null, empty, or blank, or contains an unterminated block comment"
+                  "condition": "if joinExpr is null, empty, or blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Adds a JOIN clause (implicit INNER JOIN) with the specified table and no separate connector step.",
@@ -8579,7 +8579,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if joinExpr is null, empty, or blank, or contains an unterminated block comment"
+                  "condition": "if joinExpr is null, empty, or blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Adds an INNER JOIN clause with the specified table and no separate connector step.",
@@ -8616,7 +8616,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if joinExpr is null, empty, or blank, or contains an unterminated block comment"
+                  "condition": "if joinExpr is null, empty, or blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Adds a LEFT JOIN clause with the specified table and no separate connector step.",
@@ -8653,7 +8653,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if joinExpr is null, empty, or blank, or contains an unterminated block comment"
+                  "condition": "if joinExpr is null, empty, or blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Adds a RIGHT JOIN clause with the specified table and no separate connector step.",
@@ -8690,7 +8690,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if joinExpr is null, empty, or blank, or contains an unterminated block comment"
+                  "condition": "if joinExpr is null, empty, or blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Adds a FULL JOIN clause with the specified table and no separate connector step.",
@@ -8727,7 +8727,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if joinExpr is null, empty, or blank, or contains an unterminated block comment"
+                  "condition": "if joinExpr is null, empty, or blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Adds a CROSS JOIN clause with the specified table.",
@@ -8762,7 +8762,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if joinExpr is null, empty, or blank, or contains an unterminated block comment"
+                  "condition": "if joinExpr is null, empty, or blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Adds a NATURAL JOIN clause with the specified table.",
@@ -8803,7 +8803,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if b is true and textToAppend is null, empty, or blank, or contains an unterminated block comment"
+                  "condition": "if b is true and textToAppend is null, empty, or blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Conditionally appends a string to the FROM clause based on a boolean condition.",
@@ -8852,7 +8852,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if textToAppendWhenTrue or textToAppendWhenFalse is null, empty, or blank, or contains an unterminated block comment (both are checked, whichever is appended)"
+                  "condition": "if textToAppendWhenTrue or textToAppendWhenFalse is null, empty, or blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker (both are checked, whichever is appended)"
                 }
               ],
               "javadoc_summary": "Appends one of two strings to the FROM clause based on a boolean condition.",
@@ -8904,7 +8904,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if expr is null, empty, blank, or contains an unterminated block comment"
+                  "condition": "if expr is null, empty, blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Appends a condition to the WHERE clause.",
@@ -9028,7 +9028,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if expr is null, empty, blank, or contains an unterminated block comment"
+                  "condition": "if expr is null, empty, blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Adds an AND condition to the WHERE clause.",
@@ -9065,7 +9065,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if expr is null, empty, blank, or contains an unterminated block comment"
+                  "condition": "if expr is null, empty, blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Adds an OR condition to the WHERE clause.",
@@ -9108,7 +9108,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if b is true and textToAppend is null, empty, or blank, or contains an unterminated block comment"
+                  "condition": "if b is true and textToAppend is null, empty, or blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Conditionally appends a string to the WHERE clause based on a boolean condition.",
@@ -9157,7 +9157,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if textToAppendWhenTrue or textToAppendWhenFalse is null, empty, or blank, or contains an unterminated block comment"
+                  "condition": "if textToAppendWhenTrue or textToAppendWhenFalse is null, empty, or blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Appends one of two strings to the WHERE clause based on a boolean condition.",
@@ -9209,7 +9209,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propOrColumnName is null, empty, blank, or contains an unterminated block comment"
+                  "condition": "if propOrColumnName is null, empty, blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Appends a column to the GROUP BY clause.",
@@ -9244,7 +9244,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if any captured element is not a string, is null, empty or blank, or contains an unterminated block comment"
+                  "condition": "if any captured element is not a string, is null, empty or blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Appends multiple columns to the GROUP BY clause.",
@@ -9288,7 +9288,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if b is true and textToAppend is null, empty, or blank, or contains an unterminated block comment"
+                  "condition": "if b is true and textToAppend is null, empty, or blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Conditionally appends a string to the GROUP BY clause based on a boolean condition.",
@@ -9337,7 +9337,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if textToAppendWhenTrue or textToAppendWhenFalse is null, empty, or blank, or contains an unterminated block comment"
+                  "condition": "if textToAppendWhenTrue or textToAppendWhenFalse is null, empty, or blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Appends one of two strings to the GROUP BY clause based on a boolean condition.",
@@ -9389,7 +9389,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if expr is null, empty, blank, or contains an unterminated block comment"
+                  "condition": "if expr is null, empty, blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Appends a condition to the HAVING clause.",
@@ -9513,7 +9513,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if expr is null, empty, blank, or contains an unterminated block comment"
+                  "condition": "if expr is null, empty, blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Adds an AND condition to the HAVING clause.",
@@ -9550,7 +9550,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if expr is null, empty, blank, or contains an unterminated block comment"
+                  "condition": "if expr is null, empty, blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Adds an OR condition to the HAVING clause.",
@@ -9593,7 +9593,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if b is true and textToAppend is null, empty, or blank, or contains an unterminated block comment"
+                  "condition": "if b is true and textToAppend is null, empty, or blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Conditionally appends a string to the HAVING clause based on a boolean condition.",
@@ -9642,7 +9642,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if textToAppendWhenTrue or textToAppendWhenFalse is null, empty, or blank, or contains an unterminated block comment"
+                  "condition": "if textToAppendWhenTrue or textToAppendWhenFalse is null, empty, or blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Appends one of two strings to the HAVING clause based on a boolean condition.",
@@ -9694,7 +9694,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propOrColumnName is null, empty, blank, or contains an unterminated block comment"
+                  "condition": "if propOrColumnName is null, empty, blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Appends a column (with optional sort direction) to the ORDER BY clause.",
@@ -9729,7 +9729,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if any captured element is not a string, is null, empty or blank, or contains an unterminated block comment"
+                  "condition": "if any captured element is not a string, is null, empty or blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Appends multiple columns to the ORDER BY clause.",
@@ -9773,7 +9773,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if b is true and textToAppend is null, empty, or blank, or contains an unterminated block comment"
+                  "condition": "if b is true and textToAppend is null, empty, or blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Conditionally appends a string to the ORDER BY clause based on a boolean condition.",
@@ -9822,7 +9822,7 @@
                 },
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if textToAppendWhenTrue or textToAppendWhenFalse is null, empty, or blank, or contains an unterminated block comment"
+                  "condition": "if textToAppendWhenTrue or textToAppendWhenFalse is null, empty, or blank, or contains an unterminated block comment or an ambiguous MyBatis #{...} marker"
                 }
               ],
               "javadoc_summary": "Appends one of two strings to the ORDER BY clause based on a boolean condition.",
@@ -13265,7 +13265,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if the condition is null, uninitialized or includes a nested clause, criteria, join connector, standalone subquery or standalone quantified operand. A raw predicate must contain SQL tokens and cannot start with a clause or join connector or contain an unterminated block comment"
+                  "condition": "if the condition is null, uninitialized or includes a nested clause, criteria, join connector, standalone subquery or standalone quantified operand. A raw predicate must contain SQL tokens and cannot start with a clause or join connector or contain an unterminated block comment or an ambiguous MyBatis #{...} marker (see Filters)"
                 }
               ],
               "javadoc_summary": "Creates a Where clause with the specified condition.",
@@ -13297,7 +13297,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if expr is null, empty, or blank (including Unicode spaces and control characters, rejected up front with the same 'expr' cannot be null or empty or blank message as Criteria.Builder.where(String)), if expr contains only SQL comments or an unterminated block comment, or if expr begins with a SQL clause keyword (for example WHERE, ORDER BY, LEFT [OUTER] JOIN, UNION) or an ON/USING connector, which cannot be nested inside a clause"
+                  "condition": "if expr is null, empty, or blank (including Unicode spaces and control characters, rejected up front with the same 'expr' cannot be null or empty or blank message as Criteria.Builder.where(String)), if expr contains only SQL comments, an unterminated block comment or an ambiguous MyBatis #{...} marker (see Filters), or if expr begins with a SQL clause keyword (for example WHERE, ORDER BY, LEFT [OUTER] JOIN, UNION) or an ON/USING connector, which cannot be nested inside a clause"
                 }
               ],
               "javadoc_summary": "Creates a Where clause from a raw SQL expression string.",
@@ -13779,7 +13779,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if groupings is null or empty, if any map entry is null, if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment), if any sort direction is null, or if two distinct keys are equal once surrounding whitespace padding is ignored (such as \"a\" and \" a\")"
+                  "condition": "if groupings is null or empty, if any map entry is null, if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment), if any sort direction is null, or if two distinct keys are equal once surrounding whitespace and control padding is ignored (such as \"a\" and \" a\")"
                 }
               ],
               "javadoc_summary": "Creates a GroupBy clause from a map of property names to sort directions.",
@@ -13845,7 +13845,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if the condition is null, uninitialized or includes a nested clause, criteria, join connector, standalone subquery or standalone quantified operand. A raw predicate must contain SQL tokens and cannot start with a clause or join connector or contain an unterminated block comment"
+                  "condition": "if the condition is null, uninitialized or includes a nested clause, criteria, join connector, standalone subquery or standalone quantified operand. A raw predicate must contain SQL tokens and cannot start with a clause or join connector or contain an unterminated block comment or an ambiguous MyBatis #{...} marker (see Filters)"
                 }
               ],
               "javadoc_summary": "Creates a Having clause with the specified condition.",
@@ -13877,7 +13877,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if expr is null, empty, or blank (including Unicode spaces and control characters, rejected up front with the same 'expr' cannot be null or empty or blank message as Criteria.Builder.having(String)), if expr contains only SQL comments or an unterminated block comment, or if expr begins with a SQL clause keyword (for example WHERE, ORDER BY, LEFT [OUTER] JOIN, UNION) or an ON/USING connector, which cannot be nested inside a clause"
+                  "condition": "if expr is null, empty, or blank (including Unicode spaces and control characters, rejected up front with the same 'expr' cannot be null or empty or blank message as Criteria.Builder.having(String)), if expr contains only SQL comments, an unterminated block comment or an ambiguous MyBatis #{...} marker (see Filters), or if expr begins with a SQL clause keyword (for example WHERE, ORDER BY, LEFT [OUTER] JOIN, UNION) or an ON/USING connector, which cannot be nested inside a clause"
                 }
               ],
               "javadoc_summary": "Creates a Having clause from a raw SQL expression string.",
@@ -14355,7 +14355,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if orders is null or empty, if any map entry is null, if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment), if any sort direction is null, or if two distinct keys are equal once surrounding whitespace padding is ignored (such as \"a\" and \" a\")"
+                  "condition": "if orders is null or empty, if any map entry is null, if any property name is null, empty, blank, or comment-only (or ends inside an unterminated block comment), if any sort direction is null, or if two distinct keys are equal once surrounding whitespace and control padding is ignored (such as \"a\" and \" a\")"
                 }
               ],
               "javadoc_summary": "Creates an OrderBy clause from a map of property names to sort directions.",
@@ -14557,7 +14557,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if the array is null or empty or any element is null, blank, qualified, or contains a comma or parenthesis. Quotes and brackets must delimit the whole name and must close unambiguously. Unquoted SQL comment tokens, dollar-quote delimiters, non-whitespace control characters, and an unquoted name of several tokens (\"a AS b\") or with a non-identifier character (;, ?, *, :) are rejected. See Using#Using(String...)"
+                  "condition": "if the array is null or empty or any element is null, blank, qualified, or contains a comma or parenthesis. Quotes and brackets must delimit the whole name and must close unambiguously. Unquoted SQL comment tokens, dollar-quote delimiters, non-whitespace control characters, numeric and single-quoted literals, positional markers such as $1, and unquoted names containing several tokens or operators (such as a AS b or a-b) are rejected. Mixed digit-led names such as 1st_col require a MySQL/MariaDB builder. See Using#Using(String...)"
                 }
               ],
               "javadoc_summary": "Creates a USING clause for columns with the same name in both joined tables.",
@@ -15605,7 +15605,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propNames is null or empty or contains a null, empty, or blank name, if subQuery is null, or if subQuery is a structured subquery whose known, non-wildcard projection selects a number of columns that does not match propNames.size()"
+                  "condition": "if propNames is null or empty or contains a null, empty, blank or comment-only name or a name containing an unterminated block comment, if subQuery is null, or if subQuery is a structured subquery whose known, non-wildcard projection selects a number of columns that does not match propNames.size()"
                 }
               ],
               "javadoc_summary": "Creates an IN condition with multiple properties and a subquery.",
@@ -16113,7 +16113,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propNames is null or empty or contains a null, empty, or blank name, if subQuery is null, or if subQuery is a structured subquery whose known, non-wildcard projection selects a number of columns that does not match propNames.size()"
+                  "condition": "if propNames is null or empty or contains a null, empty, blank or comment-only name or a name containing an unterminated block comment, if subQuery is null, or if subQuery is a structured subquery whose known, non-wildcard projection selects a number of columns that does not match propNames.size()"
                 }
               ],
               "javadoc_summary": "Creates a NOT IN condition with multiple properties and a subquery.",
@@ -16999,7 +16999,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if sql is null, empty, or blank (including SQL made up only of characters that String#trim() removes, such as control characters); or if parameter detection in a recognized data-operation statement finds mixed styles (?, :propName, #{propName}), an iBatis/MyBatis parameter missing its closing brace or with an empty property name before its ':' or ',' (#{:id}), an invisible identifier-ignorable character (such as U+200B or a control character; U+200C/U+200D are allowed) inside a colon-style or iBatis/MyBatis parameter name, an unpaired UTF-16 surrogate inside a parameter name or immediately before or after a prospective colon-style name, or an unpaired surrogate directly after a '?' opening the content of a standalone bracket group"
+                  "condition": "if sql is null, empty, or blank (including SQL made up only of characters that String#trim() removes, such as control characters); or if parameter detection in a recognized data-operation statement finds an ambiguous # or -- line (see class documentation), mixed styles (?, :propName, #{propName}), an iBatis/MyBatis parameter missing its closing brace or with an empty property name before its ':' or ',' (#{:id}), an invisible identifier-ignorable character (such as U+200B or a control character; U+200C/U+200D are allowed) inside a colon-style or iBatis/MyBatis parameter name, an unpaired UTF-16 surrogate inside a parameter name or immediately before or after a prospective colon-style name, or an unpaired surrogate directly after a '?' opening the content of a standalone bracket group"
                 }
               ],
               "javadoc_summary": "Parses the given SQL string and returns a ParsedSql instance.",
@@ -17353,6 +17353,58 @@
               "see_also": []
             },
             {
+              "name": "hasAmbiguousMyBatisMarker",
+              "kind": "static",
+              "modifiers": [
+                "public",
+                "static"
+              ],
+              "signature": "@Internal public static boolean hasAmbiguousMyBatisMarker(final String sql)",
+              "return_type": "boolean",
+              "type_params": [],
+              "params": [
+                {
+                  "name": "sql",
+                  "type": "String",
+                  "javadoc": "the text to inspect (must not be null)",
+                  "nullability": "unspecified"
+                }
+              ],
+              "throws": [
+                {
+                  "type": "java.lang.IllegalArgumentException",
+                  "condition": "if sql is null"
+                }
+              ],
+              "javadoc_summary": "Whether sql holds a MyBatis #{...} binding marker whose substitution can change where a quote or comment ends.",
+              "returns": "true if some marker's substitution may change the extent of a quote or comment",
+              "contract": [
+                "A delimiter inside a string literal (url LIKE 'https://%') does not count when every reading agrees on where each literal up to the marker ends: only plain '...' and \"...\" literals (doubled quotes allowed) with no backslash in or between them, and no backtick, $, block comment, Oracle q'[...]' / nq'...' quote or BigQuery triple-quoted '''...''' / \"\"\"...\"\"\" string before the marker; otherwise the delimiter counts (fail closed)."
+              ],
+              "examples": [],
+              "see_also": []
+            },
+            {
+              "name": "ambiguousMyBatisMarkerDefect",
+              "kind": "static",
+              "modifiers": [
+                "public",
+                "static"
+              ],
+              "signature": "@Internal public static String ambiguousMyBatisMarkerDefect()",
+              "return_type": "String",
+              "type_params": [],
+              "params": [],
+              "throws": [],
+              "javadoc_summary": "The defect that #hasAmbiguousMyBatisMarker(String) reports, worded for a \"... must not contain <defect>: <text>\" message and starting with an article; the same wording as the query builders' and DynamicQuery's rejections.",
+              "returns": "the defect description",
+              "contract": [
+                "must not contain <defect>: <text>\" message and starting with an article; the same wording as the query builders' and DynamicQuery's rejections."
+              ],
+              "examples": [],
+              "see_also": []
+            },
+            {
               "name": "withExecutableCommentDelimitersBlanked",
               "kind": "static",
               "modifiers": [
@@ -17380,6 +17432,92 @@
               "returns": "the text with executable-comment delimiters blanked, or null if sql has no executable comment",
               "contract": [
                 "and an optional version number, and the closing */) replaced by spaces, or null if it has none."
+              ],
+              "examples": [],
+              "see_also": []
+            },
+            {
+              "name": "matchesExecutableComment",
+              "kind": "static",
+              "modifiers": [
+                "public",
+                "static"
+              ],
+              "signature": "@Internal public static boolean matchesExecutableComment(final String sql, final Predicate<String> test)",
+              "return_type": "boolean",
+              "type_params": [],
+              "params": [
+                {
+                  "name": "sql",
+                  "type": "String",
+                  "javadoc": "the non-null join fragment to scan",
+                  "nullability": "unspecified"
+                },
+                {
+                  "name": "test",
+                  "type": "Predicate<String>",
+                  "javadoc": "the non-null check to run once per distinct exposed fragment until a match",
+                  "nullability": "unspecified"
+                }
+              ],
+              "throws": [
+                {
+                  "type": "java.lang.IllegalArgumentException",
+                  "condition": "if either argument is null"
+                }
+              ],
+              "javadoc_summary": "Tests SQL with executable comments exposed under MySQL's default quoting, ANSI_QUOTES and NO_BACKSLASH_ESCAPES.",
+              "returns": "whether any reading exposes a matching fragment",
+              "contract": [],
+              "examples": [],
+              "see_also": []
+            },
+            {
+              "name": "hasExecutableCommentHidingDelimiter",
+              "kind": "static",
+              "modifiers": [
+                "public",
+                "static"
+              ],
+              "signature": "@Internal public static boolean hasExecutableCommentHidingDelimiter(final String sql)",
+              "return_type": "boolean",
+              "type_params": [],
+              "params": [
+                {
+                  "name": "sql",
+                  "type": "String",
+                  "javadoc": "the SQL text (must not be null)",
+                  "nullability": "unspecified"
+                }
+              ],
+              "throws": [
+                {
+                  "type": "java.lang.IllegalArgumentException",
+                  "condition": "if sql is null"
+                }
+              ],
+              "javadoc_summary": "Whether a MySQL/MariaDB executable comment (/*!...*/, /*M!...*/) in sql holds a quote (', \", a backtick), a comment opener (--, '#' outside a #{...} binding marker, /*) or ; in its body.",
+              "returns": "true if some executable comment's body holds such a character",
+              "contract": [],
+              "examples": [],
+              "see_also": []
+            },
+            {
+              "name": "executableCommentHidingDelimiterDefect",
+              "kind": "static",
+              "modifiers": [
+                "public",
+                "static"
+              ],
+              "signature": "@Internal public static String executableCommentHidingDelimiterDefect()",
+              "return_type": "String",
+              "type_params": [],
+              "params": [],
+              "throws": [],
+              "javadoc_summary": "The defect that #hasExecutableCommentHidingDelimiter(String) reports, worded for a \"... must not contain <defect>: <text>\" message and starting with an article.",
+              "returns": "the defect description",
+              "contract": [
+                "must not contain <defect>: <text>\" message and starting with an article."
               ],
               "examples": [],
               "see_also": []
@@ -17490,7 +17628,7 @@
                 {
                   "name": "h2",
                   "type": "boolean",
-                  "javadoc": "if true, only bare $$ opens a dollar-quoted literal (H2 rules); if false, tagged $tag$ delimiters are also recognized (PostgreSQL rules)",
+                  "javadoc": "if true, H2's rules: only an untagged $$ that does not continue an H2 name opens a literal; if false, PostgreSQL's rules ($$ and $tag$), widened as described for #dollarQuoteEnd(String, int) so that a $ after a Unicode space also opens one",
                   "nullability": "unspecified"
                 }
               ],
@@ -17633,7 +17771,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if sql is null, empty, or blank, or is a recognized data operation statement that mixes parameter styles or contains malformed placeholder text"
+                  "condition": "if sql is null, empty, or blank, or is a recognized data operation statement that mixes parameter styles, contains malformed placeholder text or has an ambiguous # line (see ParsedSql)"
                 },
                 {
                   "type": "java.lang.IllegalStateException",
@@ -18340,6 +18478,37 @@
               "examples": [
                 "// Given: @Table(name = \"users\", alias = \"u\") on User class\nString alias = QueryUtil.tableAlias(User.class);\n// Returns: \"u\"\n\n// Given: @Table(name = \"orders\") on Order class (no alias)\nString alias2 = QueryUtil.tableAlias(Order.class);\n// Returns: \"\" (empty string when alias is not specified)\n\n// Given: no @Table annotation on LogEntry class\nString alias3 = QueryUtil.tableAlias(LogEntry.class);\n// Returns: null"
               ],
+              "see_also": []
+            },
+            {
+              "name": "isDigitLedColumnName",
+              "kind": "static",
+              "modifiers": [
+                "public",
+                "static"
+              ],
+              "signature": "@Internal public static boolean isDigitLedColumnName(final String text, final int start)",
+              "return_type": "boolean",
+              "type_params": [],
+              "params": [
+                {
+                  "name": "text",
+                  "type": "String",
+                  "javadoc": "column list or name",
+                  "nullability": "unspecified"
+                },
+                {
+                  "name": "start",
+                  "type": "int",
+                  "javadoc": "index of the first digit",
+                  "nullability": "unspecified"
+                }
+              ],
+              "throws": [],
+              "javadoc_summary": "Checks whether a digit-led word can be a MySQL column name.",
+              "returns": "whether the word continues beyond a numeric literal",
+              "contract": [],
+              "examples": [],
               "see_also": []
             },
             {
@@ -19810,7 +19979,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if filePaths is null, empty, or resolves to no non-blank paths after splitting, if no file can be found for one of the paths, or if a loaded <sql> element has an invalid id (missing, empty, containing whitespace, exceeding #MAX_ID_LENGTH UTF-16 code units, or duplicated), a SQL body that ParsedSql#parse(String) rejects (blank, mixed parameter styles, or a malformed #{...} marker), a <sql> attribute whose name is not a valid non-namespace XML name or whose value is null, or (in a document whose XML version is not 1.0) an id, SQL body, or attribute value containing a character that XML 1.0 cannot represent; the message names the offending definition and file"
+                  "condition": "if filePaths is null, empty, or resolves to no non-blank paths after splitting, if no file can be found for one of the paths, or if a loaded <sql> element has an invalid id (missing, empty, containing whitespace, exceeding #MAX_ID_LENGTH UTF-16 code units, or duplicated), a SQL body that ParsedSql#parse(String) rejects (blank, mixed parameter styles, an ambiguous # line, or a malformed #{...} marker), a <sql> attribute whose name is not a valid non-namespace XML name or whose value is null, or (in a document whose XML version is not 1.0) an id, SQL body, or attribute value containing a character that XML 1.0 cannot represent; the message names the offending definition and file"
                 },
                 {
                   "type": "java.lang.SecurityException",
@@ -19864,7 +20033,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if firstFilePath is null, empty, or blank, if additionalFilePaths is null or contains a null, empty, or blank element, if no file can be found for one of the paths, or if a loaded <sql> element has an invalid id (missing, empty, containing whitespace, exceeding #MAX_ID_LENGTH UTF-16 code units, or duplicated), a SQL body that ParsedSql#parse(String) rejects (blank, mixed parameter styles, or a malformed #{...} marker), a <sql> attribute whose name is not a valid non-namespace XML name or whose value is null, or (in a document whose XML version is not 1.0) an id, SQL body, or attribute value containing a character that XML 1.0 cannot represent; the message names the offending definition and file"
+                  "condition": "if firstFilePath is null, empty, or blank, if additionalFilePaths is null or contains a null, empty, or blank element, if no file can be found for one of the paths, or if a loaded <sql> element has an invalid id (missing, empty, containing whitespace, exceeding #MAX_ID_LENGTH UTF-16 code units, or duplicated), a SQL body that ParsedSql#parse(String) rejects (blank, mixed parameter styles, an ambiguous # line, or a malformed #{...} marker), a <sql> attribute whose name is not a valid non-namespace XML name or whose value is null, or (in a document whose XML version is not 1.0) an id, SQL body, or attribute value containing a character that XML 1.0 cannot represent; the message names the offending definition and file"
                 },
                 {
                   "type": "java.lang.SecurityException",
@@ -19914,7 +20083,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if files is null or empty, if any element of files is null, or if a loaded <sql> element has an invalid id (missing, empty, containing whitespace, exceeding #MAX_ID_LENGTH UTF-16 code units, or duplicated), a SQL body that ParsedSql#parse(String) rejects (blank, mixed parameter styles, or a malformed #{...} marker), an attribute whose name is not a valid non-namespace XML name or whose value is null, or (in a document whose XML version is not 1.0) an id, SQL body, or attribute value containing a character that XML 1.0 cannot represent; the message names the offending definition and file"
+                  "condition": "if files is null or empty, if any element of files is null, or if a loaded <sql> element has an invalid id (missing, empty, containing whitespace, exceeding #MAX_ID_LENGTH UTF-16 code units, or duplicated), a SQL body that ParsedSql#parse(String) rejects (blank, mixed parameter styles, an ambiguous # line, or a malformed #{...} marker), an attribute whose name is not a valid non-namespace XML name or whose value is null, or (in a document whose XML version is not 1.0) an id, SQL body, or attribute value containing a character that XML 1.0 cannot represent; the message names the offending definition and file"
                 },
                 {
                   "type": "java.lang.SecurityException",
@@ -19964,7 +20133,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if inputStream is null, or if a loaded <sql> element has an invalid id (missing, empty, containing whitespace, exceeding #MAX_ID_LENGTH UTF-16 code units, or duplicated), a SQL body that ParsedSql#parse(String) rejects (blank, mixed parameter styles, or a malformed #{...} marker), an attribute whose name is not a valid non-namespace XML name or whose value is null, or (in a document whose XML version is not 1.0) an id, SQL body, or attribute value containing a character that XML 1.0 cannot represent; the message names the offending definition"
+                  "condition": "if inputStream is null, or if a loaded <sql> element has an invalid id (missing, empty, containing whitespace, exceeding #MAX_ID_LENGTH UTF-16 code units, or duplicated), a SQL body that ParsedSql#parse(String) rejects (blank, mixed parameter styles, an ambiguous # line, or a malformed #{...} marker), an attribute whose name is not a valid non-namespace XML name or whose value is null, or (in a document whose XML version is not 1.0) an id, SQL body, or attribute value containing a character that XML 1.0 cannot represent; the message names the offending definition"
                 },
                 {
                   "type": "com.landawn.abacus.exception.UncheckedException",
@@ -20200,7 +20369,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if id is null/empty, contains whitespace, exceeds #MAX_ID_LENGTH UTF-16 code units, or already exists, or if sql is null or is rejected by ParsedSql#parse(String) (blank SQL, mixed parameter styles, or malformed parameters)"
+                  "condition": "if id is null/empty, contains whitespace, exceeds #MAX_ID_LENGTH UTF-16 code units, or already exists, or if sql is null or is rejected by ParsedSql#parse(String) (blank SQL, mixed parameter styles, an ambiguous # line, or malformed parameters)"
                 }
               ],
               "javadoc_summary": "Adds a SQL string with the specified identifier and no attributes.",
@@ -20242,7 +20411,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if id is null/empty, contains whitespace, exceeds #MAX_ID_LENGTH UTF-16 code units, or already exists; if sql is null or is rejected by ParsedSql#parse(String) (blank SQL, mixed parameter styles, or malformed parameters); or if attributes contains a null/empty/invalid or namespace-qualified XML attribute name, a duplicate name, the reserved name \"id\", or a null or non-string value"
+                  "condition": "if id is null/empty, contains whitespace, exceeds #MAX_ID_LENGTH UTF-16 code units, or already exists; if sql is null or is rejected by ParsedSql#parse(String) (blank SQL, mixed parameter styles, an ambiguous # line, or malformed parameters); or if attributes contains a null/empty/invalid or namespace-qualified XML attribute name, a duplicate name, the reserved name \"id\", or a null or non-string value"
                 },
                 {
                   "type": "com.landawn.abacus.exception.UncheckedException",
@@ -23732,7 +23901,7 @@
               "returns": "an immutable list containing [minValue, maxValue], or their respective parameters spliced in where a bound is itself a Condition, or an empty immutable list for an uninitialized instance; known mutable JDK bounds are returned as defensive copies",
               "contract": [
                 "If either bound is a Condition (typically a SubQuery), its parameters are spliced in place of the bound itself.",
-                "Usage Examples: The result is memoized only when each bound is a plain scalar (neither an array, Date, Calendar nor a nested Condition) or exactly a SqlExpression, which has no parameters; otherwise a fresh list, holding fresh defensive copies of any array/Date/Calendar values (including those spliced in from a nested condition), is built on every call."
+                "Usage Examples: The result is memoized only when each bound is a plain scalar (neither an array, Date, Calendar nor a nested Condition) or a SqlExpression (subclasses included)."
               ],
               "examples": [
                 "// Literal bounds -> [min, max]\nBetween between = new Between(\"age\", 18, 65);\nList<Object> p1 = between.parameters();   // [18, 65]\n\n// A Condition bound has its parameters spliced in\nSubQuery sub = Filters.subQuery(\"config\", Arrays.asList(\"minAge\"), Filters.eq(\"active\", true));\nBetween subBound = new Between(\"age\", sub, 65);\nList<Object> p2 = subBound.parameters();   // [true, 65]"
@@ -24161,6 +24330,21 @@
               "see_also": []
             }
           ],
+          "fields": []
+        },
+        {
+          "fqn": "com.landawn.abacus.query.condition.AbstractCondition.DialectExpressionPreparer",
+          "name": "DialectExpressionPreparer",
+          "kind": "interface",
+          "modifiers": [
+            "public"
+          ],
+          "javadoc_summary": "Prepares a literal for the clause checks after validating its markers and block comments under the target dialect.",
+          "thread_safety": "unspecified",
+          "nullability": "unspecified",
+          "type_params": [],
+          "constructors": [],
+          "methods": [],
           "fields": []
         },
         {
@@ -24630,7 +24814,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if any element in conditions is null, or if any element is or contains a Criteria, a null or clause operator (WHERE, JOIN variants, ORDER_BY, etc.), an ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, or a SqlExpression with no SQL tokens or an unterminated block comment"
+                  "condition": "if any element in conditions is null, or if any element is or contains a Criteria, a null or clause operator (WHERE, JOIN variants, ORDER_BY, etc.), an ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, a SqlExpression whose text begins with a recognized clause (such as WHERE) or with ON/USING, or a SqlExpression with no SQL tokens or an unterminated block comment"
                 }
               ]
             },
@@ -24648,7 +24832,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if any element in conditions is null, or if any element is or contains a Criteria, a null or clause operator (WHERE, JOIN variants, ORDER_BY, etc.), an ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, or a SqlExpression with no SQL tokens or an unterminated block comment"
+                  "condition": "if any element in conditions is null, or if any element is or contains a Criteria, a null or clause operator (WHERE, JOIN variants, ORDER_BY, etc.), an ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, a SqlExpression whose text begins with a recognized clause (such as WHERE) or with ON/USING, or a SqlExpression with no SQL tokens or an unterminated block comment"
                 }
               ]
             }
@@ -24675,7 +24859,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if validatedConditions is null, contains a null element, or contains a SqlExpression that is not a predicate (one whose text begins with a SQL clause keyword or with ON/USING, has no SQL tokens, or has an unterminated block comment)"
+                  "condition": "if validatedConditions is null, contains a null element, or contains a SqlExpression that is not a predicate (one whose text begins with a recognized clause (such as WHERE) or with ON/USING, has no SQL tokens, or has an unterminated block comment)"
                 }
               ],
               "javadoc_summary": "Internal factory used by framework helpers (such as com.landawn.abacus.query.Filters) that have already constructed and validated an owned list of composable conditions, avoiding redundant list copies and subtree re-validation.",
@@ -24704,7 +24888,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if this is non-composable, if condition is null, or if condition is or contains a non-composable component — a condition with a null operator, a Criteria, a Clause condition (such as Where or OrderBy), an ON/USING connector, a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment"
+                  "condition": "if this is non-composable, if condition is null, or if condition is or contains a non-composable component — a condition with a null operator, a Criteria, a Clause condition (such as Where or OrderBy), an ON/USING connector, a SqlExpression whose text begins with a recognized clause (such as WHERE) or with ON/USING, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment"
                 }
               ],
               "javadoc_summary": "Creates a new AND condition by adding another condition to this AND.",
@@ -24815,7 +24999,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propName is null, empty, blank, comment-only, or contains an unterminated block comment; either bound is null; or a bound is a NamedProperty, another predicate, query clause, JOIN, ON/USING connector, or quantified All/Any/Some operand, or a SqlExpression with no SQL tokens, that starts with a SQL clause or join connector, or that contains an unterminated block comment; or if a structured subquery bound has a known, non-wildcard projection with a column count other than one; or if either bound is a cyclic object array"
+                  "condition": "if propName is null, empty, blank, comment-only, or contains an unterminated block comment; either bound is null; or a bound is a NamedProperty, another predicate, query clause, JOIN, ON/USING connector, or quantified All/Any/Some operand, or a SqlExpression with no SQL tokens, that starts with a recognized clause (such as WHERE) or ON/USING, or that contains an unterminated block comment; or if a structured subquery bound has a known, non-wildcard projection with a column count other than one; or if either bound is a cyclic object array"
                 }
               ]
             }
@@ -25247,7 +25431,7 @@
                 {
                   "name": "operator",
                   "type": "Operator",
-                  "javadoc": "the clause to render",
+                  "javadoc": "the captured clause operator that will be rendered",
                   "nullability": "unspecified"
                 },
                 {
@@ -25257,7 +25441,12 @@
                   "nullability": "unspecified"
                 }
               ],
-              "throws": [],
+              "throws": [
+                {
+                  "type": "java.lang.IllegalArgumentException",
+                  "condition": "if operator is null, is not a clause operator, or is a JOIN operator; if current is null; if a set operation does not wrap an initialized SubQuery; if current is or contains a non-predicate component; or if current is a SqlExpression that starts with a clause keyword or ON/USING, has no SQL tokens, or has an unterminated block comment or an ambiguous MyBatis #{...} marker"
+                }
+              ],
               "javadoc_summary": "Checks the captured operand before a criteria object is published or a query is rendered.",
               "returns": "the validated operand",
               "contract": [],
@@ -25473,7 +25662,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if this is non-composable, if condition is null, or if condition is or contains a non-composable component — a condition with a null operator, a Criteria, a SQL clause, an ON/USING connector, a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment"
+                  "condition": "if this is non-composable, if condition is null, or if condition is or contains a non-composable component — a condition with a null operator, a Criteria, a SQL clause, an ON/USING connector, a SqlExpression whose text begins with a recognized clause (such as WHERE) or with ON/USING, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment"
                 }
               ],
               "javadoc_summary": "Creates a new AND condition combining this condition with another.",
@@ -25506,7 +25695,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if this is non-composable, if condition is null, or if condition is or contains a non-composable component — a condition with a null operator, a Criteria, a SQL clause, an ON/USING connector, a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment"
+                  "condition": "if this is non-composable, if condition is null, or if condition is or contains a non-composable component — a condition with a null operator, a Criteria, a SQL clause, an ON/USING connector, a SqlExpression whose text begins with a recognized clause (such as WHERE) or with ON/USING, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment"
                 }
               ],
               "javadoc_summary": "Creates a new OR condition combining this condition with another.",
@@ -25539,7 +25728,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if this is non-composable, if condition is null, or if condition is or contains a non-composable component — a condition with a null operator, a Criteria, a SQL clause, an ON/USING connector, a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment"
+                  "condition": "if this is non-composable, if condition is null, or if condition is or contains a non-composable component — a condition with a null operator, a Criteria, a SQL clause, an ON/USING connector, a SqlExpression whose text begins with a recognized clause (such as WHERE) or with ON/USING, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment"
                 }
               ],
               "javadoc_summary": "Creates a new XOR (exclusive OR) condition combining this condition with another.",
@@ -26721,7 +26910,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if condition is null, is or contains a Criteria, uses or contains ON/USING, is or contains a SqlExpression with no SQL tokens or an unterminated block comment, is or contains an ANY/ALL/SOME quantified operand, is or contains a standalone SubQuery, reports or contains a null operator, reports the WHERE operator without being a Where, or is or contains a clause condition with an operator other than WHERE (an SqlExpression whose literal begins with a clause keyword such as WHERE or ORDER BY counts as a clause condition and is rejected as well; pass only the predicate text)"
+                  "condition": "if condition is null, is or contains a Criteria, uses or contains ON/USING, is or contains a SqlExpression with no SQL tokens or an unterminated block comment or ambiguous MyBatis #{...} marker (see Builder), is or contains an ANY/ALL/SOME quantified operand, is or contains a standalone SubQuery, reports or contains a null operator, reports the WHERE operator without being a Where, or is or contains a clause condition with an operator other than WHERE (an SqlExpression whose literal begins with a clause keyword such as WHERE or ORDER BY counts as a clause condition and is rejected as well; pass only the predicate text)"
                 }
               ],
               "javadoc_summary": "Sets or replaces the WHERE clause.",
@@ -26754,7 +26943,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if expr is null, empty, blank, comment-only, contains an unterminated block comment, or starts with a clause keyword (e.g. WHERE, ORDER BY, GROUP BY, HAVING, LIMIT, a JOIN or set-operation keyword) or with an ON/USING connector — pass only the predicate text, without the clause keyword"
+                  "condition": "if expr is null, empty, blank, comment-only, contains an unterminated block comment or an ambiguous MyBatis #{...} marker (see Builder), or starts with a clause keyword (e.g. WHERE, ORDER BY, GROUP BY, HAVING, LIMIT, a JOIN or set-operation keyword) or with an ON/USING connector — pass only the predicate text, without the clause keyword"
                 }
               ],
               "javadoc_summary": "Sets or replaces the WHERE clause using a string expression.",
@@ -26820,7 +27009,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment, or a repeated element"
+                  "condition": "if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment, or a repeated element after stripping surrounding whitespace and control padding"
                 }
               ],
               "javadoc_summary": "Sets or replaces the GROUP BY clause with ascending order.",
@@ -26853,7 +27042,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment, or a repeated element"
+                  "condition": "if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment, or a repeated element after stripping surrounding whitespace and control padding"
                 }
               ],
               "javadoc_summary": "Sets or replaces the GROUP BY clause with ascending order.",
@@ -26919,7 +27108,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment, or a repeated element"
+                  "condition": "if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment, or a repeated element after stripping surrounding whitespace and control padding"
                 }
               ],
               "javadoc_summary": "Sets or replaces the GROUP BY clause with descending order.",
@@ -26952,7 +27141,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment, or a repeated element"
+                  "condition": "if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment, or a repeated element after stripping surrounding whitespace and control padding"
                 }
               ],
               "javadoc_summary": "Sets or replaces the GROUP BY clause with descending order.",
@@ -26985,7 +27174,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if condition is null, is or contains a Criteria, uses or contains ON/USING, is or contains a SqlExpression with no SQL tokens or an unterminated block comment, is or contains an ANY/ALL/SOME quantified operand, is or contains a standalone SubQuery, reports or contains a null operator, reports the GROUP_BY operator without being a GroupBy, or is or contains a clause condition with an operator other than GROUP_BY (an SqlExpression whose literal begins with a clause keyword counts as a clause condition and is rejected as well; pass only the grouping text). An empty Junction is accepted and renders its Boolean identity (for example GROUP BY 1 = 1)"
+                  "condition": "if condition is null, is or contains a Criteria, uses or contains ON/USING, is or contains a SqlExpression with no SQL tokens or an unterminated block comment or ambiguous MyBatis #{...} marker (see Builder), is or contains an ANY/ALL/SOME quantified operand, is or contains a standalone SubQuery, reports or contains a null operator, reports the GROUP_BY operator without being a GroupBy, or is or contains a clause condition with an operator other than GROUP_BY (an SqlExpression whose literal begins with a recognized clause such as WHERE or ORDER BY is rejected as well; pass only the grouping text). An empty Junction is accepted and renders its Boolean identity (for example GROUP BY 1 = 1)"
                 }
               ],
               "javadoc_summary": "Sets or replaces the GROUP BY clause.",
@@ -27018,7 +27207,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propNames is null or empty, or contains a null, empty, blank, or comment-only element or an element containing an unterminated block comment, or a repeated element"
+                  "condition": "if propNames is null or empty, or contains a null, empty, blank, or comment-only element or an element containing an unterminated block comment, or a repeated element after stripping surrounding whitespace and control padding"
                 }
               ],
               "javadoc_summary": "Sets or replaces the GROUP BY clause with property names.",
@@ -27204,7 +27393,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propNames is null or empty, or contains a null, empty, blank, or comment-only element or an element containing an unterminated block comment, or a repeated element"
+                  "condition": "if propNames is null or empty, or contains a null, empty, blank, or comment-only element or an element containing an unterminated block comment, or a repeated element after stripping surrounding whitespace and control padding"
                 }
               ],
               "javadoc_summary": "Sets or replaces the GROUP BY clause with multiple properties.",
@@ -27243,7 +27432,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment, a repeated element, or if direction is null"
+                  "condition": "if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment, a repeated element after stripping surrounding whitespace and control padding, or if direction is null"
                 }
               ],
               "javadoc_summary": "Sets or replaces the GROUP BY clause with multiple properties and sort direction.",
@@ -27310,7 +27499,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if condition is null, is or contains a Criteria, uses or contains ON/USING, is or contains a SqlExpression with no SQL tokens or an unterminated block comment, is or contains an ANY/ALL/SOME quantified operand, is or contains a standalone SubQuery, reports or contains a null operator, reports the HAVING operator without being a Having, or is or contains a clause condition with an operator other than HAVING (an SqlExpression whose literal begins with a clause keyword counts as a clause condition and is rejected as well; pass only the predicate text)"
+                  "condition": "if condition is null, is or contains a Criteria, uses or contains ON/USING, is or contains a SqlExpression with no SQL tokens or an unterminated block comment or ambiguous MyBatis #{...} marker (see Builder), is or contains an ANY/ALL/SOME quantified operand, is or contains a standalone SubQuery, reports or contains a null operator, reports the HAVING operator without being a Having, or is or contains a clause condition with an operator other than HAVING (an SqlExpression whose literal begins with a recognized clause such as WHERE or ORDER BY is rejected as well; pass only the predicate text)"
                 }
               ],
               "javadoc_summary": "Sets or replaces the HAVING clause.",
@@ -27343,7 +27532,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if expr is null, empty, blank, comment-only, contains an unterminated block comment, or starts with a clause keyword (e.g. WHERE, ORDER BY, GROUP BY, HAVING, LIMIT, a JOIN or set-operation keyword) or with an ON/USING connector — pass only the predicate text, without the clause keyword"
+                  "condition": "if expr is null, empty, blank, comment-only, contains an unterminated block comment or an ambiguous MyBatis #{...} marker (see Builder), or starts with a clause keyword (e.g. WHERE, ORDER BY, GROUP BY, HAVING, LIMIT, a JOIN or set-operation keyword) or with an ON/USING connector — pass only the predicate text, without the clause keyword"
                 }
               ],
               "javadoc_summary": "Sets or replaces the HAVING clause using a string expression.",
@@ -27409,7 +27598,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment, or a repeated element"
+                  "condition": "if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment, or a repeated element after stripping surrounding whitespace and control padding"
                 }
               ],
               "javadoc_summary": "Sets or replaces the ORDER BY clause with ascending order.",
@@ -27442,7 +27631,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment, or a repeated element"
+                  "condition": "if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment, or a repeated element after stripping surrounding whitespace and control padding"
                 }
               ],
               "javadoc_summary": "Sets or replaces the ORDER BY clause with ascending order.",
@@ -27508,7 +27697,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment, or a repeated element"
+                  "condition": "if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment, or a repeated element after stripping surrounding whitespace and control padding"
                 }
               ],
               "javadoc_summary": "Sets or replaces the ORDER BY clause with descending order.",
@@ -27541,7 +27730,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment, or a repeated element"
+                  "condition": "if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment, or a repeated element after stripping surrounding whitespace and control padding"
                 }
               ],
               "javadoc_summary": "Sets or replaces the ORDER BY clause with descending order.",
@@ -27574,7 +27763,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if condition is null, is or contains a Criteria, uses or contains ON/USING, is or contains a SqlExpression with no SQL tokens or an unterminated block comment, is or contains an ANY/ALL/SOME quantified operand, is or contains a standalone SubQuery, reports or contains a null operator, reports the ORDER_BY operator without being an OrderBy, or is or contains a clause condition with an operator other than ORDER_BY (an SqlExpression whose literal begins with a clause keyword counts as a clause condition and is rejected as well; pass only the ordering text). An empty Junction is accepted and renders its Boolean identity (for example ORDER BY 1 = 0)"
+                  "condition": "if condition is null, is or contains a Criteria, uses or contains ON/USING, is or contains a SqlExpression with no SQL tokens or an unterminated block comment or ambiguous MyBatis #{...} marker (see Builder), is or contains an ANY/ALL/SOME quantified operand, is or contains a standalone SubQuery, reports or contains a null operator, reports the ORDER_BY operator without being an OrderBy, or is or contains a clause condition with an operator other than ORDER_BY (an SqlExpression whose literal begins with a recognized clause such as WHERE or ORDER BY is rejected as well; pass only the ordering text). An empty Junction is accepted and renders its Boolean identity (for example ORDER BY 1 = 0)"
                 }
               ],
               "javadoc_summary": "Sets or replaces the ORDER BY clause.",
@@ -27607,7 +27796,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propNames is null or empty, or contains a null, empty, blank, or comment-only element or an element containing an unterminated block comment, or a repeated element"
+                  "condition": "if propNames is null or empty, or contains a null, empty, blank, or comment-only element or an element containing an unterminated block comment, or a repeated element after stripping surrounding whitespace and control padding"
                 }
               ],
               "javadoc_summary": "Sets or replaces the ORDER BY clause with property names.",
@@ -27793,7 +27982,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propNames is null or empty, or contains a null, empty, blank, or comment-only element or an element containing an unterminated block comment, or a repeated element"
+                  "condition": "if propNames is null or empty, or contains a null, empty, blank, or comment-only element or an element containing an unterminated block comment, or a repeated element after stripping surrounding whitespace and control padding"
                 }
               ],
               "javadoc_summary": "Sets or replaces the ORDER BY clause with multiple properties.",
@@ -27832,7 +28021,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment, a repeated element, or if direction is null"
+                  "condition": "if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element containing an unterminated block comment, a repeated element after stripping surrounding whitespace and control padding, or if direction is null"
                 }
               ],
               "javadoc_summary": "Sets or replaces the ORDER BY clause with multiple properties and sort direction.",
@@ -28193,7 +28382,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if condition is null, reports a null operator, is or contains a nested Criteria, uses or contains an ON/USING operator, is or contains an ANY/ALL/SOME quantified operand, is or contains a standalone SubQuery, is or contains a SqlExpression with no SQL tokens or an unterminated block comment, reports a routed operator without being the corresponding clause type, is a set-operation clause whose subQuery() is null, reports a null operator, or differs from its wrapped condition(), is a clause condition that cannot be routed (an SqlExpression whose literal begins with a clause keyword such as LIMIT 10, or a non-Join condition reporting a JOIN, OFFSET, or FOR UPDATE operator), or a previously accumulated custom WHERE predicate has changed and is no longer valid"
+                  "condition": "if condition is null, reports a null operator, is or contains a nested Criteria, uses or contains an ON/USING operator, is or contains an ANY/ALL/SOME quantified operand, is or contains a standalone SubQuery, is or contains a SqlExpression with no SQL tokens or an unterminated block comment or ambiguous MyBatis #{...} marker (see Builder), reports a routed operator without being the corresponding clause type, is a set-operation clause whose subQuery() is null, reports a null operator, or differs from its wrapped condition(), is a clause condition that cannot be routed (an SqlExpression whose literal begins with a clause keyword such as LIMIT 10, or a non-Join condition reporting a JOIN, OFFSET, or FOR UPDATE operator), or a previously accumulated custom WHERE predicate has changed and is no longer valid"
                 }
               ],
               "javadoc_summary": "Adds a condition to this builder, routing it to the appropriate clause based on its operator.",
@@ -28317,7 +28506,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propName is null, empty, blank, comment-only, or contains an unterminated block comment, or if propValue is an ordinary predicate or query clause (any Condition other than an SqlExpression, a scalar SubQuery, or a direct All/Any/Some operand), or a SqlExpression with no SQL tokens, that starts with a SQL clause or join connector, or that contains an unterminated block comment; or if a structured subquery has a known, non-wildcard projection with a column count other than one; or if propValue is a NamedProperty or a cyclic object array"
+                  "condition": "if propName is null, empty, blank, comment-only, or contains an unterminated block comment, or if propValue is an ordinary predicate or query clause (any Condition other than an SqlExpression, a scalar SubQuery, or a direct All/Any/Some operand), or a SqlExpression with no SQL tokens, that starts with a recognized clause (such as WHERE) or ON/USING, or that contains an unterminated block comment; or if a structured subquery has a known, non-wildcard projection with a column count other than one; or if propValue is a NamedProperty or a cyclic object array"
                 }
               ]
             }
@@ -28539,7 +28728,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propName is null, empty, blank, comment-only, or contains an unterminated block comment; propValue is null, an ordinary predicate or query clause, or a SqlExpression with no SQL tokens, that starts with a SQL clause or join connector, or that contains an unterminated block comment; or if a structured subquery has a known, non-wildcard projection with a column count other than one; or if propValue is a NamedProperty or a cyclic object array"
+                  "condition": "if propName is null, empty, blank, comment-only, or contains an unterminated block comment; propValue is null, an ordinary predicate or query clause, or a SqlExpression with no SQL tokens, that starts with a recognized clause (such as WHERE) or ON/USING, or that contains an unterminated block comment; or if a structured subquery has a known, non-wildcard projection with a column count other than one; or if propValue is a NamedProperty or a cyclic object array"
                 }
               ]
             }
@@ -28579,7 +28768,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propName is null, empty, blank, comment-only, or contains an unterminated block comment; propValue is null, an ordinary predicate or query clause, or a SqlExpression with no SQL tokens, that starts with a SQL clause or join connector, or that contains an unterminated block comment; or if a structured subquery has a known, non-wildcard projection with a column count other than one; or if propValue is a NamedProperty or a cyclic object array"
+                  "condition": "if propName is null, empty, blank, comment-only, or contains an unterminated block comment; propValue is null, an ordinary predicate or query clause, or a SqlExpression with no SQL tokens, that starts with a recognized clause (such as WHERE) or ON/USING, or that contains an unterminated block comment; or if a structured subquery has a known, non-wildcard projection with a column count other than one; or if propValue is a NamedProperty or a cyclic object array"
                 }
               ]
             }
@@ -28613,7 +28802,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if condition is null, has (or recursively contains) a null operator, is or contains a Criteria, a standalone SubQuery, or another clause, contains an ON/USING condition or an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), or is or contains a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, or one with no SQL tokens or an unterminated block comment — none of which can be nested inside a clause. An empty Junction is accepted and renders its Boolean identity (for example GROUP BY 1 = 1)"
+                  "condition": "if condition is null, has (or recursively contains) a null operator, is or contains a Criteria, a standalone SubQuery, or another clause, contains an ON/USING condition or an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), or is or contains a SqlExpression whose text begins with a recognized clause (such as WHERE) or with ON/USING, or one with no SQL tokens or an unterminated block comment — none of which can be nested inside a clause. An empty Junction is accepted and renders its Boolean identity (for example GROUP BY 1 = 1)"
                 }
               ]
             },
@@ -28631,7 +28820,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element that ends inside an unterminated block comment, or contains the same property name more than once"
+                  "condition": "if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element that ends inside an unterminated block comment, or repeats a property name after stripping surrounding whitespace and control padding"
                 }
               ]
             },
@@ -28649,7 +28838,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propNames is null, empty, yields no elements when iterated, or contains null, empty, blank, or comment-only elements or an element that ends inside an unterminated block comment, or contains the same property name more than once"
+                  "condition": "if propNames is null, empty, yields no elements when iterated, or contains null, empty, blank, or comment-only elements or an element that ends inside an unterminated block comment, or repeats a property name after stripping surrounding whitespace and control padding"
                 }
               ]
             },
@@ -28697,7 +28886,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propNames is null, empty, yields no elements when iterated, or contains null, empty, blank, or comment-only elements or an element that ends inside an unterminated block comment, or contains the same property name more than once, or if direction is null"
+                  "condition": "if propNames is null, empty, yields no elements when iterated, or contains null, empty, blank, or comment-only elements or an element that ends inside an unterminated block comment, or repeats a property name after stripping surrounding whitespace and control padding, or if direction is null"
                 }
               ]
             },
@@ -28715,7 +28904,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if groupings is null, empty, yields no entries when iterated, contains a null entry, or contains null, empty, blank, or comment-only keys, keys that end inside an unterminated block comment, null values, or two distinct keys that are equal once surrounding whitespace padding is ignored (such as \"a\" and \" a\")"
+                  "condition": "if groupings is null, empty, yields no entries when iterated, contains a null entry, or contains null, empty, blank, or comment-only keys, keys that end inside an unterminated block comment, null values, or two distinct keys that are equal once surrounding whitespace and control padding is ignored (such as \"a\" and \" a\")"
                 }
               ]
             }
@@ -28760,7 +28949,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if either property name is invalid, either direction is null, or both property names are equal once surrounding whitespace padding is ignored (\"a\" and \" a\")"
+                  "condition": "if either property name is invalid, either direction is null, or both property names are equal once surrounding whitespace and control padding is ignored (\"a\" and \" a\")"
                 }
               ],
               "javadoc_summary": "Internal factory used by Filters and Criteria to construct a 2-column GROUP BY clause without allocating an intermediate Map or re-validating formatted sort pairs.",
@@ -28820,7 +29009,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if any property name is invalid, any direction is null, or any two property names are equal once surrounding whitespace padding is ignored (\"a\" and \" a\")"
+                  "condition": "if any property name is invalid, any direction is null, or any two property names are equal once surrounding whitespace and control padding is ignored (\"a\" and \" a\")"
                 }
               ],
               "javadoc_summary": "Internal factory used by Filters and Criteria to construct a 3-column GROUP BY clause without allocating an intermediate Map or re-validating formatted sort pairs.",
@@ -28858,7 +29047,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if condition is null, or is or contains a condition with a null operator, a Criteria, a standalone SubQuery, another clause, an ON/USING condition, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, or a SqlExpression with no SQL tokens or an unterminated block comment — none of which can be nested inside a clause. An empty Junction is accepted and renders its Boolean identity (for example HAVING 1 = 0)"
+                  "condition": "if condition is null, or is or contains a condition with a null operator, a Criteria, a standalone SubQuery, another clause, an ON/USING condition, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a SqlExpression whose text begins with a recognized clause (such as WHERE) or with ON/USING, or a SqlExpression with no SQL tokens, an unterminated block comment, or a MyBatis #{...} marker whose body holds a quote, comment or escape character (or an escaped \\#{) — none of which can be nested inside a clause. An empty Junction is accepted and renders its Boolean identity (for example HAVING 1 = 0)"
                 }
               ]
             }
@@ -29190,7 +29379,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propName is null, empty, blank, comment-only, or contains an unterminated block comment, or if propValue is not null, a Boolean, or an SqlExpression, or is a SqlExpression with no SQL tokens, that starts with a SQL clause or join connector, or that contains an unterminated block comment"
+                  "condition": "if propName is null, empty, blank, comment-only, or contains an unterminated block comment, or if propValue is not null, a Boolean, or an SqlExpression, or is a SqlExpression with no SQL tokens, that starts with a recognized clause (such as WHERE) or ON/USING, or that contains an unterminated block comment"
                 }
               ]
             }
@@ -29298,7 +29487,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propName is null, empty, blank, comment-only, or contains an unterminated block comment, or if propValue is not null, a Boolean, or an SqlExpression, or is a SqlExpression with no SQL tokens, that starts with a SQL clause or join connector, or that contains an unterminated block comment"
+                  "condition": "if propName is null, empty, blank, comment-only, or contains an unterminated block comment, or if propValue is not null, a Boolean, or an SqlExpression, or is a SqlExpression with no SQL tokens, that starts with a recognized clause (such as WHERE) or ON/USING, or that contains an unterminated block comment"
                 }
               ]
             }
@@ -29770,7 +29959,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if operator is null or is not Operator#AND or Operator#OR, or if any element in conditions is null, or if any element is or contains a Criteria, a null or clause operator (WHERE, JOIN variants, ORDER_BY, etc.), an ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, or a SqlExpression with no SQL tokens or an unterminated block comment"
+                  "condition": "if operator is null or is not Operator#AND or Operator#OR, or if any element in conditions is null, or if any element is or contains a Criteria, a null or clause operator (WHERE, JOIN variants, ORDER_BY, etc.), an ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, a SqlExpression whose text begins with a recognized clause (such as WHERE) or with ON/USING, or a SqlExpression with no SQL tokens or an unterminated block comment"
                 }
               ]
             },
@@ -29794,7 +29983,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if operator is null or is not Operator#AND or Operator#OR, or if any element in conditions is null, or if any element is or contains a Criteria, a null or clause operator (WHERE, JOIN variants, ORDER_BY, etc.), an ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, or a SqlExpression with no SQL tokens or an unterminated block comment"
+                  "condition": "if operator is null or is not Operator#AND or Operator#OR, or if any element in conditions is null, or if any element is or contains a Criteria, a null or clause operator (WHERE, JOIN variants, ORDER_BY, etc.), an ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, a SqlExpression whose text begins with a recognized clause (such as WHERE) or with ON/USING, or a SqlExpression with no SQL tokens or an unterminated block comment"
                 }
               ]
             }
@@ -30023,7 +30212,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propName is null, empty, blank, comment-only, or contains an unterminated block comment; propValue is null, an ordinary predicate or query clause, or a SqlExpression with no SQL tokens, that starts with a SQL clause or join connector, or that contains an unterminated block comment; or if a structured subquery has a known, non-wildcard projection with a column count other than one; or if propValue is a NamedProperty or a cyclic object array"
+                  "condition": "if propName is null, empty, blank, comment-only, or contains an unterminated block comment; propValue is null, an ordinary predicate or query clause, or a SqlExpression with no SQL tokens, that starts with a recognized clause (such as WHERE) or ON/USING, or that contains an unterminated block comment; or if a structured subquery has a known, non-wildcard projection with a column count other than one; or if propValue is a NamedProperty or a cyclic object array"
                 }
               ]
             }
@@ -30063,7 +30252,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propName is null, empty, blank, comment-only, or contains an unterminated block comment; propValue is null, an ordinary predicate or query clause, or a SqlExpression with no SQL tokens, that starts with a SQL clause or join connector, or that contains an unterminated block comment; or if a structured subquery has a known, non-wildcard projection with a column count other than one; or if propValue is a NamedProperty or a cyclic object array"
+                  "condition": "if propName is null, empty, blank, comment-only, or contains an unterminated block comment; propValue is null, an ordinary predicate or query clause, or a SqlExpression with no SQL tokens, that starts with a recognized clause (such as WHERE) or ON/USING, or that contains an unterminated block comment; or if a structured subquery has a known, non-wildcard projection with a column count other than one; or if propValue is a NamedProperty or a cyclic object array"
                 }
               ]
             }
@@ -30103,7 +30292,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propName is null, empty, blank, comment-only, or contains an unterminated block comment, or propValue is null, an ordinary predicate or query clause, a SqlExpression with no SQL tokens, that starts with a SQL clause or join connector, or that contains an unterminated block comment, or a quantified All/Any/Some operand; or if a structured subquery has a known, non-wildcard projection with a column count other than one; or if propValue is a NamedProperty or a cyclic object array"
+                  "condition": "if propName is null, empty, blank, comment-only, or contains an unterminated block comment, or propValue is null, an ordinary predicate or query clause, a SqlExpression with no SQL tokens, that starts with a recognized clause (such as WHERE) or ON/USING, or that contains an unterminated block comment, or a quantified All/Any/Some operand; or if a structured subquery has a known, non-wildcard projection with a column count other than one; or if propValue is a NamedProperty or a cyclic object array"
                 }
               ]
             }
@@ -33269,7 +33458,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propName is null, empty, blank, comment-only, or contains an unterminated block comment; either bound is null; or a bound is a NamedProperty, another predicate, query clause, JOIN, ON/USING connector, or quantified All/Any/Some operand, or a SqlExpression with no SQL tokens, that starts with a SQL clause or join connector, or that contains an unterminated block comment; or if a structured subquery bound has a known, non-wildcard projection with a column count other than one; or if either bound is a cyclic object array"
+                  "condition": "if propName is null, empty, blank, comment-only, or contains an unterminated block comment; either bound is null; or a bound is a NamedProperty, another predicate, query clause, JOIN, ON/USING connector, or quantified All/Any/Some operand, or a SqlExpression with no SQL tokens, that starts with a recognized clause (such as WHERE) or ON/USING, or that contains an unterminated block comment; or if a structured subquery bound has a known, non-wildcard projection with a column count other than one; or if either bound is a cyclic object array"
                 }
               ]
             }
@@ -33309,7 +33498,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propName is null, empty, blank, comment-only, or contains an unterminated block comment, or if propValue is an ordinary predicate or query clause (any Condition other than an SqlExpression, a scalar SubQuery, or a direct All/Any/Some operand), or a SqlExpression with no SQL tokens, that starts with a SQL clause or join connector, or that contains an unterminated block comment; or if a structured subquery has a known, non-wildcard projection with a column count other than one; or if propValue is a NamedProperty or a cyclic object array"
+                  "condition": "if propName is null, empty, blank, comment-only, or contains an unterminated block comment, or if propValue is an ordinary predicate or query clause (any Condition other than an SqlExpression, a scalar SubQuery, or a direct All/Any/Some operand), or a SqlExpression with no SQL tokens, that starts with a recognized clause (such as WHERE) or ON/USING, or that contains an unterminated block comment; or if a structured subquery has a known, non-wildcard projection with a column count other than one; or if propValue is a NamedProperty or a cyclic object array"
                 }
               ]
             }
@@ -33577,7 +33766,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propName is null, empty, blank, comment-only, or contains an unterminated block comment, or propValue is null, an ordinary predicate or query clause, a SqlExpression with no SQL tokens, that starts with a SQL clause or join connector, or that contains an unterminated block comment, or a quantified All/Any/Some operand; or if a structured subquery has a known, non-wildcard projection with a column count other than one; or if propValue is a NamedProperty or a cyclic object array"
+                  "condition": "if propName is null, empty, blank, comment-only, or contains an unterminated block comment, or propValue is null, an ordinary predicate or query clause, a SqlExpression with no SQL tokens, that starts with a recognized clause (such as WHERE) or ON/USING, or that contains an unterminated block comment, or a quantified All/Any/Some operand; or if a structured subquery has a known, non-wildcard projection with a column count other than one; or if propValue is a NamedProperty or a cyclic object array"
                 }
               ]
             }
@@ -33635,7 +33824,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if leftPropName or rightPropName is null, empty, or blank, consists only of SQL comments, or contains an unterminated block comment, or if rightPropName starts with a SQL clause or join connector"
+                  "condition": "if leftPropName or rightPropName is null, empty, or blank, consists only of SQL comments, or contains an unterminated block comment, or if rightPropName starts with a recognized clause (such as WHERE) or ON/USING"
                 }
               ]
             },
@@ -33653,7 +33842,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propNamePairs is null, empty, or contains a null entry, null, empty, or blank keys or values, or a key or value consisting only of SQL comments or containing an unterminated block comment, or if a value starts with a SQL clause or join connector"
+                  "condition": "if propNamePairs is null, empty, or contains a null entry, null, empty, or blank keys or values, or a key or value consisting only of SQL comments or containing an unterminated block comment, or if a value starts with a recognized clause (such as WHERE) or ON/USING"
                 }
               ]
             }
@@ -34357,7 +34546,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if any element in conditions is null, or if any element is or contains a Criteria, a null or clause operator (WHERE, JOIN variants, ORDER_BY, etc.), an ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, or a SqlExpression with no SQL tokens or an unterminated block comment"
+                  "condition": "if any element in conditions is null, or if any element is or contains a Criteria, a null or clause operator (WHERE, JOIN variants, ORDER_BY, etc.), an ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, a SqlExpression whose text begins with a recognized clause (such as WHERE) or with ON/USING, or a SqlExpression with no SQL tokens or an unterminated block comment"
                 }
               ]
             },
@@ -34375,7 +34564,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if any element in conditions is null, or if any element is or contains a Criteria, a null or clause operator (WHERE, JOIN variants, ORDER_BY, etc.), an ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, or a SqlExpression with no SQL tokens or an unterminated block comment"
+                  "condition": "if any element in conditions is null, or if any element is or contains a Criteria, a null or clause operator (WHERE, JOIN variants, ORDER_BY, etc.), an ON/USING connector, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, a SqlExpression whose text begins with a recognized clause (such as WHERE) or with ON/USING, or a SqlExpression with no SQL tokens or an unterminated block comment"
                 }
               ]
             }
@@ -34402,7 +34591,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if validatedConditions is null, contains a null element, or contains a SqlExpression that is not a predicate (one whose text begins with a SQL clause keyword or with ON/USING, has no SQL tokens, or has an unterminated block comment)"
+                  "condition": "if validatedConditions is null, contains a null element, or contains a SqlExpression that is not a predicate (one whose text begins with a recognized clause (such as WHERE) or with ON/USING, has no SQL tokens, or has an unterminated block comment)"
                 }
               ],
               "javadoc_summary": "Internal factory used by framework helpers (such as com.landawn.abacus.query.Filters) that have already constructed and validated an owned list of composable conditions, avoiding redundant list copies and subtree re-validation.",
@@ -34431,7 +34620,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if this is non-composable, if condition is null, or if condition is or contains a non-composable component — a condition with a null operator, a Criteria, a Clause condition (such as Where or OrderBy), an ON/USING connector, a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment"
+                  "condition": "if this is non-composable, if condition is null, or if condition is or contains a non-composable component — a condition with a null operator, a Criteria, a Clause condition (such as Where or OrderBy), an ON/USING connector, a SqlExpression whose text begins with a recognized clause (such as WHERE) or with ON/USING, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a standalone SubQuery, or a SqlExpression with no SQL tokens or an unterminated block comment"
                 }
               ],
               "javadoc_summary": "Creates a new OR condition by adding another condition to this OR.",
@@ -34471,7 +34660,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if condition is null, has (or recursively contains) a null operator, is or contains a Criteria, a standalone SubQuery, or another clause, contains an ON/USING condition or an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), or is or contains a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, or one with no SQL tokens or an unterminated block comment — none of which can be nested inside a clause. An empty Junction is accepted and renders its Boolean identity (for example ORDER BY 1 = 0)"
+                  "condition": "if condition is null, has (or recursively contains) a null operator, is or contains a Criteria, a standalone SubQuery, or another clause, contains an ON/USING condition or an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), or is or contains a SqlExpression whose text begins with a recognized clause (such as WHERE) or with ON/USING, or one with no SQL tokens or an unterminated block comment — none of which can be nested inside a clause. An empty Junction is accepted and renders its Boolean identity (for example ORDER BY 1 = 0)"
                 }
               ]
             },
@@ -34489,7 +34678,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element that ends inside an unterminated block comment, or contains the same property name more than once"
+                  "condition": "if propNames is null, empty, or contains null, empty, blank, or comment-only elements or an element that ends inside an unterminated block comment, or repeats a property name after stripping surrounding whitespace and control padding"
                 }
               ]
             },
@@ -34507,7 +34696,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propNames is null, empty, yields no elements when iterated, or contains null, empty, blank, or comment-only elements or an element that ends inside an unterminated block comment, or contains the same property name more than once"
+                  "condition": "if propNames is null, empty, yields no elements when iterated, or contains null, empty, blank, or comment-only elements or an element that ends inside an unterminated block comment, or repeats a property name after stripping surrounding whitespace and control padding"
                 }
               ]
             },
@@ -34555,7 +34744,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if propNames is null, empty, yields no elements when iterated, or contains null, empty, blank, or comment-only elements or an element that ends inside an unterminated block comment, or contains the same property name more than once, or if direction is null"
+                  "condition": "if propNames is null, empty, yields no elements when iterated, or contains null, empty, blank, or comment-only elements or an element that ends inside an unterminated block comment, or repeats a property name after stripping surrounding whitespace and control padding, or if direction is null"
                 }
               ]
             },
@@ -34573,7 +34762,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if orders is null, empty, yields no entries when iterated, contains a null entry, or contains null, empty, blank, or comment-only keys, keys that end inside an unterminated block comment, null values, or two distinct keys that are equal once surrounding whitespace padding is ignored (such as \"a\" and \" a\")"
+                  "condition": "if orders is null, empty, yields no entries when iterated, contains a null entry, or contains null, empty, blank, or comment-only keys, keys that end inside an unterminated block comment, null values, or two distinct keys that are equal once surrounding whitespace and control padding is ignored (such as \"a\" and \" a\")"
                 }
               ]
             }
@@ -34618,7 +34807,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if either property name is invalid, either direction is null, or both property names are equal once surrounding whitespace padding is ignored (\"a\" and \" a\")"
+                  "condition": "if either property name is invalid, either direction is null, or both property names are equal once surrounding whitespace and control padding is ignored (\"a\" and \" a\")"
                 }
               ],
               "javadoc_summary": "Internal factory used by Filters and Criteria to construct a 2-column ORDER BY clause without allocating an intermediate Map or re-validating formatted sort pairs.",
@@ -34678,7 +34867,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if any property name is invalid, any direction is null, or any two property names are equal once surrounding whitespace padding is ignored (\"a\" and \" a\")"
+                  "condition": "if any property name is invalid, any direction is null, or any two property names are equal once surrounding whitespace and control padding is ignored (\"a\" and \" a\")"
                 }
               ],
               "javadoc_summary": "Internal factory used by Filters and Criteria to construct a 3-column ORDER BY clause without allocating an intermediate Map or re-validating formatted sort pairs.",
@@ -37673,7 +37862,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if sql is null, empty, blank (including text of non-ASCII spaces or control characters only), or consists only of SQL comments; contains malformed placeholder text such as an unclosed #{...} marker; contains a named (:name) or MyBatis #{...} placeholder (in text that does not start with a recognized query keyword, any such marker outside quoted text and comments); contains a positional placeholder without a corresponding binding (including a ? outside quoted text and comments, or one that a query embedding the text would read as a placeholder, in text that does not start with a recognized query keyword); contains a ? whose visibility depends on whether block comments nest (a /* inside a bracketed identifier such as [a/*b] counts as a comment opener for this check); or contains an unterminated block comment"
+                  "condition": "if sql is null, empty, blank (including text of non-ASCII spaces or control characters only), or consists only of SQL comments; contains malformed placeholder text such as an unclosed #{...} marker; contains a named (:name) or MyBatis #{...} placeholder (in text that does not start with a recognized query keyword, any such marker outside quoted text and comments); contains a positional placeholder without a corresponding binding (including a ? outside quoted text and comments, or one that a query embedding the text would read as a placeholder, in text that does not start with a recognized query keyword); contains a ? whose visibility depends on whether block comments nest (a /* inside a bracketed identifier such as [a/*b] counts as a comment opener for this check); contains a ? on a line after a # that ParsedSql cannot classify as a MySQL comment or a PostgreSQL XOR operator; or contains an unterminated block comment or a MyBatis #{...} marker whose body holds a quote, comment or escape character (even inside a comment, where MyBatis still replaces it)"
                 }
               ]
             },
@@ -37697,7 +37886,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if sql is null, empty, blank (including text of non-ASCII spaces or control characters only), or consists only of SQL comments; parameters is null; the SQL contains malformed placeholder text such as an unclosed #{...} marker; the SQL contains a named (:name) or MyBatis #{...} placeholder (in text that does not start with a recognized query keyword, any such marker outside quoted text and comments); the number of positional placeholders differs from the number of bindings; a ? is commented out under only one of the flat and nesting readings of block comments (a /* inside a bracketed identifier such as [a/*b] counts as a comment opener for this check); the SQL is not a statement ParsedSql recognizes (a query such as SELECT, WITH, VALUES or TABLE, or a DML statement) but contains a ? outside quoted text and comments, or one that a query embedding the text would read as a placeholder (as after the bracketed identifier in COALESCE([O'Brien], ?)); an object-array binding contains a cycle; a binding is a NamedProperty (use an explicit SqlExpression for a column reference) or a SqlExpression that is blank, comment-only, starts with a clause or join connector, contains an unterminated block comment or contains parameter markers of its own (such as Filters#QME); a binding is any other Condition (a predicate, or a structured or builder-backed subquery), whose SQL would depend on the enclosing builder's policy; inlining changes which question marks are placeholders; or the SQL, after inlining the SqlExpression bindings, contains an unterminated block comment"
+                  "condition": "if sql is null, empty, blank (including text of non-ASCII spaces or control characters only), or consists only of SQL comments; parameters is null; the SQL contains malformed placeholder text such as an unclosed #{...} marker; the SQL contains a named (:name) or MyBatis #{...} placeholder (in text that does not start with a recognized query keyword, any such marker outside quoted text and comments); the number of positional placeholders differs from the number of bindings; a ? sits on a line after a # that ParsedSql cannot classify as a MySQL comment or a PostgreSQL XOR operator; a ? is commented out under only one of the flat and nesting readings of block comments (a /* inside a bracketed identifier such as [a/*b] counts as a comment opener for this check); the SQL is not a statement ParsedSql recognizes (a query such as SELECT, WITH, VALUES or TABLE, or a DML statement) but contains a ? outside quoted text and comments, or one that a query embedding the text would read as a placeholder (as after the bracketed identifier in COALESCE([O'Brien], ?)); an object-array binding contains a cycle; a binding is a NamedProperty (use an explicit SqlExpression for a column reference) or a SqlExpression that is blank, comment-only, starts with a clause or join connector, contains an unterminated block comment or contains parameter markers of its own (such as Filters#QME); a binding is any other Condition (a predicate, or a structured or builder-backed subquery), whose SQL would depend on the enclosing builder's policy; inlining changes which question marks are placeholders; or the SQL, after inlining the SqlExpression bindings, contains an unterminated block comment or a MyBatis #{...} marker whose body holds a quote, comment or escape character (even inside a comment, where MyBatis still replaces it)"
                 }
               ]
             },
@@ -37726,7 +37915,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if sql is null, empty, blank (including text of non-ASCII spaces or control characters only), or consists only of SQL comments; contains malformed placeholder text such as an unclosed #{...} marker; contains a named (:name) or MyBatis #{...} placeholder (in text that does not start with a recognized query keyword, any such marker outside quoted text and comments); contains a positional placeholder without a corresponding binding (including a ? outside quoted text and comments, or one that a query embedding the text would read as a placeholder, in text that does not start with a recognized query keyword); contains a ? whose visibility depends on whether block comments nest (a /* inside a bracketed identifier such as [a/*b] counts as a comment opener for this check); or contains an unterminated block comment"
+                  "condition": "if sql is null, empty, blank (including text of non-ASCII spaces or control characters only), or consists only of SQL comments; contains malformed placeholder text such as an unclosed #{...} marker; contains a named (:name) or MyBatis #{...} placeholder (in text that does not start with a recognized query keyword, any such marker outside quoted text and comments); contains a positional placeholder without a corresponding binding (including a ? outside quoted text and comments, or one that a query embedding the text would read as a placeholder, in text that does not start with a recognized query keyword); contains a ? whose visibility depends on whether block comments nest (a /* inside a bracketed identifier such as [a/*b] counts as a comment opener for this check); contains a ? on a line after a # that ParsedSql cannot classify as a MySQL comment or a PostgreSQL XOR operator; or contains an unterminated block comment or a MyBatis #{...} marker whose body holds a quote, comment or escape character (even inside a comment, where MyBatis still replaces it)"
                 }
               ]
             },
@@ -38201,14 +38390,14 @@
                 {
                   "name": "columnNames",
                   "type": "String[]",
-                  "javadoc": "variable number of column names to join on. All columns must exist in both tables with identical names. Must not be null or empty, and individual names must not be null, empty, or blank. Names must be unqualified (cannot contain a .) and must each be a single, optionally quoted, column name (cannot contain ,, (, or ); an unquoted name also no whitespace or other non-identifier character such as -, and no leading digit). Quoted names use \"...\", `...` or [...]; a single-quoted '...' item is a string literal and is rejected.",
+                  "javadoc": "variable number of column names to join on. All columns must exist in both tables with identical names. Must not be null or empty, and individual names must not be null, empty, or blank. Names must be unqualified (cannot contain a .) and must each be a single, optionally quoted, column name (cannot contain ,, (, or ); an unquoted name also no inner whitespace or other non-identifier character such as -, and no numeric literal). Surrounding whitespace is allowed and kept: #columnNames() reports it, and #toSql(NamingPolicy) shows it as a single space; a query builder renders the bare name. Quoted names use \"...\", `...` or [...]; a single-quoted '...' item is a string literal and is rejected.",
                   "nullability": "unspecified"
                 }
               ],
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if columnNames is null, empty, contains a null, empty, or blank entry, a qualified (dotted) column name, unquoted non-whitespace control characters, a name with unmatched quotes or brackets, quotes/brackets that do not delimit the whole name, an unquoted dollar-quote delimiter ($$ or $tag$), a quoted name with an ambiguous backslash-escaped closing quote or an escaped ]] followed by a SQL comment token or quote delimiter, a name containing ,, (, or ), an unquoted name containing whitespace or another character that cannot appear in an unquoted identifier (such as ;, ?, *, : or -), an unquoted name starting with a digit or containing a positional parameter marker such as $1, a single-quoted ('...') name, or an unquoted name containing a SQL comment token (--, //, # outside a ##name identifier, or /*), including the start of a closed or nested block comment"
+                  "condition": "if columnNames is null, empty, contains a null, empty, or blank entry, a qualified (dotted) column name, unquoted non-whitespace control characters, a name with unmatched quotes or brackets, quotes/brackets that do not delimit the whole name, an unquoted dollar-quote delimiter ($$ or $tag$), a quoted name with an ambiguous backslash-escaped closing quote or an escaped ]] followed by a SQL comment token or quote delimiter, a name containing ,, (, or ), an unquoted name containing whitespace or another character that cannot appear in an unquoted identifier (such as ;, ?, *, : or -), a numeric literal or an unquoted name containing a positional parameter marker such as $1, a single-quoted ('...') name, or an unquoted name containing a SQL comment token (--, //, # outside a ##name identifier, or /*), including the start of a closed or nested block comment"
                 }
               ]
             },
@@ -38219,14 +38408,14 @@
                 {
                   "name": "columnNames",
                   "type": "Collection<String>",
-                  "javadoc": "collection of column names to join on. Must not be null or empty, and individual names must not be null, empty, or blank. Names must be unqualified (cannot contain a .) and must each be a single, optionally quoted, column name (cannot contain ,, (, or ); an unquoted name also no whitespace or other non-identifier character such as -, and no leading digit). Quoted names use \"...\", `...` or [...]; a single-quoted '...' item is a string literal and is rejected. The collection is read once and snapshotted. Order matters for some databases; use a LinkedHashSet or List to preserve insertion order.",
+                  "javadoc": "collection of column names to join on. Must not be null or empty, and individual names must not be null, empty, or blank. Names must be unqualified (cannot contain a .) and must each be a single, optionally quoted, column name (cannot contain ,, (, or ); an unquoted name also no inner whitespace or other non-identifier character such as -, and no numeric literal). Surrounding whitespace is allowed and kept: #columnNames() reports it, and #toSql(NamingPolicy) shows it as a single space; a query builder renders the bare name. Quoted names use \"...\", `...` or [...]; a single-quoted '...' item is a string literal and is rejected. The collection is read once and snapshotted. Order matters for some databases; use a LinkedHashSet or List to preserve insertion order.",
                   "nullability": "unspecified"
                 }
               ],
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if columnNames is null, empty, yields no elements when iterated, contains a null, empty, or blank entry, a qualified (dotted) column name, unquoted non-whitespace control characters, a name with unmatched quotes or brackets, quotes/brackets that do not delimit the whole name, an unquoted dollar-quote delimiter ($$ or $tag$), a quoted name with an ambiguous backslash-escaped closing quote or an escaped ]] followed by a SQL comment token or quote delimiter, a name containing ,, (, or ), an unquoted name containing whitespace or another character that cannot appear in an unquoted identifier (such as ;, ?, *, : or -), an unquoted name starting with a digit or containing a positional parameter marker such as $1, a single-quoted ('...') name, or an unquoted name containing a SQL comment token (--, //, # outside a ##name identifier, or /*), including the start of a closed or nested block comment"
+                  "condition": "if columnNames is null, empty, yields no elements when iterated, contains a null, empty, or blank entry, a qualified (dotted) column name, unquoted non-whitespace control characters, a name with unmatched quotes or brackets, quotes/brackets that do not delimit the whole name, an unquoted dollar-quote delimiter ($$ or $tag$), a quoted name with an ambiguous backslash-escaped closing quote or an escaped ]] followed by a SQL comment token or quote delimiter, a name containing ,, (, or ), an unquoted name containing whitespace or another character that cannot appear in an unquoted identifier (such as ;, ?, *, : or -), a numeric literal or an unquoted name containing a positional parameter marker such as $1, a single-quoted ('...') name, or an unquoted name containing a SQL comment token (--, //, # outside a ##name identifier, or /*), including the start of a closed or nested block comment"
                 }
               ]
             }
@@ -38335,7 +38524,7 @@
               "throws": [
                 {
                   "type": "java.lang.IllegalArgumentException",
-                  "condition": "if condition is null, or is or contains a condition with a null operator, a Criteria, a standalone SubQuery, another clause, an ON/USING condition, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a SqlExpression whose text begins with a SQL clause keyword or with ON/USING, or a SqlExpression with no SQL tokens or an unterminated block comment — none of which can be nested inside a clause. An empty Junction is accepted and renders its Boolean identity (for example WHERE 1 = 1)"
+                  "condition": "if condition is null, or is or contains a condition with a null operator, a Criteria, a standalone SubQuery, another clause, an ON/USING condition, an ANY/ALL/SOME quantified-subquery operand (a comparison wrapping one, such as a = ANY (subquery), is accepted), a SqlExpression whose text begins with a recognized clause (such as WHERE) or with ON/USING, or a SqlExpression with no SQL tokens, an unterminated block comment, or a MyBatis #{...} marker whose body holds a quote, comment or escape character (or an escaped \\#{) — none of which can be nested inside a clause. An empty Junction is accepted and renders its Boolean identity (for example WHERE 1 = 1)"
                 }
               ]
             }

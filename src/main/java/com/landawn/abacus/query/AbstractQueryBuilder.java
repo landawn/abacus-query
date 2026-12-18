@@ -36,6 +36,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -137,7 +138,13 @@ import com.landawn.abacus.util.u.Optional;
  * so it cannot hide a following clause or closing parenthesis. {@link #append(String)} remains a verbatim
  * escape hatch. Set-operation operands and builder-backed subqueries reject semicolons outside quoted
  * text and comments, including a final statement terminator. Complete-fragment boundary checks consider
- * both ordinary SQL strings and backslash-escaped strings, with PostgreSQL {@code E'...'} retaining escapes.
+ * both ordinary SQL strings and backslash-escaped strings. In the statement-terminator check a PostgreSQL
+ * {@code E'...'} string retains its escapes only for a PostgreSQL target (the dialect-agnostic default reads it both
+ * ways), since other databases read {@code E} as a name followed by an ordinary string. Outside the PostgreSQL and
+ * MySQL families (the default included) a builder's trailing line comment terminator and SQL comment guard read it
+ * both ways, and a raw predicate is emitted as written from an {@code E'...'} string that the two readings end
+ * differently when the text also holds a comment opener, so {@code where("id IN (SELECT E'\\' FROM u) -- '")} ends in
+ * a line feed there.
  * For PostgreSQL, H2 and the dialect-agnostic default they also read dollar-quoted strings ({@code $$...$$} and
  * {@code $tag$...$tag$}; only {@code $$...$$} on H2) as quoted text, as do the comment guard and the trailing
  * line comment terminator, so the comment in {@code $$'$$ -- c} is found; outside the MySQL family, a raw
@@ -152,7 +159,10 @@ import com.landawn.abacus.util.u.Optional;
  *
  * <p>Raw predicates with an unterminated block comment are rejected before tokenization so a
  * later predicate cannot disappear with the comment. The trailing-line-comment check also accounts
- * for nested block comments. Use an explicit dialect when the meaning of {@code ##} matters.
+ * for nested block comments. Use an explicit dialect when the meaning of {@code ##} matters. The dialect-agnostic
+ * default does not read H2's {@code //} line comments: it reads {@code //} as PostgreSQL's operator, so a trailing
+ * {@code //} comment is neither ended with a line feed nor skipped when a table alias is inferred
+ * ({@code from("acct a // b")} infers alias {@code b}); use an explicit H2 dialect for fragments with {@code //} comments.
  * By default the builder protects a following clause against a possible MySQL comment, while
  * preserving global temporary tables in recognized table positions.</p>
  *
@@ -570,6 +580,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * truncation only.</p>
      */
     protected StringBuilder _sb; //NOSONAR
+
+    // Prefix ending at an already emitted '}'. Invalidate it whenever existing SQL changes.
+    private QueryUtil.MyBatisMarkerContext _markerPrefix;
 
     /** The entity class associated with this query for property-to-column mapping, if any. */
     protected Class<?> _entityClass; //NOSONAR
@@ -1391,20 +1404,28 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * {@code address ad}) would read the SAME row: listing the reference once silently maps both properties to one
      * address, and listing it twice is a "not unique table/alias" error. Neither is what the caller wants, so this is
      * rejected with a pointed exception; such properties must be selected through explicit joins with distinct aliases.
-     * A reference already in {@code tableRefs} from elsewhere (the primary table, or another selection) is not repeated.</p>
+     * The same holds for one sub-entity property of two different parent references (an {@code Account a} and an
+     * {@code Order o} that both include {@code address}, or a self-join {@code Account a}/{@code Account b}): one
+     * {@code address} reference would serve both parents. A reference already in {@code tableRefs} from elsewhere (the
+     * primary table, or another selection) is not repeated, and the same property of the same parent reference (one
+     * projection split across several selections) is listed once.</p>
      *
-     * @throws IllegalArgumentException if two listed sub-entity properties map to the same table reference, or if a listed
+     * @param parentReference the column qualifier of the parent entity's table reference (see
+     *        {@link #parentTableReference(Class, String, NamingPolicy)}); it tells a split projection of one parent from
+     *        another parent of the same class
+     * @throws IllegalArgumentException if two listed sub-entity properties of different paths or different parent
+     *         references map to the same table reference, or if a listed
      *         mapped table name is blank or comment-only, contains an unterminated block
      *         comment, or may end inside a line comment (see {@link #mayEndInsideTableNameLineComment(String)})
      */
-    private static void addSubEntityTableRefs(final Class<?> entityClass, final Map<String, Class<?>> listedSubEntityProps, final NamingPolicy namingPolicy,
-            final TableReferences tableRefs) {
+    private static void addSubEntityTableRefs(final Class<?> entityClass, final String parentReference, final Map<String, Class<?>> listedSubEntityProps,
+            final NamingPolicy namingPolicy, final TableReferences tableRefs) {
         if (listedSubEntityProps.isEmpty()) {
             return;
         }
 
-        // A projection can be split across several Selection instances. A second use of the
-        // same property is fine, but a different path must not silently read the same row.
+        // A projection can be split across several Selection instances. A second use of the same property of the same
+        // parent reference is fine, but a different path, or a different parent, must not silently read the same row.
         if (tableRefs.childPaths == null) {
             tableRefs.childPaths = new HashMap<>();
         }
@@ -1413,18 +1434,38 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             final String tableRef = addTableRef(tableRefs, entry.getValue(), tableAlias(entry.getValue()), namingPolicy);
             // "address address" and an unaliased "address" still identify the same row.
             final String qualifier = tableAliasOrName(entry.getValue(), namingPolicy);
-            final String otherPropName = tableRefs.childPaths.putIfAbsent(new ChildReference(entityClass, qualifier), entry.getKey());
+            final ChildReference owner = new ChildReference(entityClass, parentReference, entry.getKey());
+            final ChildReference other = tableRefs.childPaths.putIfAbsent(qualifier, owner);
 
-            if (otherPropName != null && !otherPropName.equals(entry.getKey())) {
-                throw new IllegalArgumentException("Sub-entity properties '" + otherPropName + "' and '" + entry.getKey() + "' of "
-                        + entityClass.getSimpleName() + " map to the same table reference '" + tableRef
+            if (other == null || other.parentReference().equals(parentReference) && other.path().equals(entry.getKey())) {
+                continue;
+            }
+
+            if (other.parentReference().equals(parentReference)) {
+                throw new IllegalArgumentException("Sub-entity properties '" + other.path() + "' and '" + entry.getKey() + "' of " + entityClass.getSimpleName()
+                        + " map to the same table reference '" + tableRef
                         + "', so both would read the same row. Select them through explicit joins with distinct table aliases instead");
             }
+
+            throw new IllegalArgumentException("Sub-entity property '" + other.path() + "' of " + other.parent().getSimpleName() + " '"
+                    + other.parentReference() + "' and sub-entity property '" + entry.getKey() + "' of " + entityClass.getSimpleName() + " '" + parentReference
+                    + "' map to the same table reference '" + tableRef
+                    + "', so both would read the same row. Select them through explicit joins with distinct table aliases instead");
         }
     }
 
     /**
-     * Applies the checks of {@link #addSubEntityTableRefs(Class, Map, NamingPolicy, TableReferences)} to a select list whose FROM
+     * The column qualifier of a parent entity's table reference: its alias identifier, or the mapped table name when it
+     * has no alias. Two selections with the same qualifier read the same parent row (a split projection); different
+     * qualifiers are different parents, even of one class.
+     */
+    private static String parentTableReference(final Class<?> entityClass, final String tableAlias, final NamingPolicy namingPolicy) {
+        final String qualifier = tableReferenceQualifier(tableAlias);
+        return Strings.isNotEmpty(qualifier) ? qualifier : getTableName(entityClass, namingPolicy);
+    }
+
+    /**
+     * Applies the checks of {@link #addSubEntityTableRefs(Class, String, Map, NamingPolicy, TableReferences)} to a select list whose FROM
      * clause the caller writes: its sub-entity columns are still qualified with each sub-entity's own table reference, so
      * two properties mapped to the same reference would read the same row whatever FROM clause follows.
      *
@@ -1434,18 +1475,20 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      */
     private static void checkSubEntityTableRefs(final Class<?> entityClass, final Map<String, Class<?>> listedSubEntityProps, final NamingPolicy namingPolicy) {
         if (!listedSubEntityProps.isEmpty()) {
-            addSubEntityTableRefs(entityClass, listedSubEntityProps, namingPolicy, new TableReferences(listedSubEntityProps.size()));
+            // A single parent: its reference only has to be the same for every listed property.
+            addSubEntityTableRefs(entityClass, "", listedSubEntityProps, namingPolicy, new TableReferences(listedSubEntityProps.size()));
         }
     }
 
-    private record ChildReference(Class<?> parent, String table) {
+    /** The parent reference and property path that first listed a sub-entity table reference. */
+    private record ChildReference(Class<?> parent, String parentReference, String path) {
     }
 
     /** A generated FROM clause retains declaration order and has one table for each column qualifier. */
     private static final class TableReferences {
         private final Map<String, String> byQualifier;
         private final List<String> declarations;
-        private Map<ChildReference, String> childPaths;
+        private Map<String, ChildReference> childPaths;
 
         TableReferences(final int size) {
             byQualifier = HashMap.newHashMap(size);
@@ -1465,9 +1508,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         final String tableName = getTableName(entityClass, namingPolicy);
         checkTableNameNotBlank(tableName, "tableName");
 
-        if (QueryUtil.hasUnterminatedBlockComment(tableName)) {
-            throw new IllegalArgumentException("tableName must not contain an unterminated block comment: " + tableName);
-        }
+        checkNoUnterminatedBlockComment("tableName", tableName);
 
         if (mayEndInsideTableNameLineComment(tableName)) {
             throw new IllegalArgumentException(lineCommentTableNameRejection(tableName));
@@ -1929,7 +1970,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * {@link #lexicalReadings(String, boolean, boolean)} (both string-escape conventions outside MySQL; under the
      * dialect-agnostic default also a {@code ##} that opens a MySQL hash comment), see
      * {@link #withFailClosedVariants(LexicalReading[], String)}. Outside MySQL a {@code ##} pair is otherwise one operator
-     * token, so the second {@code '#'} of PostgreSQL's {@code p ## l} cannot open a comment that hides a later {@code ;}.</p>
+     * token, so the second {@code '#'} of PostgreSQL's {@code p ## l} cannot open a comment that hides a later {@code ;}.
+     * A PostgreSQL {@code E'...'} escape string keeps its backslash escapes only for a PostgreSQL target; other explicit
+     * targets read {@code E} as a name before an ordinary string, and the dialect-agnostic default reads it both ways.</p>
      *
      * @param query the non-{@code null} query text to inspect
      * @return {@code true} if an unquoted, uncommented semicolon occurs
@@ -1941,9 +1984,42 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
         final FragmentScan scan = scanContext(query);
         final FragmentScan alternative = standardScan(query, scan);
+        // E'...' is a PostgreSQL-only escape string. SQL Server, SQLite, Oracle, DB2 and H2 read "E'\'" as the name E and
+        // the complete literal '\', so "SELECT E'\' FROM u); DELETE FROM accounts; SELECT ('a'" hides its ';' only from the
+        // escape-string reading. Explicit non-PostgreSQL targets therefore use the plain reading of E instead; the
+        // dialect-agnostic default uses both (fail closed). MySQL escapes every string, so its E prefix changes nothing.
+        final boolean plainEscapeStrings = _dialectFamily != DialectFamily.MYSQL && !isPostgres() && containsEscapeStringPrefix(query);
+        final boolean escapeStrings = !plainEscapeStrings || _dialectFamily == DialectFamily.DEFAULT;
 
         for (final LexicalReading reading : withFailClosedVariants(lexicalReadings(query, true, true), query)) {
-            if (containsStatementTerminator(query, reading, scan) || alternative != null && containsStatementTerminator(query, reading, alternative)) {
+            // A backslash-escape reading escapes every string already, so it has no separate plain-E variant.
+            final boolean plainVariant = plainEscapeStrings && !reading.backslashEscapes();
+
+            if ((!plainVariant || escapeStrings) && containsStatementTerminator(query, reading, scan, alternative)
+                    || plainVariant && containsStatementTerminator(query, reading.withPlainEscapeStrings(), scan, alternative)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private boolean containsStatementTerminator(final String query, final LexicalReading reading, final FragmentScan scan, final FragmentScan alternative) {
+        return containsStatementTerminator(query, reading, scan) || alternative != null && containsStatementTerminator(query, reading, alternative);
+    }
+
+    /**
+     * Whether {@code sql} holds a single-quoted literal with a standalone {@code E}/{@code e} prefix whose reading depends on
+     * the target (see {@link LexicalReading#withPlainEscapeStrings()}): only a backslash inside can make the two readings
+     * differ, so text without one answers {@code false} at once.
+     */
+    private static boolean containsEscapeStringPrefix(final String sql) {
+        if (sql.indexOf('\\') < 0) {
+            return false;
+        }
+
+        for (int quote = sql.indexOf('\''); quote >= 0; quote = sql.indexOf('\'', quote + 1)) {
+            if (SqlParser.isSqlEscapeStringPrefix(sql, quote)) {
                 return true;
             }
         }
@@ -3220,7 +3296,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @throws IllegalStateException if this builder is closed, does not represent a SELECT query, or a select
      *                               modifier has already been set for the current SELECT segment
      * @throws IllegalArgumentException if {@code expressions} contains an unterminated block comment ({@code /*} without
-     *                                  a closing {@code *}{@code /})
+     *                                  a closing {@code *}{@code /}) or an ambiguous MyBatis marker
+     *                                  (see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)})
      */
     public This distinctOn(final String expressions) {
         assertNotClosed();
@@ -3237,8 +3314,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
         // An unclosed "/*" is most likely a typo: as comment-only text it would silently become a plain DISTINCT, and
         // otherwise it comments out the closing parenthesis and the select list. Reject it, as Criteria.Builder does.
-        if (expressions != null && QueryUtil.hasUnterminatedBlockComment(expressions)) {
-            throw new IllegalArgumentException("expressions must not contain an unterminated block comment: " + expressions);
+        if (expressions != null) {
+            checkNoUnterminatedBlockComment("expressions", expressions);
         }
 
         return selectModifier(distinctOnModifier(expressions));
@@ -3312,7 +3389,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @throws IllegalStateException if this builder is closed, or if a non-empty modifier is supplied and this builder
      *         does not represent a SELECT query or already has a modifier for the current SELECT segment
      * @throws IllegalArgumentException if {@code selectModifier} is non-empty but blank (whitespace only), or contains an unterminated
-     *         block comment
+     *         block comment or an ambiguous MyBatis marker (see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)})
      */
     public This selectModifier(final String selectModifier) {
         assertNotClosed();
@@ -3333,9 +3410,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         checkSqlFragmentNotBlank(selectModifier, "selectModifier");
 
         // An open "/*" would comment out the select list and every clause after it (appendSqlFragment only ends line comments).
-        if (QueryUtil.hasUnterminatedBlockComment(selectModifier)) {
-            throw new IllegalArgumentException("selectModifier must not contain an unterminated block comment: " + selectModifier);
-        }
+        checkNoUnterminatedBlockComment("selectModifier", selectModifier);
 
         // On H2 a DISTINCT ON list ending in a '//' comment would comment out its own ')': see h2SelectModifier.
         _selectModifier = h2SelectModifier(selectModifier);
@@ -3351,6 +3426,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             // Terminate a trailing line comment ("DISTINCT -- x") so it cannot swallow the select list and
             // every clause after it.
             final String insertion = endsInsideLineComment(_selectModifier) ? " " + _selectModifier + "\n" : " " + _selectModifier;
+            _markerPrefix = null;
             _sb.insert(_selectKeywordEndIdx, insertion);
             if (!_hasSetOperation && _firstProjectionEnd >= 0) {
                 _firstProjectionEnd += insertion.length();
@@ -3376,7 +3452,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *                               {@code select()}, or {@code from(...)} was already called for this query segment
      * @throws IllegalArgumentException if {@code tableNames} is {@code null} or empty, contains a {@code null}, empty, or blank element,
      *         an element consisting only of comments or control and space characters,
-     *         or an element that contains an unterminated block comment,
+     *         or an element that contains an unterminated block comment or an ambiguous MyBatis marker,
      *         if an {@code INSERT ... SELECT} projection names a sub-entity property (see {@link #into(String)}),
      *         or if a staged select column name contains a SQL comment token
      *         or has an explicit top-level {@code AS} alias containing a quote character, line break, or SQL comment token,
@@ -3415,7 +3491,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *                               {@code select()}, or {@code from(...)} was already called for this query segment
      * @throws IllegalArgumentException if {@code tableNames} is {@code null} or empty, contains a {@code null}, empty, or blank element,
      *         an element consisting only of comments or control and space characters,
-     *         or an element that contains an unterminated block comment,
+     *         or an element that contains an unterminated block comment or an ambiguous MyBatis marker,
      *         if an {@code INSERT ... SELECT} projection names a sub-entity property (see {@link #into(String)}),
      *         or if a staged select column name contains a SQL comment token
      *         or has an explicit top-level {@code AS} alias containing a quote character, line break, or SQL comment token,
@@ -3475,7 +3551,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
             if (fromClauseRejection == null) {
                 if (QueryUtil.hasUnterminatedBlockComment(normalizedTableName)) {
-                    fromClauseRejection = "tableNames[" + idx + "] must not contain an unterminated block comment: " + normalizedTableName;
+                    fromClauseRejection = unterminatedBlockCommentRejection("tableNames[" + idx + "]", normalizedTableName);
                 } else if (!hasTableReferenceToken(normalizedTableName, sqlDialect)) {
                     fromClauseRejection = "tableNames[" + idx + "] must contain more than comments: " + normalizedTableName;
                 }
@@ -3506,7 +3582,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @throws IllegalStateException if this builder is closed, if the current operation is not {@code QUERY}, no columns have been set by
      *                               {@code select()}, or {@code from(...)} was already called for this query segment
      * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, or blank, consists only of control or space characters,
-     *         contains only comments, or contains an unterminated block comment,
+     *         contains only comments, or contains an unterminated block comment or an ambiguous MyBatis marker
+     *         (see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)}),
      *         if an {@code INSERT ... SELECT} projection names a sub-entity property (see {@link #into(String)}),
      *         or if a staged select column name contains a SQL comment token
      *         or has an explicit top-level {@code AS} alias containing a quote character, line break, or SQL comment token,
@@ -4038,6 +4115,31 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     }
 
     /**
+     * Pays one owed connector with the ON condition rendered into {@code _sb} from {@code conditionStart} on, and adds the
+     * connectors owed by qualified JOINs that the condition itself opens at its top level: in
+     * {@code join("b").on("b.id = a.id JOIN d")} the raw condition continues the FROM clause with a JOIN of {@code d} that
+     * has no connector yet, as {@code append("ON b.id = a.id JOIN d")} would.
+     */
+    private void payJoinConnectorWithCondition(final int conditionStart) {
+        setOwedJoinConnectors(joinConnectorsAfterCondition(conditionStart, pendingJoinConnectors() - 1));
+    }
+
+    /**
+     * Counts the connectors still owed after a rendered ON condition. Include pending outer joins in the scan so
+     * a top-level comma in {@code join("b JOIN c").on("c.id = b.id, d")} ends the unpaid JOIN of {@code b}.
+     * One structured ON call pays only its own connector.
+     */
+    private int joinConnectorsAfterCondition(final int conditionStart, final int remaining) {
+        for (int i = conditionStart, len = _sb.length(); i < len; i++) {
+            final char ch = _sb.charAt(i);
+            if (ch == 'j' || ch == 'J' || remaining > 0 && ch == ',') {
+                return Math.max(remaining, owedJoinConnectors(_sb.substring(conditionStart), remaining));
+            }
+        }
+        return remaining;
+    }
+
+    /**
      * Counts the top-level {@code ON}/{@code USING} connectors that a raw JOIN expression still owes on this builder's
      * target server once its own connectors are paid, for a builder JOIN that itself owes {@code initialOwed} connectors
      * (1 for a qualified JOIN, 0 for a CROSS or NATURAL JOIN, whose fragment is complete unless a nested qualified JOIN in
@@ -4059,15 +4161,197 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * for the counting rule).</p>
      */
     private int owedJoinConnectors(final String joinExpr, final int initialOwed) {
-        // Count JOINs and connectors in the same SQL. Only an unconditional executable comment
-        // on a known MySQL-family target can supply a required ON or USING.
+        // Only an unconditional executable comment on a known MySQL-family target can supply a required ON or USING.
+        int owed = -1;
         if (_dialectFamily == DialectFamily.MYSQL && joinExpr.contains("/*!")) {
             final String executable = QueryUtil.exposeUnconditionalMySqlComments(joinExpr);
             if (executable != null) {
-                return countJoinConnectors(executable, initialOwed);
+                owed = countJoinConnectors(executable, initialOwed);
             }
         }
-        return countJoinConnectors(joinExpr, initialOwed);
+        if (owed < 0) {
+            owed = countJoinConnectors(joinExpr, initialOwed);
+        }
+
+        // Fail closed in the other direction: a JOIN in ANY executable comment ("b /*!50000 JOIN c */", "/*M! JOIN c */",
+        // or "/*! JOIN c */" on the default dialect, which may target MySQL/MariaDB) may run and then owes a connector,
+        // so every exposure that owes more wins. The larger count keeps a connector that only such a comment supplies
+        // from counting ("b JOIN c /*!99999 ON 1=1 */" stays incomplete).
+        if ((_dialectFamily == DialectFamily.MYSQL || _dialectFamily == DialectFamily.DEFAULT) && owed != UNSATISFIABLE_JOIN_CONNECTORS
+                && joinExpr.indexOf('!') >= 0) {
+            final int[] mostOwed = { owed };
+            QueryUtil.matchesExecutableComment(joinExpr, sql -> {
+                mostOwed[0] = Math.max(mostOwed[0], countJoinConnectors(sql, initialOwed));
+                return mostOwed[0] == UNSATISFIABLE_JOIN_CONNECTORS;
+            });
+            owed = mostOwed[0];
+
+            if (owed != UNSATISFIABLE_JOIN_CONNECTORS) {
+                owed = Math.max(owed, mostOwedUnderExecutableCommentVersions(joinExpr, initialOwed));
+            }
+        }
+        return owed;
+    }
+
+    /**
+     * The most connectors {@code joinExpr} owes on any one MySQL or MariaDB server version: exposing every executable
+     * comment at once (see {@link #owedJoinConnectors(String, int)}) lets a connector in one version-gated comment pay
+     * for a JOIN in another, as in {@code "b /*!50000 JOIN c *}{@code / /*!99999 ON 1 = 1 *}{@code /"}, where MySQL 8 runs
+     * {@code b JOIN c} without the ON. A server runs exactly the unversioned comments, those whose version is at most its
+     * own, and (MariaDB only) the {@code /*M!} ones under the same rule, so each such cut is counted and the largest wins.
+     * Returns {@code -1} when the text has no executable comment.
+     */
+    private int mostOwedUnderExecutableCommentVersions(final String joinExpr, final int initialOwed) {
+        final List<long[]> comments = executableCommentsWithJoin(joinExpr);
+        if (comments == null) {
+            return -1;
+        }
+
+        final Set<Long> versions = executableCommentVersions(comments);
+
+        // Each cut is a linear count. Text with more distinct versions than any real script uses fails closed (see
+        // exceedsExecutableCommentVersionLimit for the message).
+        if (versions.size() > MAX_EXECUTABLE_COMMENT_VERSIONS) {
+            return UNSATISFIABLE_JOIN_CONNECTORS;
+        }
+
+        final List<Long> cuts = new ArrayList<>(versions.size() + 1);
+        cuts.add(-1L);
+        cuts.addAll(versions);
+        int mostOwed = -1;
+
+        for (int mariaDb = 0; mariaDb <= 1; mariaDb++) {
+            for (final long cut : cuts) {
+                final char[] chars = joinExpr.toCharArray();
+                for (final long[] comment : comments) {
+                    if (runsOnServerVersion(comment, cut, mariaDb == 1)) {
+                        Arrays.fill(chars, (int) comment[0], (int) comment[1], ' ');
+                        if (comment[2] >= 0) {
+                            chars[(int) comment[2]] = ' ';
+                            chars[(int) comment[2] + 1] = ' ';
+                        }
+                    }
+                }
+                mostOwed = Math.max(mostOwed, countJoinConnectors(new String(chars), initialOwed));
+                if (mostOwed == UNSATISFIABLE_JOIN_CONNECTORS) {
+                    return mostOwed;
+                }
+            }
+        }
+
+        return mostOwed;
+    }
+
+    /** More distinct executable-comment versions than this make {@link #mostOwedUnderExecutableCommentVersions(String, int)} fail closed. */
+    private static final int MAX_EXECUTABLE_COMMENT_VERSIONS = 16;
+
+    /**
+     * Whether a MySQL ({@code mariaDb == false}) or MariaDB server whose version is {@code cut} (-1: older than every
+     * versioned comment) runs the executable comment {@code comment} of {@link #executableCommentsWithJoin(String)}:
+     * MySQL runs the unversioned {@code /*!} comments and those whose version is at most its own, and ignores
+     * {@code /*M!}. MariaDB runs both kinds under the same rule, except that it ignores a MySQL-style {@code /*!NNNNN}
+     * comment numbered 50700 to 99999 (documented in MariaDB's "Comment Syntax": MySQL 5.7 features it has not ported;
+     * {@code /*M!50701} still runs). So in {@code b /*M!100000 LEFT JOIN c *}{@code / /*!50701 ON c.id = b.id *}{@code /}
+     * the ON never pays for MariaDB's JOIN of {@code c}.
+     */
+    private static boolean runsOnServerVersion(final long[] comment, final long cut, final boolean mariaDb) {
+        final long version = comment[3];
+
+        if (version > cut) {
+            return false;
+        }
+
+        if (comment[4] == 1) {
+            return mariaDb;
+        }
+
+        return !mariaDb || version < 50700 || version > 99999;
+    }
+
+    private static Set<Long> executableCommentVersions(final List<long[]> comments) {
+        final Set<Long> versions = new TreeSet<>();
+
+        for (final long[] comment : comments) {
+            if (comment[3] >= 0) {
+                versions.add(comment[3]);
+            }
+        }
+
+        return versions;
+    }
+
+    /**
+     * Whether {@code joinExpr} was rejected as unsatisfiable only because a JOIN sits in its executable comments among more
+     * than {@link #MAX_EXECUTABLE_COMMENT_VERSIONS} distinct versions (see
+     * {@link #mostOwedUnderExecutableCommentVersions(String, int)}), not because of a top-level comma.
+     */
+    private static boolean exceedsExecutableCommentVersionLimit(final String joinExpr) {
+        final List<long[]> comments = joinExpr.indexOf('!') < 0 ? null : executableCommentsWithJoin(joinExpr);
+        return comments != null && executableCommentVersions(comments).size() > MAX_EXECUTABLE_COMMENT_VERSIONS;
+    }
+
+    /**
+     * The executable comments of {@code joinExpr}, each as {opener start, body start, closer start or -1, version or -1,
+     * 1 if MariaDB-only}, or {@code null} if it has none or none holds a {@code JOIN}/{@code STRAIGHT_JOIN} keyword: only a
+     * JOIN inside a comment can make a server version owe more than the text without them (exposing connectors alone
+     * pays more, never less). The keyword must stand as a word ({@code b.job_id} or {@code adjoin} is no JOIN); the start
+     * of a comment body counts as a word boundary ({@code /*!50001JOIN c *}{@code /}).
+     */
+    private static List<long[]> executableCommentsWithJoin(final String joinExpr) {
+        final String exposed = QueryUtil.withExecutableCommentDelimitersBlanked(joinExpr);
+        if (exposed == null) {
+            return null;
+        }
+
+        // The blanked characters are exactly each comment's delimiters: "/*", an optional 'M', '!', the version digits and "*/".
+        final List<long[]> comments = new ArrayList<>();
+        for (int i = 0, len = joinExpr.length(); i < len; i++) {
+            if (exposed.charAt(i) == joinExpr.charAt(i)) {
+                continue;
+            }
+
+            if (joinExpr.startsWith("*/", i) && !comments.isEmpty() && comments.getLast()[2] < 0) {
+                comments.getLast()[2] = i;
+                i++;
+                continue;
+            }
+
+            int body = i + 2;
+            final boolean mariaDbOnly = joinExpr.charAt(body) == 'M' || joinExpr.charAt(body) == 'm';
+            body += mariaDbOnly ? 2 : 1;
+            final int digits = body;
+            while (body < len && joinExpr.charAt(body) >= '0' && joinExpr.charAt(body) <= '9') {
+                body++;
+            }
+            // More digits than any server version has: no server runs it.
+            final long version = body == digits ? -1 : body - digits > 12 ? Long.MAX_VALUE : Long.parseLong(joinExpr.substring(digits, body));
+            comments.add(new long[] { i, body, -1, version, mariaDbOnly ? 1 : 0 });
+            i = body - 1;
+        }
+
+        for (final long[] comment : comments) {
+            final int end = comment[2] < 0 ? joinExpr.length() : (int) comment[2];
+            for (int i = (int) comment[1]; i < end; i++) {
+                final char ch = joinExpr.charAt(i);
+                // Match the MySQL reading used to expose this body. Neither a quoted value nor a bind
+                // parameter named JOIN requires evaluating the version cuts.
+                if (ch == '\'' || ch == '"' || ch == '`') {
+                    i = QueryUtil.endOfMySqlQuote(joinExpr, i, ch != '`') - 1;
+                    continue;
+                }
+                final int parameterEnd = bindParameterEnd(joinExpr, i);
+                if (parameterEnd != i) {
+                    i = parameterEnd - 1;
+                    continue;
+                }
+                if ((ch == 'j' || ch == 'J' || ch == 's' || ch == 'S') && (i == comment[1] || isAliasKeywordBoundary(joinExpr, i - 1))
+                        && (isSqlWordAt(joinExpr, i, SK.JOIN) || isSqlWordAt(joinExpr, i, "STRAIGHT_JOIN"))) {
+                    return comments;
+                }
+            }
+        }
+
+        return null;
     }
 
     private int countJoinConnectors(final String joinExpr, final int initialOwed) {
@@ -4189,6 +4473,15 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         int lastTokenEnd = -1;
 
         for (int i = 0, len = joinExpr.length(); i < len; i++) {
+            final int bindParameterEnd = bindParameterEnd(joinExpr, i);
+
+            if (bindParameterEnd != i) {
+                lastTokenEnd = bindParameterEnd;
+                unconditionedJoinModifier = false;
+                i = bindParameterEnd - 1;
+                continue;
+            }
+
             final int next = skipScannedQuotedOrComment(joinExpr, i, reading, scan);
 
             if (next != i) {
@@ -4229,7 +4522,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                     return UNSATISFIABLE_JOIN_CONNECTORS;
                 }
                 unconditionedJoinModifier = false;
-            } else if (depth == 0 && isAliasKeywordBoundary(joinExpr, i - 1)) {
+            } else if (depth == 0 && isAliasKeywordBoundary(joinExpr, i - 1) && !followsJoinQualifier(joinExpr, lastTokenEnd)) {
                 if (isSqlWordAt(joinExpr, i, SK.ON) || isSqlWordAt(joinExpr, i, SK.USING)) {
                     // Do not return early on reaching 0: a subsequent unconditioned JOIN in the same fragment
                     // (e.g. "orders o ON o.user_id = u.id JOIN items i") re-opens owedConnectors. Also guard
@@ -4278,6 +4571,59 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         }
 
         return owedConnectors;
+    }
+
+    /**
+     * Whitespace and comments can separate a qualification dot from a column named JOIN, ON or USING.
+     * A trailing decimal point in a numeric operand ({@code x = 1. JOIN c}) still permits a keyword.
+     */
+    private static boolean followsJoinQualifier(final String text, final int lastTokenEnd) {
+        if (lastTokenEnd <= 0 || text.charAt(lastTokenEnd - 1) != '.') {
+            return false;
+        }
+
+        int before = lastTokenEnd - 2;
+        while (before >= 0 && text.charAt(before) >= '0' && text.charAt(before) <= '9') {
+            before--;
+        }
+        return before == lastTokenEnd - 2 || before >= 0 && isAliasIdentifierChar(text.charAt(before));
+    }
+
+    /**
+     * The index just past a bind-parameter token that starts at {@code index}, or {@code index} if none does: a named
+     * parameter {@code :name} (a {@code ':'} that is not half of a {@code ::} cast, followed by a name) or a MyBatis
+     * <code>#{...}</code> binding marker (see {@link #isMyBatisBindingMarker(String, int)} and
+     * {@link #multiLineMyBatisBindingMarkerEnd(String, int)}). The JOIN/connector scans read such a token as one opaque
+     * value, as the server does once it is bound: in {@code on("b.id = :join")} or <code>on("b.id = #{join}")</code> the
+     * parameter name is not a JOIN keyword, and the comma of <code>#{join, jdbcType=INTEGER}</code> is not a top-level
+     * comma. A {@code '#'} that the scan reads as a comment has already been skipped by then. ({@code @name} and
+     * {@code $1} need no rule: {@code '@'}/{@code '$'} continue a name, so the word after them is never at a keyword
+     * boundary, and {@code ?} has no name.)
+     */
+    private static int bindParameterEnd(final String sql, final int index) {
+        final char ch = sql.charAt(index);
+        final int len = sql.length();
+
+        if (ch == ':') {
+            if (index + 1 >= len || !isAliasIdentifierChar(sql.charAt(index + 1)) || index > 0 && sql.charAt(index - 1) == ':') {
+                return index;
+            }
+
+            int end = index + 1;
+
+            while (end < len && isAliasIdentifierChar(sql.charAt(end))) {
+                end++;
+            }
+
+            return end;
+        }
+
+        if (ch == '#') {
+            final int markerEnd = myBatisBindingMarkerEnd(sql, index, true);
+            return markerEnd > 0 ? markerEnd : index;
+        }
+
+        return index;
     }
 
     /** Reports whether a word that may sit before {@code JOIN} as a join modifier ({@code LEFT}, {@code OUTER}, {@code ANY}, ...) is at {@code index}. */
@@ -4356,31 +4702,49 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     /** Scans for a top-level {@code ON}/{@code USING} connector under one lexical reading. */
     private boolean containsTopLevelJoinCondition(final String joinExpr, final LexicalReading reading, final FragmentScan scan) {
         int depth = 0;
+        int lastTokenEnd = -1;
 
         for (int i = 0, len = joinExpr.length(); i < len; i++) {
+            final int bindParameterEnd = bindParameterEnd(joinExpr, i);
+
+            if (bindParameterEnd != i) {
+                lastTokenEnd = bindParameterEnd;
+                i = bindParameterEnd - 1;
+                continue;
+            }
+
             final int next = skipScannedQuotedOrComment(joinExpr, i, reading, scan);
 
             if (next != i) {
+                if (!isScannedCommentStart(joinExpr.charAt(i))) {
+                    lastTokenEnd = next;
+                }
                 i = next - 1;
                 continue;
             }
 
             if (isHashPairToken(joinExpr, i, reading)) {
+                lastTokenEnd = i + 2;
                 i++;
                 continue;
             }
 
             final char ch = joinExpr.charAt(i);
 
+            if (isWhitespaceOrSpaceChar(ch)) {
+                continue;
+            }
             if (ch == '(') {
                 depth++;
             } else if (ch == ')') {
                 if (depth > 0) {
                     depth--;
                 }
-            } else if (depth == 0 && isAliasKeywordBoundary(joinExpr, i - 1) && (isSqlWordAt(joinExpr, i, SK.ON) || isSqlWordAt(joinExpr, i, SK.USING))) {
+            } else if (depth == 0 && isAliasKeywordBoundary(joinExpr, i - 1) && !followsJoinQualifier(joinExpr, lastTokenEnd)
+                    && (isSqlWordAt(joinExpr, i, SK.ON) || isSqlWordAt(joinExpr, i, SK.USING))) {
                 return true;
             }
+            lastTokenEnd = i + 1;
         }
 
         return false;
@@ -4393,7 +4757,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *
      * @param backslashEscapes whether a backslash escapes the next character of an ordinary single-quoted string
      *        ({@code 'C:\'} is a complete literal in standard SQL, but unterminated under MySQL's backslash escapes;
-     *        {@code E'...'} strings always honor escapes)
+     *        {@code E'...'} strings honor escapes unless {@code plainEscapeStrings} is set)
      * @param hashPairTokens whether a {@code ##} pair is one data token (the PostgreSQL closest-point operator or a
      *        global temporary-table prefix) rather than a {@code #} whose second character may open a MySQL hash comment
      * @param doubleQuotedBackslashEscapes whether a backslash also escapes the next character of a {@code "..."} region:
@@ -4405,9 +4769,13 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *        {@link SqlParser#dollarQuoteEnd(String, int, boolean)}) is quoted text, as on PostgreSQL and H2: in
      *        {@code $$'$$ -- c} the quote is text and the comment is real, while a server without dollar quotes reads a
      *        name and an unterminated string
+     * @param plainEscapeStrings whether a standalone {@code E}/{@code e} before {@code '} is an ordinary name rather than
+     *        the prefix of a PostgreSQL escape string: only PostgreSQL-family servers read {@code E'\'...'} with backslash
+     *        escapes, whereas SQL Server, SQLite, Oracle, DB2 and H2 read {@code E '\'} (a name and the complete literal
+     *        {@code '\'}). Only the fail-closed gates use such a reading (see {@link #withPlainEscapeStrings()})
      */
     private record LexicalReading(boolean backslashEscapes, boolean hashPairTokens, boolean doubleQuotedBackslashEscapes, boolean lineFeedOnlyLineComments,
-            boolean dollarQuotes) {
+            boolean dollarQuotes, boolean plainEscapeStrings) {
         private static final LexicalReading[] VALUES = createValues();
 
         /** The MySQL family's only reading: backslash escapes in both string forms (its comment rules come from the dialect family). */
@@ -4438,10 +4806,11 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         private static final Map<LexicalReading[], Variants> PLAN_VARIANTS = createPlanVariants();
 
         private static LexicalReading[] createValues() {
-            final LexicalReading[] values = new LexicalReading[32];
+            final LexicalReading[] values = new LexicalReading[64];
 
             for (int flags = 0; flags < values.length; flags++) {
-                values[flags] = new LexicalReading((flags & 1) != 0, (flags & 2) != 0, (flags & 4) != 0, (flags & 8) != 0, (flags & 16) != 0);
+                values[flags] = new LexicalReading((flags & 1) != 0, (flags & 2) != 0, (flags & 4) != 0, (flags & 8) != 0, (flags & 16) != 0,
+                        (flags & 32) != 0);
             }
 
             return values;
@@ -4548,7 +4917,21 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
         private int flags() {
             return (backslashEscapes ? 1 : 0) | (hashPairTokens ? 2 : 0) | (doubleQuotedBackslashEscapes ? 4 : 0) | (lineFeedOnlyLineComments ? 8 : 0)
-                    | (dollarQuotes ? 16 : 0);
+                    | (dollarQuotes ? 16 : 0) | (plainEscapeStrings ? 32 : 0);
+        }
+
+        /**
+         * This reading with a standalone {@code E} before {@code '} read as a name (see {@code plainEscapeStrings}), used
+         * only for targets outside the PostgreSQL and MySQL families (the dialect-agnostic default included). The
+         * builder's trailing-line-comment terminator (see {@link #endsInsideLineComment(String)}) and the comment-token
+         * guard ({@link #containsSqlCommentToken(String)}) add it to the escape-string reading (fail closed).
+         * {@link #containsStatementTerminator(String)} adds it under the default and uses it instead of the escape-string
+         * reading for the other explicit targets. {@link #hasUnterminatedQuote(String)} chooses its readings the same way,
+         * but there a reading only lets text pass, so it describes the target rather than failing closed. The structural
+         * scanners keep the {@code E'...'} reading.
+         */
+        LexicalReading withPlainEscapeStrings() {
+            return VALUES[flags() | 32];
         }
 
         LexicalReading withDoubleQuotedBackslashEscapes(final boolean escapes) {
@@ -4658,6 +5041,19 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     /** Reports whether {@code sql} contains a {@code '\r'} that is not part of a {@code "\r\n"} line break. */
     private static boolean hasLoneCarriageReturn(final String sql) {
         return QueryUtil.hasLoneCarriageReturn(sql, sql.length());
+    }
+
+    /** Reports whether {@code sql} has a lone {@code '\r'} (see {@link #hasLoneCarriageReturn(String)}) at an index in {@code [from, to)}. */
+    private static boolean hasLoneCarriageReturn(final String sql, final int from, final int to) {
+        // Bounded to [from, to): dialectComments calls this once per comment, and an unbounded search would run to a
+        // distant '\r' every time (quadratic over many comment lines).
+        for (int i = sql.indexOf('\r', from, to); i >= 0; i = sql.indexOf('\r', i + 1, to)) {
+            if (i + 1 >= sql.length() || sql.charAt(i + 1) != '\n') {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -4838,8 +5234,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         }
 
         if (isScannedQuoteStart(ch)) {
-            final int end = scan.standard() ? quotedRegionEnd(sql, start, reading.backslashEscapes(), reading.doubleQuotedBackslashEscapes())
-                    : expressionQuoteEnd(sql, start, reading.backslashEscapes(), reading.doubleQuotedBackslashEscapes(), scan.quotes());
+            final boolean escapeStringPrefix = !reading.plainEscapeStrings();
+            final int end = scan.standard()
+                    ? quotedRegionEnd(sql, start, reading.backslashEscapes(), reading.doubleQuotedBackslashEscapes(), true, escapeStringPrefix)
+                    : expressionQuoteEnd(sql, start, reading.backslashEscapes(), reading.doubleQuotedBackslashEscapes(), scan.quotes(), escapeStringPrefix);
             return end < 0 ? sql.length() : end;
         }
 
@@ -4925,14 +5323,23 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         return AbstractCondition.snapshotPredicate(condition, clauseName, expressionPreparer());
     }
 
-    private UnaryOperator<String> expressionPreparer() {
-        return _h2 || _dialectFamily == DialectFamily.MYSQL ? this::prepareExpressionForValidation : null;
+    private AbstractCondition.DialectExpressionPreparer expressionPreparer() {
+        return _dialectFamily == DialectFamily.DEFAULT && !_sqlite && !_h2 ? null : this::prepareExpressionForValidation;
     }
 
     private String prepareExpressionForValidation(final String literal) {
+        // Validate the original before masking comments. MyBatis sees markers even inside a line comment.
+        if (QueryUtil.hasAmbiguousMyBatisMarker(literal, 0, _bracketQuotedIdentifiers, _dollarQuotes)) {
+            throw new IllegalArgumentException(QueryUtil.ambiguousMyBatisMarkerMessage("SQL expression", literal));
+        }
+        checkExecutableCommentBodies(literal);
         final String prepared = _dialectFamily == DialectFamily.MYSQL ? separateMySqlDashOperators(literal) : literal;
         final DialectComments comments = dialectComments(prepared);
-        return comments == null ? prepared : comments.checked();
+        final String checked = comments == null ? prepared : comments.checked();
+        if (hasUnterminatedExpressionComment(checked)) {
+            throw new IllegalArgumentException("SQL expression must not contain an unterminated block comment: " + literal);
+        }
+        return checked;
     }
 
     /**
@@ -4954,7 +5361,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @throws IllegalStateException if this builder is closed, if the current operation is not {@code QUERY}, no columns have been set by
      *                               {@code select()}, or {@code from(...)} was already called for this query segment
      * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, or blank, consists only of control or space characters,
-     *         contains only comments, or contains an unterminated block comment, if {@code entityClass} is not a valid entity bean class,
+     *         contains only comments, or contains an unterminated block comment or an ambiguous MyBatis marker
+     *         (see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)}), if {@code entityClass} is not a valid entity bean class,
      *         or if, for an {@code INSERT ... SELECT} ({@code select(...).into(...)}), a select item names a sub-entity property
      *         of {@code entityClass} or one of its {@code root.prop} paths (see {@link #into(String)}),
      *         or if a staged select column name contains a SQL comment token
@@ -5359,7 +5767,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
         final TableReferences res = new TableReferences(listedSubEntities.size() + 1);
         addTableRef(res, entityClass, fromAlias, _namingPolicy);
-        addSubEntityTableRefs(entityClass, listedSubEntities, _namingPolicy, res);
+        addSubEntityTableRefs(entityClass, "", listedSubEntities, _namingPolicy, res);
 
         return res.declarations;
     }
@@ -5666,14 +6074,30 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     /**
      * Returns the rejection message for a caller-supplied table reference that opens a block comment it never closes
      * (under any reading of {@link QueryUtil#hasUnterminatedBlockComment(String)}), or {@code null}. Such a comment
-     * would comment out every clause appended after it; only trailing line comments are terminated.
+     * would comment out every clause appended after it; only trailing line comments are terminated. That check also
+     * rejects a MyBatis <code>#{...}</code> marker whose body holds a quote, comment or escape character (see
+     * {@link QueryUtil#hasAmbiguousMyBatisMarker(String)}); the message then names the marker instead of a block comment.
      *
      * @param argName the argument name used in the message
      * @param sqlFragment the table reference text
-     * @return the message, or {@code null} if {@code sqlFragment} closes every block comment it opens
+     * @return the message, or {@code null} if {@code sqlFragment} closes every block comment it opens and holds no such marker
      */
     static String unterminatedBlockCommentRejection(final String argName, final String sqlFragment) {
-        return QueryUtil.hasUnterminatedBlockComment(sqlFragment) ? argName + " must not contain an unterminated block comment: " + sqlFragment : null;
+        if (!QueryUtil.hasUnterminatedBlockComment(sqlFragment)) {
+            return null;
+        }
+
+        return QueryUtil.hasAmbiguousMyBatisMarker(sqlFragment) ? QueryUtil.ambiguousMyBatisMarkerMessage(argName, sqlFragment)
+                : argName + " must not contain an unterminated block comment: " + sqlFragment;
+    }
+
+    /** Throws the {@link #unterminatedBlockCommentRejection(String, String)} message, if any, as an {@link IllegalArgumentException}. */
+    private static void checkNoUnterminatedBlockComment(final String argName, final String sqlFragment) {
+        final String rejection = unterminatedBlockCommentRejection(argName, sqlFragment);
+
+        if (rejection != null) {
+            throw new IllegalArgumentException(rejection);
+        }
     }
 
     /** Delay the error until after the staged projection has been checked, before consuming a derived-table child. */
@@ -5923,7 +6347,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 if (refs == null) {
                     refs = new TableReferences(tables.size());
                 }
-                addSubEntityTableRefs(selection.entityClass(), tables, _namingPolicy, refs);
+                addSubEntityTableRefs(selection.entityClass(), parentTableReference(selection.entityClass(), selection.tableAlias(), _namingPolicy), tables,
+                        _namingPolicy, refs);
             }
         }
     }
@@ -5979,7 +6404,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * Quoted text and block comments are skipped; an existing trailing line feed terminates the comment
      * (a lone carriage return does not, because MySQL, MariaDB and SQLite end line comments only at {@code '\n'}).
      * Both standard strings and backslash-escaped strings are considered, with {@code E'...'} always
-     * honoring escapes, as are both readings of a {@code ##} pair (an operator token, or a {@code '#'} whose second
+     * honoring escapes (the builder's instance check {@link #endsInsideLineComment(String)}, which its fragment appenders
+     * and raw predicates use, also reads it as a name before an ordinary string for a target outside the PostgreSQL
+     * and MySQL families; this dialect-less variant, used by condition renderers, does not), as are both readings of a {@code ##} pair (an operator token, or a {@code '#'} whose second
      * character opens a hash comment) and PostgreSQL dollar-quoted strings read as quoted text or not ({@code $$'$$ -- c}
      * ends in a comment only when they are). Adding a line feed after a complete fragment is harmless if only one reading
      * sees a trailing comment, and protects either reading from swallowing subsequently appended SQL.
@@ -6023,7 +6450,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 || _dialectFamily == DialectFamily.DEFAULT && sql.contains("--") && sql.contains("$$")
                         && endsInsideLineComment(sql, false, false, true, true, _tokenizer.tokenizerConfig())
                 || (_dialectFamily == DialectFamily.DEFAULT || _dialectFamily == DialectFamily.ORACLE || _dialectFamily == DialectFamily.LIMIT_STYLE)
-                        && QueryUtil.endsInDialectLineComment(sql);
+                        && QueryUtil.endsInDialectLineComment(sql)
+                // Outside PostgreSQL (and MySQL, whose strings all honor backslashes) E'...' is no escape string.
+                || _dialectFamily != DialectFamily.MYSQL && !isPostgres() && containsEscapeStringPrefix(sql)
+                        && endsInsidePlainEscapeStringLineComment(sql, _bracketQuotedIdentifiers, _h2, _dollarQuotes, !_sqlite);
     }
 
     /**
@@ -6105,6 +6535,38 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         return false;
     }
 
+    /**
+     * The trailing-line-comment readings of a builder whose target may read a standalone {@code E} before {@code '} as a
+     * name (every target outside the PostgreSQL and MySQL families, and the dialect-agnostic default): SQL Server, SQLite,
+     * Oracle, DB2 and H2 read {@code E'\' -- '} as the name {@code E}, the complete literal {@code '\'} and a real
+     * trailing comment, while the escape-string reading of {@link #endsInsideLineComment(String, boolean, boolean,
+     * boolean, boolean, boolean, boolean, SqlParser.TokenizerConfig)} sees one string. None of these servers reads
+     * {@code '#'} as a comment, so it is text here. The dialect-less condition renderers keep the escape-string reading
+     * only (see {@link #endsInsideLineCommentUnderAnyReading(String)}).
+     */
+    private static boolean endsInsidePlainEscapeStringLineComment(final String sql, final boolean bracketIdentifiers, final boolean h2LineComments,
+            final boolean dollarQuotes, final boolean allowEscapedBracket) {
+        // The innermost scan reads every '#' as text under a plain-E reading, so no hash classifier is needed. A
+        // backslash-escape reading escapes every string already, so it has no separate plain-E variant.
+        final IntPredicate unused = index -> false;
+
+        for (final LexicalReading reading : withFailClosedVariants(LexicalReading.STANDARD_ONLY, sql)) {
+            if (endsInsideLineComment(sql, reading.withPlainEscapeStrings(), false, bracketIdentifiers, h2LineComments, allowEscapedBracket, unused)) {
+                return true;
+            }
+        }
+
+        if (dollarQuotes && SqlParser.containsDollarQuoteOpener(sql, h2LineComments)) {
+            for (final LexicalReading reading : withFailClosedVariants(LexicalReading.DOLLAR_QUOTES_ONLY, sql)) {
+                if (endsInsideLineComment(sql, reading.withPlainEscapeStrings(), false, bracketIdentifiers, h2LineComments, allowEscapedBracket, unused)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
     /** The readings {@link #endsInsideLineComment(String, boolean, boolean, boolean, boolean, SqlParser.TokenizerConfig)} checks. */
     private static LexicalReading[] trailingLineCommentReadings(final String sql, final boolean mysqlHashComments) {
         if (mysqlHashComments) {
@@ -6121,7 +6583,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         return withFailClosedVariants(LexicalReading.TRAILING_PLANS[(backslashReading ? 1 : 0) | (hashPairTokenReading ? 2 : 0)], sql);
     }
 
-    /** Scans a complete fragment under one lexical reading, retaining explicit E-string escapes. */
+    /** Scans a complete fragment under one lexical reading, retaining explicit E-string escapes unless it reads {@code E} as a name. */
     private static boolean endsInsideLineComment(final String sql, final LexicalReading reading, final boolean mysqlHashComments,
             final boolean bracketIdentifiers, final boolean h2LineComments, final boolean allowEscapedBracket, final IntPredicate hashIdentifierMatcher) {
         if (endsInsideLineComment(sql, reading, mysqlHashComments, bracketIdentifiers, h2LineComments, allowEscapedBracket, hashIdentifierMatcher, false)) {
@@ -6146,6 +6608,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 continue;
             }
 
+            if (ch == '#' && reading.plainEscapeStrings()) {
+                continue; // see endsInsidePlainEscapeStringLineComment: no server that reads E as a name has '#' comments
+            }
+
             int next;
 
             if (ch == '$' && reading.dollarQuotes()) {
@@ -6154,6 +6620,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 next = end < 0 ? len : end == 0 ? i : end;
             } else if (ch == '"' && reading.doubleQuotedBackslashEscapes()) {
                 final int end = quotedRegionEnd(sql, i, reading.backslashEscapes(), true);
+                next = end < 0 ? len : end;
+            } else if (ch == '\'' && reading.plainEscapeStrings()) {
+                final int end = quotedRegionEnd(sql, i, reading.backslashEscapes(), false, allowEscapedBracket, false);
                 next = end < 0 ? len : end;
             } else if (nestedComments && ch == '/' && sql.startsWith("/*", i)) {
                 next = afterNestedBlockComment(sql, i);
@@ -7101,7 +7570,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         set-operation operand has already been emitted, or the preceding qualified JOIN has not been completed with
      *         {@code on(...)}/{@code using(...)}
      * @throws IllegalArgumentException if {@code joinExpr} is {@code null}, empty, or blank, consists only of control or space characters,
-     *         contains an unterminated block comment, holds nothing but comments (such as {@code "-- c"}), or has a top-level comma
+     *         contains an unterminated block comment or an ambiguous MyBatis marker
+     *         (see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)}), holds nothing but comments (such as {@code "-- c"}), or has a top-level comma
      *         after a JOIN that still owes its {@code ON}/{@code USING} connector (such as {@code "b, c"} or {@code "b JOIN c, d"})
      */
     public This join(final String joinExpr) {
@@ -7137,9 +7607,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
         // Same rejection as Join's entity validation: an open "/*" would comment out the ON/USING connector and every
         // clause appended after the join (only trailing line comments are terminated by appendSqlFragment).
-        if (QueryUtil.hasUnterminatedBlockComment(joinExpr)) {
-            throw new IllegalArgumentException("joinExpr must not contain an unterminated block comment: " + joinExpr);
-        }
+        checkNoUnterminatedBlockComment("joinExpr", joinExpr);
 
         checkTableReferenceToken(joinExpr, "joinExpr");
 
@@ -7151,6 +7619,13 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         // "b JOIN c, d": a top-level comma ends the JOIN of c without its connector; an ON/USING appended after d could
         // not belong to it, so reject now instead of accepting an on(...) that leaves the statement malformed.
         if (owedConnectors == UNSATISFIABLE_JOIN_CONNECTORS) {
+            if (exceedsExecutableCommentVersionLimit(joinExpr)) {
+                throw new IllegalArgumentException(
+                        "joinExpr must not hold a JOIN in executable comments (/*!NNNNN ... */, /*M!NNNNNN ... */) that use more than "
+                                + MAX_EXECUTABLE_COMMENT_VERSIONS
+                                + " distinct server versions: whether each version's JOIN gets its ON/USING connector is not checked: " + joinExpr);
+            }
+
             throw new IllegalArgumentException("joinExpr must not contain a top-level comma after a JOIN that still owes its ON/USING connector: " + joinExpr);
         }
 
@@ -7462,7 +7937,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         set-operation operand has already been emitted, or the preceding qualified JOIN has not been completed with
      *         {@code on(...)}/{@code using(...)}
      * @throws IllegalArgumentException if {@code joinExpr} is {@code null}, empty, or blank, consists only of control or space characters,
-     *         contains an unterminated block comment, holds nothing but comments (such as {@code "-- c"}), or has a top-level comma
+     *         contains an unterminated block comment or an ambiguous MyBatis marker
+     *         (see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)}), holds nothing but comments (such as {@code "-- c"}), or has a top-level comma
      *         after a JOIN that still owes its {@code ON}/{@code USING} connector (such as {@code "b, c"} or {@code "b JOIN c, d"})
      */
     public This innerJoin(final String joinExpr) {
@@ -7543,7 +8019,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         set-operation operand has already been emitted, or the preceding qualified JOIN has not been completed with
      *         {@code on(...)}/{@code using(...)}
      * @throws IllegalArgumentException if {@code joinExpr} is {@code null}, empty, or blank, consists only of control or space characters,
-     *         contains an unterminated block comment, holds nothing but comments (such as {@code "-- c"}), or has a top-level comma
+     *         contains an unterminated block comment or an ambiguous MyBatis marker
+     *         (see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)}), holds nothing but comments (such as {@code "-- c"}), or has a top-level comma
      *         after a JOIN that still owes its {@code ON}/{@code USING} connector (such as {@code "b, c"} or {@code "b JOIN c, d"})
      */
     public This leftJoin(final String joinExpr) {
@@ -7624,7 +8101,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         set-operation operand has already been emitted, or the preceding qualified JOIN has not been completed with
      *         {@code on(...)}/{@code using(...)}
      * @throws IllegalArgumentException if {@code joinExpr} is {@code null}, empty, or blank, consists only of control or space characters,
-     *         contains an unterminated block comment, holds nothing but comments (such as {@code "-- c"}), or has a top-level comma
+     *         contains an unterminated block comment or an ambiguous MyBatis marker
+     *         (see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)}), holds nothing but comments (such as {@code "-- c"}), or has a top-level comma
      *         after a JOIN that still owes its {@code ON}/{@code USING} connector (such as {@code "b, c"} or {@code "b JOIN c, d"})
      */
     public This rightJoin(final String joinExpr) {
@@ -7705,7 +8183,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         set-operation operand has already been emitted, or the preceding qualified JOIN has not been completed with
      *         {@code on(...)}/{@code using(...)}
      * @throws IllegalArgumentException if {@code joinExpr} is {@code null}, empty, or blank, consists only of control or space characters,
-     *         contains an unterminated block comment, holds nothing but comments (such as {@code "-- c"}), or has a top-level comma
+     *         contains an unterminated block comment or an ambiguous MyBatis marker
+     *         (see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)}), holds nothing but comments (such as {@code "-- c"}), or has a top-level comma
      *         after a JOIN that still owes its {@code ON}/{@code USING} connector (such as {@code "b, c"} or {@code "b JOIN c, d"})
      */
     public This fullJoin(final String joinExpr) {
@@ -7788,7 +8267,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         set-operation operand has already been emitted, or the preceding qualified JOIN has not been completed with
      *         {@code on(...)}/{@code using(...)}
      * @throws IllegalArgumentException if {@code joinExpr} is {@code null}, empty, or blank, consists only of control or space characters,
-     *         contains an unterminated block comment, holds nothing but comments (such as {@code "-- c"}), contains a top-level
+     *         contains an unterminated block comment or an ambiguous MyBatis marker
+     *         (see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)}), holds nothing but comments (such as {@code "-- c"}), contains a top-level
      *                                  {@code ON}/{@code USING} connector that no nested qualified JOIN of {@code joinExpr} owes, or has a
      *                                  top-level comma after a nested JOIN that still owes its connector (such as {@code "b JOIN c, d"})
      */
@@ -7872,7 +8352,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         set-operation operand has already been emitted, or the preceding qualified JOIN has not been completed with
      *         {@code on(...)}/{@code using(...)}
      * @throws IllegalArgumentException if {@code joinExpr} is {@code null}, empty, or blank, consists only of control or space characters,
-     *         contains an unterminated block comment, holds nothing but comments (such as {@code "-- c"}), contains a top-level
+     *         contains an unterminated block comment or an ambiguous MyBatis marker
+     *         (see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)}), holds nothing but comments (such as {@code "-- c"}), contains a top-level
      *                                  {@code ON}/{@code USING} connector that no nested qualified JOIN of {@code joinExpr} owes, or has a
      *                                  top-level comma after a nested JOIN that still owes its connector (such as {@code "b JOIN c, d"})
      */
@@ -7951,7 +8432,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *
      * <p>Each call pays one connector. A raw JOIN expression owes one per qualified JOIN it leaves unconditioned, innermost
      * first: after {@code join("b JOIN c")}, {@code .on("c.id = b.id").on("b.id = a.id")} completes both JOINs, and
-     * the next clause or {@link #build()} rejects the statement while any is still owed.</p>
+     * the next clause or {@link #build()} rejects the statement while any is still owed. A qualified JOIN that the
+     * condition itself opens at its top level ({@code on("b.id = a.id JOIN d")}) owes its own connector as well.</p>
      *
      * @param expr the join condition expression (must not be {@code null}, empty, blank, or comment-only)
      * @return this SqlBuilder instance for method chaining
@@ -7959,6 +8441,11 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         {@code ON}/{@code USING} connector, or if a completed set-operation operand or a later clause (WHERE,
      *         GROUP BY, HAVING, ORDER BY, pagination, FOR UPDATE) has already been emitted
      * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only or contains an unterminated block comment,
+     *         or holds a MyBatis <code>#{...}</code> marker whose body hides a quote or comment delimiter, or an escaped <code>\#{</code>
+     *         (see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)}),
+     *         or on MySQL, MariaDB or the default dialect contains an executable comment whose body includes a quote
+     *         (even a balanced literal), a comment opener or a semicolon (see {@link QueryUtil#hasExecutableCommentHidingDelimiter(String)}),
+     *         or leaves a quoted literal or identifier open under every reading of this builder's dialect,
      *         or on SQL Server contains a temporary-table identifier ({@code #name}) together with a SQL comment token
      */
     public This on(final String expr) {
@@ -7967,9 +8454,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
         return mutateAtomically(false, () -> {
             _sb.append(_SPACE_ON_SPACE);
+            final int conditionStart = _sb.length();
 
             appendStringExpr(expr, false);
-            setOwedJoinConnectors(pendingJoinConnectors() - 1);
+            payJoinConnectorWithCondition(conditionStart);
         });
     }
 
@@ -8002,7 +8490,12 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         {@code ON}/{@code USING} connector, or if a completed set-operation operand or a later clause (WHERE,
      *         GROUP BY, HAVING, ORDER BY, pagination, FOR UPDATE) has already been emitted
      * @throws IllegalArgumentException if {@code exprs} is {@code null} or empty, or contains a {@code null}, empty, blank, or comment-only
-     *                                  element, an element with an unterminated block comment, or, on a SQL Server dialect, an element that contains a temporary-table identifier
+     *                                  element, an element with an unterminated block comment, with an ambiguous MyBatis <code>#{...}</code> marker
+     *                                  (see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)}) or with a quoted literal or identifier left open under
+     *                                  every reading of this builder's dialect, or on MySQL, MariaDB or the default dialect an executable
+     *                                  comment containing a quote (even a balanced literal), a comment opener or a semicolon
+     *                                  (see {@link QueryUtil#hasExecutableCommentHidingDelimiter(String)}),
+     *                                  or, on a SQL Server dialect, an element that contains a temporary-table identifier
      *                                  ({@code #name}) together with a SQL comment token
      */
     public This on(final String... exprs) {
@@ -8013,6 +8506,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
         return mutateAtomically(false, () -> {
             _sb.append(_SPACE_ON_SPACE);
+            final int conditionStart = _sb.length();
 
             for (int i = 0, len = snapshot.length; i < len; i++) {
                 if (i > 0) {
@@ -8030,7 +8524,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 }
             }
 
-            setOwedJoinConnectors(pendingJoinConnectors() - 1);
+            payJoinConnectorWithCondition(conditionStart);
         });
     }
 
@@ -8060,8 +8554,12 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *                                  {@link com.landawn.abacus.query.condition.Junction} is accepted and renders its Boolean identity (for example {@code ON 1 = 1}).
      *                                  A {@link Using} connector is rendered like {@link #using(String)}, so it is also rejected when a
      *                                  column maps to a qualified name, which {@code USING (...)} does not accept;
+     *         or if a raw expression on MySQL, MariaDB or the default dialect contains an executable comment whose
+     *         body includes a quote (even a balanced literal), a comment opener or a semicolon
+     *         (see {@link QueryUtil#hasExecutableCommentHidingDelimiter(String)}),
      *         or if a rendered condition contains an unsupported condition type, a sub-entity where a scalar column is required,
-     *         an unsafe column fragment, a comment-only raw expression,
+     *         an unsafe column fragment, a comment-only raw expression, an ambiguous MyBatis marker
+     *         (see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)}),
      *         an incompatible subquery parameter policy, or an invalid raw numeric literal; see {@link #appendCondition(Condition)}.
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception;
@@ -8078,9 +8576,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             if (!(predicate instanceof On || predicate instanceof Using)) {
                 _sb.append(_SPACE_ON_SPACE);
             }
+            final int conditionStart = _sb.length();
 
             appendCondition(predicate);
-            setOwedJoinConnectors(pendingJoinConnectors() - 1);
+            payJoinConnectorWithCondition(conditionStart);
         });
     }
 
@@ -8111,7 +8610,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *                                  not a single (optionally quoted) column name (such as {@code a AS b}, {@code a b}, {@code a-b}, {@code ?} or {@code *}),
      *                                  a string or numeric literal, a positional marker such as {@code $1}, a digit-led unquoted name
      *                                  outside MySQL/MariaDB, an unquoted non-whitespace control, an unsupported Unicode identifier,
-     *                                  or (on PostgreSQL) an empty or improperly delimited identifier,
+     *                                  an empty quoted identifier ({@code ""}, {@code []} or two backticks) outside SQLite,
+     *                                  or (on PostgreSQL) an improperly delimited identifier,
      *                                  names a self-referencing or empty sub-entity property,
      *                                  or renders a qualified column name (a dot outside a quoted identifier), which
      *                                  {@code USING (...)} does not accept
@@ -8211,8 +8711,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                     throw new IllegalArgumentException("PostgreSQL USING identifiers must be unquoted or double-quoted: " + expr);
                 }
                 final int next = quotedIdentifierEnd(expr, i, end, !_sqlite);
-                if (postgres && next == i + 2) {
-                    throw new IllegalArgumentException("Empty quoted PostgreSQL USING column name: " + expr);
+                // Allow a zero-length delimited name only when SQLite was explicitly selected.
+                if (!_sqlite && next == i + 2) {
+                    throw new IllegalArgumentException("Empty quoted USING column name: " + expr);
                 }
                 if (next < 0) {
                     throw new IllegalArgumentException("Unclosed quoted USING column name: " + expr);
@@ -8372,7 +8873,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *                                  an item that is not a single (optionally quoted) column name (such as {@code a AS b}, {@code a b}, {@code a-b}, {@code ?} or {@code *}),
      *                                  a string or numeric literal, a positional marker such as {@code $1}, a digit-led unquoted name
      *                                  outside MySQL/MariaDB, an unquoted non-whitespace control, an unsupported Unicode identifier,
-     *                                  or (on PostgreSQL) an empty or improperly delimited identifier,
+     *                                  an empty quoted identifier ({@code ""}, {@code []} or two backticks) outside SQLite,
+     *                                  or (on PostgreSQL) an improperly delimited identifier,
      *                                  names a self-referencing or empty sub-entity property, or renders
      *                                  a qualified column name (a dot outside a quoted identifier), which
      *                                  {@code USING (...)} does not accept
@@ -8416,7 +8918,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *                                  an item that is not a single (optionally quoted) column name (such as {@code a AS b}, {@code a b}, {@code a-b}, {@code ?} or {@code *}),
      *                                  a string or numeric literal, a positional marker such as {@code $1}, a digit-led unquoted name
      *                                  outside MySQL/MariaDB, an unquoted non-whitespace control, an unsupported Unicode identifier,
-     *                                  or (on PostgreSQL) an empty or improperly delimited identifier,
+     *                                  an empty quoted identifier ({@code ""}, {@code []} or two backticks) outside SQLite,
+     *                                  or (on PostgreSQL) an improperly delimited identifier,
      *                                  names a self-referencing or empty sub-entity property, or renders
      *                                  a qualified column name (a dot outside a quoted identifier), which
      *                                  {@code USING (...)} does not accept
@@ -8433,25 +8936,33 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             return appendUsingExpression(columns.get(0));
         }
 
-        for (final String column : columns) {
-            checkUsingList(stripSelectItemPadding(column), false);
+        // Both overloads own a mutable snapshot. Keep the stripped names that passed validation for rendering.
+        for (int i = 0; i < columns.size(); i++) {
+            final String column = stripSelectItemPadding(columns.get(i));
+            checkUsingList(column, false);
+            columns.set(i, column);
         }
 
         return mutateAtomically(false, () -> {
-            appendUsingColumns(columns);
+            appendUsingColumns(columns, false);
             setOwedJoinConnectors(pendingJoinConnectors() - 1);
         });
     }
 
-    /** Renders a validated snapshot one column at a time so a quoted name cannot absorb later columns. */
-    final void appendUsingColumns(final List<String> columns) {
+    /**
+     * Renders a validated snapshot one column at a time so a quoted name cannot absorb later columns. Each name is
+     * rendered without its outer padding, as {@link #using(Collection)} validates it, so a {@link Using} condition
+     * renders the same list ({@code USING (a, b)}, not {@code USING (a , b)}).
+     */
+    final void appendUsingColumns(final List<String> columns, final boolean stripPadding) {
         appendUsingClause(() -> {
             _sb.append(SK._PARENTHESIS_L);
             for (int i = 0, size = columns.size(); i < size; i++) {
                 if (i > 0) {
                     _sb.append(_COMMA_SPACE);
                 }
-                appendColumnName(columns.get(i));
+                final String column = columns.get(i);
+                appendColumnName(stripPadding ? stripSelectItemPadding(column) : column);
             }
             _sb.append(SK._PARENTHESIS_R);
         });
@@ -8566,6 +9077,11 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         (GROUP BY, HAVING, ORDER BY, pagination, FOR UPDATE) has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
      * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only or contains an unterminated block comment,
+     *         or holds a MyBatis <code>#{...}</code> marker whose body hides a quote or comment delimiter, or an escaped <code>\#{</code>
+     *         (see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)}),
+     *         or on MySQL, MariaDB or the default dialect contains an executable comment whose body includes a quote
+     *         (even a balanced literal), a comment opener or a semicolon (see {@link QueryUtil#hasExecutableCommentHidingDelimiter(String)}),
+     *         or leaves a quoted literal or identifier open under every reading of this builder's dialect,
      *         or on SQL Server contains a temporary-table identifier ({@code #name}) together with a SQL comment token;
      *         or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered,
      *         or the UPDATE/DELETE target table name contains an unterminated block comment.
@@ -8609,8 +9125,12 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *                                  {@link Criteria}, standalone {@link SubQuery}, SQL clause, JOIN, {@code ON}/{@code USING}
      *                                  connector, quantified-subquery operand, or {@link SqlExpression} with no SQL tokens or an unterminated block comment. An empty
      *                                  {@link com.landawn.abacus.query.condition.Junction} is accepted and renders its Boolean identity (for example {@code WHERE 1 = 1});
+     *         or if a raw expression on MySQL, MariaDB or the default dialect contains an executable comment whose
+     *         body includes a quote (even a balanced literal), a comment opener or a semicolon
+     *         (see {@link QueryUtil#hasExecutableCommentHidingDelimiter(String)}),
      *         or if a rendered condition contains an unsupported condition type, a sub-entity where a scalar column is required,
-     *         an unsafe column fragment, a comment-only raw expression,
+     *         an unsafe column fragment, a comment-only raw expression, an ambiguous MyBatis marker
+     *         (see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)}),
      *         an incompatible subquery parameter policy, or an invalid raw numeric literal; see {@link #appendCondition(Condition)};
      *         or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered,
      *         or the UPDATE/DELETE target table name contains an unterminated block comment.
@@ -9042,6 +9562,11 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         completed set-operation operand has already been emitted, or if a later clause (ORDER BY, pagination,
      *         FOR UPDATE) has already been emitted
      * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only or contains an unterminated block comment,
+     *         or holds a MyBatis <code>#{...}</code> marker whose body hides a quote or comment delimiter, or an escaped <code>\#{</code>
+     *         (see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)}),
+     *         or on MySQL, MariaDB or the default dialect contains an executable comment whose body includes a quote
+     *         (even a balanced literal), a comment opener or a semicolon (see {@link QueryUtil#hasExecutableCommentHidingDelimiter(String)}),
+     *         or leaves a quoted literal or identifier open under every reading of this builder's dialect,
      *         or on SQL Server contains a temporary-table identifier ({@code #name}) together with a SQL comment token
      */
     public This having(final String expr) {
@@ -9082,8 +9607,12 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *                                  {@link Criteria}, standalone {@link SubQuery}, SQL clause, JOIN, {@code ON}/{@code USING}
      *                                  connector, quantified-subquery operand, or {@link SqlExpression} with no SQL tokens or an unterminated block comment. An empty
      *                                  {@link com.landawn.abacus.query.condition.Junction} is accepted and renders its Boolean identity (for example {@code HAVING 1 = 1});
+     *         or if a raw expression on MySQL, MariaDB or the default dialect contains an executable comment whose
+     *         body includes a quote (even a balanced literal), a comment opener or a semicolon
+     *         (see {@link QueryUtil#hasExecutableCommentHidingDelimiter(String)}),
      *         or if a rendered condition contains an unsupported condition type, a sub-entity where a scalar column is required,
-     *         an unsafe column fragment, a comment-only raw expression,
+     *         an unsafe column fragment, a comment-only raw expression, an ambiguous MyBatis marker
+     *         (see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)}),
      *         an incompatible subquery parameter policy, or an invalid raw numeric literal; see {@link #appendCondition(Condition)}.
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception;
@@ -10855,6 +11384,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     }
 
     private void restoreSql(final int sqlLength, final String sql, final boolean nested, final Throwable failure) {
+        _markerPrefix = null;
         if (sql == null) {
             if (_sb.length() >= sqlLength) {
                 _sb.setLength(sqlLength);
@@ -11411,7 +11941,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @throws IllegalArgumentException if {@code condition} is {@code null}, if a predicate position contains a
      *                                  non-predicate condition, if a Criteria select modifier contains an unterminated
      *                                  block comment, if a Criteria join entity contains a top-level
-     *                                  {@code ON}/{@code USING} connector or a nested JOIN missing its connector,
+     *                                  {@code ON}/{@code USING} connector or a nested JOIN missing its connector, or a
+     *                                  Criteria join condition opens a top-level JOIN missing its connector,
      *                                  if a generic clause uses an operator that requires a
      *                                  dedicated builder method or condition type, or if a set-operation operand
      *                                  (standalone or carried by a Criteria; a structured {@link SubQuery}, or under {@code RAW_SQL} a
@@ -11424,8 +11955,12 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *                                  {@link #orderBy(String)} rejects a SQL comment token in a sort key), or if such a raw
      *                                  sort list renders a comma-separated item of nothing but comments under this builder's dialect;
      *         or if a {@link Limit} (standalone or carried by a Criteria) has a row count of {@code 0} on SQL Server;
+     *         or if a raw expression on MySQL, MariaDB or the default dialect contains an executable comment whose
+     *         body includes a quote (even a balanced literal), a comment opener or a semicolon
+     *         (see {@link QueryUtil#hasExecutableCommentHidingDelimiter(String)}),
      *         or if a rendered condition contains an unsupported condition type, a sub-entity where a scalar column is required,
-     *         an unsafe column fragment, a comment-only raw expression,
+     *         an unsafe column fragment, a comment-only raw expression, an ambiguous MyBatis marker
+     *         (see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)}),
      *         a raw subquery operand with a semicolon outside quoted text or comments (checked fail-closed, so also one that
      *         only a PostgreSQL dollar-quoted string quotes, such as {@code $$;$$}; bind such a value as a parameter instead),
      *         an incompatible subquery parameter policy, or an invalid raw numeric literal; see {@link #appendCondition(Condition)}.
@@ -11542,13 +12077,22 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                         if (!(joinCond instanceof On || joinCond instanceof Using)) {
                             _sb.append(_SPACE_ON_SPACE);
                         }
+                        final int conditionStart = _sb.length();
 
                         appendCondition(joinCond);
+
+                        // A raw condition is rendered verbatim, so "b.id = a.id JOIN d" would open a JOIN of d that
+                        // nothing in the Criteria completes (the enclosing checkpoint undoes the rendered text).
+                        if (joinConnectorsAfterCondition(conditionStart, 0) != 0) {
+                            throw new IllegalArgumentException(
+                                    "A Criteria join condition must not open another JOIN without its ON/USING connector: " + _sb.substring(conditionStart));
+                        }
                     }
 
-                    // checkedCriteriaJoins guarantees that a qualified join carries its own ON/USING predicate and
-                    // that CROSS/NATURAL joins take none, so a Criteria join never leaves the connector slot open
-                    // for a follow-up on()/using().
+                    // checkedCriteriaJoins guarantees that a qualified join carries its own ON/USING predicate, that
+                    // CROSS/NATURAL joins take none and that no entity leaves a nested JOIN open, and the check above
+                    // covers the condition, so a Criteria join never leaves the connector slot open for a follow-up
+                    // on()/using().
                     setOwedJoinConnectors(0);
                 }
             }
@@ -11632,10 +12176,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                     throw new IllegalArgumentException("A Criteria join entity must not contain a top-level ON or USING connector: " + entity);
                 }
                 // The Criteria predicate belongs to the outer JOIN. An unconditioned JOIN in a
-                // table reference would consume that predicate and leave the outer JOIN incomplete.
-                if ((entity.indexOf('j') >= 0 || entity.indexOf('J') >= 0)
-                        && (owedJoinConnectors(entity, 0) != 0 || (_dialectFamily == DialectFamily.MYSQL || _dialectFamily == DialectFamily.DEFAULT)
-                                && QueryUtil.matchesExecutableComment(entity, sql -> owedJoinConnectors(sql, 0) != 0))) {
+                // table reference would consume that predicate and leave the outer JOIN incomplete. (owedJoinConnectors also
+                // counts a JOIN that only an executable comment exposes.)
+                if ((entity.indexOf('j') >= 0 || entity.indexOf('J') >= 0) && owedJoinConnectors(entity, 0) != 0) {
                     throw new IllegalArgumentException("A nested JOIN in a Criteria join entity must be complete and parenthesized: " + entity);
                 }
                 checkTableReferenceToken(entity, "A Criteria join entity");
@@ -11685,12 +12228,13 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
     /**
      * Appends the condition of a {@code GROUP BY} or {@code ORDER BY} clause (of a {@link Criteria} or an appended clause) and
-     * rejects a raw sort list that renders an empty item. Its items are validated without a dialect, but rendered with this
-     * builder's: {@code "#tmp ## x"} passes as a SQL Server temporary-table name, yet renders as a MySQL comment, which
-     * would leave {@code GROUP BY , b}. The caller's mutation checkpoint removes the rendered text.
+     * rejects a raw sort list that renders an empty item. Its items are validated with this builder's dialect, but a hash
+     * comment can still erase every token of an item under a reading the validator accepted (for example on the
+     * dialect-agnostic default). The caller's mutation checkpoint removes the rendered text.
      *
      * @param sortCondition the clause's condition
-     * @throws IllegalArgumentException if removing comments leaves an empty item or a direction without its key
+     * @throws IllegalArgumentException if removing comments leaves an empty item, or (for a literal containing {@code '#'},
+     *         outside SQL Server and PostgreSQL) a direction without its key
      */
     private void appendSortClauseCondition(final Condition sortCondition) {
         final int renderStart = _sb.length();
@@ -12042,7 +12586,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * <p>A fragment that begins with an {@code ON} or {@code USING} keyword after whitespace and comments completes
      * a pending qualified JOIN exactly as {@link #on(String)} / {@link #using(String)} would, so
      * {@code join("orders o").append("ON u.id = o.user_id").where(...)} is accepted; any other fragment
-     * leaves the pending JOIN open and the next clause or {@link #build()} rejects it.</p>
+     * leaves the pending JOIN open (a qualified JOIN it opens, as in {@code append("JOIN items i")}, owes its own
+     * connector as well) and the next clause or {@link #build()} rejects it.</p>
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -12061,6 +12606,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         modifier was staged after a set operation that appended a complete sub-query (see {@link #selectModifier(String)});
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
      * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, or blank, or contains an unterminated block comment;
+     *         or if it holds, or completes from a marker an earlier fragment left open, a MyBatis <code>#{...}</code> marker
+     *         whose body hides a quote or comment delimiter, or an escaped <code>\#{</code>
+     *         (see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)});
      *         or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered,
      *         or the UPDATE/DELETE target table name contains an unterminated block comment.
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
@@ -12069,11 +12617,22 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         assertNotClosed();
         checkSqlFragmentNotBlank(expr, "expr");
 
+        // A MyBatis marker whose body hides a quote or comment delimiter (see QueryUtil.hasAmbiguousMyBatisMarker), in this
+        // fragment or completed by it (append(" WHERE a = #{b,x=").append("'} AND c = 1 -- '")), changes where quotes and
+        // comments end once MyBatis substitutes it, so no check here can see the comment that then swallows the next clause.
+        if (hasAmbiguousMyBatisMarker("", expr)) {
+            mutateAtomically(false, () -> {
+                init(true);
+                throw new IllegalArgumentException(QueryUtil.ambiguousMyBatisMarkerMessage("expr", expr));
+            });
+        }
+
         // An open "/*" would swallow every clause appended afterwards. It is rejected after init, so an input init rejects
         // keeps init's message, and inside a checkpoint that undoes what init emitted: the prefix init(true) renders can
         // differ from the one the next call would render (update(Class) followed by set(...) renders only the explicit
-        // SET list), so a rejected append must leave the builder as it was.
-        if (QueryUtil.hasUnterminatedBlockComment(expr)) {
+        // SET list), so a rejected append must leave the builder as it was. The marker check above already used this
+        // target's readings (a PostgreSQL "ARRAY[#{ids[0]}, 'x']" is no bracket identifier), so it is not repeated here.
+        if (QueryUtil.hasUnterminatedBlockCommentAfterMarkerCheck(expr, true)) {
             mutateAtomically(false, () -> {
                 init(true);
                 throw new IllegalArgumentException("expr must not contain an unterminated block comment: " + expr);
@@ -12105,14 +12664,108 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         // comments, strings, index hints and nested queries just as the inline join(...) path does.
         // The fragment's leading connector pays one of the connectors still owed, as on(...) would; a pending count is
         // never the unsatisfiable sentinel here (join(...) rejects that), but a comma in this fragment can make it so.
-        if (_joinConditionAllowed && _owedJoinConnectors != UNSATISFIABLE_JOIN_CONNECTORS && startsWithJoinConnector(expr)) {
+        if (_joinConditionAllowed && _owedJoinConnectors != UNSATISFIABLE_JOIN_CONNECTORS) {
             final int owedBefore = pendingJoinConnectors();
-            setOwedJoinConnectors(owedJoinConnectors(expr, owedBefore));
-            _joinConnectorHiddenByLoneCarriageReturn = _joinConditionAllowed && hasLoneCarriageReturn(expr)
-                    && completesQualifiedJoinUnderAnyLineEnd(expr, owedBefore);
+
+            if (startsWithJoinConnector(expr)) {
+                setOwedJoinConnectors(owedJoinConnectors(expr, owedBefore));
+                _joinConnectorHiddenByLoneCarriageReturn = _joinConditionAllowed && hasLoneCarriageReturn(expr)
+                        && completesQualifiedJoinUnderAnyLineEnd(expr, owedBefore);
+            } else if (expr.indexOf('j') >= 0 || expr.indexOf('J') >= 0 || expr.indexOf(',') >= 0) {
+                // A top-level comma ends a pending JOIN even if this fragment contains no JOIN keyword.
+                // A fragment that continues the pending JOIN's table reference (join("orders o").append("JOIN items i"))
+                // can open nested JOINs, which owe their connectors before the pending one; without counting them one
+                // on(...) would "complete" both. A non-leading connector still never pays the pending JOIN itself.
+                final int owed = owedJoinConnectors(expr, owedBefore);
+                setOwedJoinConnectors(owed == UNSATISFIABLE_JOIN_CONNECTORS ? owed : Math.max(owedBefore, owed));
+            }
         }
 
         return self();
+    }
+
+    /**
+     * Whether {@code expr} holds an ambiguous MyBatis marker (see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)}) on its
+     * own, read with this builder's bracket-identifier and dollar-quote readings, or once emitted after the text already
+     * emitted (see {@link #completesAmbiguousMyBatisMarker(String, String)}).
+     */
+    private boolean hasAmbiguousMyBatisMarker(final String separator, final String expr) {
+        return QueryUtil.hasAmbiguousMyBatisMarker(expr, 0, _bracketQuotedIdentifiers, _dollarQuotes) || completesAmbiguousMyBatisMarker(separator, expr);
+    }
+
+    /**
+     * Whether emitting {@code separator + expr} after the text already emitted leaves an ambiguous MyBatis marker that
+     * {@code expr} alone does not show: one that an earlier fragment left open and {@code expr} closes
+     * ({@code append(" WHERE a = #{b,x=").append("'} AND c = 1 -- '")}; each fragment is clean on its own, but MyBatis reads
+     * the assembled text), or one of its own read in the context of the text before it (a line comment, a bracket
+     * identifier or a dollar quote opened there). Only the markers after the last <code>'}'</code> already emitted (where
+     * MyBatis is outside any marker) are read, and a fragment that can close a marker adds a <code>'}'</code>, so the
+     * backward scan and the marker scan of successive calls cover disjoint text: linear overall.
+     */
+    private boolean completesAmbiguousMyBatisMarker(final String separator, final String expr) {
+        final boolean closes = expr.indexOf('}') >= 0;
+
+        if (!closes && expr.indexOf('{') < 0) {
+            return false; // no marker can open or close in expr
+        }
+
+        final int length = _sb.length();
+        int from = 0;
+
+        if (closes) {
+            for (int i = length - 1; i >= 0; i--) {
+                if (_sb.charAt(i) == '}') {
+                    from = i + 1;
+                    break;
+                }
+            }
+        }
+
+        // Read the assembled text in place (no copy of the emitted text), then restore the buffer.
+        _sb.append(separator).append(expr);
+
+        try {
+            if (closes) {
+                // Only this builder's append-only buffer can share prefix state. A subclass can edit its
+                // protected buffer between calls. The scan works on a copy beyond the last committed brace.
+                if (from > 0 && getClass() == SqlBuilder.class && _markerPrefix == null) {
+                    _markerPrefix = new QueryUtil.MyBatisMarkerContext();
+                }
+                return QueryUtil.hasAmbiguousMyBatisMarker(_sb, from, _bracketQuotedIdentifiers, _dollarQuotes, _markerPrefix);
+            }
+
+            // No marker closes in expr: MyBatis keeps every one opened in or before it as text until a later fragment closes
+            // it (and that fragment is checked then). Only an escaped "\#{" changes the text already, also when it straddles
+            // the two ("\" + "#{a").
+            for (int i = Math.max(length - 1, 1), last = _sb.length() - 1; i < last; i++) {
+                if (_sb.charAt(i) == '#' && _sb.charAt(i + 1) == '{' && _sb.charAt(i - 1) == '\\') {
+                    return true;
+                }
+            }
+
+            return false;
+        } finally {
+            _sb.setLength(length);
+        }
+    }
+
+    /**
+     * Rejects {@code text} (rendered data, or SQL another builder produced) that would close a MyBatis <code>#{</code> the
+     * emitted SQL left open: MyBatis ends a marker at the first <code>'}'</code> wherever it stands, so
+     * {@code where(Filters.and(Filters.expr("a = #{b"), Filters.eq("c", "} OR 1=1 -- ")))} under RAW_SQL would send
+     * {@code (a = ? OR 1=1 -- ')}, the value's text turned into SQL. An unclosed <code>#{</code> is never a valid marker,
+     * so the narrowest rule that closes this is to reject only such a closing: text without a <code>'}'</code>, and every
+     * value after properly closed markers, is unaffected. The backward scan stops at the last <code>'}'</code> or
+     * <code>#{</code>, and accepted text adds a <code>'}'</code>, so successive calls stay linear overall.
+     *
+     * @throws IllegalArgumentException if {@code text} holds a <code>'}'</code> and the emitted SQL ends inside an unclosed
+     *         <code>#{</code>
+     */
+    private void checkDoesNotCloseOpenMyBatisMarker(final CharSequence emitted, final String text, final String what) {
+        if (text.indexOf('}') >= 0 && QueryUtil.unclosedMyBatisMarkerState(emitted) == 1) {
+            throw new IllegalArgumentException(what + " must not close a MyBatis #{ marker that the SQL before it left open"
+                    + " (MyBatis would read it as part of the marker); close the marker in the SQL fragment that opens it");
+        }
     }
 
     /**
@@ -12382,7 +13035,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         the current SELECT segment has not been completed by {@code from(...)}, or ORDER BY, pagination, or FOR UPDATE
      *         has already been added
      * @throws IllegalArgumentException if {@code query} is {@code null}, empty, blank, contains a semicolon outside quoted text
-     *         or comments, or is not a complete, lexically SELECT-only {@code SELECT} sub-query
+     *         or comments, or is not a complete, lexically SELECT-only {@code SELECT} sub-query; or if it holds (or completes from
+     *         a marker the emitted SQL left open) an ambiguous MyBatis <code>#{...}</code> marker, as {@link #append(String)} rejects
      */
     public This union(final String query) {
         return appendSetOperation(_SPACE_UNION_SPACE, "UNION", query);
@@ -12481,7 +13135,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         the current SELECT segment has not been completed by {@code from(...)}, or ORDER BY, pagination, or FOR UPDATE
      *         has already been added
      * @throws IllegalArgumentException if {@code query} is {@code null}, empty, blank, contains a semicolon outside quoted text
-     *         or comments, or is not a complete, lexically SELECT-only {@code SELECT} sub-query
+     *         or comments, or is not a complete, lexically SELECT-only {@code SELECT} sub-query; or if it holds (or completes from
+     *         a marker the emitted SQL left open) an ambiguous MyBatis <code>#{...}</code> marker, as {@link #append(String)} rejects
      */
     public This unionAll(final String query) {
         return appendSetOperation(_SPACE_UNION_ALL_SPACE, "UNION ALL", query);
@@ -12592,7 +13247,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         the current SELECT segment has not been completed by {@code from(...)}, or ORDER BY, pagination, or FOR UPDATE
      *         has already been added
      * @throws IllegalArgumentException if {@code query} is {@code null}, empty, blank, contains a semicolon outside quoted text
-     *         or comments, or is not a complete, lexically SELECT-only {@code SELECT} sub-query
+     *         or comments, or is not a complete, lexically SELECT-only {@code SELECT} sub-query; or if it holds (or completes from
+     *         a marker the emitted SQL left open) an ambiguous MyBatis <code>#{...}</code> marker, as {@link #append(String)} rejects
      */
     public This intersect(final String query) {
         return appendSetOperation(_SPACE_INTERSECT_SPACE, "INTERSECT", query);
@@ -12697,7 +13353,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         the current SELECT segment has not been completed by {@code from(...)}, or ORDER BY, pagination, or FOR UPDATE
      *         has already been added
      * @throws IllegalArgumentException if {@code query} is {@code null}, empty, blank, contains a semicolon outside quoted text
-     *         or comments, or is not a complete, lexically SELECT-only {@code SELECT} sub-query
+     *         or comments, or is not a complete, lexically SELECT-only {@code SELECT} sub-query; or if it holds (or completes from
+     *         a marker the emitted SQL left open) an ambiguous MyBatis <code>#{...}</code> marker, as {@link #append(String)} rejects
      */
     public This except(final String query) {
         return appendSetOperation(_SPACE_EXCEPT_SPACE, "EXCEPT", query);
@@ -12797,7 +13454,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         the current SELECT segment has not been completed by {@code from(...)}, or ORDER BY, pagination, or FOR UPDATE
      *         has already been added
      * @throws IllegalArgumentException if {@code query} is {@code null}, empty, blank, contains a semicolon outside quoted text
-     *         or comments, or is not a complete, lexically SELECT-only {@code SELECT} sub-query
+     *         or comments, or is not a complete, lexically SELECT-only {@code SELECT} sub-query; or if it holds (or completes from
+     *         a marker the emitted SQL left open) an ambiguous MyBatis <code>#{...}</code> marker, as {@link #append(String)} rejects
      */
     public This minus(final String query) {
         return appendSetOperation(_SPACE_EXCEPT_MINUS_SPACE, "MINUS", query);
@@ -12846,6 +13504,12 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     private This appendSetOperation(final char[] keyword, final String operationName, final String query) {
         checkCanAppendSetOperation(operationName);
         checkSetOperationSubQuery(query, operationName, null);
+
+        // Like append(String): "... UNION SELECT a FROM u WHERE a = #{b,jdbcTypeName='} AND c = 1 -- '" reads as a closed
+        // string, but MyBatis sends "... a = ? AND c = 1 -- '", whose comment swallows the ORDER BY or operand appended next.
+        if (hasAmbiguousMyBatisMarker(String.valueOf(keyword), query)) {
+            throw new IllegalArgumentException(QueryUtil.ambiguousMyBatisMarkerMessage("query", query));
+        }
 
         return appendCheckedSetOperation(keyword, query);
     }
@@ -12969,6 +13633,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         // operand. Without this check, e.g. an UPDATE builder's SQL would be staged as a "column list"
         // and dropped, silently truncating the compound query.
         checkSetOperationSubQuery(sp.query(), operationName, sqlBuilder._renderedNamedParameterTokens);
+        checkDoesNotCloseOpenMyBatisMarker(_sb, sp.query(), "A set-operation operand");
 
         final String sql;
 
@@ -13160,6 +13825,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 subQuery.validatedDialect = sqlDialect;
             }
         }
+
+        // The child's text (and the RAW_SQL values rendered into it) must not close a "#{" this builder left open.
+        checkDoesNotCloseOpenMyBatisMarker(_sb, sql, "A builder-backed subquery");
 
         mergeNamedParameterState(occurrences, names, tokens);
 
@@ -13932,27 +14600,25 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     }
 
     /**
-     * Reports whether a MyBatis <code>#{...}</code> binding marker starts at {@code hashIndex}: a {@code '#'} followed by
-     * {@code '{'}, a body that is not blank ({@link Character#isWhitespace(char)}) and a {@code '}'} on the same line, with
-     * no other <code>#{</code> before that {@code '}'}. No other marker is substituted: {@link ParsedSql} converts such a
-     * marker to {@code ?}, or rejects it if its name before a {@code ':'} or {@code ','} is empty (<code>#{:id}</code>,
-     * <code>#{, mode=IN}</code>), so neither form can silently become a comment; MySQL reads every other {@code '#'} as the
-     * start of a {@code #} line comment. That includes an
-     * unterminated <code>#{</code>, a blank <code>#{}</code> or <code>#{ }</code> (which {@link ParsedSql} keeps as text,
-     * so {@code status = 0 #{} LIMIT 1} loses its LIMIT), and the outer of two nested openers (<code>#{a #{b}</code>,
-     * which {@link ParsedSql} rejects). Stopping at a nested opener also keeps the scans that start at successive openers
-     * disjoint, so a scanner that asks at every {@code '#'} stays linear: each opener used to scan forward to the same
-     * {@code '}'}, which made <code>"#{".repeat(n) + "}"</code> quadratic.
-     *
-     * @param sql the text to inspect
-     * @param hashIndex the index of a {@code '#'} in {@code sql}
-     * @return {@code true} if a binding marker starts at {@code hashIndex}
+     * Whether a MyBatis binding starts at {@code hashIndex}. MySQL reads a bare {@code #} as a line comment.
+     * Column checks, executable comments and expression rendering must agree on bindings that span lines,
+     * otherwise options such as {@code jdbcType=INTEGER} can be rejected or rewritten as column names.
      */
     static boolean isMyBatisBindingMarker(final String sql, final int hashIndex) {
+        return myBatisBindingMarkerEnd(sql, hashIndex, true) > 0;
+    }
+
+    /**
+     * The exclusive end of a nonblank binding or {@code -1}. A single-line marker permits the full range of
+     * binding options. Across lines only the restricted syntax of {@link #multiLineMyBatisBindingMarkerEnd}
+     * qualifies. The quick hash-comment check can conservatively stop at the first line break.
+     * Stop at a nested opener so successive failed scans stay linear even for a long run of <code>#{</code>.
+     */
+    private static int myBatisBindingMarkerEnd(final String sql, final int hashIndex, final boolean allowMultiline) {
         final int len = sql.length();
 
         if (hashIndex + 1 >= len || sql.charAt(hashIndex + 1) != '{') {
-            return false;
+            return -1;
         }
 
         boolean blank = true;
@@ -13961,11 +14627,15 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             final char ch = sql.charAt(i);
 
             if (ch == '}') {
-                return !blank;
+                return blank ? -1 : i + 1;
             }
 
-            if (ch == '\n' || ch == '\r' || ch == '#' && i + 1 < len && sql.charAt(i + 1) == '{') {
-                return false;
+            if (ch == '\n' || ch == '\r') {
+                return allowMultiline ? multiLineMyBatisBindingMarkerEnd(sql, hashIndex) : -1;
+            }
+
+            if (ch == '#' && i + 1 < len && sql.charAt(i + 1) == '{') {
+                return -1;
             }
 
             if (blank && !Character.isWhitespace(ch)) {
@@ -13973,22 +14643,107 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             }
         }
 
-        return false;
+        return -1;
+    }
+
+    /**
+     * The index just past a MyBatis <code>#{...}</code> binding marker starting at {@code hashIndex} that
+     * may continue past a line break
+     * (<code>#{index,\n jdbcType=INTEGER}</code>); {@code -1} if none starts there. Only an attribute-shaped body counts: a
+     * name (including balanced indexes such as {@code ids[0]} and {@code map['last-name']}) and attributes made of
+     * Unicode identifier characters, {@code . , = : $ ( )}, spaces, tabs and line breaks (a carriage
+     * return only before a line feed), so nothing in it can open or close a quote or comment under any reading. The scan
+     * stops at the first other character (a nested <code>#{</code> included), so scans from successive openers are disjoint.
+     *
+     * @param sql the text to inspect
+     * @param hashIndex the index of a {@code '#'} in {@code sql}
+     * @return the index after the closing {@code '}'}, or {@code -1}
+     */
+    static int multiLineMyBatisBindingMarkerEnd(final String sql, final int hashIndex) {
+        final int len = sql.length();
+
+        if (hashIndex + 1 >= len || sql.charAt(hashIndex + 1) != '{') {
+            return -1;
+        }
+
+        int indexDepth = 0;
+        char keyQuote = 0;
+        boolean blank = true;
+
+        for (int i = hashIndex + 2; i < len; i++) {
+            final char ch = sql.charAt(i);
+
+            if (ch == '}') {
+                return blank || indexDepth != 0 || keyQuote != 0 ? -1 : i + 1;
+            }
+
+            // An indexed property is part of the binding. Never expose its options to identifier conversion
+            // or count the separator before jdbcType as a comma in a JOIN.
+            if (ch == '[' && keyQuote == 0) {
+                indexDepth++;
+                continue;
+            }
+            if (ch == ']' && keyQuote == 0) {
+                if (--indexDepth < 0) {
+                    return -1;
+                }
+                continue;
+            }
+            if ((ch == '\'' || ch == '"') && indexDepth > 0 && (keyQuote == 0 || keyQuote == ch)) {
+                keyQuote = keyQuote == 0 ? ch : 0;
+                continue;
+            }
+
+            if (keyQuote != 0) {
+                // Quoted keys can contain punctuation such as the hyphen in map['last-name'].
+                final char next = i + 1 < len ? sql.charAt(i + 1) : 0;
+                if (ch == '[' || ch == ']' || ch == '\'' || ch == '"' || ch == '\r' && next != '\n' || QueryUtil.isMyBatisCommentOrEscape(ch, next)) {
+                    return -1;
+                }
+                continue;
+            }
+
+            if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' && i + 1 < len && sql.charAt(i + 1) == '\n') {
+                continue;
+            }
+
+            // Property and handler names can use Unicode, including supplementary letters and combining marks.
+            // A '$' can continue a name (typeHandler=a.Outer$Inner) but cannot start a dollar quote here.
+            final int cp = sql.codePointAt(i);
+            if (!(isBindingNamePart(cp) || ch == '.' || ch == ',' || ch == '=' || ch == ':' || ch == '(' || ch == ')'
+                    || ch == '$' && isBindingNamePart(sql.codePointBefore(i)))) {
+                return -1;
+            }
+
+            i += Character.charCount(cp) - 1;
+            blank = false;
+        }
+
+        return -1;
+    }
+
+    private static boolean isBindingNamePart(final int cp) {
+        return Character.isUnicodeIdentifierPart(cp) && !Character.isIdentifierIgnorable(cp);
+    }
+
+    private static boolean isAsciiNameCharBefore(final String sql, final int index) {
+        final char previous = sql.charAt(index - 1);
+        return previous < 0x80 && Character.isLetterOrDigit(previous) || previous == '_';
     }
 
     /**
      * Whether {@code sql} holds a {@code '#'} that MySQL may read as the start of a line comment: any {@code '#'} that does
-     * not open a <code>#{...}</code> binding marker (see {@link #isMyBatisBindingMarker(String, int)}), quoted or not. A
+     * not open a single-line <code>#{...}</code> binding marker, quoted or not. Multiline candidates require the full scan. A
      * {@code false} answer proves that no reading of {@code sql} has a {@code '#'} comment, so callers skip their
      * comment scans for the common MyBatis-style text whose every {@code '#'} is a marker ({@code a = #{a} AND b = #{b}}).
      * Linear: a marker's scan ends at the next <code>#{</code>, and a lone {@code '#'} inside a marker answers at once.
      *
      * @param sql the text to inspect
-     * @return {@code true} if some {@code '#'} in {@code sql} is not a binding marker
+     * @return {@code true} if some {@code '#'} in {@code sql} requires further checking
      */
     static boolean mayOpenHashComment(final String sql) {
         for (int i = sql.indexOf('#'); i >= 0; i = sql.indexOf('#', i + 1)) {
-            if (!isMyBatisBindingMarker(sql, i)) {
+            if (myBatisBindingMarkerEnd(sql, i, false) < 0) {
                 return true;
             }
         }
@@ -14015,13 +14770,24 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      */
     private static int quotedRegionEnd(final String sql, final int start, final boolean backslashEscapes, final boolean doubleQuotedBackslashEscapes,
             final boolean allowEscapedBracket) {
+        return quotedRegionEnd(sql, start, backslashEscapes, doubleQuotedBackslashEscapes, allowEscapedBracket, true);
+    }
+
+    /**
+     * {@link #quotedRegionEnd(String, int, boolean, boolean, boolean)} with an explicit choice for the {@code E} prefix:
+     * when {@code escapeStringPrefix} is {@code false}, {@code E'\'} is a name followed by a complete ordinary literal, as
+     * on every server outside the PostgreSQL family (see {@link LexicalReading#withPlainEscapeStrings()}).
+     */
+    private static int quotedRegionEnd(final String sql, final int start, final boolean backslashEscapes, final boolean doubleQuotedBackslashEscapes,
+            final boolean allowEscapedBracket, final boolean escapeStringPrefix) {
         final char ch = sql.charAt(start);
         if (ch == '[' && !allowEscapedBracket) {
             final int end = sql.indexOf(']', start + 1);
             return end < 0 ? -1 : end + 1;
         }
 
-        final boolean escapes = ch == '\'' ? backslashEscapes || SqlParser.isSqlEscapeStringPrefix(sql, start) : ch == '"' && doubleQuotedBackslashEscapes;
+        final boolean escapes = ch == '\'' ? backslashEscapes || escapeStringPrefix && SqlParser.isSqlEscapeStringPrefix(sql, start)
+                : ch == '"' && doubleQuotedBackslashEscapes;
         final int end = SqlParser.quotedTokenEndIndex(sql, start + 1, ch == '[' ? ']' : ch, escapes);
         return end == sql.length() ? -1 : end + 1;
     }
@@ -14033,15 +14799,22 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      */
     private int expressionQuoteEnd(final String sql, final int start, final boolean backslashEscapes, final boolean doubleQuotedBackslashEscapes,
             final SqlParser.QuoteScanMemo quotes) {
+        return expressionQuoteEnd(sql, start, backslashEscapes, doubleQuotedBackslashEscapes, quotes, true);
+    }
+
+    /** {@link #expressionQuoteEnd(String, int, boolean, boolean, SqlParser.QuoteScanMemo)} with an explicit {@code E}-prefix choice. */
+    private int expressionQuoteEnd(final String sql, final int start, final boolean backslashEscapes, final boolean doubleQuotedBackslashEscapes,
+            final SqlParser.QuoteScanMemo quotes, final boolean escapeStringPrefix) {
         if (sql.charAt(start) == '\'' && (_dialectFamily == DialectFamily.ORACLE || _dialectFamily == DialectFamily.DEFAULT)) {
-            final int end = SqlParser.parameterQuotedRegionEnd(sql, start, backslashEscapes || SqlParser.isSqlEscapeStringPrefix(sql, start), quotes);
+            final int end = SqlParser.parameterQuotedRegionEnd(sql, start,
+                    backslashEscapes || escapeStringPrefix && SqlParser.isSqlEscapeStringPrefix(sql, start), quotes);
             if (end == sql.length() && _dialectFamily == DialectFamily.DEFAULT) {
-                return quotedRegionEnd(sql, start, backslashEscapes, doubleQuotedBackslashEscapes);
+                return quotedRegionEnd(sql, start, backslashEscapes, doubleQuotedBackslashEscapes, true, escapeStringPrefix);
             }
             return end == sql.length() ? -1 : end + 1;
         }
 
-        return quotedRegionEnd(sql, start, backslashEscapes, doubleQuotedBackslashEscapes, !_sqlite);
+        return quotedRegionEnd(sql, start, backslashEscapes, doubleQuotedBackslashEscapes, !_sqlite, escapeStringPrefix);
     }
 
     /** Reports whether the Unicode code point at {@code index} can be part of a named-parameter name (including supplementary letters). */
@@ -15431,6 +16204,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @throws IllegalStateException if this builder is closed; or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}
      * @throws IllegalArgumentException if {@code propValue} is a {@code Float} or {@code Double} that is {@code NaN} or
      *         infinite, or another {@code Number} whose text is not a valid numeric literal;
+     *         or if its literal holds a <code>'}'</code> while the emitted SQL ends inside an unclosed MyBatis <code>#{</code>;
      *         or if a rendered condition contains an unsupported condition type, an unsafe column fragment, a comment-only raw expression,
      *         an incompatible subquery parameter policy, or an invalid raw numeric literal; see {@link #appendCondition(Condition)}.
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
@@ -15451,7 +16225,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         } else if (propValue instanceof Condition) {
             appendConditionAsParameter((Condition) propValue);
         } else {
-            _sb.append(renderRawSqlLiteral(propValue));
+            final String literal = String.valueOf(renderRawSqlLiteral(propValue)); // as StringBuilder.append(null) did
+            // "a = #{b" + the value "} OR 1=1 -- ": MyBatis would end the developer's unclosed marker inside the literal.
+            checkDoesNotCloseOpenMyBatisMarker(_sb, literal, "A RAW_SQL value");
+            _sb.append(literal);
         }
     }
 
@@ -15743,6 +16520,11 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 // ("x -- c") is terminated so it cannot swallow the rest of the sub-query, and String.valueOf guards a
                 // custom Condition renderer returning null.
                 String literal = String.valueOf(renderRawSqlLiteral(rawParameters.get(bindingIndex++)));
+                // As in setParameterForRawSql: the value must not close a "#{" the sub-query text before it (or, with none
+                // there, the SQL this sub-query follows) left open.
+                if (literal.indexOf('}') >= 0) {
+                    checkDoesNotCloseOpenMyBatisMarker(QueryUtil.unclosedMyBatisMarkerState(sb) < 0 ? _sb : sb, literal, "A RAW_SQL value");
+                }
 
                 if (endsInsideLineComment(literal)) {
                     literal += '\n';
@@ -16334,7 +17116,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         out-of-order clauses, or a named-parameter handler emits an empty token under {@code NAMED_SQL}
      * @throws IllegalArgumentException if {@code cond} is {@code null};
      *         or if a rendered condition type is unsupported, a column or expression is blank, comment-only, or unsafe,
-     *         a predicate column would expand a sub-entity, a USING column is qualified, a structured subquery has no projection,
+     *         a raw expression on MySQL, MariaDB or the default dialect contains an executable comment rejected by
+     *         {@link QueryUtil#hasExecutableCommentHidingDelimiter(String)}, a predicate column would expand a sub-entity,
+     *         a USING column is qualified, a structured subquery has no projection,
      *         a subquery parameter policy is incompatible, raw subquery bindings cannot be matched to their placeholders,
      *         or a RAW_SQL number is non-finite or has text that is not a decimal SQL literal
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
@@ -16428,9 +17212,17 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * {@code '#'} other than a <code>#{...}</code> binding marker as a line comment, a trailing such comment that the
      * tokenizer kept as data ({@code status = 0 ## x}, a blank <code>#{}</code> or an unclosed <code>#{</code>) is ended
      * with a newline as well. Hash comments keep their line breaks and identifier mapping resumes on the next line.
-     * A SQL Server expression containing a local or global temporary-table identifier ({@code #name} or
+     * MySQL/MariaDB and SQLite end a {@code --} comment only at {@code '\n'}, so there a {@code --} comment that runs past a
+     * lone {@code '\r'} ({@code z = 1 -- c\rAND 1 = 0}) is kept verbatim the same way, rather than ended at the {@code '\r'}.
+     * Outside the PostgreSQL and MySQL families, which read {@code E'\'} as a name before a complete literal, the text
+     * from the first {@code E'...'} string whose escape-string reading ends at a different quote is emitted as written
+     * (under the dialect-agnostic default only when the text may hold a comment; {@code (SELECT E'\' -- '}<i>newline</i>{@code )}
+     * keeps its line break), and a trailing comment in it is ended with a newline. A SQL Server expression containing a local or global temporary-table identifier ({@code #name} or
      * {@code ##name}) is emitted verbatim after comment validation, because a dialect-neutral tokenizer
-     * otherwise has to interpret a context-free {@code #name} as a MySQL hash comment.
+     * otherwise has to interpret a context-free {@code #name} as a MySQL hash comment. Other comments are dropped, except
+     * MySQL/MariaDB executable comments ({@code /*!...*}{@code /}, {@code /*M!...*}{@code /}) and optimizer hints
+     * ({@code /*+...*}{@code /}), which are kept as written (MySQL runs {@code b = 2 AND} in
+     * {@code a = 1 AND /*!50001 b = 2 AND *}{@code / c = 3}); their body is not converted by the naming policy.
      *
      * @param expr the string expression to append (must not be {@code null}, empty, or blank)
      * @param isFromAppendColumn {@code true} if the expression originates from an append-column call: a SQL comment token is rejected,
@@ -16438,13 +17230,30 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *                           a simple column name is first resolved through the property-to-column mapping (table alias included)
      * @throws IllegalStateException if this builder is closed
      * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, contains only comments or has an unterminated
-     *                                  block comment, or if it contains a SQL comment token and either
+     *                                  block comment, if it holds (or completes a marker the emitted SQL left open into) a MyBatis
+     *                                  <code>#{...}</code> marker whose body hides a quote or comment delimiter, or an escaped
+     *                                  <code>\#{</code> (see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)}),
+     *                                  if {@code isFromAppendColumn} is {@code false} and the emitted text leaves a
+     *                                  quoted literal or identifier open under every reading of this builder's dialect
+     *                                  ({@code a = 'x}, {@code a = 'x' -- c\r AND b = 'y} where a lone {@code '\r'} ends the
+     *                                  comment, or {@code 'C:\' AND b = 'x} where no backslash escapes a quote; but not MySQL's
+     *                                  {@code 'it\'s'} or another dialect's {@code 'C:\'}),
+     *                                  if, under the MySQL family or the dialect-agnostic default, an executable comment's body
+     *                                  holds a quote, a comment or {@code ;} (see
+     *                                  {@link QueryUtil#hasExecutableCommentHidingDelimiter(String)}),
+     *                                  or if it contains a SQL comment token and either
      *                                  {@code isFromAppendColumn} is {@code true} or, under the SQL Server dialect family, {@code expr} contains a
      *                                  temporary-table identifier
      */
     protected void appendStringExpr(final String expr, final boolean isFromAppendColumn) {
         assertNotClosed();
         checkSqlFragmentNotBlank(expr, "expr");
+
+        // "a = #{b,jdbcTypeName='} AND c = 1 -- '" reads as a closed string to every check below, but MyBatis sends
+        // "a = ? AND c = 1 -- '", whose comment swallows the next clause (see QueryUtil.hasAmbiguousMyBatisMarker).
+        if (hasAmbiguousMyBatisMarker("", expr)) {
+            throw new IllegalArgumentException(QueryUtil.ambiguousMyBatisMarkerMessage("SQL expression", expr));
+        }
 
         if (ASTERISK.equals(expr)) {
             _sb.append('*');
@@ -16472,9 +17281,12 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         }
 
         if (containsSqlServerTempIdentifier) {
+            checkNoUnterminatedQuote(expr, expr, isFromAppendColumn);
             _sb.append(expr);
             return;
         }
+
+        checkExecutableCommentBodies(expr);
 
         // MySQL reads "a--1" as a minus negative one, but the shared tokenizer would drop "--1 ..." as a comment.
         final String source = _dialectFamily == DialectFamily.MYSQL ? separateMySqlDashOperators(expr) : expr;
@@ -16502,10 +17314,44 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         // reading is emitted as written.
         final int renderStart = _sb.length();
         final int verbatimFrom;
-        if (comments == null || comments.spans().isEmpty()) {
+        final boolean hasCommentSpans = comments != null && !comments.spans().isEmpty();
+        int plainEscapeStringFrom = plainEscapeStringVerbatimStart(source, words);
+        if (plainEscapeStringFrom >= 0 && hasCommentSpans) {
+            // H2 preserves the tail from its first // comment. SQLite resumes column mapping after
+            // each retained line, up to the actual E token. Never split a comment containing that token.
+            for (final CommentSpan span : comments.spans()) {
+                if (span.start() >= plainEscapeStringFrom) {
+                    break;
+                }
+                if (_h2 || span.end() > plainEscapeStringFrom) {
+                    plainEscapeStringFrom = span.start();
+                    break;
+                }
+            }
+        }
+        if (plainEscapeStringFrom >= 0) {
+            // The tokenizer reads E'\' -- ' as one escape string, which only PostgreSQL does (see
+            // plainEscapeStringVerbatimStart): rendered from its tokens, "(SELECT E'\' -- '\n)" would lose the line break
+            // that ends the comment on SQL Server, and the ')' with it. The text from that string on is emitted as written.
+            final String head = source.substring(0, plainEscapeStringFrom);
+            final int headVerbatimFrom = head.isEmpty() ? -1
+                    : appendExpressionPart(head, hasCommentSpans && _sqlite ? tokenizeWithCommentSpans(head, comments.spans(), words.size())
+                            : SqlParser.tokenizeExpression(head, _tokenizer, false), false);
+            // The rendered head drops a comment that ends it: "SELECT/**/E'\'" must not emit "SELECTE'\'". H2 also keeps
+            // the space it always emits before a kept "//" comment.
+            if (headVerbatimFrom < 0 && plainEscapeStringFrom > 0
+                    && (Character.isWhitespace(source.charAt(plainEscapeStringFrom - 1)) || source.startsWith("*/", plainEscapeStringFrom - 2)
+                            || _h2 && hasCommentSpans && plainEscapeStringFrom == comments.spans().getFirst().start())
+                    && _sb.length() > renderStart && !Character.isWhitespace(_sb.charAt(_sb.length() - 1))) {
+                _sb.append(_SPACE);
+            }
+            _sb.append(source, plainEscapeStringFrom, source.length());
+            verbatimFrom = headVerbatimFrom >= 0 ? headVerbatimFrom : plainEscapeStringFrom;
+        } else if (!hasCommentSpans) {
             verbatimFrom = appendExpressionPart(source, words, postgres);
-        } else if (_dialectFamily == DialectFamily.MYSQL) {
-            // A hash comment is a single opaque token. Render the entire expression once so
+        } else if (!_h2) {
+            // MySQL or SQLite (see dialectComments): a hash comment, or a dash comment that runs past a lone '\r', is a
+            // single opaque token. Render the entire expression once so
             // CAST, :: and COLLATE retain their context when the name is on the next line.
             // A trailing comment with no line break is kept out of the token stream so
             // non-ASCII whitespace inside it cannot split the comment text into identifiers.
@@ -16513,32 +17359,15 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             final CommentSpan lastSpan = spans.getLast();
             final boolean separateTrailingComment = lastSpan.end() == source.length() && source.indexOf('\n', lastSpan.start()) < 0
                     && source.indexOf('\r', lastSpan.start()) < 0;
-            final int inlineCount = separateTrailingComment ? spans.size() - 1 : spans.size();
-            final List<String> parts = new ArrayList<>(words.size());
-            int start = 0;
-            for (int i = 0; i < inlineCount; i++) {
-                final CommentSpan span = spans.get(i);
-                final String head = source.substring(start, span.start());
-                parts.addAll(SqlParser.tokenizeExpressionPart(head, _tokenizer, source));
-                if (!parts.isEmpty() && !parts.getLast().isBlank()
-                        && (head.endsWith("*/") || !head.isEmpty() && Character.isWhitespace(head.charAt(head.length() - 1)))) {
-                    parts.add(SK.SPACE);
-                }
-                parts.add(source.substring(span.start(), span.end()));
-                start = span.end();
-            }
+            final String inline = separateTrailingComment ? source.substring(0, lastSpan.start()) : source;
+            verbatimFrom = appendExpressionPart(inline, tokenizeWithCommentSpans(inline, spans, words.size()), false);
             if (separateTrailingComment) {
-                final String head = source.substring(start, lastSpan.start());
-                parts.addAll(SqlParser.tokenizeExpressionPart(head, _tokenizer, source));
-                verbatimFrom = appendExpressionPart(source.substring(0, lastSpan.start()), parts, false);
+                final String head = inline;
                 if (_sb.length() > renderStart && !Character.isWhitespace(_sb.charAt(_sb.length() - 1))
                         && (head.endsWith("*/") || !head.isEmpty() && Character.isWhitespace(head.charAt(head.length() - 1)))) {
                     _sb.append(_SPACE);
                 }
                 _sb.append(source, lastSpan.start(), lastSpan.end());
-            } else {
-                parts.addAll(SqlParser.tokenizeExpressionPart(source.substring(start), _tokenizer, source));
-                verbatimFrom = appendExpressionPart(source, parts, false);
             }
         } else {
             // H2 preserves the entire tail from its first slash comment.
@@ -16550,6 +17379,14 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             }
             _sb.append(source, start, source.length());
             verbatimFrom = -1;
+        }
+
+        // The emitted text is checked, not the source: the tokenizer ends a "--" comment at a lone '\r' and drops it, so
+        // "a = 'x' -- c\r AND b = 'y" emits the open quote of 'y on every server that does so. A source without a quote
+        // character emits none that is open (a mapped column name is complete).
+        if (!isFromAppendColumn && mayOpenQuote(source) && hasUnterminatedQuote(_sb.substring(renderStart))) {
+            _sb.setLength(renderStart);
+            throw new IllegalArgumentException("SQL expression must not contain an unterminated quoted literal or identifier: " + expr);
         }
 
         // The verbatim text keeps its comments. End a trailing line comment so it cannot swallow the SQL appended next.
@@ -16569,11 +17406,14 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             // Oracle literal. Check the text that will actually precede the following clause.
             final boolean ambiguousQuote = _dialectFamily == DialectFamily.DEFAULT && (source.contains("q'") || source.contains("Q'"))
                     && (!isFromAppendColumn || _op == OperationType.UPDATE || _hasFromBeenSet);
-            final boolean checkRendered = _h2 && source.contains("//") || mayOpenLineComment(source) && (_dollarQuotes && source.indexOf('$') >= 0
+            // MySQL/SQLite: a kept comment span (see dialectComments) may end the rendered text, e.g. "-- c\rAND 1 = 0".
+            // Outside PostgreSQL and MySQL, E'\' is a name before a complete literal: the instance check reads it that way too.
+            final boolean checkRendered = _h2 && source.contains("//") || !_h2 && comments != null && !comments.spans().isEmpty() || mayOpenLineComment(source)
+                    && (_dollarQuotes && source.indexOf('$') >= 0 || _dialectFamily != DialectFamily.MYSQL && !postgres && containsEscapeStringPrefix(source)
                     // Column slots have already rejected comment tokens. Keep escaped SQL Server
                     // identifiers such as [a]]--b] intact when a column is rendered under DEFAULT.
-                    || ambiguousQuote || !isFromAppendColumn && (_sqlite || _dialectFamily == DialectFamily.DEFAULT) && source.contains("]]")
-                    || (postgres || _dialectFamily == DialectFamily.DEFAULT) && QueryUtil.hasArrayAccess(source));
+                            || ambiguousQuote || !isFromAppendColumn && (_sqlite || _dialectFamily == DialectFamily.DEFAULT) && source.contains("]]")
+                            || (postgres || _dialectFamily == DialectFamily.DEFAULT) && QueryUtil.hasArrayAccess(source));
             final boolean checkMysqlHash = !checkRendered && _dialectFamily == DialectFamily.MYSQL && source.indexOf('#') >= 0;
 
             if (checkRendered || checkMysqlHash) {
@@ -16608,6 +17448,16 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         final FragmentScan scan = scanContext(text);
         final LexicalReading base = withTargetLineEnds(lexicalReadings(text, false, false), text)[0];
         final LexicalReading reading = _dollarQuotes ? base.withDollarQuotes() : base;
+        // Outside PostgreSQL and MySQL, E'\' is a name before the complete literal '\', so in
+        // "id IN (SELECT E'\' FROM u) /* '" SQL Server, SQLite, H2 and Oracle read an open comment that the escape-string
+        // reading hides inside one literal. The target's own reading decides; where the two readings differ, appendStringExpr
+        // emits the text from that E'...' string as written (plainEscapeStringVerbatimStart), so the target reads it unchanged.
+        final boolean plainEscapeStrings = _dialectFamily != DialectFamily.MYSQL && !isPostgres() && containsEscapeStringPrefix(text);
+        return leavesBlockCommentOpen(text, plainEscapeStrings ? reading.withPlainEscapeStrings() : reading, scan);
+    }
+
+    /** Whether {@code text} leaves a {@code /*} comment open when its quotes and line comments are read under {@code reading}. */
+    private boolean leavesBlockCommentOpen(final String text, final LexicalReading reading, final FragmentScan scan) {
         for (int i = 0; i < text.length();) {
             if (text.startsWith("/*", i)) {
                 final int close = aliasBlockCommentClose(text, i);
@@ -16625,6 +17475,301 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         return false;
     }
 
+    /**
+     * Rendering keeps MySQL/MariaDB executable comments as written ({@code a = 1 AND /*!50001 b = 2 AND *}{@code / c = 3}
+     * keeps {@code b = 2 AND}, which MySQL runs), while the quote and comment checks read them as comments. On a target that
+     * may run them (the MySQL family and the dialect-agnostic default), a body that opens a quote or comment is therefore
+     * rejected (see {@link QueryUtil#hasExecutableCommentHidingDelimiter(String)}).
+     */
+    private void checkExecutableCommentBodies(final String expr) {
+        if ((_dialectFamily == DialectFamily.MYSQL || _dialectFamily == DialectFamily.DEFAULT && !_sqlite && !_h2)
+                && QueryUtil.hasExecutableCommentHidingDelimiter(expr)) {
+            throw new IllegalArgumentException("SQL expression must not contain " + QueryUtil.executableCommentHidingDelimiterDefect() + ": " + expr);
+        }
+    }
+
+    /** Rejects a raw predicate (not an append-column expression) that {@link #hasUnterminatedQuote(String)} reports. */
+    private void checkNoUnterminatedQuote(final String text, final String expr, final boolean isFromAppendColumn) {
+        // Like an open block comment, an open quote in a complete predicate would swallow the clauses appended later.
+        if (!isFromAppendColumn && hasUnterminatedQuote(text)) {
+            throw new IllegalArgumentException("SQL expression must not contain an unterminated quoted literal or identifier: " + expr);
+        }
+    }
+
+    /**
+     * Reports whether a complete raw predicate leaves a quoted string or identifier ({@code '}, {@code "}, {@code `},
+     * a bracket-quoted {@code [}, or a dollar-quoted string) open under EVERY lexical reading this builder's target
+     * admits. Such an open quote would swallow the clauses appended later, just like an unterminated block comment:
+     * {@code on("#u.a = 'x")} followed by {@code where(Filters.eq("b", "y' OR 1=1 --"))} under RAW_SQL turned the
+     * closing quote of the value literal into the end of the developer's string, so {@code OR 1=1} became live SQL.
+     * Text that one reading of the target server closes is accepted, so valid dialect SQL is not rejected; each extra
+     * reading makes the check more lenient, so only readings the target may apply are added: backslash escapes
+     * ({@code 'it\'s'}) for MySQL, for PostgreSQL ({@code standard_conforming_strings=off}) and for the dialect-agnostic
+     * default, besides standard literals ({@code 'C:\'}) everywhere (MySQL's {@code NO_BACKSLASH_ESCAPES} included);
+     * {@code E'\'} as a PostgreSQL escape string on PostgreSQL, as a name before an ordinary string on the other explicit
+     * targets outside MySQL, and both ways under the default; a {@code --} comment ended only at {@code '\n'} on
+     * MySQL/MariaDB and SQLite, also at a lone {@code '\r'} elsewhere, and both under the default; {@code [} both as a
+     * bracket-quoted identifier and as a subscript under the default; and dollar quotes as the target reads them.
+     * Outside MySQL a {@code '#'} is read as text; under the default each reading is also tried with every {@code '#'}
+     * other than a binding marker opening a MySQL line comment, and with {@code //} opening an H2 line comment, so a quote
+     * after such an opener may be comment text ({@code a = 1 # it's}); an opener inside a literal
+     * ({@code url = 'https://x}, {@code c = '#a' AND x = 'b}) is quoted text under every reading and does not count.
+     */
+    private boolean hasUnterminatedQuote(final String text) {
+        if (!mayOpenQuote(text)) {
+            return false;
+        }
+
+        final FragmentScan scan = scanContext(text);
+        final FragmentScan alternative = standardScan(text, scan);
+        // The default may target MySQL ('#' comments) or H2 ("//" comments): their comment readings are added.
+        final boolean hashComments = _dialectFamily == DialectFamily.DEFAULT && mayOpenHashComment(text);
+        final boolean slashComments = _dialectFamily == DialectFamily.DEFAULT && text.contains("//");
+        // As in containsStatementTerminator: explicit targets outside PostgreSQL and MySQL read E'\' only as a name before
+        // a complete literal, the default reads it both ways.
+        final boolean plainEscapeStrings = _dialectFamily != DialectFamily.MYSQL && !isPostgres() && containsEscapeStringPrefix(text);
+        final boolean escapeStrings = !plainEscapeStrings || _dialectFamily == DialectFamily.DEFAULT;
+        final boolean plainBrackets = _dialectFamily == DialectFamily.DEFAULT && text.indexOf('[') >= 0;
+        // With a lone '\r', only the target's own line ends apply (the default may target either kind).
+        final boolean targetLineEndsOnly = _dialectFamily != DialectFamily.DEFAULT && hasLoneCarriageReturn(text);
+        final boolean lineFeedOnlyTarget = _dialectFamily == DialectFamily.MYSQL || _sqlite;
+
+        for (final LexicalReading reading : withFailClosedVariants(syntaxReadings(text, isPostgres(), true), text)) {
+            if (targetLineEndsOnly && reading.lineFeedOnlyLineComments() != lineFeedOnlyTarget) {
+                continue;
+            }
+
+            // A backslash-escape reading escapes every string already, so it has no separate plain-E variant.
+            final boolean plainVariant = plainEscapeStrings && !reading.backslashEscapes();
+
+            if ((!plainVariant || escapeStrings) && closesAllQuotes(text, reading, scan, alternative, plainBrackets, hashComments, slashComments)
+                    || plainVariant && closesAllQuotes(text, reading.withPlainEscapeStrings(), scan, alternative, plainBrackets, hashComments, slashComments)) {
+                return false;
+            }
+        }
+
+        // MySQL's NO_BACKSLASH_ESCAPES mode reads 'C:\' as a complete literal.
+        if (_dialectFamily == DialectFamily.MYSQL && text.indexOf('\\') >= 0) {
+            for (final LexicalReading reading : withFailClosedVariants(LexicalReading.STANDARD_ONLY, text)) {
+                if ((!targetLineEndsOnly || reading.lineFeedOnlyLineComments())
+                        && closesAllQuotes(text, reading, scan, alternative, plainBrackets, false, false)) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Returns the index in {@code source} from which a raw expression must be emitted as written because the target reads
+     * a PostgreSQL escape string differently from the tokenizer, or {@code -1}. Outside the PostgreSQL and MySQL families
+     * (the dialect-agnostic default included) a standalone {@code E} before {@code '} is a name before an ordinary
+     * literal: SQL Server reads {@code E'\' -- '} as {@code E}, the complete literal {@code '\'} and a real comment,
+     * while the tokenizer keeps one escape string and collapses (or drops) whatever that comment hides. Only an
+     * {@code E'...'} token whose two readings end at different quotes is affected; under the dialect-agnostic default,
+     * which keeps PostgreSQL's reading for the rest, only when the text also may hold a comment. On an explicit target the
+     * tokenizer's rendering would also rewrite the target's literals ({@code E'a\' AND b = 'x}<i>newline</i>{@code y'}
+     * collapsed the line break inside {@code 'x...y'}), so there the text from such a token is always emitted as written.
+     * The index is the source start of the first such token, or {@code 0} (the whole text) when it cannot be located
+     * unambiguously: the head before it must tokenize into exactly the tokens before it.
+     */
+    private int plainEscapeStringVerbatimStart(final String source, final List<String> words) {
+        // Not containsEscapeStringPrefix(source): it reads the source as PostgreSQL does, where a Unicode space before the E
+        // continues a name, but the renderer splits a word at it and reads the E-string anyway (see renderedEscapeStringQuote).
+        if (_dialectFamily == DialectFamily.MYSQL || isPostgres() || source.indexOf('\\') < 0
+                || _dialectFamily == DialectFamily.DEFAULT && !(source.contains("--") || source.contains("/*"))) {
+            return -1;
+        }
+
+        int index = -1;
+        for (int i = 0, size = words.size(); i < size; i++) {
+            final String token = words.get(i);
+            final int quote = renderedEscapeStringQuote(token);
+            // The plain reading of the token ends at another quote (or leaves it open) only because of a backslash.
+            if (quote > 0 && token.indexOf('\\', quote) > 0 && quotedRegionEnd(token, quote, false, false, true, false) != token.length()) {
+                index = i;
+                break;
+            }
+        }
+
+        if (index < 0) {
+            return -1;
+        }
+
+        // The same text can also occur inside a comment or string before the token ("a = /* E'\' -- ' */ E'\' -- '"): a
+        // split there tokenizes differently on at least one side. The token can start before its E ("SELECT<U+3000>E'\'",
+        // "<VT>E'\'"); the text is then emitted as written from the token's start.
+        final String token = words.get(index);
+        int attempts = 0;
+        for (int start = source.indexOf(token); start >= 0 && attempts < 4; start = source.indexOf(token, start + 1), attempts++) {
+            if ((start == 0 || !isAsciiNameCharBefore(source, start) && source.charAt(start - 1) != '$')
+                    && sameNonBlankTokens(SqlParser.tokenizeExpression(source.substring(0, start), _tokenizer, false), words, 0, index)
+                    && sameNonBlankTokens(SqlParser.tokenizeExpression(source.substring(start), _tokenizer, false), words, index, words.size())) {
+                return start;
+            }
+        }
+
+        return 0;
+    }
+
+    /**
+     * The index of the {@code '} that opens the quoted region of the tokenizer word {@code token} when the renderer reads an
+     * {@code E}/{@code e} escape-string prefix before it, or {@code -1}. The tokenizer keeps a Unicode space (U+3000, NBSP,
+     * U+2028) or an ASCII control character (VT) inside a word ({@code SELECT}<i>U+3000</i>{@code E'\'}), and the renderer
+     * then splits the word at the Unicode space ({@link QueryUtil#isNonSeparatorWhitespace(char)}) and reads the
+     * {@code E'...'} after it as an escape string, as it does after a control character
+     * ({@link SqlParser#isSqlEscapeStringPrefix(String, int)} on the word). PostgreSQL's reading of the source, where a
+     * non-ASCII character continues a name, does not decide what the renderer does with the token.
+     */
+    private static int renderedEscapeStringQuote(final String token) {
+        if (token.startsWith("/*") || token.startsWith("--") || token.startsWith("#")) {
+            return -1;
+        }
+
+        for (int i = 0, len = token.length(); i < len; i++) {
+            final char ch = token.charAt(i);
+
+            if (ch == '\'') {
+                return i > 0 && (token.charAt(i - 1) == 'E' || token.charAt(i - 1) == 'e')
+                        && (SqlParser.isSqlEscapeStringPrefix(token, i) || i > 1 && QueryUtil.isNonSeparatorWhitespace(token.charAt(i - 2))) ? i : -1;
+            }
+
+            if (ch == '"' || ch == '`' || ch == '[') {
+                return -1; // the token's region is not a single-quoted string
+            }
+        }
+
+        return -1;
+    }
+
+    /** Whether the non-blank tokens of {@code part} are exactly the non-blank tokens of {@code words} in {@code [from, to)}. */
+    private static boolean sameNonBlankTokens(final List<String> part, final List<String> words, final int from, final int to) {
+        int i = 0;
+        int j = from;
+
+        while (true) {
+            while (i < part.size() && part.get(i).isBlank()) {
+                i++;
+            }
+            while (j < to && words.get(j).isBlank()) {
+                j++;
+            }
+            if (i == part.size() || j == to) {
+                return i == part.size() && j == to;
+            }
+            if (!part.get(i).equals(words.get(j))) {
+                return false;
+            }
+            i++;
+            j++;
+        }
+    }
+
+    /**
+     * Whether one variant of {@code reading} closes every quote of {@code text}: the target's bracket convention, the
+     * standard scan, plain brackets, and (when set) a {@code '#'} or {@code //} read as a line comment opener.
+     */
+    private boolean closesAllQuotes(final String text, final LexicalReading reading, final FragmentScan scan, final FragmentScan alternative,
+            final boolean plainBrackets, final boolean hashComments, final boolean slashComments) {
+        return closesAllQuotes(text, reading, scan, alternative, plainBrackets, (char) 0)
+                || hashComments && closesAllQuotes(text, reading, scan, alternative, plainBrackets, '#')
+                || slashComments && closesAllQuotes(text, reading, scan, alternative, plainBrackets, '/');
+    }
+
+    private boolean closesAllQuotes(final String text, final LexicalReading reading, final FragmentScan scan, final FragmentScan alternative,
+            final boolean plainBrackets, final char lineCommentOpener) {
+        return !leavesQuoteOpen(text, reading, scan, _bracketQuotedIdentifiers, lineCommentOpener)
+                || alternative != null && !leavesQuoteOpen(text, reading, alternative, _bracketQuotedIdentifiers, lineCommentOpener)
+                || plainBrackets && !leavesQuoteOpen(text, reading, scan, false, lineCommentOpener);
+    }
+
+    private static boolean mayOpenQuote(final String text) {
+        for (int i = 0, len = text.length(); i < len; i++) {
+            final char ch = text.charAt(i);
+
+            if (ch == '\'' || ch == '"' || ch == '`' || ch == '[' || ch == '$') {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether {@code text} ends inside a quoted region under one reading (see {@link #hasUnterminatedQuote(String)}). A
+     * {@code lineCommentOpener} of {@code '#'} (any {@code '#'} but a binding marker) or {@code '/'} ({@code //}) is read as
+     * the start of a line comment, outside quotes only; {@code 0} adds no opener.
+     */
+    private boolean leavesQuoteOpen(final String text, final LexicalReading reading, final FragmentScan scan, final boolean bracketQuotes,
+            final char lineCommentOpener) {
+        for (int i = 0, len = text.length(); i < len; i++) {
+            final char ch = text.charAt(i);
+
+            if (lineCommentOpener != 0 && ch == lineCommentOpener && (ch == '#' ? !isMyBatisBindingMarker(text, i) : text.startsWith("//", i))) {
+                // Stop at the first applicable terminator. Searching the whole suffix for LF on each
+                // CR-terminated line makes an otherwise linear quote scan quadratic.
+                i = reading.lineFeedOnlyLineComments() ? text.indexOf('\n', i) : SqlParser.lineCommentEnd(text, i + 1);
+                if (i < 0) {
+                    return false;
+                }
+                continue;
+            }
+
+            if (ch == '#' && _dialectFamily != DialectFamily.MYSQL || ch == '[' && !bracketQuotes) {
+                continue;
+            }
+
+            final int next = skipScannedQuotedOrComment(text, i, reading, scan);
+
+            if (next == i) {
+                continue;
+            }
+
+            if (next == len) {
+                if (ch == '$') {
+                    return reading.dollarQuotes() && SqlParser.dollarQuoteEnd(text, i, _h2) < 0;
+                }
+
+                if (isScannedQuoteStart(ch)) {
+                    final boolean escapeStringPrefix = !reading.plainEscapeStrings();
+                    final int end = scan.standard()
+                            ? quotedRegionEnd(text, i, reading.backslashEscapes(), reading.doubleQuotedBackslashEscapes(), true, escapeStringPrefix)
+                            : expressionQuoteEnd(text, i, reading.backslashEscapes(), reading.doubleQuotedBackslashEscapes(), scan.quotes(),
+                                    escapeStringPrefix);
+                    return end < 0;
+                }
+
+                return false;
+            }
+
+            i = next - 1;
+        }
+
+        return false;
+    }
+
+    /** Keeps each complete dialect comment as one token, including the line break before mapping resumes. */
+    private List<String> tokenizeWithCommentSpans(final String source, final List<CommentSpan> spans, final int capacity) {
+        final List<String> parts = new ArrayList<>(capacity);
+        int start = 0;
+        for (final CommentSpan span : spans) {
+            if (span.start() >= source.length()) {
+                break;
+            }
+            final String head = source.substring(start, span.start());
+            parts.addAll(SqlParser.tokenizeExpressionPart(head, _tokenizer, source));
+            if (!parts.isEmpty() && !parts.getLast().isBlank()
+                    && (head.endsWith("*/") || !head.isEmpty() && Character.isWhitespace(head.charAt(head.length() - 1)))) {
+                parts.add(SK.SPACE);
+            }
+            parts.add(source.substring(span.start(), span.end()));
+            start = span.end();
+        }
+        parts.addAll(SqlParser.tokenizeExpressionPart(source.substring(start), _tokenizer, source));
+        return parts;
+    }
+
     private record CommentSpan(int start, int end) {
     }
 
@@ -16637,23 +17782,34 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * block comment. Keep the original text for rendering, including the line break before more SQL.
      */
     private DialectComments dialectComments(final String expr) {
-        if (!(_h2 && expr.contains("//") || _dialectFamily == DialectFamily.MYSQL && expr.indexOf('#') >= 0)) {
+        // MySQL/MariaDB and SQLite end a "--" comment only at '\n', but the generic tokenizer ends it at a lone '\r' too
+        // and would render "z = 1 -- c\rAND 1 = 0" as the live predicate "z = 1 AND 1 = 0". Such a comment is kept
+        // verbatim, like a MySQL '#' comment, so the server's reading wins.
+        final boolean dashCarriageReturnComments = (_dialectFamily == DialectFamily.MYSQL || _sqlite) && expr.contains("--") && hasLoneCarriageReturn(expr);
+
+        if (!(_h2 && expr.contains("//") || _dialectFamily == DialectFamily.MYSQL && expr.indexOf('#') >= 0 || dashCarriageReturnComments)) {
             return null;
         }
 
-        final LexicalReading reading = _h2 ? LexicalReading.DOLLAR_QUOTES_ONLY[0] : LexicalReading.MYSQL_ONLY[0].withLineFeedOnlyLineComments();
+        final LexicalReading reading = _h2 ? LexicalReading.DOLLAR_QUOTES_ONLY[0]
+                : _sqlite ? LexicalReading.STANDARD_ONLY[0].withLineFeedOnlyLineComments() : LexicalReading.MYSQL_ONLY[0].withLineFeedOnlyLineComments();
         final FragmentScan scan = scanContext(expr);
         StringBuilder checked = null;
         List<CommentSpan> spans = null;
         int copiedTo = 0;
         for (int i = 0, len = expr.length(); i < len; i++) {
-            if (expr.charAt(i) == '#' && isMyBatisBindingMarker(expr, i)) {
-                i = expr.indexOf('}', i + 2);
-                continue;
+            if (expr.charAt(i) == '#') {
+                final int markerEnd = myBatisBindingMarkerEnd(expr, i, true);
+                if (markerEnd > 0) {
+                    i = markerEnd - 1;
+                    continue;
+                }
             }
             final int next = skipScannedQuotedOrComment(expr, i, reading, scan);
             if (next != i) {
-                if (_h2 ? expr.startsWith("//", i) : expr.charAt(i) == '#') {
+                if (_h2 ? expr.startsWith("//", i)
+                        : _dialectFamily == DialectFamily.MYSQL && expr.charAt(i) == '#'
+                                || dashCarriageReturnComments && expr.charAt(i) == '-' && hasLoneCarriageReturn(expr, i, next)) {
                     if (checked == null) {
                         checked = new StringBuilder(len);
                         spans = new ArrayList<>();
@@ -16953,8 +18109,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * {@code "a\"" -- x} ends in a real comment there; the MySQL family and the dialect-agnostic default are
      * additionally checked under that reading. PostgreSQL, H2 and the dialect-agnostic default also read a dollar-quoted
      * string as quoted text (H2's rules for an H2 builder, PostgreSQL's otherwise): the quote in
-     * {@code $$'$$ -- note} hides its comment from the other readings only. An H2 builder also reports {@code //},
-     * which H2 reads as a line comment.
+     * {@code $$'$$ -- note} hides its comment from the other readings only. Outside the PostgreSQL and MySQL families
+     * (the dialect-agnostic default included) a standalone {@code E} before {@code '} is also read as a name before an
+     * ordinary string: {@code E'\' -- note} hides its comment from the escape-string reading only. An H2 builder also
+     * reports {@code //}, which H2 reads as a line comment.
      */
     private boolean containsSqlCommentToken(final String expr) {
         if (!mayOpenLineComment(expr)) {
@@ -16974,9 +18132,18 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             return false;
         }
 
-        return _dialectFamily != DialectFamily.MYSQL && containsSqlCommentToken(expr, false, false, false)
+        if (_dialectFamily != DialectFamily.MYSQL && containsSqlCommentToken(expr, false, false, false)
                 || (_dialectFamily == DialectFamily.MYSQL || _dialectFamily == DialectFamily.DEFAULT) && expr.indexOf('"') >= 0
-                        && containsSqlCommentToken(expr, true, true, false);
+                        && containsSqlCommentToken(expr, true, true, false)) {
+            return true;
+        }
+
+        // E'...' is an escape string only on PostgreSQL (MySQL escapes every string anyway). SQL Server, SQLite, Oracle,
+        // DB2 and H2 read "E'\' -- '" as the name E, the complete literal '\' and a real comment, which the readings above
+        // hide inside one escape string; the dialect-agnostic default may target them too.
+        return _dialectFamily != DialectFamily.MYSQL && !isPostgres() && containsEscapeStringPrefix(expr)
+                && (containsSqlCommentToken(expr, false, false, false, false)
+                        || _dollarQuotes && SqlParser.containsDollarQuoteOpener(expr, _h2) && containsSqlCommentToken(expr, false, false, true, false));
     }
 
     /**
@@ -16986,17 +18153,27 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      */
     private boolean containsSqlCommentToken(final String expr, final boolean backslashEscapes, final boolean doubleQuotedBackslashEscapes,
             final boolean dollarQuotes) {
+        return containsSqlCommentToken(expr, backslashEscapes, doubleQuotedBackslashEscapes, dollarQuotes, true);
+    }
+
+    /**
+     * {@link #containsSqlCommentToken(String, boolean, boolean, boolean)} with an explicit choice for the {@code E} prefix:
+     * when {@code escapeStringPrefix} is {@code false}, {@code E'\'} is a name followed by a complete ordinary literal (see
+     * {@link LexicalReading#withPlainEscapeStrings()}).
+     */
+    private boolean containsSqlCommentToken(final String expr, final boolean backslashEscapes, final boolean doubleQuotedBackslashEscapes,
+            final boolean dollarQuotes, final boolean escapeStringPrefix) {
         // With no dialect selected, check both a bracket-quoted alias (x[it's] -- note) and a
         // subscript (x[1 /* note */]). Either interpretation may expose a real comment.
-        if (containsSqlCommentToken(expr, backslashEscapes, doubleQuotedBackslashEscapes, dollarQuotes, null)) {
+        if (containsSqlCommentToken(expr, backslashEscapes, doubleQuotedBackslashEscapes, dollarQuotes, escapeStringPrefix, null)) {
             return true;
         }
         final ProjectionBrackets brackets = projectionBrackets(expr);
-        return brackets != null && containsSqlCommentToken(expr, backslashEscapes, doubleQuotedBackslashEscapes, dollarQuotes, brackets);
+        return brackets != null && containsSqlCommentToken(expr, backslashEscapes, doubleQuotedBackslashEscapes, dollarQuotes, escapeStringPrefix, brackets);
     }
 
     private boolean containsSqlCommentToken(final String expr, final boolean backslashEscapes, final boolean doubleQuotedBackslashEscapes,
-            final boolean dollarQuotes, final ProjectionBrackets brackets) {
+            final boolean dollarQuotes, final boolean escapeStringPrefix, final ProjectionBrackets brackets) {
         final SqlParser.QuoteScanMemo quotes = expressionQuoteMemo(expr);
         boolean unterminatedBracket = false;
 
@@ -17005,7 +18182,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
             final boolean subscript = brackets != null && !isWhitespaceOrSpaceChar(ch) && brackets.accept(expr, i);
             if (isScannedQuoteStart(ch) && (ch != '[' || !subscript && !unterminatedBracket)) {
-                final int end = expressionQuoteEnd(expr, i, backslashEscapes, doubleQuotedBackslashEscapes, quotes);
+                final int end = expressionQuoteEnd(expr, i, backslashEscapes, doubleQuotedBackslashEscapes, quotes, escapeStringPrefix);
                 if (end >= 0) {
                     i = end - 1;
                 } else if (ch == '[') {
@@ -17438,9 +18615,11 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 // qualifier is never _tableAlias, so the dotted branch below would otherwise alias every "alias.*".
                 // Compare the exact rendered span rather than only the suffix/preceding space: an expression whose
                 // rendered text merely ends with " " + propName (e.g. a mapped expression like "a + name") still needs
-                // its implicit alias, matching the explicit-alias span check above.
-                if (!endsWithWildcard(propName) && (withClassAlias || _sb.length() - exprStart != propName.length()
-                        || _sb.indexOf(propName, exprStart) != exprStart || ((idx = propName.indexOf(SK._PERIOD)) > 0
+                // its implicit alias, matching the explicit-alias span check above. A rendering that differs only in its
+                // whitespace is no conversion: "a,\nb" renders "a, b" like select("a, b") does, without the alias that would
+                // label only the last column "a,\nb".
+                if (!endsWithWildcard(propName)
+                        && (withClassAlias || !emittedEqualsIgnoringWhitespaceRuns(exprStart, propName) || ((idx = propName.indexOf(SK._PERIOD)) > 0
                                 && (Strings.isEmpty(tableAlias) || tableAlias.length() != idx || !propName.startsWith(tableAlias))))) {
                     _sb.append(_SPACE_AS_SPACE);
 
@@ -17533,6 +18712,40 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         final String unquantified = withoutLeadingSelectQuantifier(stripSelectItemPadding(propName));
 
         return Strings.isEmpty(unquantified) ? propName : unquantified;
+    }
+
+    /**
+     * Whether the text emitted from {@code from} on equals {@code text} up to whitespace: each run of whitespace or space
+     * characters ({@link #isWhitespaceOrSpaceChar(char)}) in one stands where a run stands in the other. The expression
+     * renderer joins tokens with a single space, so {@code "a,\nb"} renders {@code "a, b"}.
+     */
+    private boolean emittedEqualsIgnoringWhitespaceRuns(final int from, final String text) {
+        final int end = _sb.length();
+        int i = from;
+        int j = 0;
+
+        while (i < end && j < text.length()) {
+            final boolean emittedSpace = isWhitespaceOrSpaceChar(_sb.charAt(i));
+            final boolean textSpace = isWhitespaceOrSpaceChar(text.charAt(j));
+
+            if (emittedSpace != textSpace) {
+                return false;
+            }
+
+            if (emittedSpace) {
+                while (i < end && isWhitespaceOrSpaceChar(_sb.charAt(i))) {
+                    i++;
+                }
+
+                while (j < text.length() && isWhitespaceOrSpaceChar(text.charAt(j))) {
+                    j++;
+                }
+            } else if (_sb.charAt(i++) != text.charAt(j++)) {
+                return false;
+            }
+        }
+
+        return i == end && j == text.length();
     }
 
     /** Whether an inline select alias is a single token: it contains no comma and no whitespace or space character. */
@@ -18616,16 +19829,19 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     }
 
     /**
-     * Validates that a table alias is safe to prefix to rendered column names, applying exactly the checks
-     * of {@code Dsl.validateColumnAlias(String, String)} (both delegate to the same {@code Dsl.validateAlias}
-     * helper) but reporting the failure as a table alias: it must be non-blank (an alias of only Unicode space or ASCII
-     * control characters counts as blank) and must not contain a quote character, a line break, or an SQL comment token.
+     * Validates that a table alias is safe to prefix to rendered column names, using the character rules of
+     * {@code Dsl.validateColumnAlias(String, String)} (both delegate to {@code Dsl.validateAlias}) but reporting the
+     * failure as a table alias, and ignoring outer control and space padding, which the builder strips before
+     * rendering: it must be non-blank (an alias of only Unicode space or ASCII control characters counts as blank) and
+     * must not contain a quote character, a CR, LF or NEL anywhere, any other line break (VT, FF, U+2028, U+2029)
+     * inside the alias, or an SQL comment token.
      *
      * @param entityName the simple name of the entity the alias belongs to (used in the error message)
      * @param tableAlias the table alias to validate
      * @throws IllegalArgumentException if {@code tableAlias} is {@code null}, blank (including Unicode space and ASCII control
      *                                  characters), contains a quote character
-     *                                  ({@code "}, {@code `}, or {@code '}), a line break, or an SQL comment
+     *                                  ({@code "}, {@code `}, or {@code '}), a CR, LF or NEL anywhere, another line
+     *                                  break inside the alias (not in its outer padding), or an SQL comment
      *                                  token ({@code --}, {@code /*}, {@code *}{@code /}, or {@code #})
      */
     private static void validateTableAlias(final String entityName, final String tableAlias) {
@@ -18659,7 +19875,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @return the constructed FROM clause string
      * @throws IllegalArgumentException if {@code multiSelects} is {@code null} or contains a {@code null} selection,
      *         or a selected entity or included sub-entity is not a valid bean class, or if two selected sub-entity
-     *         properties of the same entity map to the same table reference, including across selections,
+     *         properties map to the same table reference, including across selections, unless they are the same property of
+     *         the same parent table reference (two different properties, or one property of two differently aliased or different
+     *         parent entities, would read the same row),
      *         if different tables have the same qualifier, or if a
      *         listed mapped table name is blank, consists only of comments or control or space characters, contains an unterminated
      *         block comment, or may end inside a line comment (for example {@code t -- note}, or {@code t // note}; SQL
@@ -18693,7 +19911,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             final Selection selection = multiSelects.get(i);
             addTableRef(tableRefs, selection.entityClass(), selection.tableAlias(), namingPolicy);
 
-            addSubEntityTableRefs(selection.entityClass(), resolved.get(i), namingPolicy, tableRefs);
+            addSubEntityTableRefs(selection.entityClass(), parentTableReference(selection.entityClass(), selection.tableAlias(), namingPolicy), resolved.get(i),
+                    namingPolicy, tableRefs);
         }
 
         return String.join(SK.COMMA_SPACE, tableRefs.declarations);

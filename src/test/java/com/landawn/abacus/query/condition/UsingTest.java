@@ -729,4 +729,45 @@ public class UsingTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> new Using(List.of("id", name)), name);
         }
     }
+
+    // MySQL's 0x prefix is case-sensitive, so 0X1F (like 0B101) is a digit-led column name there, not a hex literal.
+    @Test
+    void testMySqlUsingUpperCaseHexPrefixIsAColumnName() {
+        final var mysql = dsl("MySQL");
+        assertEquals("SELECT * FROM a JOIN b USING (0X1F)", mysql.select("*").from("a").join("b").using("0X1F").build().query());
+        assertEquals("SELECT * FROM a JOIN b USING (0X1F)", mysql.select("*").from("a").join("b").on(new Using("0X1F")).build().query());
+        assertThrows(IllegalArgumentException.class, () -> mysql.select("*").from("a").join("b").using("0x1F"));
+    }
+
+    // A standalone condition has no dialect. The builder validates SQLite-only names at render time.
+    @Test
+    void testUsingKeepsEmptyQuotedColumnNameForSqlite() {
+        for (final String name : List.of("\"\"", "[]", "``", " \"\" ", "\t[]")) {
+            assertEquals(List.of(name), new Using(name).columnNames());
+            assertEquals(List.of("a", name), new Using(List.of("a", name)).columnNames());
+        }
+
+        // A delimited name holding only an escaped delimiter is not empty.
+        assertEquals("USING (\"\"\"\", [x])", new Using("\"\"\"\"", "[x]").toString());
+    }
+
+    // Using keeps surrounding whitespace in columnNames() and toString(), but a query builder renders the bare names,
+    // so on(new Using(...)) and using(Collection) give the same SQL for the same columns.
+    @Test
+    void testBuilderRendersUsingColumnsWithoutPadding() {
+        final com.landawn.abacus.query.Dsl psc = com.landawn.abacus.query.Dsl.PSC;
+        for (final List<String> columns : List.of(List.of("  a  ", "b"), List.of("a\t", "b"), List.of("\"x\" ", " [y]"), List.of("a", " b "),
+                List.of("  a  "))) {
+            final String expected = psc.select("*").from("x").join("y").using(columns).build().query();
+            assertEquals(expected, psc.select("*").from("x").join("y").on(new Using(columns)).build().query(), columns.toString());
+            assertEquals(expected, com.landawn.abacus.query.Dsl.NSC.select("*").from("x").join("y").on(new Using(columns)).build().query(), columns.toString());
+            assertEquals(expected, psc.select("*").from("x").append(Criteria.builder().join("y", new Using(columns)).build()).build().query(),
+                    columns.toString());
+        }
+
+        assertEquals("SELECT * FROM x JOIN y USING (a, b)",
+                com.landawn.abacus.query.Dsl.PSC.select("*").from("x").join("y").on(new Using("  a  ", "b")).build().query());
+        assertEquals(List.of("  a  ", "b"), new Using("  a  ", "b").columnNames());
+        assertEquals("USING ( a , b)", new Using("  a  ", "b").toString());
+    }
 }

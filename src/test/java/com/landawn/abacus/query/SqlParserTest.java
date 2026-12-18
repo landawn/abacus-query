@@ -9528,4 +9528,193 @@ public class SqlParserTest extends TestBase {
         assertTrue(SqlParser.isInsertQuery("/* c */ WITH c AS (SELECT 1) INSERT INTO t SELECT * FROM c"));
         assertFalse(SqlParser.isSelectQuery("/* c */ WITH c AS (SELECT 1) INSERT INTO t SELECT * FROM c"));
     }
+
+    @Test
+    public void testReadGatesRejectCockroachNonDmlBracketedStatementSources() {
+        // CockroachDB builds any statement that returns columns as a [...] source, not only DML with RETURNING.
+        for (final String sql : new String[] { "SELECT * FROM [EXPORT INTO CSV 'nodelocal://1/x' FROM TABLE t]",
+                "SELECT * FROM [EXPORT INTO PARQUET 'nodelocal://1/x' FROM SELECT * FROM t] AS e", "SELECT * FROM [BACKUP INTO 'nodelocal://1/b']",
+                "SELECT * FROM [BACKUP TABLE t TO 'x']", "SELECT * FROM [RESTORE TABLE t FROM LATEST IN 'nodelocal://1/b']",
+                "SELECT * FROM [RESTORE TABLE t FROM LATEST IN 'x']", "SELECT * FROM [IMPORT INTO t CSV DATA ('nodelocal://1/x')]",
+                "SELECT * FROM [IMPORT INTO t CSV DATA ('x')]", "SELECT * FROM [CALL p(1)]", "SELECT * FROM [cAlL p()]", "SELECT * FROM [ (call/**/p(1))]",
+                "SELECT * FROM [ALTER TABLE t SPLIT AT VALUES (1)]", "SELECT * FROM [ALTER TABLE t SCATTER]", "SELECT * FROM [ALTER RANGE 1 RELOCATE TO 2]",
+                "SELECT * FROM [PAUSE JOBS SELECT job_id FROM [SHOW JOBS]]", "SELECT * FROM [RESUME JOB 1]", "SELECT * FROM [CANCEL QUERY 'x']",
+                "SELECT * FROM [CREATE CHANGEFEED FOR t INTO 'kafka://x']", "SELECT * FROM [EXPERIMENTAL CHANGEFEED FOR t]",
+                "SELECT * FROM [EXPORT/**/INTO CSV 'x' FROM TABLE t]", "SELECT * FROM t WHERE x IN (SELECT a FROM [EXPORT INTO CSV 'x' FROM TABLE t])" }) {
+            assertFalse(SqlParser.isSyntacticallyReadQuery(sql), sql);
+            assertFalse(SqlParser.isReadOrInsertQuery(sql), sql);
+        }
+
+        // Bracketed SQL Server/SQLite names that start with those verbs have no companion word (or no '(' after CALL).
+        for (final String sql : new String[] {
+                "SELECT [Export Date], [Call Time], [Restore Point], [Create Date], [Alter Date], [Cancel Reason], [Pause Time], [Resume Text] FROM t",
+                "SELECT [Export Date] FROM t WHERE [Call Time] > ?", "SELECT * FROM t WHERE x IN (SELECT [Import Date] FROM u)", "SELECT * FROM [SHOW JOBS]",
+                "SELECT * FROM [SELECT 1]", "SELECT [Backup] FROM t", "SELECT [call] FROM t" }) {
+            assertTrue(SqlParser.isSyntacticallyReadQuery(sql), sql);
+            assertTrue(SqlParser.isReadOrInsertQuery(sql), sql);
+        }
+
+        // Many regions that run to the end of the text (a raw opener) stay linear.
+        final String repeated = "SELECT a FROM t WHERE x = 1" + " AND [alter '".repeat(20_000);
+        assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertFalse(SqlParser.isSyntacticallyReadQuery(repeated + " TABLE")));
+        final String calls = "SELECT a FROM t WHERE x = 1" + " AND [call '".repeat(20_000);
+        assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertFalse(SqlParser.isSyntacticallyReadQuery(calls + " (")));
+    }
+
+    @Test
+    public void testTokenizeForRebuildKeepsLoneCarriageReturnLineCommentThroughLineFeed() {
+        // MySQL/SQLite/CockroachDB end "--" only at '\n': text after a lone '\r' must not become a separate SQL token.
+        assertTrue(SqlParser.tokenizeForRebuild("DELETE FROM t WHERE id = ? -- only one row\r OR 1 = 1\n").contains("-- only one row\r OR 1 = 1\n"));
+        assertTrue(SqlParser.tokenizeForRebuild("UPDATE t SET a = a --x\r OR 1 = 1\nWHERE id = ?").contains("--x\r OR 1 = 1\n"));
+        assertTrue(SqlParser.tokenizeForRebuild("/* x */ # head\r DELETE FROM t\nWHERE id = ?").contains("# head\r DELETE FROM t\n"));
+        assertTrue(SqlParser.tokenizeForRebuild("-- head\r DELETE FROM t").contains("-- head\r DELETE FROM t"));
+
+        // CRLF, and only whitespace after the lone CR, read the same everywhere: the comment is dropped as before.
+        assertFalse(String.join("", SqlParser.tokenizeForRebuild("DELETE FROM t WHERE id = ? -- c\r\n OR 1 = 1")).contains("--"));
+        assertFalse(String.join("", SqlParser.tokenizeForRebuild("DELETE FROM t WHERE id = ? -- c\r  \nAND x = 1")).contains("--"));
+        assertTrue(SqlParser.tokenizeForRebuild("UPDATE t SET a = a --x\r\nWHERE id = ?").contains("--x\r\n"));
+        // A kept compact "--x" line with no later LF: the comment runs to the end either way, so it still ends at the CR.
+        assertTrue(SqlParser.tokenizeForRebuild("UPDATE t SET a = a --x\r OR 1 = 1").contains("--x\r"));
+    }
+
+    @Test
+    public void testReadGatesMatchCockroachNonDmlBracketedStatementWordsPositionally() {
+        // Bracketed tags in literals and comments, and SQL Server names, that start with a non-DML verb but do not continue
+        // with its grammar right after it.
+        for (final String sql : new String[] { "SELECT * FROM t WHERE message = '[Export to CSV] failed'",
+                "SELECT * FROM t WHERE message LIKE '[Import from Excel]%'", "SELECT * FROM t WHERE note = '[Call (555) 123-4567]'",
+                "SELECT * FROM t WHERE msg = '[Create table] done'", "SELECT * FROM t WHERE msg = '[Cancel all orders]'",
+                "-- [Export to CSV] report\nSELECT * FROM t", "/* [Backup to S3] */ SELECT * FROM t",
+                "SELECT [Cancel All], [Backup To Cloud], [Export To Excel], [Import From], [Restore From Backup], [Cancel Job], [Cancel Query] FROM t",
+                "SELECT [Pause Session], [Resume To], [Create Index], [Alter Table Name], [Call (Mobile)], [Execute Time], [Exec Count] FROM t",
+                "SELECT [Restore's Date] FROM t", "SELECT [Restore \"today\"] FROM t", "SELECT [Restore (\"fast\")] FROM t",
+                "SELECT [Restore TABLE \"daily\"] FROM t", "SELECT [Backup \"today\"] FROM t WHERE name = 'TO'",
+                "SELECT [Check External Connection], [Restore Point], [Backup Date] FROM t", "SELECT [Call's Total], COUNT(*) FROM t",
+                "SELECT [Export's Date] FROM t WHERE a IN (1, 2)", "SELECT [Create's Date] FROM [dbo].[Orders]" }) {
+            assertTrue(SqlParser.isSyntacticallyReadQuery(sql), sql);
+            assertTrue(SqlParser.isReadOrInsertQuery(sql), sql);
+        }
+
+        // Real statement sources, including the verbs' other grammar, comments between the words (under every comment
+        // reading), qualified and quoted routine names, EXECUTE with arguments and CHECK EXTERNAL CONNECTION.
+        for (final String sql : new String[] { "SELECT * FROM [EXECUTE p(1)]", "SELECT * FROM [exec dbo.p (1)]", "SELECT * FROM [CALL s . p(1)]",
+                "SELECT * FROM [CALL \"p\"(1)]", "SELECT * FROM [CHECK EXTERNAL CONNECTION 'nodelocal://1/x']", "SELECT * FROM [BACKUP t INTO 'x']",
+                "SELECT * FROM [BACKUP INTO LATEST IN 'x']", "SELECT * FROM [BACKUP DATABASE d INTO e'x']", "SELECT * FROM [BACKUP TO ($1, $2)]",
+                "SELECT * FROM [RESTORE (\"fast\") FROM 'x']", "SELECT * FROM [RESTORE \"a]b\" FROM 'x']", "SELECT * FROM [BACKUP \"a]b\" INTO 'x']",
+                "SELECT * FROM [RESTORE FROM LATEST IN 'x']", "SELECT * FROM [RESTORE DATABASE d FROM 'x']", "SELECT * FROM [RESTORE FROM 'x' IN 'y']",
+                "SELECT * FROM [PAUSE ALL CHANGEFEED JOBS]", "SELECT * FROM [CANCEL JOBS (SELECT 1)]", "SELECT * FROM [CANCEL SESSION 'x']",
+                "SELECT * FROM [CREATE SCHEDULE FOR BACKUP INTO 'x' RECURRING '@daily']", "SELECT * FROM [IMPORT TABLE t FROM PGDUMP 'x']",
+                "SELECT * FROM [EXPERIMENTAL SCRUB TABLE t]", "SELECT * FROM [ALTER INDEX t@i SPLIT AT VALUES (1)]",
+                "SELECT * FROM [ALTER TABLE t EXPERIMENTAL_RELOCATE VALUES (ARRAY[1], 1)]", "SELECT * FROM [EXPORT -- c\nINTO CSV 'x' FROM TABLE t]",
+                "SELECT * FROM [EXPORT /* /* */ INTO CSV 'x' FROM TABLE t */ INTO CSV 'x' FROM TABLE t]", "SELECT * FROM [CALL -- c\r x\np(1)]",
+                "SELECT * FROM [RESUME JOB /* c */ 1]" }) {
+            assertFalse(SqlParser.isSyntacticallyReadQuery(sql), sql);
+            assertFalse(SqlParser.isReadOrInsertQuery(sql), sql);
+        }
+
+        // Comment readings that alternate between two starts for every bracket, and long gaps after the verbs, stay linear.
+        final String alternating = "SELECT a FROM t WHERE x = 1 AND " + "[--".repeat(20_000) + "\rEXPORT" + " ".repeat(100_000) + "x\nEXPORT"
+                + " ".repeat(100_000) + "y";
+        final String calls = "SELECT a FROM t WHERE x = 1" + " AND [call p /*".repeat(20_000);
+        final String exports = "SELECT a FROM t WHERE x = 1" + " AND [export /*".repeat(20_000) + " ".repeat(100_000) + "x */";
+        final String backups = "SELECT a FROM t WHERE x = 1" + " AND [backup b '".repeat(20_000) + " INTO";
+        assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
+            SqlParser.isSyntacticallyReadQuery(alternating);
+            SqlParser.isSyntacticallyReadQuery(calls);
+            SqlParser.isSyntacticallyReadQuery(exports);
+            assertFalse(SqlParser.isSyntacticallyReadQuery(backups));
+        });
+    }
+
+    @Test
+    public void testReadGatesRejectCockroachNonDmlBracketedStatementSourcesForAnyTargetToken() {
+        // A CockroachDB target need not start with a letter: "_sales", "\"sales\"" and placeholders are names or values
+        // there, so a letter-only check on the first target word re-opened the BACKUP/RESTORE/CANCEL ALL vetoes.
+        final String[] nameTargets = { "sales", "_x", "\"q\"", "\"q\"\"x\"", "x.y", "_x.y", "\u00c4tab", "\u65e5\u672c" };
+        final String[] valueTargets = { "$1", "?", "'s'", "(a, b)", "1x" };
+        final String[] separators = { " ", "\t", "/* c */", "-- c\n", "\n", "\u00a0", "\r", " /* c */\r\n" };
+        // %1$s: the separator; %2$s: the target. CALL takes only routine names, and CANCEL ALL only a name or a token
+        // (CockroachDB rejects "PAUSE ALL (a, b) JOBS"); every other pattern takes every target.
+        final String[] anyTargetPatterns = { "BACKUP%1$s%2$s%1$sINTO 'nodelocal://1/b'", "BACKUP%1$s%2$s%1$sTO 'x'", "BACKUP%1$sTABLE%1$s%2$s%1$sINTO 'x'",
+                "BACKUP%1$sDATABASE%1$s%2$s%1$sINTO LATEST IN 'x'", "BACKUP%1$s%2$s,%1$s%2$s%1$sINTO 'x'", "RESTORE%1$s%2$s%1$sFROM 'x'",
+                "RESTORE%1$sTABLE%1$s%2$s%1$sFROM LATEST IN 'x'", "RESTORE%1$s%2$s%1$sFROM 'x' WITH into_db = 'd'", "IMPORT%1$sINTO%1$s%2$s%1$sCSV DATA ('x')",
+                "EXPORT%1$sINTO CSV 'x' FROM TABLE%1$s%2$s", "ALTER%1$sTABLE%1$s%2$s%1$sSPLIT AT VALUES (1)", "CANCEL%1$sJOB%1$s%2$s", "PAUSE%1$sJOBS%1$s%2$s",
+                "CREATE%1$sCHANGEFEED FOR%1$s%2$s", "EXPERIMENTAL%1$sSCRUB TABLE%1$s%2$s" };
+        final String[] routinePatterns = { "CALL%1$s%2$s(1)", "EXEC%1$s%2$s%1$s(1)" };
+        final String[] allJobsPatterns = { "CANCEL%1$sALL%1$s%2$s%1$sJOBS", "PAUSE%1$sALL%1$s%2$s%1$sJOBS", "RESUME%1$sALL%1$s%2$s%1$sJOBS" };
+        final List<String> failures = new ArrayList<>();
+        int count = 0;
+
+        for (final String sep : separators) {
+            for (final String[] patterns : new String[][] { anyTargetPatterns, routinePatterns, allJobsPatterns }) {
+                final List<String> targets = new ArrayList<>(Arrays.asList(nameTargets));
+                if (patterns != routinePatterns) {
+                    targets.addAll(Arrays.asList(valueTargets));
+                }
+                if (patterns == allJobsPatterns) {
+                    targets.remove("(a, b)");
+                }
+                for (final String pattern : patterns) {
+                    for (final String target : targets) {
+                        final String statement = String.format(pattern, sep, target);
+                        for (final String stmt : new String[] { statement, statement.toLowerCase(java.util.Locale.ROOT) }) {
+                            for (final String sql : new String[] { "SELECT * FROM [" + stmt + "]",
+                                    "SELECT * FROM t WHERE x IN (SELECT a FROM [" + stmt + "] AS s)" }) {
+                                count++;
+                                if (SqlParser.isSyntacticallyReadQuery(sql) || SqlParser.isReadOrInsertQuery(sql)) {
+                                    failures.add(sql.replace("\r", "\\r").replace("\n", "\\n"));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        assertTrue(count > 2_500, String.valueOf(count));
+        assertTrue(failures.isEmpty(), failures.size() + " accepted: " + failures.subList(0, Math.min(20, failures.size())));
+
+        // The reported inputs.
+        for (final String sql : new String[] { "SELECT * FROM [BACKUP _sales INTO 'nodelocal://1/b']", "SELECT * FROM [BACKUP \"sales\" INTO 'x']",
+                "SELECT * FROM [BACKUP \"Sales\".\"T\" INTO 'x']", "SELECT * FROM [RESTORE _t FROM 'x']", "SELECT * FROM [RESTORE \"t\" FROM 'x']",
+                "SELECT * FROM [CANCEL ALL _x JOBS]", "SELECT * FROM [PAUSE ALL \"x\" JOBS]" }) {
+            assertFalse(SqlParser.isSyntacticallyReadQuery(sql), sql);
+            assertFalse(SqlParser.isReadOrInsertQuery(sql), sql);
+        }
+
+        // Bracketed names with a non-letter word after the verb and no later grammar word stay accepted.
+        for (final String sql : new String[] { "SELECT [Backup _Old], [Restore (2)], [Backup $1], [Restore 3rd] FROM t WHERE a = 1",
+                "SELECT [Cancel All _x], [Pause All \"x\"], [Resume All 1], [Cancel All - Orders], [Pause All (sec)] FROM t",
+                "SELECT [Backup], [Restore], [Cancel All] FROM t" }) {
+            assertTrue(SqlParser.isSyntacticallyReadQuery(sql), sql);
+            assertTrue(SqlParser.isReadOrInsertQuery(sql), sql);
+        }
+
+        // Quoted and unterminated targets repeated for every bracket stay linear.
+        final String quotedJobs = "SELECT a FROM t WHERE x = 1" + " AND [cancel all \"".repeat(20_000);
+        final String quotedBackups = "SELECT a FROM t WHERE x = 1" + " AND [backup \"".repeat(20_000);
+        final String stringJobs = "SELECT a FROM t WHERE x = 1" + " AND [pause all ''".repeat(20_000) + "'";
+        assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
+            SqlParser.isSyntacticallyReadQuery(quotedJobs);
+            SqlParser.isSyntacticallyReadQuery(quotedBackups);
+            SqlParser.isSyntacticallyReadQuery(stringJobs);
+        });
+    }
+
+    @Test
+    public void testRestoreAndBackupQuotedWordsStayInsideTheirBracket() {
+        for (final String sql : List.of("SELECT [Restore snapshot for \"today\"] FROM t", "SELECT [Restore completed for 'x'] FROM t",
+                "SELECT [Restore date / \"time\"] FROM t", "SELECT [Restore _state \"today\"] FROM t", "SELECT [Restore for \"last\"\"week\"] FROM t",
+                "SELECT [Restore \"[abc\"] FROM t", "SELECT [Restore snapshot for \"today\" /* note */] FROM t",
+                "SELECT [Backup snapshot for \"today\"] FROM t WHERE note = 'TO'")) {
+            assertTrue(SqlParser.isSyntacticallyReadQuery(sql), sql);
+            assertTrue(SqlParser.isReadOrInsertQuery(sql), sql);
+        }
+        for (final String sql : List.of("SELECT * FROM [RESTORE TABLE a, \"b]c\" FROM 'x']", "SELECT * FROM [RESTORE TABLE s.\"b]c\" FROM 'x']",
+                "SELECT * FROM [BACKUP TABLE a, \"b]c\" INTO 'x']", "SELECT * FROM [RESTORE \"a\"\"b]c\" FROM 'x']")) {
+            assertFalse(SqlParser.isSyntacticallyReadQuery(sql), sql);
+            assertFalse(SqlParser.isReadOrInsertQuery(sql), sql);
+        }
+    }
+
 }

@@ -165,7 +165,15 @@ import com.landawn.abacus.util.Strings;
  * not apply if treating the apostrophe as punctuation leaves a single-quoted string unterminated.
  * The keep-comments directive does not disable these checks. A {@code #} line ended by a lone carriage
  * return with more text before the next line feed
- * is also rejected because MySQL ends a {@code #} comment only at a line feed. If a quote or block comment in the operator
+ * is also rejected because MySQL ends a {@code #} comment only at a line feed; so is a {@code --} comment ended the same
+ * way ({@code DELETE FROM t WHERE id = ? -- one row\r OR 1 = 1\n}), which MySQL, MariaDB, SQLite and CockroachDB end
+ * only at the line feed and other databases at the carriage return. Whitespace and further comments every database ends
+ * before that line feed ({@code -- a\r-- b\n}) are not such text. A compact dash line without a later line feed
+ * ({@code --debit\r ...}) is kept through the carriage return. A binding after that carriage return is rejected
+ * because some databases still read it as comment text. When the comment comes before the statement's
+ * leading word and hides it ({@code -- c\rDELETE FROM t WHERE id = ?\n}), the SQL is not rejected but kept as written: it
+ * is not a recognized data operation ({@link #isDataOperation()} is {@code false}) and no markers are counted or
+ * converted. If a quote or block comment in the operator
  * reading extends into the next line, the statement is rejected too. Resuming tokenization at that line
  * could rewrite literal text or bind a marker inside it.
  * MySQL/MariaDB executable comments ({@code /*! ... *}{@code /}, {@code /*M! ... *}{@code /}) and optimizer hints
@@ -302,7 +310,7 @@ public final class ParsedSql {
      * @param inputSql the SQL string (not {@code null})
      * @throws IllegalArgumentException if {@code inputSql} is empty or blank after {@link String#trim()} (including SQL
      *         made up only of control characters); or if a recognized data-operation
-     *         statement mixes parameter styles, contains an ambiguous {@code #} line,
+     *         statement mixes parameter styles, contains an ambiguous {@code #} or {@code --} line,
      *         contains an iBatis/MyBatis marker without a closing brace or with an empty property name
      *         ({@code #{:id}}), an invisible identifier-ignorable character inside a parameter name (see
      *         {@link #parse(String)}), or an unpaired UTF-16
@@ -366,6 +374,7 @@ public final class ParsedSql {
         // owned array below, rather than allocating a second growing collection of the same token indexes.
         int[][] subscriptParameterOffsets = null;
         int paramCount = 0;
+        int countAtCompactDashCr = -1;
         int type = 0; // Bit flags: QUESTION_MARK_TYPE, NAMED_PARAMETER_TYPE, IBATIS_PARAMETER_TYPE
         // Remembers where a positional marker came from so a mixed-style rejection can explain the
         // distinction between a bracket group's placeholders and JSON operators.
@@ -465,6 +474,19 @@ public final class ParsedSql {
                                 + " after SQL text as a line comment, PostgreSQL as the XOR operator, so the marker would be bound under one reading"
                                 + " only. Move the marker off the '#' line in: " + this.sql);
                     }
+                } else if (word.startsWith("--") && word.endsWith("\r") && word.indexOf('\r') == word.length() - 1) {
+                    // A retained compact dash token ending at a lone CR has no later LF. SQLite still reads the
+                    // entire suffix as a comment. Remember the first such boundary and let the regular scanners
+                    // distinguish bindings from quoted text, casts and operators without rescanning the suffix.
+                    if (countAtCompactDashCr < 0) {
+                        countAtCompactDashCr = paramCount;
+                    }
+                } else if (word.startsWith("--") && hasTextAfterLoneCarriageReturn(word)) {
+                    // The tokenizer keeps a "--" line ended by a lone CR with text after it through the next LF (see
+                    // SqlParser.tokenizeForRebuild): dropping or keeping that text would each match only some databases.
+                    throw new IllegalArgumentException("Ambiguous '--' line comment ended by a lone carriage return: MySQL, MariaDB, SQLite and"
+                            + " CockroachDB read a '--' comment up to the next line feed, other databases only up to the carriage return, so the text"
+                            + " after it would run under one reading only. End the line with a line feed (or CRLF) in: " + this.sql);
                 }
 
                 // Before punctuation the tokenizer can drop an entire block comment without emitting
@@ -728,7 +750,11 @@ public final class ParsedSql {
                 // A split MyBatis marker joined later tokens (i > tokenIndex); a quote in a joined closing token ("}'x'")
                 // must not make the whole word look quoted, so only the unquoted first token decides. The named-marker
                 // scanners still skip quoted regions themselves.
-                if (mayHoldNamedMarker && !quotedIdentifier && mayContainNamedParameter(word, chainedSubscript || i > tokenIndex)) {
+                // The MyBatis pass turned "#{x}[:a]" into "?[:a]", whose bracket no longer reads as a glued subscript but as a
+                // bracket-quoted identifier, so also judge the source token, as the positional subscript check does ("#{x}[?]").
+                // (word != source token only when the MyBatis pass rebuilt it.)
+                if (mayHoldNamedMarker && !quotedIdentifier && (mayContainNamedParameter(word, chainedSubscript || i > tokenIndex)
+                        || word != words.get(tokenIndex) && mayContainNamedParameter(words.get(tokenIndex), chainedSubscript))) {
                     final boolean gluedToClosedValue = followsClosedValueToken(words, tokenIndex, null);
 
                     // Ambiguous quote readings leave the whole token verbatim, even when its first name is
@@ -941,6 +967,11 @@ public final class ParsedSql {
 
                     sb.append(this.sql, tailStart, this.sql.length());
                 }
+            }
+
+            if (countAtCompactDashCr >= 0 && paramCount != countAtCompactDashCr) {
+                throw new IllegalArgumentException("Ambiguous '--' line comment ended by a lone carriage return: a subsequent parameter is inside"
+                        + " the comment on databases that require a line feed. End the line with a line feed (or CRLF) in: " + this.sql);
             }
 
             parameterizedSql = normalizeSql(sb, this.sql);
@@ -1207,7 +1238,7 @@ public final class ParsedSql {
      *         than {@code 4096} characters or the JVM is shutting down, which closes the cache)
      * @throws IllegalArgumentException if {@code sql} is {@code null}, empty, or blank (including SQL made up only of
      *         characters that {@link String#trim()} removes, such as control characters); or if parameter detection
-     *         in a recognized data-operation statement finds an ambiguous {@code #} line (see class documentation),
+     *         in a recognized data-operation statement finds an ambiguous {@code #} or {@code --} line (see class documentation),
      *         mixed styles ({@code ?}, {@code :propName},
      *         {@code #{propName}}), an iBatis/MyBatis parameter missing its closing brace or with an empty property
      *         name before its {@code ':'} or {@code ','} ({@code #{:id}}), an invisible identifier-ignorable
@@ -1809,25 +1840,19 @@ public final class ParsedSql {
     }
 
     /**
-     * Whether a kept {@code '#'} line holds a lone carriage return (one not followed by a line feed) with anything but
-     * whitespace after it: text MySQL reads as part of the comment and other databases as SQL.
+     * Whether a kept {@code '#'} or {@code --} line holds a lone carriage return (one not followed by a line feed) with
+     * anything but whitespace and comments every reading ends before the line feed after it (see
+     * {@code SqlParser.holdsOnlyCommentsUpTo}): text MySQL (and, for {@code --}, SQLite and CockroachDB) reads as part
+     * of the comment and other databases as SQL.
      */
     private static boolean hasTextAfterLoneCarriageReturn(final String line) {
-        final int carriageReturn = line.indexOf('\r');
+        final int len = line.length();
 
-        if (carriageReturn < 0) {
-            return false;
-        }
-
-        boolean afterLoneCarriageReturn = false;
-
-        for (int k = carriageReturn, len = line.length(); k < len; k++) {
-            final char ch = line.charAt(k);
-
-            if (ch == '\r') {
-                afterLoneCarriageReturn |= k + 1 == len || line.charAt(k + 1) != '\n';
-            } else if (afterLoneCarriageReturn && !SqlParser.isTokenWhitespace(ch)) {
-                return true;
+        for (int k = line.indexOf('\r'); k >= 0; k = line.indexOf('\r', k + 1)) {
+            if (k + 1 < len && line.charAt(k + 1) != '\n') {
+                final int lineFeed = line.indexOf('\n', k + 1);
+                // The first lone CR decides: the check runs through the line feed, past any later CR of the same line.
+                return !SqlParser.holdsOnlyCommentsUpTo(line, k + 1, lineFeed < 0 ? len : lineFeed);
             }
         }
 
@@ -3715,7 +3740,13 @@ public final class ParsedSql {
                     }
                     final boolean jsonClause = jsonDepthCount > 0 && jsonDepths[jsonDepthCount - 1] == depth && startsSqlJsonClause(next);
                     final boolean binaryOperator = previousIsOperand && next >= 0 && !jsonClause && canFollowJsonQuestionOperator(words.get(next))
-                            && !startsLikeEscapeClause(next) && !startsJoinKeyword(next);
+                            && !startsLikeEscapeClause(next, wordBeforePrevious) && !startsJoinKeyword(next)
+                            // Only a MySQL charset introducer ("_utf8mb4 ? REGEXP 'x'") makes a bare '?' a complete MySQL operand;
+                            // after any other operand ("doc ? div x", alias x) the word names a PostgreSQL column, even when the
+                            // operand starts with '_' ("_doc ? div hits"): only MySQL's own charset names count as introducers.
+                            // A qualifier can end a separate token ("t. _utf8mb4" or "t . _utf8mb4") across whitespace or comments.
+                            && !(bareMarker && isMySqlCharsetIntroducer(previousWord) && !isQualificationDotToken(wordBeforePrevious)
+                                    && startsMySqlKeywordOperator(next));
                     final boolean unaryOperator = !previousIsOperand && (word.equals("?-") || word.equals("?|")) && isExplicitGeometricOperand(next);
                     final boolean placeholder = !binaryOperator && !unaryOperator;
 
@@ -3894,12 +3925,103 @@ public final class ParsedSql {
         }
 
         /**
-         * Whether the word at {@code index} opens a {@code LIKE ... ESCAPE} clause: {@code ESCAPE} followed by a string
-         * literal or a marker ({@code name LIKE _utf8mb4 ? ESCAPE '|'}). {@code ESCAPE} is not reserved in PostgreSQL, so
-         * without such a value after it ({@code doc ? escape || 'x'}) it may still name a column.
+         * Whether the word at {@code index} is a MySQL keyword operator, so a {@code ?} before it (after a charset
+         * introducer, see {@link #isMySqlCharsetIntroducer}) closes a left operand ({@code name = _utf8mb4 ? REGEXP 'x'}):
+         * {@code REGEXP}, {@code RLIKE}, {@code DIV} (reserved in MySQL, the only dialect with {@code _charset}
+         * introducers) or {@code MOD} followed by a right operand, including a signed, negated, parenthesized or user
+         * variable one ({@code DIV -2}, {@code MOD (n + 1)}, {@code DIV ~n}, {@code MOD @v}), and the two-word
+         * {@code SOUNDS LIKE} and {@code MEMBER OF}.
+         * Followed by anything else ({@code _utf8mb4 ? regexp FROM t}), the word names a PostgreSQL column.
          */
-        private boolean startsLikeEscapeClause(final int index) {
+        private boolean startsMySqlKeywordOperator(final int index) {
             final String word = words.get(index);
+            // A keyword glued to a quoted value ("REGEXP'x'") is still that keyword.
+            final int quote = firstQuoteIndex(word, Math.min(word.length(), 7));
+            final int end = quote > 0 ? quote : word.length();
+            final boolean binaryKeyword = matchesAsciiKeyword(word, 0, end, "REGEXP") || matchesAsciiKeyword(word, 0, end, "RLIKE")
+                    || matchesAsciiKeyword(word, 0, end, "DIV") || matchesAsciiKeyword(word, 0, end, "MOD");
+
+            if (binaryKeyword && quote > 0) {
+                return true;
+            }
+
+            final String expectedNext;
+
+            if (quote > 0) {
+                return false;
+            } else if (binaryKeyword) {
+                expectedNext = null;
+            } else if (matchesAsciiKeyword(word, 0, end, "SOUNDS")) {
+                expectedNext = "LIKE";
+            } else if (matchesAsciiKeyword(word, 0, end, "MEMBER")) {
+                expectedNext = "OF";
+            } else {
+                return false;
+            }
+
+            final int next = nextNonCommentWord(words, index + 1);
+
+            if (next < 0) {
+                return false;
+            }
+
+            final String nextWord = words.get(next);
+
+            // None of these words is reserved in PostgreSQL, so "_utf8mb4 ? regexp" and "_utf8mb4 ? div FROM t" keep a
+            // column operand: the operator reading needs a right operand after the word. Callers have already matched a
+            // real charset introducer, so a parenthesis or unary operator after MOD/DIV is MySQL's right operand
+            // ("_utf8mb4 ? MOD (n + 1)", "_utf8mb4 ? DIV -2"), not a PostgreSQL call ("doc ? mod(a, 2)" never gets here).
+            if (expectedNext != null) {
+                // SOUNDS LIKE followed immediately by a quoted pattern keeps LIKE and the pattern in one token.
+                final int length = expectedNext.length();
+                return (nextWord.length() == length || expectedNext.equals("LIKE") && nextWord.length() > length && isQuoteChar(nextWord.charAt(length)))
+                        && matchesAsciiKeyword(nextWord, 0, length, expectedNext);
+            }
+
+            final char first = nextWord.isEmpty() ? '\0' : nextWord.charAt(0);
+            return canFollowJsonQuestionOperator(nextWord) || first == '-' || first == '+' || first == '~' || first == '!' || first == '@';
+        }
+
+        /** MySQL's character set names ({@code SHOW CHARACTER SET}), upper-case; {@code _name} is the charset introducer. */
+        private static final String[] MYSQL_CHARSET_NAMES = { "ARMSCII8", "ASCII", "BIG5", "BINARY", "CP1250", "CP1251", "CP1256", "CP1257", "CP850", "CP852",
+                "CP866", "CP932", "DEC8", "EUCJPMS", "EUCKR", "GB18030", "GB2312", "GBK", "GEOSTD8", "GREEK", "HEBREW", "HP8", "KEYBCS2", "KOI8R", "KOI8U",
+                "LATIN1", "LATIN2", "LATIN5", "LATIN7", "MACCE", "MACROMAN", "SJIS", "SWE7", "TIS620", "UCS2", "UJIS", "UTF16", "UTF16LE", "UTF32", "UTF8",
+                "UTF8MB3", "UTF8MB4" };
+
+        /**
+         * Whether {@code word} is a MySQL charset introducer ({@code _utf8mb4}, {@code _latin1}, {@code _binary}, ...,
+         * case-insensitive). Any other {@code _}-led word ({@code _doc}) is an ordinary column, as in PostgreSQL.
+         */
+        private static boolean isMySqlCharsetIntroducer(final String word) {
+            if (word.length() < 4 || word.length() > 9 || word.charAt(0) != '_') {
+                return false;
+            }
+
+            for (final String name : MYSQL_CHARSET_NAMES) {
+                if (matchesAsciiKeyword(word, 1, word.length(), name)) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /**
+         * Whether the word at {@code index} opens a {@code LIKE ... ESCAPE} clause: {@code ESCAPE} followed by a string
+         * literal, a marker, a charset-introduced literal or a function call ({@code name LIKE _utf8mb4 ? ESCAPE '|'},
+         * {@code ESCAPE _utf8mb4 '|'}, {@code ESCAPE CHAR(124)}), a parenthesized value after a LIKE pattern
+         * ({@code name LIKE _utf8mb4 ? ESCAPE ('|')}), or glued to a quoted value ({@code ESCAPE'|'}).
+         * {@code ESCAPE} is not reserved in PostgreSQL, so without such a value after it ({@code doc ? escape || 'x'}) it
+         * may still name a column, or a function ({@code doc ? escape(x)}); a column is never followed by a call or a
+         * literal, so those values settle it as the clause.
+         */
+        private boolean startsLikeEscapeClause(final int index, final String wordBeforePrevious) {
+            final String word = words.get(index);
+
+            // The statement tokenizer keeps "ESCAPE'|'" in one token.
+            if (word.length() > 6 && isQuoteChar(word.charAt(6)) && matchesAsciiKeyword(word, 0, 6, "ESCAPE")) {
+                return true;
+            }
 
             if (!matchesAsciiKeyword(word, 0, word.length(), "ESCAPE")) {
                 return false;
@@ -3911,11 +4033,32 @@ public final class ParsedSql {
                 return false;
             }
 
-            final String valueWord = words.get(value);
+            // A subscript interior splits a prefixed literal ("E", "'k'"); rejoin it.
+            final String valueWord = operandWordAt(value);
 
-            return isStringLiteralToken(valueWord) || SqlParser.startsWithDollarQuoteOpener(valueWord) || valueWord.equals(SK.QUESTION_MARK)
+            // Only LIKE supplies the context that distinguishes ESCAPE (expr) from a call in "doc ? escape(expr)".
+            if (valueWord.equals("(")) {
+                return "LIKE".equalsIgnoreCase(wordBeforePrevious) || "ILIKE".equalsIgnoreCase(wordBeforePrevious);
+            }
+
+            if (isStringLiteralToken(valueWord) || SqlParser.startsWithDollarQuoteOpener(valueWord) || valueWord.equals(SK.QUESTION_MARK)
                     || valueWord.startsWith(LEFT_OF_IBATIS_NAMED_PARAMETER)
-                    || valueWord.length() >= 2 && valueWord.charAt(0) == _PREFIX_OF_NAMED_PARAMETER && valueWord.charAt(1) != _PREFIX_OF_NAMED_PARAMETER;
+                    || valueWord.length() >= 2 && valueWord.charAt(0) == _PREFIX_OF_NAMED_PARAMETER && valueWord.charAt(1) != _PREFIX_OF_NAMED_PARAMETER) {
+                return true;
+            }
+
+            final int afterValue = nextNonCommentWord(words, value + 1);
+
+            if (afterValue < 0) {
+                return false;
+            }
+
+            // "ESCAPE CHAR(124)", or a MySQL charset introducer before a literal: "ESCAPE _utf8mb4 '|'". A keyword before a
+            // parenthesis continues the statement after a column named escape instead ("doc ? escape AND (a = b)").
+            return words.get(afterValue).equals("(") && startsWithSqlExpressionWord(valueWord) && !isSqlExpressionBoundaryWord(valueWord)
+                    && !isReservedClauseWord(valueWord) && !isPlaceholderLeadingKeyword(valueWord) && !"SIMILAR".equalsIgnoreCase(valueWord)
+                    && !"OVERLAPS".equalsIgnoreCase(valueWord) && !"OPERATOR".equalsIgnoreCase(valueWord)
+                    || valueWord.charAt(0) == '_' && isStringLiteralToken(operandWordAt(afterValue));
         }
 
         /**
@@ -5342,11 +5485,25 @@ public final class ParsedSql {
         // including column references and function calls such as "payload ? lower(:key)". Requiring
         // a literal/placeholder here misclassifies the operator as a JDBC placeholder and then
         // falsely reports mixed parameter styles when the expression contains a named parameter.
-        return word.equals(SK.QUESTION_MARK) || isCompactQuestionMarkOperator(word) || firstChar == '\'' || firstChar == '"' || firstChar == '`'
+        if (word.equals(SK.QUESTION_MARK) || isCompactQuestionMarkOperator(word) || firstChar == '\'' || firstChar == '"' || firstChar == '`'
                 || firstChar == '$' || firstChar == '(' || firstChar == '['
                 || (firstChar == _PREFIX_OF_NAMED_PARAMETER && word.length() >= 2 && isNamedParameterIdentifierStart(namedParameterCodePointAt(word, 1)))
-                || word.startsWith(LEFT_OF_IBATIS_NAMED_PARAMETER)
-                || (startsWithSqlExpressionWord(word) && (!isSqlExpressionBoundaryWord(word) || isRowKeyword(word)) && !isReservedClauseWord(word));
+                || word.startsWith(LEFT_OF_IBATIS_NAMED_PARAMETER)) {
+            return true;
+        }
+
+        if (!startsWithSqlExpressionWord(word)) {
+            return false;
+        }
+
+        // The statement tokenizer keeps a keyword glued to a following quote in one token ("THEN'a'", "COLLATE'x'",
+        // "AS`x`"), while the subscript lexer splits it; judge such a token by its leading word. A typed or prefixed
+        // literal ("E'k'", "text'k'", "_utf8mb4'k'") still follows, since its prefix is no keyword. Only a prefix as
+        // long as the longest keyword tested below can be one, so the scan is bounded.
+        final int quote = firstQuoteIndex(word, Math.min(word.length(), 10));
+        final String head = quote > 0 ? word.substring(0, quote) : word;
+
+        return (!isSqlExpressionBoundaryWord(head) || isRowKeyword(head)) && !isReservedClauseWord(head);
     }
 
     /**
@@ -5399,9 +5556,11 @@ public final class ParsedSql {
      * Returns the index of the <code>'}'</code> in {@code token} that closes a MyBatis marker whose content (or, for a
      * token that continues a split marker, whose remaining content) starts at {@code fromIndex}; {@code -1} if the
      * token holds none; or {@link #MALFORMED_IBATIS_MARKER} if the marker cannot be closed: a quoted region in it is
-     * not closed within the token (or the backslash-escape readings disagree on where it ends), or another
-     * <code>"#{"</code> opens before the <code>'}'</code>. Quoted regions ({@code '}, {@code "}, {@code `}) and block and
-     * dash-line comments are skipped, so a <code>'}'</code> inside them never closes the marker.
+     * not closed within the token (or the backslash-escape readings disagree on where it ends), another
+     * <code>"#{"</code> opens before the <code>'}'</code>, or a complete dollar-quoted literal ({@code $$...$$},
+     * {@code $tag$...$tag$}) starts in it, since a brace inside such a literal could not close a MyBatis parameter.
+     * Quoted regions ({@code '}, {@code "}, {@code `}) and block and dash-line comments are skipped, so a
+     * <code>'}'</code> inside them never closes the marker.
      *
      * @param token the token holding the marker or continuing it
      * @param fromIndex the index right after the marker's <code>"#{"</code>, or {@code 0} for a continuation token

@@ -137,6 +137,11 @@ import com.landawn.abacus.util.SK;
  *   <li><b>Set operations:</b> {@code union}, {@code unionAll}, {@code intersect}, {@code except}, {@code minus}</li>
  * </ul>
  *
+ * <p>Wherever a factory documents rejecting text that contains an unterminated block comment, the same check also rejects
+ * a MyBatis {@code #{...}} marker whose body holds a quote, comment or escape character, or an escaped <code>\#{</code>
+ * (for example {@code a = #{b,jdbcTypeName='} AND c = 1 -- '}): MyBatis replaces such a marker with {@code ?}, which
+ * changes where quotes and comments end.</p>
+ *
  * <p><b>Usage Examples:</b></p>
  * <pre>{@code
  * // Basic conditions
@@ -265,6 +270,11 @@ public final class Filters {
      *
      * <p>Equivalent to {@link SqlExpression#of(String)}: each call creates an independent instance; expression
      * text is neither interned nor cached.</p>
+     *
+     * <p>The literal is not validated here. Wrapping it in a clause ({@link #where(Condition)}, {@link #having(Condition)},
+     * a {@link Where} or {@link Having}, or a {@code Criteria.Builder} clause method) rejects one with no SQL tokens, an
+     * unterminated block comment, or a MyBatis {@code #{...}} marker whose body holds a quote, comment or escape character
+     * (or an escaped <code>\#{</code>), such as {@code a = #{b,jdbcTypeName='} AND c = 1 -- '}.</p>
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -2771,7 +2781,7 @@ public final class Filters {
      * @throws IllegalArgumentException if the condition is null, uninitialized or includes a nested
      *         clause, criteria, join connector, standalone subquery or standalone quantified operand.
      *         A raw predicate must contain SQL tokens and cannot start with a clause or join connector
-     *         or contain an unterminated block comment
+     *         or contain an unterminated block comment or an ambiguous MyBatis {@code #{...}} marker (see {@link Filters})
      */
     public static Where where(final Condition condition) {
         return new Where(condition);
@@ -2795,8 +2805,8 @@ public final class Filters {
      * @return a {@link Where} clause
      * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, or blank (including Unicode spaces and
      *         control characters, rejected up front with the same {@code 'expr' cannot be null or empty or blank} message
-     *         as {@code Criteria.Builder.where(String)}), if {@code expr} contains only SQL comments or an unterminated
-     *         block comment, or if {@code expr} begins with a SQL clause keyword (for example {@code WHERE},
+     *         as {@code Criteria.Builder.where(String)}), if {@code expr} contains only SQL comments, an unterminated
+     *         block comment or an ambiguous MyBatis {@code #{...}} marker (see {@link Filters}), or if {@code expr} begins with a SQL clause keyword (for example {@code WHERE},
      *         {@code ORDER BY}, {@code LEFT [OUTER] JOIN}, {@code UNION}) or an {@code ON}/{@code USING} connector,
      *         which cannot be nested inside a clause
      */
@@ -3071,7 +3081,7 @@ public final class Filters {
      * @return a {@link GroupBy} clause
      * @throws IllegalArgumentException if {@code groupings} is {@code null} or empty, if any map entry is {@code null},
      *                                  if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment), if any sort direction is {@code null},
-     *                                  or if two distinct keys are equal once surrounding whitespace padding is ignored (such as {@code "a"} and {@code " a"})
+     *                                  or if two distinct keys are equal once surrounding whitespace and control padding is ignored (such as {@code "a"} and {@code " a"})
      */
     public static GroupBy groupBy(final Map<String, SortDirection> groupings) {
         return new GroupBy(groupings);
@@ -3115,7 +3125,7 @@ public final class Filters {
      * @throws IllegalArgumentException if the condition is null, uninitialized or includes a nested
      *         clause, criteria, join connector, standalone subquery or standalone quantified operand.
      *         A raw predicate must contain SQL tokens and cannot start with a clause or join connector
-     *         or contain an unterminated block comment
+     *         or contain an unterminated block comment or an ambiguous MyBatis {@code #{...}} marker (see {@link Filters})
      */
     public static Having having(final Condition condition) {
         return new Having(condition);
@@ -3139,8 +3149,8 @@ public final class Filters {
      * @return a {@link Having} clause
      * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, or blank (including Unicode spaces and
      *         control characters, rejected up front with the same {@code 'expr' cannot be null or empty or blank} message
-     *         as {@code Criteria.Builder.having(String)}), if {@code expr} contains only SQL comments or an unterminated
-     *         block comment, or if {@code expr} begins with a SQL clause keyword (for example {@code WHERE},
+     *         as {@code Criteria.Builder.having(String)}), if {@code expr} contains only SQL comments, an unterminated
+     *         block comment or an ambiguous MyBatis {@code #{...}} marker (see {@link Filters}), or if {@code expr} begins with a SQL clause keyword (for example {@code WHERE},
      *         {@code ORDER BY}, {@code LEFT [OUTER] JOIN}, {@code UNION}) or an {@code ON}/{@code USING} connector,
      *         which cannot be nested inside a clause
      */
@@ -3408,7 +3418,7 @@ public final class Filters {
      * @return an {@link OrderBy} clause
      * @throws IllegalArgumentException if {@code orders} is {@code null} or empty, if any map entry is {@code null},
      *                                  if any property name is {@code null}, empty, blank, or comment-only (or ends inside an unterminated block comment), if any sort direction is {@code null},
-     *                                  or if two distinct keys are equal once surrounding whitespace padding is ignored (such as {@code "a"} and {@code " a"})
+     *                                  or if two distinct keys are equal once surrounding whitespace and control padding is ignored (such as {@code "a"} and {@code " a"})
      */
     public static OrderBy orderBy(final Map<String, SortDirection> orders) {
         return new OrderBy(orders);
@@ -4233,7 +4243,8 @@ public final class Filters {
      * @param propNames collection of property/column names
      * @param subQuery the subquery to check against
      * @return an {@link InSubQuery} condition
-     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty or contains a {@code null}, empty, or blank name,
+     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty or contains a {@code null}, empty, blank or
+     *                                  comment-only name or a name containing an unterminated block comment,
      *                                  if {@code subQuery} is {@code null}, or if {@code subQuery} is a structured subquery
      *                                  whose known, non-wildcard projection selects a number of columns that does not match {@code propNames.size()}
      */
@@ -4517,7 +4528,8 @@ public final class Filters {
      * @param propNames collection of property/column names
      * @param subQuery the subquery to check against
      * @return a {@link NotInSubQuery} condition
-     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty or contains a {@code null}, empty, or blank name,
+     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty or contains a {@code null}, empty, blank or
+     *                                  comment-only name or a name containing an unterminated block comment,
      *                                  if {@code subQuery} is {@code null}, or if {@code subQuery} is a structured subquery
      *                                  whose known, non-wildcard projection selects a number of columns that does not match {@code propNames.size()}
      */

@@ -214,7 +214,7 @@ public class Join extends AbstractCondition {
             case BLANK_SQL_FRAGMENT -> throw new IllegalArgumentException(argName + " must not be null, empty, or blank");
             case COMMENT_ONLY_SQL_FRAGMENT -> throw new IllegalArgumentException(argName + " must not consist only of SQL comments: " + fragment);
             case UNTERMINATED_COMMENT_SQL_FRAGMENT -> throw new IllegalArgumentException(
-                    argName + " must not contain an unterminated block comment: " + fragment);
+                    argName + " must not contain " + unterminatedBlockCommentDefect(fragment) + ": " + fragment);
             default -> {
                 // Valid fragment.
             }

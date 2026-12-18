@@ -15,6 +15,7 @@
 package com.landawn.abacus.query.condition;
 
 import com.landawn.abacus.annotation.Internal;
+import com.landawn.abacus.query.QueryUtil;
 import com.landawn.abacus.query.cs;
 import com.landawn.abacus.util.N;
 
@@ -112,7 +113,8 @@ public abstract class Clause extends Cell {
      *         {@link SubQuery} when the operator is a set operation, is or contains an {@code ON}/{@code USING}
      *         condition or another non-predicate component (including a null operator), is an
      *         {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand, or is a {@link SqlExpression} whose text begins with a
-     *         SQL clause keyword or with {@code ON}/{@code USING}, or one with no SQL tokens or an unterminated block comment
+     *         SQL clause keyword or with {@code ON}/{@code USING}, or one with no SQL tokens, an unterminated block comment, or a
+     *         MyBatis {@code #{...}} marker whose body holds a quote, comment or escape character (or an escaped <code>\#{</code>)
      *         — none of which can be nested inside a clause. An empty {@link Junction} is accepted and renders its
      *         Boolean identity ({@code 1 = 1} / {@code 1 = 0})
      */
@@ -135,8 +137,10 @@ public abstract class Clause extends Cell {
      * @param cond the condition to wrap
      * @return the validated condition
      * @throws IllegalArgumentException if {@code operator} is null, is not a clause operator, or is a JOIN
-     *         operator; if {@code cond} is null; if a set operation does not wrap an initialized SubQuery; or if another
-     *         clause wraps a condition containing a non-predicate component
+     *         operator; if {@code cond} is null; if a set operation does not wrap an initialized SubQuery; if another
+     *         clause wraps a condition containing a non-predicate component; or if a {@link SqlExpression} operand starts
+     *         with a clause keyword or {@code ON}/{@code USING}, has no SQL tokens, or has an unterminated block comment or an
+     *         ambiguous MyBatis {@code #{...}} marker
      */
     static Condition validateClauseOperand(final Operator operator, final Condition cond) {
         N.checkArgNotNull(operator, cs.operator);
@@ -159,7 +163,26 @@ public abstract class Clause extends Cell {
             return cond;
         }
 
-        if (cond instanceof final SqlExpression expr ? classifySqlExpression(expr, operator) != SQL_EXPR_VALID : containsNonPredicateComponent(cond)) {
+        if (cond instanceof final SqlExpression expr) {
+            // Name the actual defect: "/* x */" and "a = 1 /* x" are not nested clauses.
+            switch (classifySqlExpression(expr, operator)) {
+                case SQL_EXPR_VALID -> {
+                    return cond;
+                }
+                case SQL_EXPR_EMPTY -> {
+                    // The token scan classifies "/* x" as tokenless before it checks comment termination; name the missing "*/".
+                    if (QueryUtil.hasUnterminatedBlockComment(expr.literal())) {
+                        throw unterminatedBlockCommentOperand(cond);
+                    }
+                    throw new IllegalArgumentException(
+                            "Condition " + describeForMessage(cond) + " has no SQL tokens (blank or comment-only) and cannot be wrapped in a clause");
+                }
+                case SQL_EXPR_UNTERMINATED_BLOCK_COMMENT -> throw unterminatedBlockCommentOperand(cond);
+                default -> throw new IllegalArgumentException("Condition " + describeForMessage(cond) + " cannot be nested inside a clause");
+            }
+        }
+
+        if (containsNonPredicateComponent(cond)) {
             // Operator.EMPTY renders as "", so an SqlExpression or SubQuery operand would otherwise produce
             // "Condition with operator '' cannot be nested inside a clause". Describe the condition itself.
             throw new IllegalArgumentException("Condition " + describeForMessage(cond) + " cannot be nested inside a clause");
@@ -169,12 +192,29 @@ public abstract class Clause extends Cell {
     }
 
     /**
+     * Shared by {@code Clause} and {@code Criteria.Builder} so both report an operand rejected by
+     * {@link QueryUtil#hasUnterminatedBlockComment(String)} the same way.
+     */
+    static IllegalArgumentException unterminatedBlockCommentOperand(final Condition cond) {
+        // That check also rejects an ambiguous MyBatis marker ("a = #{b,jdbcTypeName='} AND c = 1 -- '"); name it.
+        final String defect = unterminatedBlockCommentDefect(cond instanceof final SqlExpression expr ? expr.literal() : null);
+        // The marker message ends in "\#{", so a comma keeps the clause suffix readable.
+        return new IllegalArgumentException(
+                "Condition " + describeForMessage(cond) + " contains " + defect + (defect.endsWith("{") ? ", and" : " and") + " cannot be wrapped in a clause");
+    }
+
+    /**
      * Checks the captured operand before a criteria object is published or a query is rendered.
      * Subclasses can override {@link #condition()} or change a predicate after construction.
      *
-     * @param operator the clause to render
+     * @param operator the captured clause operator that will be rendered
      * @param current the operand that will be used, read once by the caller
      * @return the validated operand
+     * @throws IllegalArgumentException if {@code operator} is {@code null}, is not a clause operator, or is a JOIN operator;
+     *         if {@code current} is {@code null}; if a set operation does not wrap an initialized {@link SubQuery}; if
+     *         {@code current} is or contains a non-predicate component; or if {@code current} is a {@link SqlExpression} that
+     *         starts with a clause keyword or {@code ON}/{@code USING}, has no SQL tokens, or has an unterminated block comment
+     *         or an ambiguous MyBatis {@code #{...}} marker
      */
     @Internal
     public final Condition validateCurrentOperand(final Operator operator, final Condition current) {

@@ -107,7 +107,10 @@ import com.landawn.abacus.util.Strings;
  * with a newline so the comment cannot consume an operator, separator, or closing parenthesis. The final
  * operand of a comparison or arithmetic helper is terminated too, so SQL a caller appends to the returned
  * string ({@code equal("a", of("b -- c")) + " AND tenant_id = 1"}) is never swallowed by the comment.
- * Quoted comment markers and comments that already end with a line break are preserved.</p>
+ * Quoted comment markers and comments that already end with a line break are preserved. Only {@code --} and
+ * {@code #} comments are recognized: an H2 {@code //} line comment in a raw operand is not terminated by these
+ * dialect-neutral helpers ({@code equal("a", of("x//c"))} renders {@code a = x//c}), so do not end an operand with one
+ * when targeting H2.</p>
  *
  * <p><b>Usage Examples:</b></p>
  * <pre>{@code
@@ -1283,7 +1286,8 @@ public class SqlExpression extends ComposableCondition {
         switch (sqlFragmentProblem(expr)) {
             case BLANK_SQL_FRAGMENT -> throw new IllegalArgumentException("expr must not be null or blank");
             case COMMENT_ONLY_SQL_FRAGMENT -> throw new IllegalArgumentException("expr must not consist only of SQL comments: " + expr);
-            case UNTERMINATED_COMMENT_SQL_FRAGMENT -> throw new IllegalArgumentException("expr must not contain an unterminated block comment: " + expr);
+            case UNTERMINATED_COMMENT_SQL_FRAGMENT -> throw new IllegalArgumentException(
+                    "expr must not contain " + unterminatedBlockCommentDefect(expr) + ": " + expr);
             default -> {
                 // valid
             }
@@ -1370,7 +1374,9 @@ public class SqlExpression extends ComposableCondition {
      * {@link Operator#EQUAL} renders as {@code "literal IS NULL"}, while
      * {@link Operator#NOT_EQUAL} and {@link Operator#NOT_EQUAL_ANSI} render as
      * {@code "literal IS NOT NULL"}; any other operator rejects a {@code null} value, since a comparison
-     * with {@code NULL} is never true. A non-null value is rendered via {@link #renderValue(Object)}.</p>
+     * with {@code NULL} is never true. A non-null value is rendered via {@code renderOperand}: a predicate
+     * {@link Condition} is parenthesized, an allowed quantified operand renders as {@code ANY|ALL|SOME (subquery)},
+     * other values use {@link #renderValue(Object)}, and a trailing line comment is terminated.</p>
      *
      * @param operator the non-null operator to use
      * @param literal the left-hand side literal
@@ -1413,8 +1419,8 @@ public class SqlExpression extends ComposableCondition {
      * Renders a range expression of the form {@code "literal <op> min AND max"}.
      * Used by {@link #between(String, Object, Object)} and {@link #notBetween(String, Object, Object)};
      * the connector between {@code min} and {@code max} is always the literal {@code AND}.
-     * Both {@code min} and {@code max} are rendered via {@link #renderValue(Object)}, and a trailing line comment in
-     * either is terminated.
+     * Both {@code min} and {@code max} are rendered via {@code renderOperand}: a predicate {@link Condition} is
+     * parenthesized, other values use {@link #renderValue(Object)}, and a trailing line comment in either is terminated.
      *
      * @param operator the non-null range operator (typically {@link Operator#BETWEEN})
      * @param literal the left-hand side literal
@@ -1472,7 +1478,7 @@ public class SqlExpression extends ComposableCondition {
                 case BLANK_SQL_FRAGMENT -> throw new IllegalArgumentException("exprs[" + i + "] must not be null or blank");
                 case COMMENT_ONLY_SQL_FRAGMENT -> throw new IllegalArgumentException("exprs[" + i + "] must not consist only of SQL comments: " + elem);
                 case UNTERMINATED_COMMENT_SQL_FRAGMENT -> throw new IllegalArgumentException(
-                        "exprs[" + i + "] must not contain an unterminated block comment: " + elem);
+                        "exprs[" + i + "] must not contain " + unterminatedBlockCommentDefect(elem) + ": " + elem);
                 default -> {
                     // valid
                 }
@@ -1502,7 +1508,8 @@ public class SqlExpression extends ComposableCondition {
 
     /**
      * Joins the SQL representations of multiple objects using the given operator symbol.
-     * Each object is rendered through {@link #renderValue(Object)}, and the {@code linkedSymbol}
+     * Each object is rendered through {@code renderOperand} (a predicate {@link Condition} is parenthesized, other
+     * values use {@link #renderValue(Object)}), and the {@code linkedSymbol}
      * is padded with a space on each side.
      * Every rendered operand that ends inside a {@code --} or {@code #} line comment, the last one included, is
      * followed by a line feed, so text a caller appends to the result ({@code plus(a, b) + " > 10"}) is never swallowed
@@ -2367,7 +2374,7 @@ public class SqlExpression extends ComposableCondition {
             case COMMENT_ONLY_SQL_FRAGMENT -> throw new IllegalArgumentException(
                     "Argument " + argNumber + " of " + functionName + "() must not be blank or consist only of SQL comments");
             case UNTERMINATED_COMMENT_SQL_FRAGMENT -> throw new IllegalArgumentException(
-                    "Argument " + argNumber + " of " + functionName + "() must not contain an unterminated block comment: " + arg);
+                    "Argument " + argNumber + " of " + functionName + "() must not contain " + unterminatedBlockCommentDefect(arg) + ": " + arg);
             default -> {
                 // valid
             }
@@ -2469,6 +2476,9 @@ public class SqlExpression extends ComposableCondition {
      * {@link QueryUtil#tokenizeExpression(String)} and reassembled from its tokens. Runs of whitespace
      * collapse to a single space. A line break between two string literals is kept, because adjacent
      * literals are concatenated only across one. Complete nested block comments are preserved as written.
+     * MySQL/MariaDB executable comments ({@code /*!...*}{@code /}, {@code /*M!...*}{@code /}) and optimizer hints
+     * ({@code /*+...*}{@code /}) are kept as written, since a database runs them; predicate validation without a dialect
+     * rejects an executable comment whose body opens a quote or comment ({@link QueryUtil#hasExecutableCommentHidingDelimiter(String)}).
      * Ordinary SQL comments are stripped. This includes
      * MySQL-style {@code #} line comments: outside a {@code FROM}/{@code JOIN} temp-table position and
      * the {@code #{...}}, {@code #>}, {@code #>>} and {@code #-} forms, a {@code #} and the rest of the

@@ -1087,7 +1087,21 @@ public abstract class AbstractCondition implements Condition {
         return classifySqlLiteral(literal, ExpressionPosition.PREDICATE);
     }
 
+    /**
+     * Prepares a literal for the clause checks after validating its markers and block comments under the target
+     * dialect. A plain {@link UnaryOperator} still requires dialect-neutral validation.
+     */
+    @Internal
+    @FunctionalInterface
+    public interface DialectExpressionPreparer extends UnaryOperator<String> {
+    }
+
     private static int classifySqlLiteral(final String literal, final ExpressionPosition position) {
+        return classifySqlLiteral(literal, position, null);
+    }
+
+    private static int classifySqlLiteral(final String original, final ExpressionPosition position, final UnaryOperator<String> prepare) {
+        final String literal = prepare == null ? original : prepare.apply(original);
         if (Strings.isEmpty(literal)) {
             return SQL_EXPR_EMPTY;
         }
@@ -1120,7 +1134,12 @@ public abstract class AbstractCondition implements Condition {
             return SQL_EXPR_CLAUSE;
         }
 
-        if (QueryUtil.hasUnterminatedBlockComment(literal)) {
+        // Running the portable scan again would treat PostgreSQL arrays as bracket identifiers and
+        // a SQLite column E followed by an ordinary string as a PostgreSQL escape string.
+        // Rendering keeps a MySQL executable comment as written (MySQL runs its body), so without a known dialect a body
+        // that opens a quote or comment fails closed like an open block comment (see unterminatedBlockCommentDefect).
+        if (!(prepare instanceof DialectExpressionPreparer)
+                && (QueryUtil.hasUnterminatedBlockComment(literal) || QueryUtil.hasExecutableCommentHidingDelimiter(literal))) {
             return SQL_EXPR_UNTERMINATED_BLOCK_COMMENT;
         }
 
@@ -1148,7 +1167,15 @@ public abstract class AbstractCondition implements Condition {
     private static SqlExpression checkedExpression(final SqlExpression expr, final boolean capture, final UnaryOperator<String> prepare,
             final ExpressionPosition position) {
         final String literal = expr.literal();
-        if (literal == null || classifySqlLiteral(prepare == null ? literal : prepare.apply(literal), position) != SQL_EXPR_VALID) {
+        final int classification = literal == null ? SQL_EXPR_EMPTY : classifySqlLiteral(literal, position, prepare);
+        if (classification != SQL_EXPR_VALID) {
+            // Boolean predicate checks must still return false. Rendering can report the actual marker or comment defect
+            // using the captured text, without reading a custom expression a second time; the generic "condition type is
+            // not allowed" message would call "a = 1 /* x" blank or a clause.
+            if (capture && literal != null
+                    && (classification == SQL_EXPR_UNTERMINATED_BLOCK_COMMENT || literal.contains("#{") && QueryUtil.hasAmbiguousMyBatisMarker(literal))) {
+                throw new IllegalArgumentException("SQL expression must not contain " + unterminatedBlockCommentDefect(literal) + ": " + literal);
+            }
             return null;
         }
         // A subclass can override literal() or toSql(), so a capture renders exactly the validated text.
@@ -1203,11 +1230,11 @@ public abstract class AbstractCondition implements Condition {
             return literal;
         }
 
-        return switch (classifySqlLiteral(prepare == null ? literal : prepare.apply(literal), ExpressionPosition.SCALAR)) {
+        return switch (classifySqlLiteral(literal, ExpressionPosition.SCALAR, prepare)) {
             case SQL_EXPR_VALID -> literal;
             case SQL_EXPR_EMPTY -> throw new IllegalArgumentException(argumentName + " must not be a comment-only SqlExpression");
             case SQL_EXPR_UNTERMINATED_BLOCK_COMMENT -> throw new IllegalArgumentException(
-                    argumentName + " must not contain an unterminated block comment: " + literal);
+                    argumentName + " must not contain " + unterminatedBlockCommentDefect(literal) + ": " + literal);
             default -> throw new IllegalArgumentException(argumentName + " must not be a SQL clause or join connector: " + literal);
         };
     }
@@ -2336,8 +2363,36 @@ public abstract class AbstractCondition implements Condition {
     /** {@link #sqlFragmentProblem(String)}: the fragment consists only of SQL comments (see {@link #isEmptyLiteral(String)}). */
     static final int COMMENT_ONLY_SQL_FRAGMENT = 2;
 
-    /** {@link #sqlFragmentProblem(String)}: the fragment contains an unterminated block comment. */
+    /**
+     * {@link #sqlFragmentProblem(String)}: the fragment contains an unterminated block comment, or a MyBatis marker that
+     * {@link QueryUtil#hasUnterminatedBlockComment(String)} rejects (see {@link #unterminatedBlockCommentDefect(String)}).
+     */
     static final int UNTERMINATED_COMMENT_SQL_FRAGMENT = 3;
+
+    /**
+     * Names the defect of text that {@link QueryUtil#hasUnterminatedBlockComment(String)} rejected, for a
+     * "must not contain ..." message. That check also rejects a MyBatis <code>#{...}</code> marker whose body could open or
+     * close a quote or comment ({@code a = #{b,jdbcTypeName='} AND c = 1 -- '}) and an escaped <code>\#{</code>
+     * ({@link QueryUtil#hasAmbiguousMyBatisMarker(String)}, run first under the same readings), so text holding such a
+     * marker failed on it and is reported with the query builders' and {@code DynamicQuery}'s wording
+     * ({@link QueryUtil#ambiguousMyBatisMarkerDefect()}). Predicate classification also rejects a MySQL executable comment
+     * whose body opens a quote or comment ({@link QueryUtil#hasExecutableCommentHidingDelimiter(String)}), which is named
+     * when the text has no open block comment; any other text failed on a block comment.
+     *
+     * @param text the rejected text
+     * @return the defect, starting with an article
+     */
+    static String unterminatedBlockCommentDefect(final String text) {
+        if (text != null && text.contains("#{") && QueryUtil.hasAmbiguousMyBatisMarker(text)) {
+            return QueryUtil.ambiguousMyBatisMarkerDefect();
+        }
+
+        if (text != null && text.indexOf('!') >= 0 && !QueryUtil.hasUnterminatedBlockComment(text) && QueryUtil.hasExecutableCommentHidingDelimiter(text)) {
+            return QueryUtil.executableCommentHidingDelimiterDefect();
+        }
+
+        return "an unterminated block comment";
+    }
 
     /**
      * Classifies a raw SQL fragment that is emitted verbatim (an expression, a function argument), running the
@@ -2447,7 +2502,7 @@ public abstract class AbstractCondition implements Condition {
         }
 
         if (QueryUtil.hasUnterminatedBlockComment(propName)) {
-            throw new IllegalArgumentException("Property name must not contain an unterminated block comment: \"" + propName + "\"");
+            throw new IllegalArgumentException("Property name must not contain " + unterminatedBlockCommentDefect(propName) + ": \"" + propName + "\"");
         }
     }
 

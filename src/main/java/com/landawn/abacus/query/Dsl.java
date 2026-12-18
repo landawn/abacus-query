@@ -1031,7 +1031,8 @@ public final class Dsl {
      *
      * <p>The argument is treated as <em>one</em> select item. A comma-separated list is not split, and an
      * alias must be introduced with {@code AS}: under a naming policy that changes the text (for example
-     * {@code snake_case}), an implicit alias such as {@code "firstName fn"} is treated as part of the
+     * {@code snake_case}; line breaks and other whitespace that the rendering only collapses to single spaces do not
+     * count), an implicit alias such as {@code "firstName fn"} is treated as part of the
      * expression and the whole text is aliased as a single column (rendering
      * {@code first_name fn AS "firstName fn"}), a comma list such as {@code "firstName, lastName"} is aliased
      * as one column, and identifiers after the first top-level {@code AS} are left unconverted. Use

@@ -1007,6 +1007,11 @@ public final class QueryUtil {
      * from quoted identifiers. Additional readings recognize SQLite bracket identifiers, which end at the first
      * {@code ]}, H2 {@code //} comments and untagged dollar quotes, Oracle alternative quotes,
      * BigQuery triple-quoted literals and CockroachDB byte strings.
+     * The text MyBatis sends, with each <code>#{...}</code> binding marker replaced by {@code ?}, is read as well. A marker
+     * whose body could open or close a quote or comment (a quote character outside an OGNL index key such as
+     * {@code map['k']}, a backtick, a backslash, a {@code #}, a {@code --} or other comment delimiter, ...) or a
+     * backslash-escaped <code>\#{</code> also answers {@code true}: no reading of the text as written tells where the
+     * quotes and comments of the substituted text end.
      * The scan is linear in the length of {@code sql} for each reading.
      *
      * <p><b>Usage Examples</b></p>
@@ -1059,6 +1064,535 @@ public final class QueryUtil {
 
     /** A dialect without bracket identifiers cannot end a quoted array key at a literal {@code ]}. */
     static boolean hasUnterminatedBlockComment(final String sql, final boolean bracketIdentifiers) {
+        // The raw-fragment guards of append(String), FROM/JOIN text, DynamicQuery and the conditions funnel through here,
+        // so a marker that hides a quote or comment delimiter from the line-comment and quote checks is rejected here too.
+        if (hasAmbiguousMyBatisMarker(sql, 0, bracketIdentifiers, true)) {
+            return true;
+        }
+
+        return hasUnterminatedBlockCommentAfterMarkerCheck(sql, bracketIdentifiers);
+    }
+
+    /**
+     * {@link #hasUnterminatedBlockComment(String, boolean)} without its MyBatis marker check, for a caller that has already
+     * run {@link #hasAmbiguousMyBatisMarker(CharSequence, int, boolean, boolean)} with its target's own readings.
+     */
+    static boolean hasUnterminatedBlockCommentAfterMarkerCheck(final String sql, final boolean bracketIdentifiers) {
+        if (hasUnterminatedBlockCommentInSomeReading(sql, bracketIdentifiers)) {
+            return true;
+        }
+
+        // MyBatis replaces every #{...} marker with '?' before the server reads the text, wherever the marker stands: in a
+        // comment or a quote too, and on MySQL while every other '#' still starts a comment. The readings above take a marker
+        // either for text or for a '#' comment, so they miss "# '\n#{x} /* '" (MySQL reads "# '\n? /* '", an open comment) and
+        // "/* x #{b,jdbcTypeName=*/} " (a closer inside a marker). Read the substituted text as well. Substitution cannot
+        // create a "/*", so text without one needs no second pass.
+        if (sql.indexOf("#{") >= 0 && sql.indexOf("/*") >= 0) {
+            final String substituted = withMyBatisMarkersReplaced(sql);
+            return substituted != null && hasUnterminatedBlockCommentInSomeReading(substituted, bracketIdentifiers);
+        }
+
+        return false;
+    }
+
+    /**
+     * Returns {@code sql} with each MyBatis binding marker (see {@link AbstractQueryBuilder#isMyBatisBindingMarker(String, int)})
+     * replaced by {@code ?}, as MyBatis sends it to the server, or {@code null} if it has no marker.
+     */
+    private static String withMyBatisMarkersReplaced(final String sql) {
+        StringBuilder sb = null;
+        int copied = 0;
+
+        for (int i = sql.indexOf("#{"); i >= 0; i = sql.indexOf("#{", i + 1)) {
+            if (AbstractQueryBuilder.isMyBatisBindingMarker(sql, i)) {
+                if (sb == null) {
+                    sb = new StringBuilder(sql.length());
+                }
+
+                final int close = sql.indexOf('}', i + 2); // isMyBatisBindingMarker guarantees a '}'
+                sb.append(sql, copied, i).append('?');
+                copied = close + 1;
+                i = close;
+            }
+        }
+
+        return sb == null ? null : sb.append(sql, copied, sql.length()).toString();
+    }
+
+    /**
+     * Whether {@code sql} holds a MyBatis <code>#{...}</code> binding marker whose substitution can change where a quote or
+     * comment ends. MyBatis replaces each marker with {@code ?} before the server reads the text, wherever it stands (in a
+     * quote or a comment too). It ends a marker at the first <code>'}'</code>, across line breaks, and sends a
+     * backslash-escaped <code>\#{</code> as a literal <code>#{</code> (which MySQL reads as a comment). The comment and quote
+     * checks read a marker's body as text, or its {@code '#'} as a MySQL comment. They agree with the substituted text only
+     * while the body opens and closes nothing: {@code a = #{b,jdbcTypeName='} AND c = 1 -- '} looks like a closed string to
+     * every reading, but MySQL receives {@code a = ? AND c = 1 -- '}, whose comment swallows the clause appended next.
+     *
+     * <p>So this answers {@code true} for a <code>\#{</code>, and for a marker whose body holds a backtick, a backslash, a
+     * {@code '#'}, a {@code --}, {@code /*}, <code>*&#47;</code> or {@code //}, a dollar-quote delimiter ({@code $$} or
+     * {@code $tag$} after a character that cannot continue a name, or such a closing tag glued to a name while a dollar
+     * quote may open before the marker; {@code typeHandler=a.Outer$Inner$Deep} is fine), an unbalanced {@code [} or
+     * {@code ]}, a {@code '} or {@code "} outside an OGNL index key ({@code #{map['k']}} and {@code #{list[0].name}} are
+     * fine), a lone carriage return, or a line feed while the text before the marker, back to the previous line feed,
+     * holds a {@code --}, {@code //} or non-marker {@code '#'} (MyBatis then carries that line comment past the break).
+     * A delimiter inside a string literal ({@code url LIKE 'https://%'}) does not count when every reading agrees on
+     * where each literal up to the marker ends: only plain {@code '...'} and {@code "..."} literals (doubled quotes
+     * allowed) with no backslash in or between them, and no backtick, {@code $}, block comment, Oracle {@code q'[...]'}
+     * / {@code nq'...'} quote or BigQuery triple-quoted {@code '''...'''} / {@code """..."""} string before the marker;
+     * otherwise the delimiter counts (fail closed). Closed plain strings on earlier lines do not affect this check. The
+     * same holds for the {@code [} of {@code name LIKE '%[%'} in the next rule.
+     * Under a bracket-identifier reading, a {@code ]} in the body while a {@code [} before the marker is still open
+     * ({@code [a #{m[0]} ' b] -- c} reads {@code ' b] -- c} as a quote, but the server reads the identifier
+     * {@code [a ? ' b]}) answers {@code true} unless the text between the marker and the next {@code ]} holds nothing
+     * that opens a quote or comment ({@code ARRAY[#{ids[0]}, #{ids[1]}]} is fine). Real binding attributes
+     * ({@code jdbcType}, {@code javaType}, {@code typeHandler}, {@code mode}, {@code numericScale}, ...) never need such
+     * characters. Linear in the length of {@code sql}.</p>
+     *
+     * @param sql the text to inspect (must not be {@code null})
+     * @return {@code true} if some marker's substitution may change the extent of a quote or comment
+     * @throws IllegalArgumentException if {@code sql} is {@code null}
+     */
+    @Internal
+    public static boolean hasAmbiguousMyBatisMarker(final String sql) {
+        N.checkArgNotNull(sql, cs.sql);
+        return hasAmbiguousMyBatisMarker(sql, 0, true, true);
+    }
+
+    /**
+     * {@link #hasAmbiguousMyBatisMarker(String)} under the readings of a known target, for the markers MyBatis opens at or
+     * after {@code from}; the text before {@code from} is read only as context (a line comment, a bracket identifier or a
+     * dollar quote that a marker after it may end). {@code from} must be {@code 0} or follow a <code>'}'</code>, where
+     * MyBatis is never inside a marker.
+     *
+     * @param sql the text to inspect
+     * @param from the index to look for markers from
+     * @param bracketIdentifiers whether the target may read {@code [...]} as a quoted identifier (SQL Server, SQLite, the
+     *        dialect-agnostic default); otherwise a {@code ]} in a body is a subscript ({@code ARRAY[#{ids[0]}, 'x']})
+     * @param dollarQuotes whether the target may read a dollar-quoted string (PostgreSQL, H2, the default); otherwise a
+     *        {@code '$'} in a body is plain text
+     * @return {@code true} if some marker's substitution may change the extent of a quote or comment
+     */
+    static boolean hasAmbiguousMyBatisMarker(final CharSequence sql, final int from, final boolean bracketIdentifiers, final boolean dollarQuotes) {
+        return hasAmbiguousMyBatisMarker(sql, from, bracketIdentifiers, dollarQuotes, null);
+    }
+
+    /** The optional prefix tracks only previously emitted text through a closing brace, never a tentative append. */
+    static boolean hasAmbiguousMyBatisMarker(final CharSequence sql, final int from, final boolean bracketIdentifiers, final boolean dollarQuotes,
+            final MyBatisMarkerContext prefix) {
+        int start = indexOfMyBatisMarkerOpener(sql, from);
+
+        if (start < 0) {
+            return false;
+        }
+
+        if (prefix != null) {
+            prefix.advance(sql, from);
+        }
+        final AmbiguousMyBatisMarkerScan scan = new AmbiguousMyBatisMarkerScan(sql, bracketIdentifiers, dollarQuotes, prefix);
+
+        while (start >= 0) {
+            if (start > 0 && sql.charAt(start - 1) == '\\') {
+                return true;
+            }
+
+            final int close = indexOf(sql, '}', start + 2);
+
+            if (close < 0) {
+                return false; // MyBatis keeps an unclosed "#{" as text, as every reading here does
+            }
+
+            if (scan.isAmbiguous(start, close)) {
+                return true;
+            }
+
+            // MyBatis resumes its search after the '}' that closed the marker, so the scans of successive markers are disjoint.
+            start = indexOfMyBatisMarkerOpener(sql, close + 1);
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether a MyBatis <code>#{</code> stands in {@code sql} with no <code>'}'</code> after it: {@code 1} if so,
+     * {@code 0} if a <code>'}'</code> comes after the last <code>#{</code>, {@code -1} if {@code sql} holds neither. Scans
+     * backward from the end only to the last of the two.
+     */
+    static int unclosedMyBatisMarkerState(final CharSequence sql) {
+        for (int i = sql.length() - 1; i >= 0; i--) {
+            final char ch = sql.charAt(i);
+
+            if (ch == '}') {
+                return 0;
+            }
+
+            if (ch == '{' && i > 0 && sql.charAt(i - 1) == '#') {
+                return 1;
+            }
+        }
+
+        return -1;
+    }
+
+    private static int indexOfMyBatisMarkerOpener(final CharSequence sql, final int from) {
+        for (int i = Math.max(from, 0), last = sql.length() - 1; i < last; i++) {
+            if (sql.charAt(i) == '#' && sql.charAt(i + 1) == '{') {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    private static int indexOf(final CharSequence sql, final char ch, final int from) {
+        for (int i = from, len = sql.length(); i < len; i++) {
+            if (sql.charAt(i) == ch) {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    /** An ASCII character that continues a name: a letter, a digit, {@code _} or {@code '$'}. */
+    private static boolean isAsciiNameChar(final char ch) {
+        return ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '_' || ch == '$';
+    }
+
+    /** PostgreSQL {@code dolq_start}: an ASCII letter, {@code _} or any non-ASCII character. */
+    private static boolean isDollarTagStart(final char ch) {
+        return ch >= 0x80 || ch == '_' || ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z';
+    }
+
+    /**
+     * Lexical state before a marker. Advancing only to a marker opener or past a closing brace means
+     * neither a two-character delimiter nor a dollar tag can straddle the saved position. A builder
+     * can reuse this small prefix across appends without retaining the SQL or rescanning the whole line.
+     */
+    static final class MyBatisMarkerContext {
+        private static final int CODE = 0;
+        private static final int QUOTE = 1;
+        private static final int BRACKET = 2;
+        private static final int LINE_COMMENT = 3;
+        private static final int UNSURE = 4;
+
+        private int position;
+        private int state = CODE;
+        private char quote;
+        private boolean bracketHides;
+        private boolean dollarOpener;
+
+        MyBatisMarkerContext() {
+        }
+
+        private MyBatisMarkerContext(final MyBatisMarkerContext prefix) {
+            if (prefix != null) {
+                position = prefix.position;
+                state = prefix.state;
+                quote = prefix.quote;
+                bracketHides = prefix.bracketHides;
+                dollarOpener = prefix.dollarOpener;
+            }
+        }
+
+        private void advance(final CharSequence sql, final int end) {
+            for (int i = position; i < end; i++) {
+                final char ch = sql.charAt(i);
+                final char next = i + 1 < end ? sql.charAt(i + 1) : 0;
+
+                if (ch == '#' && next == '{') {
+                    final int close = indexOf(sql, '}', i + 2);
+                    if (i > 0 && sql.charAt(i - 1) == '\\' || close < 0 || close >= end) {
+                        state = UNSURE;
+                    } else {
+                        i = close; // MyBatis replaces the whole marker even within a quoted region.
+                    }
+                    continue;
+                }
+
+                if (!dollarOpener && ch == '$' && (i == 0 || !isAsciiNameChar(sql.charAt(i - 1)))) {
+                    int tagEnd = i + 1;
+                    while (tagEnd < end && (isDollarTagStart(sql.charAt(tagEnd)) || tagEnd > i + 1 && sql.charAt(tagEnd) >= '0' && sql.charAt(tagEnd) <= '9')) {
+                        tagEnd++;
+                    }
+                    dollarOpener = tagEnd < end && sql.charAt(tagEnd) == '$';
+                }
+
+                if (state == UNSURE) {
+                    continue;
+                }
+                if (state == LINE_COMMENT) {
+                    if (ch == '\n') {
+                        state = CODE;
+                    } else if (ch == '\'' || ch == '"' || ch == '`' || ch == '[' || ch == '$' || ch == '/' && next == '*') {
+                        // Some targets read #, // or -- as operators. A quote there can run into the next line.
+                        state = UNSURE;
+                    }
+                } else if (state == QUOTE) {
+                    if (ch == '\\') {
+                        state = UNSURE;
+                    } else if (ch == quote) {
+                        if (next == quote) {
+                            // A third quote: BigQuery ends 'a' there and opens a triple-quoted string ('a''''b' -> 'a' + '''b...).
+                            if (i + 2 < end && sql.charAt(i + 2) == quote) {
+                                state = UNSURE;
+                            } else {
+                                i++;
+                            }
+                        } else {
+                            state = CODE;
+                        }
+                    }
+                } else if (state == BRACKET) {
+                    if (ch == ']') {
+                        if (next == ']') {
+                            i++;
+                        } else {
+                            state = CODE;
+                        }
+                    } else if (ch == '\'' || ch == '"' || ch == '`' || ch == '$' || ch == '[' || ch == '#' || (ch == '-' || ch == '/') && next == ch
+                            || ch == '/' && next == '*' || ch == '*' && next == '/') {
+                        // A subscript reading could expose a quote or comment hidden by a bracket identifier.
+                        bracketHides = true;
+                    }
+                } else if (ch == '`' || ch == '$' || ch == '\\' || ch == '/' && next == '*' || ch == '*' && next == '/') {
+                    state = UNSURE;
+                } else if (ch == '\'' || ch == '"') {
+                    // Only a plain quote ends at the same place in every reading. Oracle reads q'[it's]' (also nq'..', Q'{..}')
+                    // as one literal, BigQuery '''it's''' and """...""" as one triple-quoted string; the plain reading splits
+                    // both, and a "-- '" after them would look quoted ("x = q'[it's]' -- ' AND d = #{x,\n jdbcType=INTEGER}").
+                    if (ch == '\'' && i > 0 && (sql.charAt(i - 1) == 'q' || sql.charAt(i - 1) == 'Q') || next == ch && i + 2 < end && sql.charAt(i + 2) == ch) {
+                        state = UNSURE;
+                    } else {
+                        state = QUOTE;
+                        quote = ch;
+                    }
+                } else if (ch == '[') {
+                    state = BRACKET;
+                } else if (ch == '#' || (ch == '-' || ch == '/') && next == ch) {
+                    state = LINE_COMMENT;
+                }
+            }
+            position = end;
+        }
+    }
+
+    /** Delimiters forbidden anywhere in a marker, including a quoted map key. */
+    static boolean isMyBatisCommentOrEscape(final char ch, final char next) {
+        return ch == '`' || ch == '\\' || ch == '#' || ch == '-' && next == '-' || ch == '/' && (next == '*' || next == '/') || ch == '*' && next == '/';
+    }
+
+    /** Reads markers in order. A clean bracket span is scanned just once, including any later markers in it. */
+    private static final class AmbiguousMyBatisMarkerScan {
+        private final CharSequence sql;
+        private final boolean bracketIdentifiers;
+        private final boolean dollarQuotes;
+        private final MyBatisMarkerContext context;
+        private int cleanBracketSpanEnd = -1;
+
+        AmbiguousMyBatisMarkerScan(final CharSequence sql, final boolean bracketIdentifiers, final boolean dollarQuotes, final MyBatisMarkerContext prefix) {
+            this.sql = sql;
+            this.bracketIdentifiers = bracketIdentifiers;
+            this.dollarQuotes = dollarQuotes;
+            context = new MyBatisMarkerContext(prefix);
+        }
+
+        boolean isAmbiguous(final int start, final int close) {
+            int depth = 0;
+            char key = 0; // the quote of an open OGNL index key, as in #{map['k']}
+            boolean lineChecked = false;
+            boolean bracketChecked = false;
+
+            for (int i = start + 2; i < close; i++) {
+                final char ch = sql.charAt(i);
+                final char next = i + 1 < close ? sql.charAt(i + 1) : 0;
+
+                if (key != 0) {
+                    if (ch == key) {
+                        key = 0;
+                        continue;
+                    }
+
+                    if (ch == '[' || ch == ']' || ch == '\'' || ch == '"') {
+                        return true;
+                    }
+                } else if (ch == '[') {
+                    depth++;
+                } else if (ch == ']') {
+                    if (--depth < 0) {
+                        return true;
+                    }
+                } else if (ch == '\'' || ch == '"') {
+                    if (depth == 0) {
+                        return true;
+                    }
+
+                    key = ch;
+                    continue;
+                }
+
+                if (isMyBatisCommentOrEscape(ch, next) || ch == '$' && dollarQuotes && isDollarQuoteDelimiter(i, start, close)) {
+                    return true;
+                }
+
+                // A line break ends a line comment opened before the marker, which MyBatis carries past it. MySQL, MariaDB,
+                // SQLite and CockroachDB end a line comment only at '\n', the other targets at a lone '\r' too, so the
+                // comment's line runs back to the previous '\n' ("-- c\r AND b = #{x,\n jdbcType=VARCHAR}" is one MySQL
+                // comment once MyBatis drops the marker's '\n'). A lone '\r' in a body is rejected outright: no line feed
+                // ends the backward scans, which would then stop disjoint only at the previous '\n'.
+                if (ch == '\r' && next != '\n') {
+                    return true;
+                }
+
+                if (ch == '\n' && !lineChecked) {
+                    // The markers after this one start past this '\n', so the backward scans of successive markers are disjoint.
+                    if (lineHoldsLineCommentOpener(start)) {
+                        return true;
+                    }
+
+                    lineChecked = true;
+                } else if (ch == ']' && bracketIdentifiers && !bracketChecked) {
+                    if (closesOpenBracketIdentifier(start, close)) {
+                        return true;
+                    }
+
+                    bracketChecked = true;
+                }
+            }
+
+            return key != 0 || depth != 0;
+        }
+
+        /**
+         * A closed plain literal on an earlier line does not affect a quoted URL on the marker's line. A quote that some
+         * reading ends elsewhere (backslash, Oracle q-quote, triple quote, see {@link MyBatisMarkerContext}) keeps the
+         * candidate (fail closed).
+         */
+        private boolean lineHoldsLineCommentOpener(final int index) {
+            for (int i = index - 1; i >= 0 && sql.charAt(i) != '\n'; i--) {
+                final char ch = sql.charAt(i);
+                if (ch == '#' && sql.charAt(i + 1) != '{' || i > 0 && (ch == '-' || ch == '/') && sql.charAt(i - 1) == ch) {
+                    context.advance(sql, index);
+                    return context.state == MyBatisMarkerContext.LINE_COMMENT || context.state == MyBatisMarkerContext.UNSURE || context.bracketHides;
+                }
+            }
+            return false;
+        }
+
+        /**
+         * Whether a {@code ]} in the body of the marker {@code [start, close]} can end a bracket identifier opened before the
+         * marker while the server's identifier runs on: in {@code [a #{m[0]} ' b] -- c} the checks read {@code ' b] -- c}
+         * as a quote, the server reads the identifier {@code [a ? ' b]} and a comment. Harmless (and so {@code false})
+         * when the text up to the next {@code ]} past the marker opens nothing: then both readings resume there, as in the
+         * PostgreSQL array {@code ARRAY[#{ids[0]}, #{ids[1]}]} or the subscript {@code arr[#{p.list[1]}]}.
+         */
+        private boolean closesOpenBracketIdentifier(final int start, final int close) {
+            // The body holds the '[' that its ']' closes, so a later marker's backward search stops at that '[' at the latest.
+            int open = -1;
+            int shut = -1;
+
+            for (int i = start - 1; i >= 0; i--) {
+                final char ch = sql.charAt(i);
+
+                if (ch == '[') {
+                    open = i;
+                    break;
+                }
+
+                if (ch == ']' && shut < 0) {
+                    shut = i;
+                }
+            }
+
+            // A ']' after the last '[' closes it, unless it may be the escape "]]" inside a still-open identifier.
+            if (open < 0 || shut > 0 && sql.charAt(shut - 1) != ']') {
+                return false;
+            }
+
+            // Track completed literals across lines, including a quoted '[' on the current line.
+            context.advance(sql, start);
+            if (context.state == MyBatisMarkerContext.CODE && !context.bracketHides) {
+                return false;
+            }
+
+            if (close < cleanBracketSpanEnd) {
+                return false; // the text from an earlier marker to the ']' at cleanBracketSpanEnd, this marker's included, is clean
+            }
+
+            for (int j = close + 1, len = sql.length(); j < len; j++) {
+                final char ch = sql.charAt(j);
+                final char next = j + 1 < len ? sql.charAt(j + 1) : 0;
+
+                if (ch == ']') {
+                    if (next == ']') {
+                        return true; // "]]" escapes a bracket inside the identifier, which then runs on
+                    }
+
+                    cleanBracketSpanEnd = j;
+                    return false;
+                }
+
+                if (ch == '#' && next == '{') {
+                    // Another marker: MyBatis replaces it with '?'; its own body is checked when the main loop reaches it.
+                    final int markerClose = indexOf(sql, '}', j + 2);
+
+                    if (markerClose < 0) {
+                        return true;
+                    }
+
+                    j = markerClose;
+                } else if (ch == '\'' || ch == '"' || ch == '`' || ch == '[' || ch == '#' || ch == '$' || ch == '\\' || ch == '-' && next == '-'
+                        || ch == '/' && (next == '*' || next == '/') || ch == '*' && next == '/') {
+                    return true;
+                }
+            }
+
+            return true; // no ']' ends the server's identifier in this text
+        }
+
+        /**
+         * Whether the {@code '$'} at {@code i} in the body of the marker {@code [start, close]} starts a {@code $$} or
+         * {@code $tag$} delimiter that can open or close a dollar quote. A {@code '$'} glued to a name
+         * ({@code Outer$Inner$Deep}) opens none, but its {@code $Inner$} could still close a quote opened before the marker.
+         */
+        private boolean isDollarQuoteDelimiter(final int i, final int start, final int close) {
+            int tagEnd = i + 1;
+
+            if (tagEnd < close && isDollarTagStart(sql.charAt(tagEnd))) {
+                do {
+                    tagEnd++;
+                } while (tagEnd < close && (isDollarTagStart(sql.charAt(tagEnd)) || sql.charAt(tagEnd) >= '0' && sql.charAt(tagEnd) <= '9'));
+            }
+
+            if (tagEnd >= close || sql.charAt(tagEnd) != '$') {
+                return false;
+            }
+
+            // A non-ASCII character before the '$' counts as a separator: H2 reads a Unicode space so (fail closed).
+            context.advance(sql, start);
+            return !isAsciiNameChar(sql.charAt(i - 1)) || context.dollarOpener;
+        }
+    }
+
+    private static final String AMBIGUOUS_MYBATIS_MARKER_DEFECT = "a MyBatis #{...} marker whose body holds a quote, comment or escape character"
+            + " (MyBatis replaces the marker with '?', which changes where quotes and comments end), or an escaped \\#{";
+
+    /** The rejection message for text that {@link #hasAmbiguousMyBatisMarker(String)} reports. */
+    static String ambiguousMyBatisMarkerMessage(final String what, final String sql) {
+        return what + " must not contain " + AMBIGUOUS_MYBATIS_MARKER_DEFECT + ": " + sql;
+    }
+
+    /**
+     * The defect that {@link #hasAmbiguousMyBatisMarker(String)} reports, worded for a {@code "... must not contain <defect>: <text>"}
+     * message and starting with an article; the same wording as the query builders' and {@code DynamicQuery}'s rejections.
+     *
+     * @return the defect description
+     */
+    @Internal
+    public static String ambiguousMyBatisMarkerDefect() {
+        return AMBIGUOUS_MYBATIS_MARKER_DEFECT;
+    }
+
+    private static boolean hasUnterminatedBlockCommentInSomeReading(final String sql, final boolean bracketIdentifiers) {
         final int firstBlockCommentStart = sql.indexOf("/*");
 
         if (hasIndependentBlockClosers(sql, firstBlockCommentStart)) {
@@ -1249,6 +1783,98 @@ public final class QueryUtil {
         return false;
     }
 
+    private static final String EXECUTABLE_COMMENT_DEFECT = "a MySQL executable comment (/*! ... */ or /*M! ... */) whose body holds a quote,"
+            + " a comment or ';' (MySQL runs the body as SQL)";
+
+    /**
+     * Whether a MySQL/MariaDB executable comment ({@code /*!...*}{@code /}, {@code /*M!...*}{@code /}) in {@code sql} holds a
+     * quote ({@code '}, {@code "}, a backtick), a comment opener ({@code --}, {@code '#'} outside a <code>#{...}</code>
+     * binding marker, {@code /*}) or {@code ;} in its body. Query builders render such comments as written, since MySQL runs
+     * their body, while their quote and comment checks read the whole comment as inert text. A body that opens a quote or
+     * comment is read differently by MySQL: in {@code a = 1 /*! -- x *}{@code /} the line comment swallows the
+     * {@code *}{@code /} and the clause appended next. Such text is rejected instead (fail closed); a body made of plain SQL
+     * ({@code /*!50001 b = 2 AND *}{@code /}) passes. The text around the comments is read by MySQL's lexical rules, with and
+     * without backslash escapes, so a {@code /*!} inside a quote or comment opens nothing. Linear in the length of
+     * {@code sql}.
+     *
+     * @param sql the SQL text (must not be {@code null})
+     * @return {@code true} if some executable comment's body holds such a character
+     * @throws IllegalArgumentException if {@code sql} is {@code null}
+     */
+    @Internal
+    public static boolean hasExecutableCommentHidingDelimiter(final String sql) {
+        N.checkArgNotNull(sql, cs.sql);
+
+        if (sql.indexOf('!') < 0 || sql.indexOf("/*") < 0) {
+            return false;
+        }
+
+        if (hasExecutableCommentHidingDelimiter(sql, true, true)) {
+            return true;
+        }
+
+        return sql.indexOf('\\') >= 0 && (hasExecutableCommentHidingDelimiter(sql, true, false) || hasExecutableCommentHidingDelimiter(sql, false, false));
+    }
+
+    /**
+     * The defect that {@link #hasExecutableCommentHidingDelimiter(String)} reports, worded for a
+     * {@code "... must not contain <defect>: <text>"} message and starting with an article.
+     *
+     * @return the defect description
+     */
+    @Internal
+    public static String executableCommentHidingDelimiterDefect() {
+        return EXECUTABLE_COMMENT_DEFECT;
+    }
+
+    private static boolean hasExecutableCommentHidingDelimiter(final String sql, final boolean singleEscapes, final boolean doubleEscapes) {
+        final int len = sql.length();
+
+        for (int i = 0; i < len; i++) {
+            final char ch = sql.charAt(i);
+
+            if (ch == '\'' || ch == '"' || ch == '`') {
+                i = endOfMySqlQuote(sql, i, ch == '\'' ? singleEscapes : ch == '"' && doubleEscapes) - 1;
+            } else if (ch == '#' && AbstractQueryBuilder.isMyBatisBindingMarker(sql, i)) {
+                i = sql.indexOf('}', i + 2);
+            } else if (ch == '#' || ch == '-' && i + 2 < len && sql.charAt(i + 1) == '-' && (sql.charAt(i + 2) <= ' ' || sql.charAt(i + 2) == '\u007F')) {
+                final int lineEnd = sql.indexOf('\n', i); // MySQL ends a line comment only at '\n'
+                i = lineEnd < 0 ? len : lineEnd;
+            } else if (ch == '/' && i + 1 < len && sql.charAt(i + 1) == '*') {
+                int bodyStart = i + 2;
+
+                if (bodyStart < len && (sql.charAt(bodyStart) == 'M' || sql.charAt(bodyStart) == 'm')) {
+                    bodyStart++;
+                }
+
+                // MySQL does not nest block comments: an ordinary one ends at the first "*/"; so does a clean executable body.
+                final int close = sql.indexOf("*/", i + 2);
+                final int end = close < 0 ? len : close;
+
+                if (bodyStart < len && sql.charAt(bodyStart) == '!') {
+                    for (int j = bodyStart + 1; j < end; j++) {
+                        final char c = sql.charAt(j);
+                        final char next = j + 1 < end ? sql.charAt(j + 1) : 0;
+
+                        if (c == '#' && AbstractQueryBuilder.isMyBatisBindingMarker(sql, j)) {
+                            j = sql.indexOf('}', j + 2);
+
+                            if (j >= end) {
+                                return true; // the marker runs past the comment's end
+                            }
+                        } else if (c == '\'' || c == '"' || c == '`' || c == ';' || c == '#' || c == '-' && next == '-' || c == '/' && next == '*') {
+                            return true;
+                        }
+                    }
+                }
+
+                i = close < 0 ? len : close + 1;
+            }
+        }
+
+        return false;
+    }
+
     private static String withExecutableCommentDelimitersBlanked(final String sql, final boolean singleEscapes, final boolean doubleEscapes) {
         return exposeExecutableComments(sql, singleEscapes, doubleEscapes, false);
     }
@@ -1326,7 +1952,7 @@ public final class QueryUtil {
      * Returns the index just past the MySQL quoted string or identifier that opens at {@code start} (or {@code sql.length()}
      * if it is unterminated). Doubled quotes stay inside. The active SQL mode determines backslash escaping.
      */
-    private static int endOfMySqlQuote(final String sql, final int start, final boolean backslashEscapes) {
+    static int endOfMySqlQuote(final String sql, final int start, final boolean backslashEscapes) {
         final char quote = sql.charAt(start);
         final int len = sql.length();
 
@@ -1572,8 +2198,9 @@ public final class QueryUtil {
      *
      * @param sql the text to scan (must not be {@code null})
      * @param index an index of {@code sql}
-     * @param h2 if {@code true}, only bare {@code $$} opens a dollar-quoted literal (H2 rules); if {@code false},
-     *           tagged {@code $tag$} delimiters are also recognized (PostgreSQL rules)
+     * @param h2 if {@code true}, H2's rules: only an untagged {@code $$} that does not continue an H2 name opens a literal;
+     *           if {@code false}, PostgreSQL's rules ({@code $$} and {@code $tag$}), widened as described for
+     *           {@link #dollarQuoteEnd(String, int)} so that a {@code $} after a Unicode space also opens one
      * @return the index just past the closing tag, {@code 0}, or {@code -1}
      * @throws IllegalArgumentException if {@code sql} is {@code null}
      * @throws IndexOutOfBoundsException if {@code index} is negative or not less than {@code sql.length()}
@@ -1667,7 +2294,9 @@ public final class QueryUtil {
     static boolean hasLoneCarriageReturn(final String sql, final int limit) {
         final int len = sql.length();
 
-        for (int i = sql.indexOf('\r'); i >= 0 && i < limit; i = sql.indexOf('\r', i + 1)) {
+        final int end = Math.max(0, Math.min(limit, len));
+
+        for (int i = sql.indexOf('\r', 0, end); i >= 0; i = sql.indexOf('\r', i + 1, end)) {
             if (i + 1 >= len || sql.charAt(i + 1) != '\n') {
                 return true;
             }
@@ -4187,7 +4816,7 @@ public final class QueryUtil {
     }
 
     /** A Unicode space or whitespace character that the tokenizer keeps inside a word (it splits only at ASCII whitespace). */
-    private static boolean isNonSeparatorWhitespace(final char ch) {
+    static boolean isNonSeparatorWhitespace(final char ch) {
         return ch > 0x7F && (Character.isWhitespace(ch) || Character.isSpaceChar(ch));
     }
 
@@ -4840,6 +5469,8 @@ public final class QueryUtil {
      * is retained in {@link #tableNameAndAlias(Class)}. Leading and trailing ASCII controls and
      * Unicode spaces are stripped, as for an explicit builder alias. A line break anywhere in the
      * declaration is invalid, and an unquoted {@code AS} must be followed by an identifier.
+     * Table or index hints that follow the identifier in the declaration ({@code alias = "u USE INDEX (ix)"}) are
+     * not part of the qualifier and are omitted; {@link #tableNameAndAlias(Class)} keeps them.
      *
      * <p>If no {@code @Table} annotation exists, this method returns {@code null}. If {@code @Table} is present
      * but the alias attribute is not specified, or is blank (whitespace only), this method returns an empty string,
@@ -4868,7 +5499,16 @@ public final class QueryUtil {
      */
     @Internal
     public static String tableAlias(final Class<?> entityClass) {
-        return tableQualifier(tableAliasDeclaration(entityClass));
+        final String qualifier = tableQualifier(tableAliasDeclaration(entityClass));
+        if (Strings.isEmpty(qualifier)) {
+            return qualifier;
+        }
+
+        // A declaration may carry table or index hints after the identifier ("a USE INDEX (i)", "a WITH (NOLOCK)"), which
+        // the builders accept in FROM/JOIN. Only the identifier qualifies columns (tableQualifier keeps the whole tail
+        // because the builders validate it).
+        final int end = aliasIdentifierEnd(qualifier, 0);
+        return end > 0 && end < qualifier.length() ? qualifier.substring(0, end) : qualifier;
     }
 
     /** The complete alias text used after a table name in FROM or JOIN. */
@@ -4977,7 +5617,8 @@ public final class QueryUtil {
 
     /**
      * Checks whether a digit-led word can be a MySQL column name. Mixed names such as
-     * {@code 1st_col} are legal, but integer, exponent, hexadecimal and binary literals are not.
+     * {@code 1st_col} are legal, but integer, exponent, hexadecimal and binary literals are not. As in MySQL, the
+     * {@code 0x} and {@code 0b} prefixes are lower-case only, so {@code 0X1F} and {@code 0B101} are names.
      *
      * @param text column list or name
      * @param start index of the first digit
@@ -4985,6 +5626,11 @@ public final class QueryUtil {
      */
     @Internal
     public static boolean isDigitLedColumnName(final String text, final int start) {
+        // MySQL's 0x and 0b prefixes are case-sensitive: 0X1F, like 0B101, is a digit-led name, not a literal.
+        if (text.startsWith("0X", start)) {
+            return true;
+        }
+
         int end = SqlParser.numericLiteralEnd(text, start, false);
         if (text.startsWith("0b", start)) {
             end = start + 2;
@@ -5085,7 +5731,9 @@ public final class QueryUtil {
 
     /**
      * Tokenizes a condition for rendering with the default separators, keeping nested block comments
-     * intact so an internal quote or line comment cannot hide the following predicate.
+     * intact so an internal quote or line comment cannot hide the following predicate. Comments that are code to a
+     * database (MySQL/MariaDB executable comments {@code /*!...*}{@code /}, {@code /*M!...*}{@code /} and optimizer hints
+     * {@code /*+...*}{@code /}) are kept as single tokens; other comments are dropped.
      *
      * <p><b>Usage Examples</b></p>
      * <pre>{@code

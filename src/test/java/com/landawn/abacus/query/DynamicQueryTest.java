@@ -701,8 +701,11 @@ public class DynamicQueryTest extends TestBase {
             b5.where().append("x = #{").and("y = 2");
             assertEquals("SELECT a FROM t WHERE x = #{\n AND y = 2", b5.build());
 
-            // Likewise a blank "#{}" / "#{ }" (kept as text, never bound) and the outer of two nested openers.
-            for (final String marker : new String[] { "#{}", "#{ }", "#{a #{b}" }) {
+            // Likewise a blank "#{}" / "#{ }" (kept as text, never bound). Two nested openers are rejected: MyBatis would bind
+            // "#{a #{b}" as one marker, which no reading of the text as written stands in for (see QueryUtil.hasAmbiguousMyBatisMarker).
+            assertTrue(AbstractQueryBuilder.endsInsideLineCommentUnderAnyReading("x = #{a #{b}"));
+            assertThrows(IllegalArgumentException.class, () -> DynamicQuery.builder().where().append("x = #{a #{b}"));
+            for (final String marker : new String[] { "#{}", "#{ }" }) {
                 assertTrue(AbstractQueryBuilder.endsInsideLineCommentUnderAnyReading("x = " + marker), marker);
                 final Builder b6 = DynamicQuery.builder();
                 b6.select().append("a");
@@ -722,15 +725,19 @@ public class DynamicQueryTest extends TestBase {
         @Test
         void testMyBatisMarkerPrefilterStaysLinear() {
             // Each "#{" used to scan forward to the same final '}': "#{".repeat(16_000) + "}" took about a second to build.
-            final String openers = "#{".repeat(100_000) + "}";
+            // With that '}' MyBatis would bind the whole run as one marker, so the fragment is now rejected (as fast).
+            final String unclosed = "#{".repeat(100_000);
+            final String openers = unclosed + "}";
             final String markers = "#{a}".repeat(100_000);
 
             org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), () -> {
+                assertThrows(IllegalArgumentException.class, () -> DynamicQuery.builder().where().append("x = " + openers));
+
                 final Builder open = DynamicQuery.builder();
                 open.select().append("a");
                 open.from().append("t");
-                open.where().append("x = " + openers).and("y = 2");
-                assertTrue(open.build().endsWith("}\n AND y = 2"));
+                open.where().append("x = " + unclosed).and("y = 2");
+                assertTrue(open.build().endsWith("#{\n AND y = 2"));
 
                 final Builder closed = DynamicQuery.builder();
                 closed.select().append("a");
@@ -4311,5 +4318,221 @@ public class DynamicQueryTest extends TestBase {
         });
 
         assertTrue(sql.endsWith(" AND color = '#FF0000'"), sql.substring(sql.length() - 40));
+    }
+
+    // After MyBatis replaces #{b} with '?', MySQL reads "# '" as a comment and "/* '" as an open block comment that would
+    // swallow the tenant filter up to the "*/" in ORDER BY.
+    @Test
+    public void testWhereRejectsBlockCommentOpenedAfterMyBatisSubstitution() {
+        for (final String fragment : List.of("a = 1 # '\n AND b = #{b} /* '", "a = 1 /* x #{b,jdbcTypeName=*/} ")) {
+            final Builder b = DynamicQuery.builder();
+            b.select().append("a");
+            b.from().append("t");
+            assertThrows(IllegalArgumentException.class, () -> b.where().append(fragment), fragment);
+        }
+    }
+
+    // Openers that some reading never closes again: the standard reading keeps a quote open after each of them.
+    private static final String[] NEVER_CLOSING_OPENERS = { "[Customer's Name] = ?", "name LIKE 'a\\_%' ESCAPE '\\'", "name = 'O\\'Brien'" };
+
+    private static String buildWhereWithOrFragments(final String first, final String fragment, final int count) {
+        final Builder b = DynamicQuery.builder();
+        b.select().append("*");
+        b.from().append("t");
+        final DynamicQuery.WhereClause where = b.where();
+        where.append(first);
+
+        for (int i = 0; i < count; i++) {
+            where.or(fragment);
+        }
+
+        return b.build();
+    }
+
+    // The exact rendering of these shapes: the first OR predicate exposes the '#'/"--" a reading may take for a comment, so it
+    // gets the one line feed; every repetition starts from the same state and needs none.
+    private static String expectedOrFragments(final String head, final String fragment, final int count) {
+        final StringBuilder sb = new StringBuilder(head).append(" OR ").append(fragment).append('\n');
+
+        for (int i = 1; i < count; i++) {
+            sb.append(" OR ").append(fragment);
+        }
+
+        return sb.toString();
+    }
+
+    @Test
+    public void testQuotedIdentifierAndListLiteralsAfterNeverClosingQuoteBuildExactlyInLinearTime() {
+        // After a quote that some reading never closes, repeated predicates such as "color" = '#FF0000' and
+        // color IN ('#FF0000', '#00FF00') are checked without re-reading the whole clause for each one, like
+        // t.color = '#FF0000': N = 4000 builds within the timeout and renders exactly as the full checks decide.
+        final int count = 4000;
+        for (final String fragment : List.of("color IN ('#FF0000', '#00FF00')", "\"color\" = '#FF0000'", "`color` = '#FF0000'", "t.\"color\" = '#a'")) {
+            for (final String first : NEVER_CLOSING_OPENERS) {
+                buildWhereWithOrFragments(first, fragment, 20); // warm up outside the timed section
+
+                final String sql = org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5),
+                        () -> buildWhereWithOrFragments(first, fragment, count), first + " / " + fragment);
+
+                assertEquals(expectedOrFragments("SELECT * FROM t WHERE " + first, fragment, count), sql, first + " / " + fragment);
+            }
+        }
+    }
+
+    @Test
+    public void testOtherQuotedFragmentsAfterNeverClosingQuoteBuildInLinearTime() {
+        // Shapes no repetition rule covers: beyond EXACT_COMMENT_SCAN_LENGTH the whole-clause checks are spaced
+        // geometrically and a fragment in between gets a fail-closed line feed, so only line feeds are added.
+        final int count = 4000;
+        for (final String fragment : List.of("c = 'a#b'", "c LIKE '%#%'", "c = 'x--y' AND d = 1")) {
+            for (final String first : NEVER_CLOSING_OPENERS) {
+                buildWhereWithOrFragments(first, fragment, 20);
+
+                final String sql = org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5),
+                        () -> buildWhereWithOrFragments(first, fragment, count), first + " / " + fragment);
+
+                final String exact = expectedOrFragments("SELECT * FROM t WHERE " + first, fragment, count);
+                assertEquals(exact.replace("\n", ""), sql.replace("\n", ""), first + " / " + fragment);
+                // The exact head is kept below the threshold.
+                final int exactPrefix = DynamicQuery.EXACT_COMMENT_SCAN_LENGTH - 100;
+                assertEquals(exact.substring(0, exactPrefix), sql.substring(0, exactPrefix), first + " / " + fragment);
+            }
+        }
+    }
+
+    @Test
+    public void testShortClausesAfterNeverClosingQuoteRenderExactly() {
+        // Below EXACT_COMMENT_SCAN_LENGTH every boundary still gets the exact whole-buffer check: no extra line feed.
+        for (final String fragment : List.of("c = 'a#b'", "c LIKE '%#%'", "color IN ('#FF0000', '#00FF00')", "\"color\" = '#FF0000'")) {
+            for (final String first : NEVER_CLOSING_OPENERS) {
+                final String head = "SELECT * FROM t WHERE " + first;
+                final int count = (DynamicQuery.EXACT_COMMENT_SCAN_LENGTH - head.length()) / (fragment.length() + 4) - 1;
+                final String sql = buildWhereWithOrFragments(first, fragment, count);
+
+                assertTrue(sql.length() < DynamicQuery.EXACT_COMMENT_SCAN_LENGTH, sql.length() + "");
+                assertEquals(expectedOrFragments(head, fragment, count), sql, first + " / " + fragment);
+            }
+        }
+
+        // A quote a fragment closes still exposes its comment, which gets the line feed.
+        final Builder b = DynamicQuery.builder();
+        b.select().append("*");
+        b.from().append("t");
+        b.where().append("x = 'a").and("' -- trailing").and("y = 1");
+        assertTrue(b.build().contains("-- trailing\n AND y = 1"));
+    }
+
+    @Test
+    public void testMergeAfterNeverClosingSelectQuoteBuildsInLinearTime() {
+        // build() replays the WHERE boundaries after a SELECT that a reading never closes; the replays must not re-read
+        // the merged statement each time, so N = 4000 builds within the timeout.
+        final int count = 4000;
+        for (final String fragment : List.of("color IN ('#FF0000', '#00FF00')", "\"color\" = '#FF0000'", "c = 'a#b'")) {
+            final java.util.function.IntFunction<Builder> builder = n -> {
+                final Builder b = DynamicQuery.builder();
+                final DynamicQuery.WhereClause where = b.where();
+                where.append("x = 1");
+                for (int i = 0; i < n; i++) {
+                    where.or(fragment);
+                }
+                b.select().append("'O\\'Brien' AS n");
+                return b;
+            };
+            builder.apply(20).build();
+
+            final Builder b = builder.apply(count);
+            final String sql = org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), b::build, fragment);
+
+            final String exact = expectedOrFragments("SELECT 'O\\'Brien' AS n WHERE x = 1", fragment, count);
+            if (fragment.startsWith("c = ")) {
+                assertEquals(exact.replace("\n", ""), sql.replace("\n", ""), fragment);
+            } else {
+                assertEquals(exact, sql, fragment);
+            }
+
+            final Builder small = builder.apply(100);
+            assertEquals(expectedOrFragments("SELECT 'O\\'Brien' AS n WHERE x = 1", fragment, 100), small.build(), fragment);
+        }
+    }
+
+    // MyBatis sends "a = #{b,jdbcTypeName='} AND c = 1 -- '" as "a = ? AND c = 1 -- '": the comment would swallow the tenant
+    // filter, while every reading of the fragment as written took "'} AND c = 1 -- '" for a closed string (no line feed).
+    @Test
+    public void testWhereRejectsMyBatisMarkerHidingLineCommentOrQuote() {
+        for (final String fragment : List.of("a = #{b,jdbcTypeName='} AND c = 1 -- '", "a = #{b,jdbcTypeName='} AND c = 1 # '",
+                "a = #{b,jdbcTypeName='} AND c = '", "a = #{b,jdbcTypeName=\"} AND c = 1 -- \"", "a = #{a-- b} '\n' -- c", "a = 1 -- n #{a,\n b}",
+                "a = 1 \\#{a}")) {
+            final Builder b = DynamicQuery.builder();
+            b.select().append("a");
+            b.from().append("t");
+            final IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> b.where().append(fragment), fragment);
+            assertTrue(e.getMessage().contains("MyBatis #{...} marker"), e.getMessage());
+
+            final Builder or = DynamicQuery.builder();
+            assertThrows(IllegalArgumentException.class, () -> or.where().or(fragment), fragment);
+        }
+
+        // A marker formed across two fragments is caught when the statement is assembled.
+        final Builder split = DynamicQuery.builder();
+        split.select().append("a");
+        split.from().append("t");
+        split.where().append("a = #{b,jdbcTypeName=").append("'} AND c = 1 -- '");
+        split.where().and("tenant_id = 7");
+        final IllegalArgumentException e = assertThrows(IllegalArgumentException.class, split::build);
+        assertTrue(e.getMessage().startsWith("The assembled SQL must not contain a MyBatis #{...} marker"), e.getMessage());
+
+        // Real markers and OGNL index keys are accepted, and a real trailing comment still gets its line feed.
+        final Builder ok = DynamicQuery.builder();
+        ok.select().append("a");
+        ok.from().append("t");
+        ok.where().append("a = #{b,jdbcTypeName=FOO} AND m = #{map['k']} -- x");
+        ok.where().and("tenant_id = 7");
+        assertEquals("SELECT a FROM t WHERE a = #{b,jdbcTypeName=FOO} AND m = #{map['k']} -- x\n AND tenant_id = 7", ok.build());
+    }
+
+    // V4-2: a lone '\r' ends no MySQL/SQLite line comment, so "-- c\r AND b = #{x,\n ...}" is one comment once MyBatis drops
+    // the marker and its '\n'; V4-4/V4-5: PostgreSQL array markers and nested-class type handlers stay accepted.
+    @Test
+    public void testWhereReadsMyBatisMarkerLineCommentBackToLineFeed() {
+        for (final String fragment : List.of("a = 1 -- c\r AND b = #{x,\n jdbcType=VARCHAR}", "a = 1 # c\r AND b = #{x,\n jdbcType=VARCHAR}",
+                "a = #{x,\r jdbcType=VARCHAR}")) {
+            final Builder b = DynamicQuery.builder();
+            b.select().append("a");
+            b.from().append("t");
+            final IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> b.where().append(fragment), fragment);
+            assertTrue(e.getMessage().contains("MyBatis #{...} marker"), e.getMessage());
+        }
+
+        final Builder ok = DynamicQuery.builder();
+        ok.select().append("a");
+        ok.from().append("t");
+        ok.where().append("a = ANY(ARRAY[#{ids[0]}, #{ids[1]}]) AND b = #{x,typeHandler=com.foo.Outer$Inner$Deep}");
+        ok.where().and("arr[#{p.list[1]}] = 1");
+        // EXT-7: a '[' or '//' inside a string literal on the marker's line opens nothing.
+        ok.where().and("name LIKE '%[%' AND id = #{ids[0]}");
+        ok.where().and("url LIKE 'https://%' AND id = #{id,\n jdbcType=INTEGER}");
+        assertEquals("SELECT a FROM t WHERE a = ANY(ARRAY[#{ids[0]}, #{ids[1]}]) AND b = #{x,typeHandler=com.foo.Outer$Inner$Deep} AND arr[#{p.list[1]}] = 1"
+                + " AND name LIKE '%[%' AND id = #{ids[0]} AND url LIKE 'https://%' AND id = #{id,\n jdbcType=INTEGER}", ok.build());
+    }
+
+    // V5-1: Oracle reads q'[it's]' and BigQuery '''it's''' as one literal, so the "-- '" after them is a real comment that
+    // swallows the marker's line once MyBatis removes the marker's line break, and with it the tenant filter appended next.
+    @Test
+    public void testWhereRejectsMyBatisMarkerAfterOracleQQuoteOrTripleQuote() {
+        for (final String fragment : List.of("x = q'[it's]' -- ' AND d = #{x,\n jdbcType=INTEGER}", "x = nq'!it's!' -- ' AND d = #{x,\n jdbcType=INTEGER}",
+                "x = Q'{it's}' # ' AND d = #{x,\n jdbcType=INTEGER}", "x = '''it's''' -- ' AND d = #{x,\n jdbcType=INTEGER}")) {
+            final Builder b = DynamicQuery.builder();
+            b.select().append("a");
+            b.from().append("t");
+            final IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> b.where().append(fragment), fragment);
+            assertTrue(e.getMessage().contains("MyBatis #{...} marker"), e.getMessage());
+        }
+
+        final Builder ok = DynamicQuery.builder();
+        ok.select().append("a");
+        ok.from().append("t");
+        ok.where().append("a = 'it''s' AND url LIKE 'https://%' AND id = #{id,\n jdbcType=INTEGER}");
+        ok.where().and("tenant_id = 7");
+        assertEquals("SELECT a FROM t WHERE a = 'it''s' AND url LIKE 'https://%' AND id = #{id,\n jdbcType=INTEGER} AND tenant_id = 7", ok.build());
     }
 }

@@ -4657,4 +4657,235 @@ public class QueryUtilTest extends TestBase {
         // Inside the body quotes are still skipped: a quoted "*/" does not close the comment.
         assertEquals("b     a '*/' b    c", QueryUtil.withExecutableCommentDelimitersBlanked("b /*! a '*/' b */ c"));
     }
+
+    // MyBatis replaces each #{...} marker with '?' before MySQL reads the text. An earlier '#' comment that hides a quote must
+    // not hide the "/*" on the marker's line, and a "*/" or quote inside a marker closes nothing.
+    @Test
+    public void testHasUnterminatedBlockCommentReadsMyBatisSubstitutedText() {
+        assertTrue(QueryUtil.hasUnterminatedBlockComment("# '\n#{x} /* '"));
+        assertTrue(QueryUtil.hasUnterminatedBlockComment("x # '\n#{x} /* '"));
+        assertTrue(QueryUtil.hasUnterminatedBlockComment("a = 1 /* x #{b,jdbcTypeName=*/} "));
+        assertTrue(QueryUtil.hasUnterminatedBlockComment("a = '#{b,jdbcTypeName='}' /* '"));
+
+        // Closed both before and after substitution.
+        assertFalse(QueryUtil.hasUnterminatedBlockComment("a = #{x} /* c */ AND b = #{y}"));
+        assertFalse(QueryUtil.hasUnterminatedBlockComment("# '\n#{x} /* ' */"));
+        assertFalse(QueryUtil.hasUnterminatedBlockComment("a = '#{x}' /* c */"));
+        assertFalse(QueryUtil.hasUnterminatedBlockComment("a = #{x} /* #{y} */"));
+    }
+
+    @Test
+    public void testTableAliasOmitsTableAndIndexHints() {
+        assertEquals("a", QueryUtil.tableAlias(IndexHintAliasEntity.class));
+        assertEquals("a", QueryUtil.tableAlias(TableHintAliasEntity.class));
+        assertEquals("\"a b\"", QueryUtil.tableAlias(QuotedTableHintAliasEntity.class));
+        // The declaration, hints included, is still rendered after the table name.
+        assertEquals("profile a USE INDEX (i)", QueryUtil.tableNameAndAlias(IndexHintAliasEntity.class));
+    }
+
+    // MySQL's 0x and 0b prefixes are case-sensitive, so 0X1F (like 0B101) is a digit-led name.
+    @Test
+    public void testIsDigitLedColumnNameUpperCaseHexPrefixIsAName() {
+        assertTrue(QueryUtil.isDigitLedColumnName("0X1F", 0));
+        assertTrue(QueryUtil.isDigitLedColumnName("0X", 0));
+        assertTrue(QueryUtil.isDigitLedColumnName("(a, 0X1F)", 4));
+        assertTrue(QueryUtil.isDigitLedColumnName("0B101", 0));
+        assertFalse(QueryUtil.isDigitLedColumnName("0x1F", 0));
+        assertFalse(QueryUtil.isDigitLedColumnName("0b101", 0));
+    }
+
+    @Table(name = "profile", alias = "a USE INDEX (i)")
+    static class IndexHintAliasEntity {
+        private long id;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+    }
+
+    @Table(name = "profile", alias = "AS a WITH (NOLOCK)")
+    static class TableHintAliasEntity {
+    }
+
+    @Table(name = "profile", alias = "\"a b\" WITH (NOLOCK)")
+    static class QuotedTableHintAliasEntity {
+    }
+
+    // MyBatis replaces "#{b,jdbcTypeName='}" with '?', so "a = #{b,jdbcTypeName='} AND c = 1 -- '" reaches MySQL as
+    // "a = ? AND c = 1 -- '": a trailing comment that every reading of the text as written took for a closed string.
+    @Test
+    public void testHasAmbiguousMyBatisMarkerFlagsBodiesThatHideQuoteOrCommentDelimiters() {
+        for (final String sql : new String[] { "a = #{b,jdbcTypeName='} AND c = 1 -- '", "a = #{b,jdbcTypeName='} AND c = 1 # '",
+                "a = #{b,jdbcTypeName=\"} AND c = 1 -- \"", "a = #{b,x=`}", "a = #{b,x=\\} -- c}", "a = #{a--b}", "a = #{a-- b}", "a = #{a#}", "a = #{a #{b}",
+                "#{".repeat(3) + "}", "a = #{a//b}", "a = #{b,x=/*}", "a = #{b,jdbcTypeName=*/}", "a = #{a,b=[} -- ]", "a = #{a,b=]}", "a = #{a,b=$$} -- $$",
+                "a = #{a,b=$x$}", "a = 1 \\#{a}", "a = #{map['k}", "a = #{map[']']}", "a = #{map['k'] '}", "a = #{a,\n b='} -- '", "a = 1 -- note #{a,\n b}",
+                "a = 1 # note #{a,\r\n b}", "[x #{m[0]} ' y] -- c", "a = #{p} AND b = #{q,x='}" }) {
+            assertTrue(QueryUtil.hasAmbiguousMyBatisMarker(sql), sql);
+            assertTrue(QueryUtil.hasUnterminatedBlockComment(sql), sql);
+        }
+
+        // Real binding syntax, OGNL index keys, and text MyBatis leaves alone stay accepted.
+        for (final String sql : new String[] { "a = 1", "a = #{a}", "a = #{ a }", "a = #{b,jdbcTypeName=FOO}", "a = #{userName, jdbcType=VARCHAR}",
+                "a = #{b,javaType=int,jdbcType=NUMERIC,numericScale=2}", "a = #{b, typeHandler=com.x.Outer$Inner}", "a = #{b:VARCHAR}", "a = #{(b):VARCHAR}",
+                "a = #{list[0].lastName}", "a = #{map['k']}", "a = #{map[\"k\"], jdbcType=VARCHAR}", "a = #{map['it''s']}", "a = #{a}[1]", "a = '#{x}'",
+                "a = #{", "a = #{x", "a = #{}", "a = #{ }", "a = #{x,\n jdbcType=VARCHAR}", "a = ${x}", "a = #{a} -- it's", "[x] = #{m[0]}",
+                "a[1] = #{m[0]} AND b = #{n[1]}" }) {
+            assertFalse(QueryUtil.hasAmbiguousMyBatisMarker(sql), sql);
+            assertFalse(QueryUtil.hasUnterminatedBlockComment(sql), sql);
+        }
+
+        // Linear: successive markers are scanned from the previous closing brace, and backward scans stop at the previous line.
+        final String many = "#{a} ".repeat(100_000) + "#{l[0]} ".repeat(100_000) + "#{x,\n y} ".repeat(50_000);
+        assertTimeoutPreemptively(Duration.ofSeconds(5), () -> assertFalse(QueryUtil.hasAmbiguousMyBatisMarker(many)));
+        assertTimeoutPreemptively(Duration.ofSeconds(5), () -> assertTrue(QueryUtil.hasAmbiguousMyBatisMarker(many + "#{q,x='}")));
+    }
+
+    // A clean marker body is never converted by the naming policy: MyBatis would reject jdbc_type_name as an unknown attribute.
+    @Test
+    public void testRawExpressionKeepsMyBatisMarkerAttributesVerbatim() {
+        for (final String expr : new String[] { "firstName = #{firstName, jdbcTypeName=FooBar}", "firstName = #{map['lastName'], jdbcType=VARCHAR}",
+                "firstName = #{b, typeHandler=com.x.Outer$InnerName, javaType=String}", "firstName = #{list[0].lastName}" }) {
+            final String marker = expr.substring(expr.indexOf("#{"));
+            assertEquals("first_name = " + marker, Filters.expr(expr).toSql(NamingPolicy.SNAKE_CASE), expr);
+            assertEquals("SELECT a FROM t WHERE first_name = " + marker, PSC.select("a").from("t").where(expr).build().query(), expr);
+        }
+    }
+
+    // V4-2/V4-4/V4-5: the line-comment look-back runs to the previous '\n' (a lone '\r' ends no MySQL/SQLite comment), a lone
+    // '\r' in a body is rejected, the outer-'[' rule applies only under a bracket-identifier reading and only when the text
+    // up to the next ']' could open something, and only a '$' that can delimit a dollar quote counts.
+    @Test
+    public void testHasAmbiguousMyBatisMarkerReadsLineFeedsBracketsAndDollarTagsPrecisely() {
+        for (final String sql : new String[] { "a = 1 -- c\r AND b = #{x,\n jdbcType=VARCHAR}", "a = 1 # c\r AND b = #{x,\n y}",
+                "a = 1 // c\r AND b = #{x,\n y}", "a = #{x\r}", "a = #{x,\r jdbcType=VARCHAR}", "[a]] #{m[0]} ' b] -- c", "[a #{m[0]}]] ' b] -- c",
+                "[a #{m[0]} b", "[a #{m[0]} #{n,x='} b]", "a = #{a,b=$$}", "a = #{a,b=$x$}", "$q$ x #{a,t=O$q$D} $q$", "a = #{a,b=\u3000$x$}",
+                // literals are trusted only where every reading agrees on them, and only from a line start in code
+                "url LIKE 'x' -- c\r AND id = #{id,\n y}", "x = 'a\nb' -- c' AND d = #{x,\n y}", "x = 'C:\\' -- c' AND d = #{x,\n y}",
+                "x = $$ ' $$ -- c' AND d = #{x,\n y}", "x = `a` -- c\r AND d = #{x,\n y}", "[a '%' #{m[0]} ' b] -- c", "x = 1 /* ' */ -- c' AND d = #{x,\n y}",
+                "x[ -- ] AND b = #{x,\n y}" }) {
+            assertTrue(QueryUtil.hasAmbiguousMyBatisMarker(sql), sql);
+            assertTrue(QueryUtil.hasUnterminatedBlockComment(sql), sql);
+        }
+
+        for (final String sql : new String[] { "a = ANY(ARRAY[#{ids[0]}, #{ids[1]}])", "arr[#{p.list[1]}] = 1", "tags[#{idx}] = #{v}",
+                "SELECT #{a, option=x} + #{row[0]}, arr[#{ids[1]}]", "a = #{x,typeHandler=com.foo.Outer$Inner$Deep}",
+                "a = #{x,javaType=com.x.Outer$Inner,typeHandler=com.x.Outer$Handler}", "a = #{x,\r\n jdbcType=VARCHAR}", "x = 'p' -- c\na = #{x,\n y}",
+                "a = ${t} AND b = #{x,typeHandler=a.B$C$D}", "a = 1 -- c\n AND b = #{x,\n jdbcType=VARCHAR}",
+                // EXT-7: a '[', '//', '--' or '#' inside a string literal on the marker's line opens nothing
+                "name LIKE '%[%' AND id = #{ids[0]}", "url LIKE 'https://%' AND id = #{id,\n jdbcType=INTEGER}",
+                "url LIKE '%--%' AND id = #{id,\n jdbcType=INTEGER}", "a = 'x''#' AND m = #{map['k']} AND b = #{x,\n y}",
+                "a = 1\nAND url LIKE 'https://%' AND id = #{id,\n jdbcType=INTEGER}", "arr[1] = 'https://' AND b = #{x,\n y}" }) {
+            assertFalse(QueryUtil.hasAmbiguousMyBatisMarker(sql), sql);
+            assertFalse(QueryUtil.hasUnterminatedBlockComment(sql), sql);
+        }
+
+        // Target readings: no bracket identifiers (PostgreSQL arrays), no dollar quotes (MySQL).
+        assertTrue(QueryUtil.hasAmbiguousMyBatisMarker("a = ANY(ARRAY[#{ids[0]}, 'x'])", 0, true, true));
+        assertFalse(QueryUtil.hasAmbiguousMyBatisMarker("a = ANY(ARRAY[#{ids[0]}, 'x'])", 0, false, true));
+        assertTrue(QueryUtil.hasAmbiguousMyBatisMarker("a = #{a,b=$$} -- $$", 0, true, true));
+        assertFalse(QueryUtil.hasAmbiguousMyBatisMarker("a = #{a,b=$$} -- $$", 0, true, false));
+        assertFalse(QueryUtil.hasUnterminatedBlockCommentAfterMarkerCheck("a = ANY(ARRAY[#{ids[0]}, 'x'])", true));
+
+        // Markers before 'from' are context only; a StringBuilder is read in place.
+        assertTrue(QueryUtil.hasAmbiguousMyBatisMarker("#{a,x='} #{b}", 0, true, true));
+        assertFalse(QueryUtil.hasAmbiguousMyBatisMarker(new StringBuilder("#{a,x='} #{b}"), 8, true, true));
+        assertTrue(QueryUtil.hasAmbiguousMyBatisMarker(new StringBuilder("a = 1 -- c} b = #{x,\n y}"), 11, true, true));
+
+        assertEquals(1, QueryUtil.unclosedMyBatisMarkerState("a = #{b"));
+        assertEquals(1, QueryUtil.unclosedMyBatisMarkerState("a = #{x} AND b = #{y"));
+        assertEquals(0, QueryUtil.unclosedMyBatisMarkerState("a = #{b}"));
+        assertEquals(0, QueryUtil.unclosedMyBatisMarkerState("a = '}'"));
+        assertEquals(-1, QueryUtil.unclosedMyBatisMarkerState("a = 1"));
+        assertEquals(-1, QueryUtil.unclosedMyBatisMarkerState(""));
+
+        // Linear: bracket spans found clean are not scanned again, and the dollar-quote opener is looked for once.
+        final String array = "a = ANY(ARRAY[" + "#{ids[0]}, ".repeat(100_000) + "#{ids[1]}])";
+        final String handlers = "#{x,typeHandler=a.O$I$D} ".repeat(100_000);
+        final String lines = "a = 1 -- c\r" + "AND b = #{x,\n y} ".repeat(100_000);
+        assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+            assertFalse(QueryUtil.hasAmbiguousMyBatisMarker(array));
+            assertFalse(QueryUtil.hasAmbiguousMyBatisMarker(handlers));
+            assertTrue(QueryUtil.hasAmbiguousMyBatisMarker(handlers + "$q$ #{x,typeHandler=a.O$q$D}"));
+            assertTrue(QueryUtil.hasAmbiguousMyBatisMarker(lines));
+            assertFalse(QueryUtil.hasAmbiguousMyBatisMarker(lines.substring(lines.indexOf('\r') + 1)));
+        });
+    }
+
+    // The condition package reports an ambiguous marker with the builders' wording through these public helpers.
+    @Test
+    public void testAmbiguousMyBatisMarkerPublicHelpers() {
+        assertThrows(IllegalArgumentException.class, () -> QueryUtil.hasAmbiguousMyBatisMarker(null));
+        assertTrue(QueryUtil.hasAmbiguousMyBatisMarker("a = #{b,jdbcTypeName='} AND c = 1 -- '"));
+        assertFalse(QueryUtil.hasAmbiguousMyBatisMarker("a = #{b} AND c = 1 /* x"));
+        assertEquals("x must not contain " + QueryUtil.ambiguousMyBatisMarkerDefect() + ": a", QueryUtil.ambiguousMyBatisMarkerMessage("x", "a"));
+        assertTrue(QueryUtil.ambiguousMyBatisMarkerDefect().startsWith("a MyBatis #{...} marker whose body holds a quote, comment or escape character"));
+    }
+
+    // The lone-CR search is bounded by its limit (an unbounded indexOf ran to a distant '\r' on every call).
+    @Test
+    public void testHasLoneCarriageReturnHonorsLimit() {
+        assertFalse(QueryUtil.hasLoneCarriageReturn("a\rb", 1));
+        assertTrue(QueryUtil.hasLoneCarriageReturn("a\rb", 2));
+        assertTrue(QueryUtil.hasLoneCarriageReturn("a\r", 2));
+        assertFalse(QueryUtil.hasLoneCarriageReturn("a\r\nb\r\n", 6));
+        assertTrue(QueryUtil.hasLoneCarriageReturn("a\r\nb\r", 99));
+        assertFalse(QueryUtil.hasLoneCarriageReturn("a\rb", 0));
+        assertFalse(QueryUtil.hasLoneCarriageReturn("a\rb", -1));
+    }
+
+    // V5-1: the literal-aware context scan read q'[it's]' and '''it's''' as two plain literals, so the "-- '" after them looked
+    // quoted; Oracle (q-quote) and BigQuery (triple quote) read one literal and a real comment that swallows the marker's line.
+    @Test
+    public void testHasAmbiguousMyBatisMarkerKeepsCandidateAfterQuoteReadingsDisagree() {
+        for (final String sql : new String[] { "x = q'[it's]' -- ' AND d = #{x,\n jdbcType=INTEGER}", "x = q'{it's}' -- ' AND d = #{x,\n jdbcType=INTEGER}",
+                "x = nq'!it's!' -- ' AND d = #{x,\n jdbcType=INTEGER}", "x = Q'(it's)' # ' AND d = #{x,\n jdbcType=INTEGER}",
+                "x = NQ'<it's>' // ' AND d = #{x,\n jdbcType=INTEGER}", "x = q'[a]' -- ' AND d = #{x,\n jdbcType=INTEGER}",
+                "x = '''it's''' -- ' AND d = #{x,\n jdbcType=INTEGER}", "x = \"\"\"it\"s\"\"\" -- \" AND d = #{x,\n jdbcType=INTEGER}",
+                "x = 'a''''b' -- ' AND d = #{x,\n jdbcType=INTEGER}", "x = E'it\\'s' -- ' AND d = #{x,\n jdbcType=INTEGER}",
+                "x = \\ 'a' -- ' AND d = #{x,\n jdbcType=INTEGER}", "x = [it's] -- ' AND d = #{x,\n jdbcType=INTEGER}" }) {
+            assertTrue(QueryUtil.hasAmbiguousMyBatisMarker(sql), sql);
+            assertTrue(QueryUtil.hasUnterminatedBlockComment(sql), sql);
+            assertTrue(QueryUtil.hasAmbiguousMyBatisMarker(sql, 0, false, false), sql);
+        }
+
+        // EXT-7 shapes with plain literals only stay accepted.
+        for (final String sql : new String[] { "name LIKE '%[%' AND id = #{ids[0]}", "url LIKE 'https://%' AND id = #{id,\n jdbcType=INTEGER}",
+                "url LIKE '%--%' AND id = #{id,\n jdbcType=INTEGER}", "a = 'it''s' AND url LIKE 'https://%' AND id = #{id,\n jdbcType=INTEGER}",
+                "a = '' AND url LIKE 'https://%' AND id = #{id,\n jdbcType=INTEGER}",
+                "seq = 'x' AND url LIKE 'https://%' AND id = #{id,\n jdbcType=INTEGER}" }) {
+            assertFalse(QueryUtil.hasAmbiguousMyBatisMarker(sql), sql);
+        }
+    }
+
+    // Query builders now render MySQL executable comments as written; a body that opens a quote or comment (which their quote
+    // and comment checks would read as inert comment text) or ends the statement is reported.
+    @Test
+    public void testHasExecutableCommentHidingDelimiter() {
+        for (final String sql : List.of("a = 1 /*! -- x */", "a = 1 /*! AND b = 'x */", "a = 1 /*!50001 AND b = 'x' */", "a = 1 /*M!100000 ; DELETE FROM t */",
+                "a = 1 /*! # x */", "a = 1 /*! AND `b` = 1 */", "a = 1 /*! /* x */", "a = 1 /*! AND b = \"x\" */", "a = 1 /*! AND b = #{b */",
+                "'a\\' /*! 'x */ '", "a = 1 /*m! AND b = 'x' */")) {
+            assertTrue(QueryUtil.hasExecutableCommentHidingDelimiter(sql), sql);
+        }
+
+        for (final String sql : List.of("a = 1", "a = 1 /*!50001 AND b = 2 */", "a = 1 /*! AND b = #{b} */", "a = 1 /* 'x */", "a = 1 /*+ 'x' */",
+                "a = '/*! it''s */' AND b = 1", "a = 1 -- /*! 'x */", "a = 1 # /*! 'x */", "a = `/*!` AND b = '*/'")) {
+            assertFalse(QueryUtil.hasExecutableCommentHidingDelimiter(sql), sql);
+        }
+
+        assertThrows(IllegalArgumentException.class, () -> QueryUtil.hasExecutableCommentHidingDelimiter(null));
+        assertTrue(QueryUtil.executableCommentHidingDelimiterDefect().startsWith("a MySQL executable comment"));
+
+        // Kept as tokens by the expression tokenizer, ordinary comments are still dropped.
+        assertEquals(List.of("a", " ", "/*!50001 b */", " ", "c"), QueryUtil.tokenizeExpression("a /*!50001 b */ c"));
+        assertEquals(List.of("a", " ", "/*M! b */", " ", "/*+ h */", " ", "c"), QueryUtil.tokenizeExpression("a /*M! b */ /*+ h */ c"));
+        assertEquals(List.of("a", " ", "c"), QueryUtil.tokenizeExpression("a /* b */ c"));
+
+        // Linear.
+        final String many = "a = 1 /*! b */".repeat(100_000) + " /*! 'x */";
+        assertTimeoutPreemptively(Duration.ofSeconds(5), () -> assertTrue(QueryUtil.hasExecutableCommentHidingDelimiter(many)));
+    }
 }

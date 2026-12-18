@@ -251,7 +251,7 @@ public class OrderBy extends Clause {
      * @throws IllegalArgumentException if {@code orders} is {@code null}, empty, yields no entries when iterated, contains a {@code null} entry,
      *                                  or contains {@code null}, empty, blank, or comment-only keys, keys that end inside an
      *                                  unterminated block comment, {@code null} values, or two distinct keys that are equal once
-     *                                  surrounding whitespace padding is ignored (such as {@code "a"} and {@code " a"})
+     *                                  surrounding whitespace and control padding is ignored (such as {@code "a"} and {@code " a"})
      */
     public OrderBy(final Map<String, SortDirection> orders) {
         super(Operator.ORDER_BY, SqlExpression.of(AbstractCondition.createSortSpec(orders)), true);
@@ -275,7 +275,7 @@ public class OrderBy extends Clause {
      * @param direction2 the second sort direction
      * @return a new {@link OrderBy} for the two distinct property/direction pairs
      * @throws IllegalArgumentException if either property name is invalid, either direction is {@code null}, or both property names are equal
-     *                                  once surrounding whitespace padding is ignored ({@code "a"} and {@code " a"})
+     *                                  once surrounding whitespace and control padding is ignored ({@code "a"} and {@code " a"})
      */
     @Internal
     public static OrderBy of(final String propName1, final SortDirection direction1, final String propName2, final SortDirection direction2) {
@@ -294,7 +294,7 @@ public class OrderBy extends Clause {
      * @param direction3 the third sort direction
      * @return a new {@link OrderBy} for the three distinct property/direction pairs
      * @throws IllegalArgumentException if any property name is invalid, any direction is {@code null}, or any two property names are equal
-     *                                  once surrounding whitespace padding is ignored ({@code "a"} and {@code " a"})
+     *                                  once surrounding whitespace and control padding is ignored ({@code "a"} and {@code " a"})
      */
     @Internal
     public static OrderBy of(final String propName1, final SortDirection direction1, final String propName2, final SortDirection direction2,

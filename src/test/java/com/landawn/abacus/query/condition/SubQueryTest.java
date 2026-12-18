@@ -857,13 +857,18 @@ public class SubQueryTest extends TestBase {
                     new SubQuery("t", List.of("'unterminated # firstName"), null).toSql(NamingPolicy.SNAKE_CASE));
 
             // Malformed items render without an exception under every policy, KEBAB_CASE included.
-            for (final String item : List.of("'abc AS x", "\"abc AS x", "[abc AS x", " AS x", "x AS ", "#{a--b} AS x", "'C:\\' || firstName AS p",
-                    "E'abc\\' AS x", "e'\\", "ids[1 x", "a\"b x", "t.[c d x", "[a]b c", "$$ x")) {
+            for (final String item : List.of("'abc AS x", "\"abc AS x", "[abc AS x", " AS x", "x AS ", "'C:\\' || firstName AS p", "E'abc\\' AS x", "e'\\",
+                    "ids[1 x", "a\"b x", "t.[c d x", "[a]b c", "$$ x")) {
                 for (final NamingPolicy policy : NamingPolicy.values()) {
                     assertNotNull(new SubQuery("t", List.of(item), null).toSql(policy), item + " / " + policy);
                     assertNotNull(new SubQuery(PersonEntity.class, List.of(item), null).toSql(policy), item + " / " + policy);
                 }
             }
+
+            // MyBatis binds "#{a--b}" as one marker while every reading of the text as written takes its "--" for a comment,
+            // so such a marker is rejected at construction (see QueryUtil.hasAmbiguousMyBatisMarker).
+            assertThrows(IllegalArgumentException.class, () -> new SubQuery("t", List.of("#{a--b} AS x"), null));
+            assertThrows(IllegalArgumentException.class, () -> new SubQuery(PersonEntity.class, List.of("#{a--b} AS x"), null));
 
             // An unclosed block comment would swallow FROM and every later clause, so it is rejected at construction (R18-3).
             assertThrows(IllegalArgumentException.class, () -> new SubQuery("t", List.of("/* c AS x"), null));
@@ -1455,7 +1460,7 @@ public class SubQueryTest extends TestBase {
         @Test
         void testRawSubQueryNamedMarkersInUnrecognizedTextAreRejected() {
             for (final String sql : Arrays.asList("FROM u SELECT a WHERE b = :x", "FROM u SELECT a WHERE b=:x", "FROM u SELECT a WHERE b = #{x}",
-                    "PIVOT t ON c USING sum(v) WHERE k = :k", "FROM u SELECT a WHERE b = #{ x }", "'?' -- c\r :x", "FROM u SELECT a WHERE b = (:x)",
+                    "PIVOT t ON c USING sum(v) WHERE k = :k", "FROM u SELECT a WHERE b = #{ x }", "FROM u SELECT a WHERE b = (:x)",
                     "FROM u SELECT $$:x$$, :real", "FROM u SELECT $q$:x$q$, #{real}")) {
                 IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> new SubQuery(sql), sql);
                 assertTrue(e.getMessage().contains("named and MyBatis placeholders are not supported"), e.getMessage());
@@ -1463,7 +1468,9 @@ public class SubQueryTest extends TestBase {
                 assertTrue(e.getMessage().contains("named and MyBatis placeholders are not supported"), e.getMessage());
             }
 
-            for (final String text : List.of("FROM u SELECT a WHERE b = #{x", "'?' + 1 # c\r x")) {
+            // A "--" line ended by a lone CR with text after it is ambiguous (MySQL/SQLite/CockroachDB read the text as comment),
+            // so ParsedSql rejects it before any marker check, as it does the '#' line.
+            for (final String text : List.of("FROM u SELECT a WHERE b = #{x", "'?' + 1 # c\r x", "'?' -- c\r :x")) {
                 final IllegalArgumentException cause = assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("SELECT " + text));
                 assertEquals(cause.getMessage(), assertThrows(IllegalArgumentException.class, () -> new SubQuery(text)).getMessage());
             }
@@ -2547,5 +2554,119 @@ public class SubQueryTest extends TestBase {
         // so it is unterminated and the '?' after it is visible.
         assertThrows(IllegalArgumentException.class, () -> new SubQuery("x $q$ $u$ $v$ $u$ $v$ ?"));
         assertEquals("x $q$ $u$ ? $u$", new SubQuery("x $q$ $u$ ? $u$").rawSql());
+    }
+
+    // An index hint in the @Table alias is rendered after the table name, but only the identifier "a" qualifies columns,
+    // so "a.fullName" still resolves to its mapped column.
+    @Test
+    void testSubQueryQualifiesMappedColumnsOfHintedAlias() {
+        assertEquals("SELECT a.id, a.archived_name FROM profile a USE INDEX (i) WHERE id = 1",
+                Filters.subQuery(HintedAliasProfile.class, List.of("a.id", "a.fullName"), Filters.eq("id", 1)).toSql(NamingPolicy.SNAKE_CASE));
+    }
+
+    @Table(name = "profile", alias = "a USE INDEX (i)")
+    public static class HintedAliasProfile {
+        private long id;
+        @com.landawn.abacus.annotation.Column(name = "archived_name")
+        private String fullName;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public String getFullName() {
+            return fullName;
+        }
+
+        public void setFullName(final String fullName) {
+            this.fullName = fullName;
+        }
+    }
+
+    // The "as" inside the backslash-escaped literal 'it\'s as x' is text, not the alias keyword, so the literal is kept
+    // verbatim: the doubled-quote reading leaves a literal unterminated and is discarded, as in the query builders.
+    @Test
+    void testToSqlKeepsBackslashEscapedLiteralContainingAs() {
+        assertEquals("SELECT 'it\\'s as x' AS y FROM u", Filters.subQuery("u", List.of("'it\\'s as x' AS y"), (Condition) null).toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("SELECT 'it\\'s as x' AS y FROM u", Filters.subQuery("u", List.of("'it\\'s as x' AS y"), (Condition) null).toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("SELECT 'it\\'s as x' FROM u", Filters.subQuery("u", List.of("'it\\'s as x'"), (Condition) null).toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("SELECT 'it\\'s as x' myAlias FROM u",
+                Filters.subQuery("u", List.of("'it\\'s as x' myAlias"), (Condition) null).toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("SELECT \"it\\\"s as x\" AS y FROM u",
+                Filters.subQuery("u", List.of("\"it\\\"s as x\" AS y"), (Condition) null).toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("id IN (SELECT 'it\\'s as x' AS y FROM u WHERE a = 1)",
+                Filters.in("id", Filters.subQuery("u", List.of("'it\\'s as x' AS y"), Filters.eq("a", 1))).toString());
+
+        // Standard-SQL readings where the backslash is an ordinary character are unchanged.
+        assertEquals("SELECT 'C:\\' AS myPath FROM u", Filters.subQuery("u", List.of("'C:\\' as myPath"), (Condition) null).toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("SELECT 'C:\\' || ' as b' FROM u", Filters.subQuery("u", List.of("'C:\\' || ' as b'"), (Condition) null).toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("SELECT 'C:\\' || ' as b' AS lbl FROM u",
+                Filters.subQuery("u", List.of("'C:\\' || ' as b' AS lbl"), (Condition) null).toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("SELECT `a\\` AS b FROM u", Filters.subQuery("u", List.of("`a\\` as b"), (Condition) null).toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("SELECT CONCAT(first_name, '\\\\') AS fullName FROM u",
+                Filters.subQuery("u", List.of("CONCAT(firstName, '\\\\') AS fullName"), (Condition) null).toSql(NamingPolicy.SNAKE_CASE));
+    }
+
+    // A SqlExpression binding glued to an identical quote is separated by a space, so the two tokens cannot fuse into
+    // one doubled-quote escape ("a""total").
+    @Test
+    void testRawBindingInliningSeparatesAdjacentIdenticalQuotes() {
+        assertEquals("SELECT \"a\" \"total\" FROM t", new SubQuery("SELECT ?\"total\" FROM t", List.of(SqlExpression.of("\"a\""))).rawSql());
+        assertEquals("SELECT 'a' 'x' FROM t", new SubQuery("SELECT ?'x' FROM t", List.of(SqlExpression.of("'a'"))).rawSql());
+        assertEquals("SELECT 'x' 'a' FROM t", new SubQuery("SELECT 'x'? FROM t", List.of(SqlExpression.of("'a'"))).rawSql());
+        // Different quote characters do not fuse and stay glued.
+        assertEquals("SELECT \"a\"'x' FROM t", new SubQuery("SELECT ?'x' FROM t", List.of(SqlExpression.of("\"a\""))).rawSql());
+    }
+
+    @Test
+    void testRawSubQueryRejectsAmbiguousHashLineHoldingMarker() {
+        assertThrows(IllegalArgumentException.class, () -> new SubQuery("SELECT a # ?\nFROM t", List.of(1)));
+        assertThrows(IllegalArgumentException.class, () -> new SubQuery("SELECT a # ?\nFROM t"));
+    }
+
+    // A dollar quote that is never closed holds the rest of the item in every reading, so a backslash after it does not
+    // discard the alias keyword before it; the item renders like its backslash-free form and like the query builders.
+    @Test
+    void testToSqlKeepsAliasBeforeUnclosedDollarQuoteWithBackslash() {
+        assertEquals("SELECT a AS $$\\x FROM u", Filters.subQuery("u", List.of("a as $$\\x"), (Condition) null).toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("SELECT a AS $$x FROM u", Filters.subQuery("u", List.of("a as $$x"), (Condition) null).toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("SELECT ] AS $$ \\x.( FROM u", Filters.subQuery("u", List.of("] as $$ \\x.("), (Condition) null).toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("SELECT 'it\\'s' AS $$ x FROM u", Filters.subQuery("u", List.of("'it\\'s' as $$ x"), (Condition) null).toSql(NamingPolicy.NO_CHANGE));
+
+        // An unterminated quoted literal still discards its reading.
+        assertEquals("SELECT 'it\\'s as x' AS y FROM u", Filters.subQuery("u", List.of("'it\\'s as x' AS y"), (Condition) null).toSql(NamingPolicy.NO_CHANGE));
+    }
+
+    // Literals inside a subscript follow the same two readings as top-level ones: the doubled-quote reading closes
+    // ARRAY['it\'s] at "s]" and finds "as hello", the backslash reading finds "as myAlias"; the readings disagree, so no
+    // alias is inferred and the literal is kept verbatim, as the query builders do.
+    @Test
+    void testToSqlKeepsBackslashEscapedLiteralInsideSubscriptVerbatim() {
+        final String item = "ARRAY['it\\'s] as hello', 'it\\'s'] as myAlias";
+        assertEquals("SELECT " + item + " FROM u", Filters.subQuery("u", List.of(item), (Condition) null).toSql(NamingPolicy.NO_CHANGE));
+        assertEquals(Dsl.PSB.select(item).from("u").build().query(), Filters.subQuery("u", List.of(item), (Condition) null).toSql(NamingPolicy.NO_CHANGE));
+
+        // A reading that leaves a literal inside the subscript unterminated is discarded, as at the top level.
+        assertEquals("SELECT ARRAY['it\\'s as x'] AS y FROM u",
+                Filters.subQuery("u", List.of("ARRAY['it\\'s as x'] AS y"), (Condition) null).toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("SELECT ARRAY['C:\\', 'a as b'] AS z FROM u",
+                Filters.subQuery("u", List.of("ARRAY['C:\\', 'a as b'] AS z"), (Condition) null).toSql(NamingPolicy.NO_CHANGE));
+    }
+
+    // An ambiguous MyBatis marker inside a comment of raw text fails the unterminated-comment check; the message names the
+    // marker, since the text has no block comment at all.
+    @Test
+    public void testRawSubQueryReportsAmbiguousMyBatisMarkerInComment() {
+        final String sql = "SELECT a FROM t WHERE x = 1 -- #{b,jdbcTypeName='}";
+        final IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> new SubQuery(sql));
+        assertEquals("Raw subquery text must not contain a MyBatis #{...} marker whose body holds a quote, comment or escape character"
+                + " (MyBatis replaces the marker with '?', which changes where quotes and comments end), or an escaped \\#{: " + sql, e.getMessage());
+
+        assertEquals("Raw subquery text must not contain an unterminated block comment: SELECT a FROM t WHERE x = 1 /* open",
+                assertThrows(IllegalArgumentException.class, () -> new SubQuery("SELECT a FROM t WHERE x = 1 /* open")).getMessage());
     }
 }

@@ -226,7 +226,9 @@ public class SubQuery extends AbstractCondition {
      *         comments, or one that a query embedding the text would read as a placeholder, in text that does not start with a
      *         recognized query keyword); contains a {@code ?} whose visibility depends on whether block comments nest (a
      *         {@code /*} inside a bracketed identifier such as {@code [a/*b]} counts as a comment opener for this check);
-     *         or contains an unterminated block comment
+     *         contains a {@code ?} on a line after a {@code #} that {@link ParsedSql} cannot classify as a MySQL comment or a
+     *         PostgreSQL XOR operator; or contains an unterminated block comment or a MyBatis {@code #{...}} marker whose body
+     *         holds a quote, comment or escape character (even inside a comment, where MyBatis still replaces it)
      */
     public SubQuery(final String sql) {
         this(Strings.EMPTY, sql, Collections.emptyList(), true);
@@ -273,7 +275,9 @@ public class SubQuery extends AbstractCondition {
      *         is {@code null}; the SQL contains malformed placeholder text such as an unclosed {@code #{...}} marker;
      *         the SQL contains a named ({@code :name}) or MyBatis {@code #{...}} placeholder (in text that does not start with
      *         a recognized query keyword, any such marker outside quoted text and comments); the number of positional
-     *         placeholders differs from the number of bindings; a {@code ?} is commented out under only one of the flat and
+     *         placeholders differs from the number of bindings; a {@code ?} sits on a line after a {@code #} that
+     *         {@link ParsedSql} cannot classify as a MySQL comment or a PostgreSQL XOR operator; a {@code ?} is commented
+     *         out under only one of the flat and
      *         nesting readings of block comments (a {@code /*} inside a bracketed identifier such as {@code [a/*b]} counts as
      *         a comment opener for this check); the SQL is not a statement {@link ParsedSql} recognizes (a
      *         query such as {@code SELECT}, {@code WITH}, {@code VALUES} or {@code TABLE}, or a DML statement) but contains
@@ -286,7 +290,9 @@ public class SubQuery extends AbstractCondition {
      *         {@link Filters#QME}); a binding is any other {@link Condition} (a predicate, or a structured or
      *         builder-backed subquery), whose SQL would depend on the enclosing builder's policy; inlining changes
      *         which question marks are placeholders; or the SQL, after
-     *         inlining the {@link SqlExpression} bindings, contains an unterminated block comment
+     *         inlining the {@link SqlExpression} bindings, contains an unterminated block comment or a MyBatis {@code #{...}}
+     *         marker whose body holds a quote, comment or escape character (even inside a comment, where MyBatis still
+     *         replaces it)
      */
     public SubQuery(final String sql, final Collection<?> parameters) {
         this(Strings.EMPTY, sql, parameters, true);
@@ -317,7 +323,9 @@ public class SubQuery extends AbstractCondition {
      *         comments, or one that a query embedding the text would read as a placeholder, in text that does not start with a
      *         recognized query keyword); contains a {@code ?} whose visibility depends on whether block comments nest (a
      *         {@code /*} inside a bracketed identifier such as {@code [a/*b]} counts as a comment opener for this check);
-     *         or contains an unterminated block comment
+     *         contains a {@code ?} on a line after a {@code #} that {@link ParsedSql} cannot classify as a MySQL comment or a
+     *         PostgreSQL XOR operator; or contains an unterminated block comment or a MyBatis {@code #{...}} marker whose body
+     *         holds a quote, comment or escape character (even inside a comment, where MyBatis still replaces it)
      * @deprecated the entity name is unused when rendering raw query-expression text; it is only exposed by
      *             {@link #entityName()} and participates in {@link #equals(Object)}/{@link #hashCode()}. Use
      *             {@link #SubQuery(String)} for raw text, or
@@ -375,7 +383,8 @@ public class SubQuery extends AbstractCondition {
      *         {@code parameters} is null; binding validation is enabled and the SQL consists only of SQL comments, or has
      *         malformed, named, or mismatched placeholders, or a
      *         {@link Condition} binding cannot be inlined (see {@link #inlineConditionBindings(String, List, List)}), or the
-     *         (inlined) text contains an unterminated block comment; or a binding is a cyclic object array
+     *         (inlined) text contains an unterminated block comment or an ambiguous MyBatis {@code #{...}} marker; or a binding
+     *         is a cyclic object array
      */
     private SubQuery(final String entityName, final String sql, final Collection<?> parameters, final boolean validateBindings) {
         super(Operator.EMPTY);
@@ -403,7 +412,7 @@ public class SubQuery extends AbstractCondition {
             // Embedded in IN/EXISTS/= the text is emitted as written, so an unclosed "/*" would comment out the closing
             // parenthesis and every later clause of the outer statement (as append(String) and the FROM/JOIN text guard).
             if (QueryUtil.hasUnterminatedBlockComment(rawText)) {
-                throw new IllegalArgumentException("Raw subquery text must not contain an unterminated block comment: " + rawText);
+                throw new IllegalArgumentException("Raw subquery text must not contain " + unterminatedBlockCommentDefect(rawText) + ": " + rawText);
             }
         }
 
@@ -789,7 +798,7 @@ public class SubQuery extends AbstractCondition {
         }
 
         if (QueryUtil.hasUnterminatedBlockComment(name)) {
-            throw new IllegalArgumentException(what + " must not contain an unterminated block comment: \"" + name + "\"");
+            throw new IllegalArgumentException(what + " must not contain " + unterminatedBlockCommentDefect(name) + ": \"" + name + "\"");
         }
     }
 
@@ -1006,13 +1015,53 @@ public class SubQuery extends AbstractCondition {
      * alias. A {@code --} comment ends at a line feed or at a carriage return, so {@code a -- c\rAS x} has the alias
      * {@code x}, as the query builders read it. The first such keyword is taken, as the query builders do.
      *
+     * <p>An item holding a backslash is read both with doubled-quote escapes only (standard SQL, where
+     * {@code 'C:\'} is complete) and with MySQL backslash escapes in {@code '...'} and {@code "..."} (where
+     * {@code 'it\'s as x'} is one literal). As in the query builders, a reading that leaves a quoted literal
+     * unterminated is discarded, and when the remaining readings disagree no alias is inferred.</p>
+     *
      * @param item the select item to scan
      * @return the index of the {@code AS} keyword, or {@code -1} if the item carries no explicit alias
      */
     private static int indexOfTopLevelAliasKeyword(final String item) {
-        final int len = item.length();
         final QueryUtil.QuotedRegions quotes = new QueryUtil.QuotedRegions(item);
+
+        if (item.indexOf('\\') < 0) {
+            // Without a backslash both readings are the same, so the first alias keyword is taken without the
+            // completeness check that only arbitrates between two differing readings.
+            return scanTopLevelAliasKeyword(item, quotes, false, false);
+        }
+
+        // 'it\'s as x' AS y: the doubled-quote reading ends the literal at \' and takes the inner "as" for the alias
+        // keyword; 'C:\' || ' as b': the backslash reading runs the first literal into the second one.
+        final int standard = scanTopLevelAliasKeyword(item, quotes, false, true);
+        final int backslash = scanTopLevelAliasKeyword(item, quotes, true, true);
+
+        if (backslash == UNTERMINATED_QUOTE) {
+            return standard == UNTERMINATED_QUOTE ? -1 : standard;
+        }
+
+        return standard == UNTERMINATED_QUOTE || standard == backslash ? backslash : -1;
+    }
+
+    /** Result of {@link #scanTopLevelAliasKeyword} for a reading that leaves a quoted literal unterminated. */
+    private static final int UNTERMINATED_QUOTE = -2;
+
+    /**
+     * Scans {@code item} for its top-level alias keyword under one quote reading (see
+     * {@link #indexOfTopLevelAliasKeyword(String)}).
+     *
+     * @param backslashEscapes whether a backslash escapes the delimiter in {@code '...'} and {@code "..."}
+     * @param requireComplete whether to scan the whole item and return {@link #UNTERMINATED_QUOTE} if a
+     *        {@code '...'}, {@code "..."} or {@code `...`} literal is unterminated under this reading (an unclosed dollar
+     *        quote holds the rest of the item in every reading and does not count); otherwise the first alias keyword
+     *        is returned at once
+     */
+    private static int scanTopLevelAliasKeyword(final String item, final QueryUtil.QuotedRegions quotes, final boolean backslashEscapes,
+            final boolean requireComplete) {
+        final int len = item.length();
         int depth = 0;
+        int aliasIndex = -1;
         boolean subscriptChainOpen = false;
         boolean followsIdentifierPrefix = false;
 
@@ -1021,9 +1070,15 @@ public class SubQuery extends AbstractCondition {
 
             if (ch == '\'' || ch == '"' || ch == '`') {
                 subscriptChainOpen = false;
-                i = quotes.closingIndex(i, false, true);
+                i = quotes.closingIndex(i, backslashEscapes && ch != '`', true);
+
+                if (i >= len && requireComplete) {
+                    return UNTERMINATED_QUOTE;
+                }
             } else if (ch == '$') {
-                // The "as" of $$foo as bar$$ is text. A dollar quote that is never closed holds the rest of the item.
+                // The "as" of $$foo as bar$$ is text. A dollar quote that is never closed holds the rest of the item in
+                // every reading (backslashes do not escape inside it), so it never discards a reading: "] as $$ \x.("
+                // keeps its alias keyword, as in the fast path and the query builders.
                 final int end = QueryUtil.dollarQuoteEnd(item, i);
                 subscriptChainOpen = false;
 
@@ -1037,7 +1092,19 @@ public class SubQuery extends AbstractCondition {
                 // or comment must not close '[' early).
                 final boolean chainRootOrLink = subscriptChainOpen || isGluedSubscript(item, i);
                 final boolean subscript = chainRootOrLink || !followsIdentifierPrefix && isMarkerLedSubscript(item, i);
-                final int close = subscript ? closingGluedSubscriptIndex(item, i, quotes) : closingBracketIdentifierIndex(item, i);
+                // The literals inside a subscript follow the same reading as the top level: in ARRAY['it\'s] as hello', 'x']
+                // the doubled-quote reading closes the subscript at "s]" while the backslash reading keeps "] as hello" text.
+                final int close = subscript ? closingGluedSubscriptIndex(item, i, quotes, backslashEscapes) : closingBracketIdentifierIndex(item, i);
+
+                if (close == UNTERMINATED_QUOTE) {
+                    if (requireComplete) {
+                        return UNTERMINATED_QUOTE;
+                    }
+
+                    i = len;
+                    continue;
+                }
+
                 subscriptChainOpen = chainRootOrLink && close < len;
                 i = close;
             } else if (ch == '-' && i + 1 < len && item.charAt(i + 1) == '-') {
@@ -1061,16 +1128,20 @@ public class SubQuery extends AbstractCondition {
                 } else if (ch == ')') {
                     depth = Math.max(0, depth - 1);
                 } else if (depth == 0 && (ch == 'A' || ch == 'a') && i > 0 && i + 3 < len && isSqlOrUnicodeSpace(item.charAt(i - 1))
-                        && (item.charAt(i + 1) == 'S' || item.charAt(i + 1) == 's') && isSqlOrUnicodeSpace(item.charAt(i + 2))
-                        && hasNonWhitespace(item, i + 3)) {
-                    return i;
+                        && (item.charAt(i + 1) == 'S' || item.charAt(i + 1) == 's') && isSqlOrUnicodeSpace(item.charAt(i + 2)) && hasNonWhitespace(item, i + 3)
+                        && aliasIndex < 0) {
+                    if (!requireComplete) {
+                        return i;
+                    }
+
+                    aliasIndex = i;
                 }
             }
 
             followsIdentifierPrefix = ch == '.' || ch == ':';
         }
 
-        return -1;
+        return aliasIndex;
     }
 
     private static boolean hasNonWhitespace(final String text, final int fromIndex) {
@@ -1155,6 +1226,16 @@ public class SubQuery extends AbstractCondition {
      * {@code text.length()} when unterminated.
      */
     private static int closingGluedSubscriptIndex(final String text, final int open, final QueryUtil.QuotedRegions quotes) {
+        final int close = closingGluedSubscriptIndex(text, open, quotes, false);
+        return close == UNTERMINATED_QUOTE ? text.length() : close;
+    }
+
+    /**
+     * Same as {@link #closingGluedSubscriptIndex(String, int, QueryUtil.QuotedRegions)}, but reads {@code '...'} and
+     * {@code "..."} literals with backslash escapes when {@code backslashEscapes} is set, and returns
+     * {@link #UNTERMINATED_QUOTE} when a quoted literal inside the subscript is unterminated under that reading.
+     */
+    private static int closingGluedSubscriptIndex(final String text, final int open, final QueryUtil.QuotedRegions quotes, final boolean backslashEscapes) {
         final int len = text.length();
         int bracketDepth = 1;
 
@@ -1162,7 +1243,11 @@ public class SubQuery extends AbstractCondition {
             final char ch = text.charAt(i);
 
             if (ch == '\'' || ch == '"' || ch == '`') {
-                i = quotes.closingIndex(i, false, true);
+                i = quotes.closingIndex(i, backslashEscapes && ch != '`', true);
+
+                if (i >= len) {
+                    return UNTERMINATED_QUOTE;
+                }
             } else if (ch == '$') {
                 final int end = QueryUtil.dollarQuoteEnd(text, i);
 
@@ -1436,8 +1521,9 @@ public class SubQuery extends AbstractCondition {
      * identifier/number character, and from an adjacent {@code -}, {@code /}, {@code *}, {@code :}, or {@code #}
      * that it would otherwise fuse with into a {@code --}, {@code /*}, or {@code //} comment opener or parameter
      * marker ({@code 10-?} with {@code -1} renders {@code 10- -1}, {@code ?*2} with {@code a /} renders
-     * {@code a / *2}, {@code 1/?} with {@code /2} renders {@code 1/ /2}), mirroring how {@code RAW_SQL}
-     * builders inline values.
+     * {@code a / *2}, {@code 1/?} with {@code /2} renders {@code 1/ /2}), and from an adjacent identical quote
+     * character that would make a doubled-quote escape ({@code ?"total"} with {@code "a"} renders
+     * {@code "a" "total"}), mirroring how {@code RAW_SQL} builders inline values.
      *
      * @param sql the validated raw SQL text
      * @param bindings the validated bindings, one per positional placeholder, in order
@@ -1543,15 +1629,17 @@ public class SubQuery extends AbstractCondition {
 
     /**
      * Returns {@code true} if {@code first} directly followed by {@code second} would fuse across a placeholder boundary
-     * into a {@code --}/{@code //}/{@code /*} comment opener or a {@code :name}/{@code #{...}} parameter marker (for example
-     * {@code arr[:?]} with {@code SqlExpression.of("upperBound")}).
+     * into a {@code --}/{@code //}/{@code /*} comment opener, a {@code :name}/{@code #{...}} parameter marker (for example
+     * {@code arr[:?]} with {@code SqlExpression.of("upperBound")}), or a doubled-quote escape that merges two delimited
+     * tokens into one ({@code ?"total"} with {@code SqlExpression.of("\"a\"")}).
      */
     private static boolean fusesIntoSyntaxToken(final char first, final char second) {
         // ParsedSql starts a ':name' at any Unicode identifier start (letter numbers such as U+2160 included), and a
         // surrogate may begin a supplementary-plane letter: a space there is harmless when it does not.
+        // "a""total" is the single identifier a"total, and 'x''a' the single literal x'a.
         return (first == '-' && second == '-') || (first == '/' && (second == '*' || second == '/'))
                 || (first == ':' && (second == '_' || second == '$' || Character.isUnicodeIdentifierStart(second) || Character.isSurrogate(second)))
-                || (first == '#' && second == '{');
+                || (first == '#' && second == '{') || (first == second && (first == '\'' || first == '"' || first == '`'));
     }
 
     /**
@@ -1586,7 +1674,9 @@ public class SubQuery extends AbstractCondition {
      *         not a statement ParsedSql recognizes as a data operation (a query or DML statement) yet contains a {@code ?}
      *         outside quoted or dollar-quoted text and comments (under this class's scan or once embedded in a query),
      *         a {@code ?} is commented out under only one of the flat and
-     *         nesting readings of block comments, or the positional placeholder count differs from the binding count
+     *         nesting readings of block comments, a {@code ?} sits on a line after a {@code #} that {@link ParsedSql} cannot
+     *         classify as a MySQL comment or a PostgreSQL XOR operator, or the positional placeholder count differs from the
+     *         binding count
      */
     private static void validateRawBindings(final String sql, final Collection<?> parameters) {
         // ParsedSql supplies the project's quote/comment-aware placeholder scan and also distinguishes
@@ -1939,7 +2029,7 @@ public class SubQuery extends AbstractCondition {
             }
             if (kind == SQL_EXPR_CLAUSE || kind != SQL_EXPR_EMPTY && isClause(op)) {
                 if (QueryUtil.hasUnterminatedBlockComment(literal)) {
-                    throw new IllegalArgumentException("Subquery clause must not contain an unterminated block comment: " + literal);
+                    throw new IllegalArgumentException("Subquery clause must not contain " + unterminatedBlockCommentDefect(literal) + ": " + literal);
                 }
                 return cond;
             }

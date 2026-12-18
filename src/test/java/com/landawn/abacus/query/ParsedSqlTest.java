@@ -3992,7 +3992,11 @@ public class ParsedSqlTest extends TestBase {
             final String update = "UPDATE account SET credit = credit --debit WHERE id = 42";
             assertEquals(update, ParsedSql.parse(update).parameterizedSql());
 
-            for (final String newline : List.of("\r", "\n", "\r\n")) {
+            // SQLite and CockroachDB keep WHERE inside the comment after a lone CR. Only LF and CRLF
+            // make the second binding visible under every reading.
+            assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("UPDATE account SET credit = :amount --debit /* :ignored */\rWHERE id = :id"));
+
+            for (final String newline : List.of("\n", "\r\n")) {
                 final String sql = "UPDATE account SET credit = :amount --debit /* :ignored */" + newline + "WHERE id = :id";
                 final ParsedSql parsed = ParsedSql.parse(sql);
                 assertEquals(sql.replace(":amount", "?").replace(":id", "?"), parsed.parameterizedSql());
@@ -4865,7 +4869,12 @@ public class ParsedSqlTest extends TestBase {
 
             assertCall("-- c\nSELECT :a", "SELECT ?", List.of("a"));
             assertCall("/* c */(SELECT :a)", "(SELECT ?)", List.of("a"));
-            assertCall("-- c\r(/*x*/WITH q AS (SELECT 1) SELECT :a FROM q)", "( WITH q AS (SELECT 1) SELECT ? FROM q)", List.of("a"));
+            assertCall("-- c\r\n(/*x*/WITH q AS (SELECT 1) SELECT :a FROM q)", "( WITH q AS (SELECT 1) SELECT ? FROM q)", List.of("a"));
+            // MySQL, SQLite and CockroachDB end "--" only at a LF, so after a lone CR the statement is comment text to them:
+            // the comment is kept through the LF (here the end), hides the verb, and the SQL is kept as written.
+            final String loneCr = "-- c\r(/*x*/WITH q AS (SELECT 1) SELECT :a FROM q)";
+            assertFalse(ParsedSql.parse(loneCr).isDataOperation());
+            assertEquals(loneCr, ParsedSql.parse(loneCr).parameterizedSql());
             // "/*/" opens a comment rather than closing one: the comment ends at the later "*/".
             assertCall("/*/ */ DELETE FROM t WHERE id = :id", "DELETE FROM t WHERE id = ?", List.of("id"));
             // A statement word glued to a quoted name, and a '#' comment, are left to the tokenizer.
@@ -7145,7 +7154,13 @@ public class ParsedSqlTest extends TestBase {
         assertEquals("UPDATE t SET a = 1 # c\r \nWHERE id = ?", parsed.parameterizedSql());
         assertEquals(1, parsed.parameterCount());
         // A '#' line before any SQL text is dropped, so nothing of it reaches the database.
-        assertEquals("SELECT a FROM t WHERE id = ?", ParsedSql.parse("# c\rSELECT a FROM t WHERE id = ?").parameterizedSql());
+        assertEquals("SELECT a FROM t WHERE id = ?", ParsedSql.parse("# c\nSELECT a FROM t WHERE id = ?").parameterizedSql());
+        // Ended by a lone CR with text after it, MySQL reads that text as comment up to the next LF (here: all of it), so
+        // dropping the line only up to the CR would run SQL MySQL never runs. The line holds the leading verb: no data
+        // operation is found and the SQL is kept as written.
+        final String hashLed = "# c\rSELECT a FROM t WHERE id = ?";
+        assertEquals(hashLed, ParsedSql.parse(hashLed).parameterizedSql());
+        assertFalse(ParsedSql.parse(hashLed).isDataOperation());
 
         // CRLF and LF still end the kept line where MySQL ends the comment.
         for (final String sql : List.of("UPDATE t SET a = 1 # note\r\nWHERE id = ?", "UPDATE t SET a = 1 # note\nWHERE id = ?")) {
@@ -7173,4 +7188,222 @@ public class ParsedSqlTest extends TestBase {
             assertOffsets(sql, sql.indexOf('?'));
         }
     }
+
+    // The statement tokenizer keeps a keyword glued to a quote in one token ("ESCAPE'|'", "THEN'a'"); after a MySQL
+    // charset introducer the '?' before it is still a placeholder, as with a space.
+    @Test
+    void testCharsetIntroducedPlaceholderBeforeKeywordGluedToQuote() {
+        for (final String sql : List.of("SELECT a FROM t WHERE name LIKE _utf8mb4 ? ESCAPE'|'", "SELECT a FROM t WHERE name = _utf8mb4 ? COLLATE'utf8mb4_bin'",
+                "SELECT CASE WHEN name = _utf8mb4 ? THEN'a' ELSE'b' END FROM t", "SELECT _utf8mb4 ? AS'x' FROM t", "SELECT _utf8mb4 ? AS`x` FROM t",
+                "SELECT a FROM t WHERE name = _utf8mb4 ? AND'x' = b", "SELECT a FROM t WHERE name LIKE _utf8mb4 ? ESCAPE CHAR(124)",
+                "SELECT a FROM t WHERE name LIKE _utf8mb4 ? ESCAPE _utf8mb4 '|'", "SELECT ARRAY[_x ? ESCAPE E'k'] FROM t")) {
+            assertEquals(1, ParsedSql.parse(sql).parameterCount(), sql);
+        }
+
+        // Prefixed and typed literals, and a column or function named escape, still follow a JSON operator.
+        for (final String sql : List.of("SELECT a FROM t WHERE doc ? E'k'", "SELECT a FROM t WHERE doc ? text'k'", "SELECT a FROM t WHERE doc ? U&'k'",
+                "SELECT a FROM t WHERE doc ? escape || 'x'", "SELECT a FROM t WHERE doc ? escape(x)", "SELECT a FROM t WHERE doc ? escape AND (a = b)",
+                "SELECT a FROM t WHERE doc ? escape IN (1, 2)", "SELECT ARRAY[doc ? E'k'] FROM t")) {
+            assertEquals(0, ParsedSql.parse(sql).parameterCount(), sql);
+        }
+    }
+
+    @Test
+    void testCharsetOperatorGluedToItsQuotedOperand() {
+        for (final String operator : List.of("MOD", "mod", "SOUNDS LIKE", "sounds like", "SOUNDS /* ok */ LIKE")) {
+            for (final String gap : List.of("", " ")) {
+                final String sql = "SELECT _utf8mb4 ? " + operator + gap + "'2'";
+                assertEquals(1, ParsedSql.parse(sql).parameterCount(), sql);
+                assertEquals(List.of("x"), new SubQuery(sql, List.of("x")).parameters(), sql);
+            }
+        }
+        assertEquals(0, ParsedSql.parse("SELECT doc ? mod FROM t").parameterCount());
+    }
+
+    // DIV, MOD, REGEXP and RLIKE are reserved in MySQL; SOUNDS LIKE and MEMBER OF are MySQL-only operators.
+    @Test
+    void testCharsetIntroducedPlaceholderBeforeMySqlKeywordOperator() {
+        for (final String sql : List.of("SELECT a FROM t WHERE name = _utf8mb4 ? REGEXP 'x'", "SELECT a FROM t WHERE _utf8mb4 ? RLIKE name",
+                "SELECT a FROM t WHERE name = _utf8mb4 ? DIV 2", "SELECT a FROM t WHERE name = _utf8mb4 ? MOD 2",
+                "SELECT a FROM t WHERE _utf8mb4 ? SOUNDS LIKE name", "SELECT a FROM t WHERE _utf8mb4 ? MEMBER OF (j)",
+                "SELECT a FROM t WHERE _utf8mb4 ? REGEXP'x'", "SELECT a FROM t WHERE _utf8mb4 ? NOT REGEXP name")) {
+            assertEquals(1, ParsedSql.parse(sql).parameterCount(), sql);
+        }
+
+        // A call, a column without a right operand, or an operand other than a charset introducer keeps the JSON operator.
+        for (final String sql : List.of("SELECT a FROM t WHERE doc ? mod(a, 2)", "SELECT a FROM t WHERE _c ? mod(a, 2)", "SELECT _c ? regexp FROM t",
+                "SELECT doc ? div x FROM t", "SELECT doc ? regexp FROM t", "SELECT a FROM t WHERE doc ? sounds")) {
+            assertEquals(0, ParsedSql.parse(sql).parameterCount(), sql);
+        }
+    }
+
+    // The MyBatis pass turns "#{x}[:a]" into "?[:a]", whose bracket alone reads as a bracket-quoted identifier; the
+    // named marker in the subscript must still trip the mixed-style guard.
+    @Test
+    void testIbatisSubscriptHoldingNamedMarkerIsMixedStyle() {
+        for (final String sql : List.of("SELECT #{x}[:a] FROM t", "SELECT #{x}[ :a ] FROM t", "SELECT #{x}[1, :a] FROM t", "SELECT #{x}['k', :a] FROM t",
+                "SELECT #{x}[:a], #{y} FROM t")) {
+            assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse(sql), sql);
+        }
+
+        final ParsedSql nested = ParsedSql.parse("SELECT #{x}[#{y}] FROM t");
+        assertEquals(List.of("x", "y"), nested.namedParameters());
+        assertEquals("SELECT ?[?] FROM t", nested.parameterizedSql());
+        assertEquals(List.of("x"), ParsedSql.parse("SELECT #{x:INT}[1] FROM t").namedParameters());
+        assertEquals(List.of("x"), ParsedSql.parse("SELECT #{x}['a:b'] FROM t").namedParameters());
+        assertEquals(List.of("key"), ParsedSql.parse("SELECT #{key}::[a :b] FROM t").namedParameters());
+    }
+
+    @Test
+    public void testParseRejectsDashCommentEndedByLoneCarriageReturnWithTextAfter() {
+        // MySQL, MariaDB, SQLite and CockroachDB end "--" only at '\n'; dropping the comment up to the '\r' widened the DELETE.
+        for (final String sql : List.of("DELETE FROM t WHERE id = ? -- only one row\r OR 1 = 1\n", "UPDATE t SET a = :a -- c\r, b = :b\nWHERE id = :id",
+                "SELECT a FROM t WHERE id = ? -- c\r AND 1 = 1\n", "UPDATE t SET a = a --x\r OR 1 = 1\nWHERE id = ?",
+                "DELETE FROM t WHERE id = ? -- c\r OR 1 = 1", "DELETE FROM t WHERE id = ? -- c\r \r x\n", "-- head\r SELECT 1\nDELETE FROM t WHERE id = ?",
+                "# head\r x\nUPDATE t SET a = ?")) {
+            assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse(sql), sql);
+        }
+
+        // A comment that hides the leading verb leaves no data operation: the SQL is kept as written, not rebuilt.
+        for (final String sql : List.of("/* x */ # head\r DELETE FROM t\nWHERE id = ?", "-- head\r DELETE FROM t\nWHERE id = ?")) {
+            assertEquals(sql, ParsedSql.parse(sql).parameterizedSql(), sql);
+            assertEquals(0, ParsedSql.parse(sql).parameterCount(), sql);
+        }
+
+        // CRLF, or only whitespace after the lone CR, reads the same everywhere.
+        assertEquals("DELETE FROM t WHERE id = ? OR 1 = 1", ParsedSql.parse("DELETE FROM t WHERE id = ? -- c\r\n OR 1 = 1").parameterizedSql());
+        assertEquals("DELETE FROM t WHERE id = ?", ParsedSql.parse("DELETE FROM t WHERE id = ? -- c\r  \n").parameterizedSql());
+        assertEquals("DELETE FROM t WHERE id = ? AND x = 1", ParsedSql.parse("DELETE FROM t WHERE id = ? -- c\r  \nAND x = 1").parameterizedSql());
+        assertEquals("DELETE FROM t WHERE id = ?", ParsedSql.parse("DELETE FROM t WHERE id = ? -- c\r").parameterizedSql());
+        assertEquals("UPDATE t SET a = a --x\r\nWHERE id = ?", ParsedSql.parse("UPDATE t SET a = a --x\r\nWHERE id = ?").parameterizedSql());
+        // A compact "--x" line is kept as written; with no later LF its comment reading runs to the end in the rebuild too.
+        assertEquals("UPDATE t SET a = a --x\r OR 1 = 1", ParsedSql.parse("UPDATE t SET a = a --x\r OR 1 = 1").parameterizedSql());
+    }
+
+    @Test
+    public void testParseAcceptsOnlyCommentsAfterLoneCarriageReturnOfDashComment() {
+        // Comments that every reading ends before the LF read as nothing whether the first comment ends at the CR or the LF
+        // (classic-Mac comment headers).
+        assertEquals("DELETE FROM t WHERE id = ?", ParsedSql.parse("DELETE FROM t WHERE id = ? -- a\r-- b\n").parameterizedSql());
+        assertEquals("DELETE FROM t WHERE id = ?", ParsedSql.parse("DELETE FROM t WHERE id = ? -- a\r/* b */\n").parameterizedSql());
+        assertEquals("DELETE FROM t WHERE id = ? AND x = 1", ParsedSql.parse("DELETE FROM t WHERE id = ? -- a\r -- b\r-- c\n AND x = 1").parameterizedSql());
+        final ParsedSql leading = ParsedSql.parse("-- a\r-- b\nDELETE FROM t WHERE id = ?");
+        assertEquals("DELETE FROM t WHERE id = ?", leading.parameterizedSql());
+        assertEquals(1, leading.parameterCount());
+        assertTrue(leading.isDataOperation());
+        // A kept '#' line after SQL text: only comments follow its lone CR, so it stays as written.
+        assertEquals("UPDATE t SET a = 1 # a\r-- b\nWHERE id = ?", ParsedSql.parse("UPDATE t SET a = 1 # a\r-- b\nWHERE id = ?").parameterizedSql());
+
+        // A compact "--x" line kept after SQL text keeps the LF after its lone CR, even with only whitespace or comments
+        // before it: SQLite and CockroachDB end the comment only there, so a collapsed LF lost the WHERE.
+        assertEquals("UPDATE t SET a = a --x\r  \nWHERE id = ?", ParsedSql.parse("UPDATE t SET a = a --x\r  \nWHERE id = ?").parameterizedSql());
+        assertEquals("UPDATE t SET a = a --x\r-- b\nWHERE id = ?", ParsedSql.parse("UPDATE t SET a = a --x\r-- b\nWHERE id = ?").parameterizedSql());
+        assertEquals(1, ParsedSql.parse("UPDATE t SET a = a --x\r-- b\nWHERE id = ?").parameterCount());
+
+        // Still ambiguous: text, a comment MySQL does not read as one ("--b"), an executable comment, a block comment
+        // running past the LF or holding a nested opener, a '#' (an operator to PostgreSQL), or text after a later CR.
+        for (final String sql : List.of("DELETE FROM t WHERE id = ? -- a\r-- b\r OR 1 = 1\n", "DELETE FROM t WHERE id = ? -- a\r--b ?\n",
+                "DELETE FROM t WHERE id = ? -- a\r/*! OR 1 = 1 */\n", "DELETE FROM t WHERE id = ? -- a\r/*+ x */ OR 1 = 1\n",
+                "DELETE FROM t WHERE id = ? -- a\r/* b\n */ OR 1 = 1", "DELETE FROM t WHERE id = ? -- a\r/* /* */ OR 1 = 1 */\n",
+                "DELETE FROM t WHERE id = ? -- a\r# b\n", "UPDATE t SET a = a --x\r-- b\r OR 1 = 1\nWHERE id = ?",
+                "UPDATE t SET a = 1 # a\r-- b\r OR 1 = 1\nWHERE id = ?", "-- a\r-- b\r SELECT 1\nDELETE FROM t WHERE id = ?")) {
+            assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse(sql), sql.replace("\r", "\\r").replace("\n", "\\n"));
+        }
+
+        // Many lone-CR comments on one line stay linear.
+        final String many = "DELETE FROM t WHERE id = ?" + " -- a\r".repeat(50_000) + "\n AND x = 1";
+        final String manyCompact = "UPDATE t SET a = a" + " --x\r".repeat(50_000) + " OR 1 = 1";
+        assertTimeoutPreemptively(java.time.Duration.ofSeconds(10), () -> {
+            assertEquals("DELETE FROM t WHERE id = ? AND x = 1", ParsedSql.parse(many).parameterizedSql());
+            assertEquals(0, ParsedSql.parse(manyCompact).parameterCount());
+        });
+    }
+
+    // Only MySQL's own charset names are introducers: "_doc" is an ordinary PostgreSQL column, so "_doc ? div hits" is the
+    // JSON operator with a column operand ("div") aliased "hits", not a placeholder mixed with ":id".
+    @Test
+    void testUnderscoreColumnBeforeMySqlKeywordWordIsNotCharsetIntroducer() {
+        for (final String sql : List.of("SELECT _doc ? div hits FROM t WHERE id = :id", "SELECT _doc ? regexp hits FROM t WHERE id = :id",
+                "SELECT _x ? mod m FROM t WHERE id = :id", "SELECT _utf8mb4x ? div hits FROM t WHERE id = :id",
+                "SELECT _utf ? rlike hits FROM t WHERE id = :id")) {
+            final ParsedSql parsed = ParsedSql.parse(sql);
+            assertEquals(List.of("id"), parsed.namedParameters(), sql);
+            assertEquals(1, parsed.parameterCount(), sql);
+        }
+
+        assertEquals(1, ParsedSql.parse("SELECT _doc ? div hits FROM t WHERE id = ?").parameterCount());
+
+        // Every MySQL charset name, in any case, still introduces the placeholder.
+        for (final String charset : List.of("_utf8mb4", "_UTF8MB4", "_utf8", "_utf8mb3", "_latin1", "_binary", "_ascii", "_gbk", "_hp8", "_macroman",
+                "_armscii8", "_utf16le", "_gb18030", "_Big5", "_sjis", "_ucs2", "_utf32", "_koi8r")) {
+            assertEquals(1, ParsedSql.parse("SELECT a FROM t WHERE name = " + charset + " ? DIV 2").parameterCount(), charset);
+            assertEquals(1, ParsedSql.parse("SELECT a FROM t WHERE name = " + charset + " ? REGEXP 'x'").parameterCount(), charset);
+        }
+    }
+
+    // After a charset introducer, DIV/MOD/REGEXP/RLIKE take any MySQL right operand: signed, negated, parenthesized or a
+    // user variable. Without an introducer, "doc ? mod(a, 2)" stays a JSON operator before a call.
+    @Test
+    void testCharsetIntroducedPlaceholderBeforeKeywordOperatorWithUnaryOrParenthesizedOperand() {
+        for (final String sql : List.of("SELECT _utf8mb4 ? DIV -2", "SELECT _utf8mb4 ? DIV +2", "SELECT _utf8mb4 ? MOD (n + 1)", "SELECT _utf8mb4 ? DIV ~n",
+                "SELECT _utf8mb4 ? MOD @v", "SELECT _utf8mb4 ? DIV !b", "SELECT a FROM t WHERE _latin1 ? REGEXP (b)",
+                "SELECT a FROM t WHERE _binary ? RLIKE -1", "SELECT _utf8mb4 ? mod /* c */ -2", "SELECT _utf8mb4 ? DIV 2", "SELECT _utf8mb4 ? MOD 3",
+                "SELECT _utf8mb4 ? DIV n")) {
+            assertEquals(1, ParsedSql.parse(sql).parameterCount(), sql);
+        }
+
+        for (final String sql : List.of("SELECT a FROM t WHERE doc ? mod(a, 2)", "SELECT a FROM t WHERE _c ? mod(a, 2)", "SELECT doc ? div -2 FROM t",
+                "SELECT _utf8mb4 ? regexp FROM t", "SELECT _utf8mb4 ? div")) {
+            assertEquals(0, ParsedSql.parse(sql).parameterCount(), sql);
+        }
+    }
+
+    @Test
+    void testCompactDashCommentWithBindingAfterLastCarriageReturn() {
+        for (final String marker : List.of("?", ":id", "#{id}")) {
+            for (final String dash : List.of("--x\r", "--x\r--y\r")) {
+                final String sql = "SELECT a FROM t WHERE x=" + marker + " " + dash + " AND y=" + marker;
+                final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse(sql), sql);
+                assertTrue(ex.getMessage().contains("lone carriage return"), ex.getMessage());
+            }
+            assertEquals(2, ParsedSql.parse("SELECT a FROM t WHERE x=" + marker + " --x\r\n AND y=" + marker).parameterCount());
+        }
+        assertEquals(1, ParsedSql.parse("SELECT a FROM t WHERE x=? --x\r AND y='?'").parameterCount());
+        assertEquals(1, ParsedSql.parse("SELECT a FROM t WHERE x=? --x\r AND y=':id'").parameterCount());
+        assertEquals(1, ParsedSql.parse("SELECT a FROM t WHERE x=? --x\r AND y=1").parameterCount());
+    }
+
+    @Test
+    void testCompactAndSpacedQualifiedCharsetNamesKeepJsonOperator() {
+        for (final String qualifier : List.of("t.", "t. ", "t . ", "t . /* gap */ ")) {
+            for (final String operand : List.of("div hits", "regexp hits", "mod(a, 2)")) {
+                final String sql = "SELECT " + qualifier + "_utf8mb4 ? " + operand + " FROM t WHERE id = :id";
+                final ParsedSql parsed = ParsedSql.parse(sql);
+                assertEquals(List.of("id"), parsed.namedParameters(), sql);
+                assertEquals(1, parsed.parameterCount(), sql);
+            }
+        }
+        assertEquals(1, ParsedSql.parse("SELECT _utf8mb4 ? DIV 2").parameterCount());
+    }
+
+    @Test
+    void testLikeCharsetMarkerBeforeParenthesizedEscape() {
+        final String prefix = "SELECT name FROM t WHERE name LIKE _utf8mb4 ? ESCAPE ";
+        for (final String escape : List.of("('|')", "(CHAR(124))", "((CHAR(124)))", "/* gap */ ('!')")) {
+            assertEquals(1, ParsedSql.parse(prefix + escape).parameterCount(), escape);
+        }
+        assertEquals(2, ParsedSql.parse(prefix + "(?)").parameterCount());
+        assertEquals(0, ParsedSql.parse("SELECT doc ? escape(x) FROM t").parameterCount());
+        assertEquals(0, ParsedSql.parse("SELECT _utf8mb4 ? escape(x) FROM t").parameterCount());
+    }
+
+    @Test
+    void testLoneCarriageReturnRejectsBothCasesOfMariaDbExecutableComment() {
+        for (final String prefix : List.of("/*m!", "/*M!", "/*!")) {
+            final String sql = "SELECT a FROM t WHERE x=? -- a\r" + prefix + " AND y=1 */\n AND z=2";
+            assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse(sql), sql);
+        }
+        assertEquals("SELECT a FROM t WHERE x=? AND z=2", ParsedSql.parse("SELECT a FROM t WHERE x=? -- a\r/*m ordinary */\n AND z=2").parameterizedSql());
+    }
+
 }

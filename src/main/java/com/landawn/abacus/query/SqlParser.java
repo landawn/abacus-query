@@ -1229,7 +1229,11 @@ public final class SqlParser {
      * ({@code flags # 4 WHERE id = 5}). Dropping them would change what the database runs (see
      * {@link #isRetainedHashCommentToken(String)} for the shape of a kept {@code '#'} line). A kept {@code '#'} line ended
      * by a lone carriage return runs through the next line feed, as MySQL reads the comment; {@link ParsedSql} rejects
-     * such a line if text follows the carriage return, which other databases read as SQL.
+     * such a line if text follows the carriage return, which other databases read as SQL. The same holds for a
+     * {@code --} comment and a {@code '#'} line before any SQL text: ended by a lone carriage return with text after it
+     * on the line, the comment is kept as one token through the next line feed (MySQL, SQLite and CockroachDB end it
+     * only there) instead of being dropped up to the carriage return, so {@link ParsedSql} rejects it (or, when it holds
+     * the statement's leading verb, finds no data operation and keeps the SQL as written).
      */
     static List<String> tokenizeForRebuild(final String sql) {
         return tokenize(sql, DEFAULT_TOKENIZER_CONFIG, TokenMode.PARAMETERS, -1, true);
@@ -1305,6 +1309,10 @@ public final class SqlParser {
         boolean sqlTextSeen = false;
         int sqlTextScan = 0;
         int partitionCommaSize = -1;
+        // Rebuild mode only: the first LF at or after the last lone CR that ended a line comment (-1: none; -2: not
+        // searched yet), and the end of a line already found to hold only comments after such a CR.
+        int lineFeedAfterLoneCr = -2;
+        int loneCrCommentsThrough = -1;
 
         for (int index = 0; index < sqlLength; index++) {
             if (tokens.size() >= sampleAt) {
@@ -1423,8 +1431,44 @@ public final class SqlParser {
                 } else if (forParameters && ch == '-' && !tokens.isEmpty() && !isMySqlDashCommentStart(sql, sqlLength, index)) {
                     // MySQL can read "--debit WHERE ..." as arithmetic. Dropping that line can remove a write
                     // restriction, so keep its text and terminator: comment dialects still ignore it.
-                    tokens.add(sql.substring(index, after));
-                    index = after - 1;
+                    // The text after a lone CR is kept as written too, but SQLite and CockroachDB read the comment up to
+                    // the next LF, which the rebuild would collapse into a space ("a --x\r OR 1 = 1\nWHERE id = ?" would lose
+                    // its WHERE there). So a line ended by a lone CR with a LF after it is kept through that LF as one
+                    // token, even when only whitespace or comments follow the CR ("a --x\r  \nWHERE id = ?" lost its WHERE
+                    // there too); ParsedSql rejects it if other text follows. Without a later LF the comment runs to the end
+                    // on SQLite and CockroachDB. ParsedSql checks for parameters in the remaining tokens.
+                    int through = -1;
+                    if (keepCodeComments && after == end + 1 && sql.charAt(end) == '\r') {
+                        if (lineFeedAfterLoneCr != -1 && lineFeedAfterLoneCr < after) {
+                            lineFeedAfterLoneCr = sql.indexOf('\n', after); // cached: "--x\r--x\r..." without a LF stays linear
+                        }
+                        through = lineFeedAfterLoneCr < 0 ? -1 : lineFeedAfterLoneCr + 1;
+                    }
+                    tokens.add(sql.substring(index, through < 0 ? after : through));
+                    index = (through < 0 ? after : through) - 1;
+                    continue;
+                }
+                int through = -1;
+                if (keepCodeComments && after == end + 1 && sql.charAt(end) == '\r' && after > loneCrCommentsThrough) {
+                    if (lineFeedAfterLoneCr != -1 && lineFeedAfterLoneCr < after) {
+                        lineFeedAfterLoneCr = sql.indexOf('\n', after);
+                    }
+                    final int lineEnd = lineFeedAfterLoneCr < 0 ? sqlLength : lineFeedAfterLoneCr;
+                    if (holdsOnlyCommentsUpTo(sql, after, lineEnd)) {
+                        // "-- a\r-- b\n": nothing but whitespace and comments every reading ends by the LF follows the CR, so
+                        // both readings agree; drop the comment as usual. Later comments of that line skip the rescan.
+                        loneCrCommentsThrough = lineEnd;
+                    } else {
+                        through = lineFeedAfterLoneCr < 0 ? sqlLength : lineFeedAfterLoneCr + 1;
+                    }
+                }
+                if (through >= 0) {
+                    // MySQL/MariaDB, SQLite and CockroachDB end a "--" comment (MySQL also a '#' line before any SQL text) only
+                    // at '\n'; other databases at this lone '\r'. Dropping the comment only up to the CR would turn its text
+                    // into SQL ("id = ? -- one row\r OR 1 = 1\n" -> "id = ? OR 1 = 1"), so keep the line through the next LF
+                    // as one comment token, which ParsedSql rejects (as it does a kept '#' line after SQL text).
+                    tokens.add(sql.substring(index, through));
+                    index = through - 1;
                     continue;
                 }
                 index = end - 1; // Reprocess the newline, including with custom whitespace separators.
@@ -1454,9 +1498,11 @@ public final class SqlParser {
                         continue;
                     }
                 }
-                if (keepCodeComments && keepComments == 0 && isCodeBlockComment(sql, index)) {
+                if ((keepCodeComments || mode == TokenMode.EXPRESSION || mode == TokenMode.POSTGRES_EXPRESSION) && keepComments == 0
+                        && isCodeBlockComment(sql, index)) {
                     // MySQL runs the text of "/*! ... */" and "/*M! ... */", and "/*+ ... */" carries optimizer
-                    // hints: dropping them would change the executed statement ("SET a = 1 /*! WHERE id = 5 */").
+                    // hints: dropping them would change the executed statement ("SET a = 1 /*! WHERE id = 5 */"). A rendered
+                    // expression keeps them too: "a = 1 AND /*!50001 b = 2 AND */ c = 3" must not lose "b = 2 AND" on MySQL.
                     final int after = close < 0 ? sqlLength : close + 2;
                     tokens.add(sql.substring(index, after));
                     index = after - 1;
@@ -2814,7 +2860,8 @@ public final class SqlParser {
         return tokenBounds(start < 0 ? len : start, len);
     }
 
-    private static int lineCommentEnd(final String sql, int index) {
+    /** First CR or LF at or after {@code index}, or the text length if neither occurs. */
+    static int lineCommentEnd(final String sql, int index) {
         // Scan both terminators together. Separate unbounded indexOf calls would repeatedly scan
         // the remaining SQL when a file uses only one newline convention, making many comments quadratic.
         while (index < sql.length()) {
@@ -2825,6 +2872,53 @@ public final class SqlParser {
             index++;
         }
         return index;
+    }
+
+    /**
+     * Whether {@code text[from, to)} (the rest of a line after a lone carriage return that ended a line comment, up to
+     * its line feed or the end of the text) holds only token whitespace and comments that every reading ends within
+     * it. MySQL, SQLite and CockroachDB read all of it as the comment the carriage return did not end; other databases
+     * read it as SQL, so it reads the same everywhere only if it is nothing there too ({@code -- a\r-- b\n}). Accepted:
+     * a {@code --} comment MySQL also reads as one (whitespace or a control character after the dashes; it runs to the
+     * next carriage return or line feed), and a block comment closed before {@code to} that holds no {@code /*} (its
+     * end would depend on nesting) and is not a MySQL executable comment or optimizer hint ({@code /*!}, {@code /*M!},
+     * {@code /*m!}, {@code /*+}). A {@code #} is an operator to PostgreSQL, so it is text here.
+     */
+    static boolean holdsOnlyCommentsUpTo(final String text, int from, final int to) {
+        while (from < to) {
+            final char ch = text.charAt(from);
+
+            if (isTokenWhitespace(ch)) {
+                from++;
+            } else if (ch == '-' && from + 1 < to && text.charAt(from + 1) == '-' && isMySqlDashCommentStart(text, to, from)) {
+                from += 2;
+                while (from < to && text.charAt(from) != '\r' && text.charAt(from) != '\n') {
+                    from++;
+                }
+            } else if (ch == '/' && from + 1 < to && text.charAt(from + 1) == '*') {
+                // Apply the tokenizer's executable-comment rule here too, including both /*M! and /*m!.
+                if (isCodeBlockComment(text, from)) {
+                    return false;
+                }
+
+                int k = from + 2;
+                while (k + 1 < to && !(text.charAt(k) == '*' && text.charAt(k + 1) == '/')) {
+                    if (text.charAt(k) == '/' && text.charAt(k + 1) == '*') {
+                        return false;
+                    }
+                    k++;
+                }
+
+                if (k + 1 >= to) {
+                    return false; // not closed on this line
+                }
+                from = k + 2;
+            } else {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static long tokenBounds(final int start, final int end) {
@@ -5137,8 +5231,13 @@ public final class SqlParser {
      * nested statement), no CockroachDB statement source in square brackets (a bracketed {@code INSERT}, {@code UPDATE},
      * {@code DELETE} or {@code UPSERT} with {@code RETURNING}, such as {@code ... FROM [DELETE ... RETURNING *]},
      * a bracketed {@code WITH} list followed by or holding a data-change verb, or a bracketed {@code EXPLAIN} of one (which
-     * {@code EXPLAIN ANALYZE} executes); a bracketed upsert without {@code RETURNING} yields no rows and is not
-     * rejected here), no procedure
+     * {@code EXPLAIN ANALYZE} executes), or a bracketed row-returning statement of another kind, such as
+     * {@code [CALL p(1)]}, {@code [EXPORT INTO CSV '...' FROM TABLE t]}, {@code [BACKUP INTO '...']},
+     * {@code [RESTORE ... FROM ...]}, {@code [IMPORT INTO ...]}, {@code [ALTER TABLE t SPLIT AT ...]} or
+     * {@code [PAUSE JOBS ...]}, recognized by its first word together with the words of that statement right after it
+     * ({@code CALL name(}, {@code EXPORT INTO}, ...) so that bracketed names and tags such as {@code [Export Date]},
+     * {@code [Export To Excel]} or {@code [Call Time]} stay accepted; a bracketed upsert without
+     * {@code RETURNING} yields no rows and is not rejected here), no procedure
      * invocation ({@code CALL}, JDBC
      * {@code {call ...}} / {@code {? = call ...}}, {@code EXEC} or {@code EXECUTE}), and no standalone
      * {@code SELECT ... INTO ...} clause. The {@code INTO} check is limited to the SELECT list
@@ -5469,8 +5568,13 @@ public final class SqlParser {
      *       {@code INSERT} ({@code FROM FINAL TABLE (INSERT ...)}) is accepted like a top-level one;</li>
      *   <li>a CockroachDB statement source in square brackets: a bracketed {@code UPDATE}, {@code DELETE} or
      *       {@code UPSERT} with {@code RETURNING} ({@code SELECT * FROM [DELETE ... RETURNING *]}), a bracketed
-     *       {@code WITH} or {@code EXPLAIN} with a data-change verb other than {@code INSERT}, or a bracketed {@code INSERT}
-     *       with an {@code UPDATE} word (an upsert);
+     *       {@code WITH} or {@code EXPLAIN} with a data-change verb other than {@code INSERT}, a bracketed {@code INSERT}
+     *       with an {@code UPDATE} word (an upsert), or a bracketed row-returning statement of another kind
+     *       ({@code [CALL p(1)]}, {@code [EXPORT INTO ...]}, {@code [BACKUP INTO ...]}, {@code [RESTORE ... FROM ...]},
+     *       {@code [IMPORT INTO ...]}, {@code [ALTER TABLE t SPLIT AT ...]}, {@code [PAUSE JOBS ...]}), recognized by its
+     *       first word together with the words of that statement right after it ({@code CALL name(},
+     *       {@code EXPORT INTO}, ...), so that bracketed names and tags such as {@code [Export Date]} or
+     *       {@code [Export To Excel]} stay accepted;
      *       no lexical reading models CockroachDB exactly, so these are matched in the raw text, even inside a
      *       literal or comment;</li>
      *   <li>a procedure invocation introduced by {@code CALL}, JDBC {@code {call ...}} /
@@ -5901,8 +6005,18 @@ public final class SqlParser {
      *     {@code MERGE} or, unless {@code allowInsert}, {@code INSERT}) in its region (the statement after a CTE list, a
      *     data-modifying CTE, or the statement {@code EXPLAIN ANALYZE} executes, none of which needs {@code RETURNING});</li>
      * <li>{@code INSERT} under {@code allowInsert} with an {@code UPDATE} word in its region
-     *     ({@code ON CONFLICT ... DO UPDATE}), an upsert as at the top level.</li>
+     *     ({@code ON CONFLICT ... DO UPDATE}), an upsert as at the top level;</li>
+     * <li>{@code CALL p(...)} (a procedure with {@code OUT} parameters returns a row), and {@code EXPORT},
+     *     {@code BACKUP}, {@code RESTORE}, {@code IMPORT}, {@code ALTER}, {@code CANCEL}, {@code PAUSE}, {@code RESUME},
+     *     {@code CREATE}, {@code EXPERIMENTAL}, {@code CHECK} or {@code EXECUTE} followed by the words of that statement
+     *     (see {@link #isNonDmlStatementSource}): CockroachDB builds any statement that returns columns as a source
+     *     ({@code [EXPORT INTO CSV '...' FROM TABLE t]}, {@code [RESTORE ... FROM ...]},
+     *     {@code [ALTER TABLE t SPLIT AT ...]}, {@code [PAUSE JOBS ...]}).</li>
      * </ul>
+     * Unlike the top-level allowlist this is a blocklist, because the first word alone cannot tell a statement from a
+     * bracketed SQL Server/SQLite name ({@code [Order Id]}); the words right after a non-DML verb do
+     * ({@code [Export Date]}, {@code [Export To Excel]}, {@code [Call Time]} and {@code [Restore Point]} stay accepted,
+     * and so do such bracketed tags inside string literals and comments, {@code '[Export to CSV] failed'}).
      * The region ends at the next {@code ]} unless a quote, {@code [}, dollar quote or comment opener comes first, which
      * could hide the real end of the statement; it then runs to the end of the text. A bracketed SQL Server/SQLite name
      * such as {@code [Update Date]} or {@code [update-date]} therefore stays accepted. A word glued to a preceding numeric
@@ -5918,7 +6032,7 @@ public final class SqlParser {
         // above end it at a lone '\r' too, so "[--\rSELECT 1\nDELETE ... RETURNING *]" would show them SELECT while
         // CockroachDB starts the statement at DELETE. Only text holding both a '\r' and a "--" can read differently.
         final RawCommentSkipper cockroach = hasLoneCrWithDash ? new RawCommentSkipper(sql, true, false) : null;
-        final BracketStatementMemo statementMemo = new BracketStatementMemo();
+        final BracketStatementMemo statementMemo = new BracketStatementMemo(sql, hasLoneCrWithDash);
 
         for (int open = sql.indexOf('['), nextOpen; open >= 0; open = nextOpen) {
             nextOpen = sql.indexOf('[', open + 1);
@@ -5960,11 +6074,25 @@ public final class SqlParser {
         }
 
         final int end = identifierEnd(sql, start);
-        final boolean with = matchesToken(sql, start, end, "WITH", false) || matchesToken(sql, start, end, "EXPLAIN", false);
-        final boolean upsertCheck = allowInsert && matchesToken(sql, start, end, "INSERT", false);
+        final int vetoMask;
 
-        if (!(with || upsertCheck || matchesToken(sql, start, end, "UPDATE", false) || matchesToken(sql, start, end, "DELETE", false)
-                || matchesToken(sql, start, end, "UPSERT", false) || !allowInsert && matchesToken(sql, start, end, "INSERT", false))) {
+        if (matchesToken(sql, start, end, "WITH", false) || matchesToken(sql, start, end, "EXPLAIN", false)) {
+            vetoMask = (1 << BRACKET_WORD_UPDATE) | (1 << BRACKET_WORD_OTHER_VERB) | (allowInsert ? 0 : 1 << BRACKET_WORD_INSERT);
+        } else if (matchesToken(sql, start, end, "INSERT", false)) {
+            vetoMask = 1 << (allowInsert ? BRACKET_WORD_UPDATE : BRACKET_WORD_RETURNING); // an upsert, or INSERT ... RETURNING
+        } else if (matchesToken(sql, start, end, "UPDATE", false) || matchesToken(sql, start, end, "DELETE", false)
+                || matchesToken(sql, start, end, "UPSERT", false)) {
+            vetoMask = 1 << BRACKET_WORD_RETURNING;
+        } else {
+            vetoMask = 0;
+        }
+
+        // Non-DML statements that return rows (EXPORT writes files, RESTORE/IMPORT write tables, ALTER ... SPLIT AT,
+        // PAUSE JOBS ..., CALL p(...)). Their own grammar right after the verb separates them from bracketed names and
+        // tags such as "[Export Date]", "[Cancel All]" or "'[Export to CSV] failed'".
+        final String nonDmlVerb = vetoMask == 0 ? matchingBracketWord(sql, start, end, BRACKET_NON_DML_VERBS) : null;
+
+        if (vetoMask == 0 && nonDmlVerb == null) {
             if (nextOpen >= 0 && start > nextOpen) {
                 // A start before the next '[' cannot recur. Remember comment-skipping jumps past long nonkeywords;
                 // qualifying verbs instead share region summaries, including regions whose first words differ.
@@ -5980,10 +6108,20 @@ public final class SqlParser {
             return false;
         }
 
-        final int seen = memo.wordKindsAfter(sql, end);
-        final boolean statementSource = with
-                ? (seen & ((1 << BRACKET_WORD_UPDATE) | (1 << BRACKET_WORD_OTHER_VERB) | (allowInsert ? 0 : 1 << BRACKET_WORD_INSERT))) != 0
-                : (seen & (1 << (upsertCheck ? BRACKET_WORD_UPDATE : BRACKET_WORD_RETURNING))) != 0;
+        if (nonDmlVerb != null && memo.acceptedNonDmlStarts != null && memo.acceptedNonDmlStarts.contains(start)) {
+            return false;
+        }
+
+        final boolean statementSource = nonDmlVerb != null ? isNonDmlStatementSource(sql, nonDmlVerb, end, memo)
+                : (memo.wordKindsAfter(sql, end) & vetoMask) != 0;
+        if (!statementSource && nonDmlVerb != null && nextOpen >= 0 && start > nextOpen) {
+            // The comment readings can alternate between a few starts for every later '[' ("[--[--...\rEXPORT ...\nEXPORT"),
+            // and the words after a non-DML verb are matched without a region summary, so remember those that can recur.
+            if (memo.acceptedNonDmlStarts == null) {
+                memo.acceptedNonDmlStarts = new HashSet<>();
+            }
+            memo.acceptedNonDmlStarts.add(start);
+        }
         if (!statementSource) {
             memo.lastStatementStart = start;
         }
@@ -5995,8 +6133,33 @@ public final class SqlParser {
         private int lastStatementStart = -1; // the last qualifying first word whose region did not trigger a veto
         private int lastRepeatedStart = -1;
         private Set<Integer> repeatedStarts; // only nonkeyword starts that can recur after comment-skipping jumps
+        private Set<Integer> acceptedNonDmlStarts; // non-DML verb starts that can recur and were found not to be sources
         private BracketRegion region; // one reusable summary suffices for ordinary, disjoint bracketed names
         private TreeMap<Integer, BracketRegion> regions; // keyed by physical stop; only needed for live disjoint regions
+        private final int[] found = new int[BRACKET_WORD_KINDS]; // scratch: last word positions of the current scan
+        private final String sql;
+        private final boolean hasLoneCrWithDash;
+        private RawCommentSkipper[] gapSkippers; // lazy: whitespace and comments between a non-DML verb and its words
+
+        BracketStatementMemo(final String sql, final boolean hasLoneCrWithDash) {
+            this.sql = sql;
+            this.hasLoneCrWithDash = hasLoneCrWithDash;
+        }
+
+        /**
+         * One skipper per comment reading of the region scan (not nesting, nesting, and CockroachDB's own when a
+         * {@code --} comment may end at a lone CR); none skips parentheses. A verb's words are matched under each, so
+         * the check fails closed wherever the readings disagree.
+         */
+        RawCommentSkipper[] gapSkippers() {
+            if (gapSkippers == null) {
+                final RawCommentSkipper flat = new RawCommentSkipper(sql, false, true, false);
+                final RawCommentSkipper nesting = new RawCommentSkipper(sql, true, true, false);
+                gapSkippers = hasLoneCrWithDash ? new RawCommentSkipper[] { flat, nesting, new RawCommentSkipper(sql, true, false, false) }
+                        : new RawCommentSkipper[] { flat, nesting };
+            }
+            return gapSkippers;
+        }
 
         /** Future first words cannot precede the next raw bracket, even under the nesting comment reading. */
         void discardBefore(final int fromIndex) {
@@ -6043,24 +6206,19 @@ public final class SqlParser {
 
             final int len = sql.length();
             final int limit = suffix == null ? len : suffix.from;
-            int returning = -1;
-            int update = -1;
-            int otherVerb = -1;
-            int insert = -1;
+            final int[] last = found;
+            Arrays.fill(last, -1);
             int numberEnd = -1;
             int i = fromIndex;
 
             while (i < limit && sql.charAt(i) != ']' && !opensRawRegion(sql, i)) {
-                if (Character.isLetter(sql.charAt(i)) && (!isIdentifierChar(sql.charAt(i - 1)) || i == numberEnd)) {
+                final char ch = sql.charAt(i);
+
+                if (Character.isLetter(ch) && (!isIdentifierChar(sql.charAt(i - 1)) || i == numberEnd)) {
                     final int end = identifierEnd(sql, i);
-                    switch (bracketWordKind(sql, i, end)) {
-                        case BRACKET_WORD_RETURNING -> returning = i;
-                        case BRACKET_WORD_UPDATE -> update = i;
-                        case BRACKET_WORD_OTHER_VERB -> otherVerb = i;
-                        case BRACKET_WORD_INSERT -> insert = i;
-                        default -> {
-                            // An ordinary identifier contributes no statement-source word.
-                        }
+                    final int kind = bracketWordKind(sql, i, end);
+                    if (kind >= 0) {
+                        last[kind] = i; // An ordinary identifier contributes no statement-source word.
                     }
                     i = end;
                 } else if (isNumericLiteralStart(sql, i)) {
@@ -6075,10 +6233,9 @@ public final class SqlParser {
             if (suffix != null && i == suffix.from) {
                 // Extending the covered prefix leaves its physical stop (and any index key) unchanged.
                 suffix.from = fromIndex;
-                suffix.returning = Math.max(returning, suffix.returning);
-                suffix.update = Math.max(update, suffix.update);
-                suffix.otherVerb = Math.max(otherVerb, suffix.otherVerb);
-                suffix.insert = Math.max(insert, suffix.insert);
+                for (int kind = 0; kind < BRACKET_WORD_KINDS; kind++) {
+                    suffix.last[kind] = Math.max(last[kind], suffix.last[kind]);
+                }
                 region = suffix;
             } else {
                 if (i < len && sql.charAt(i) != ']') {
@@ -6087,10 +6244,7 @@ public final class SqlParser {
                     if (lastWords == null) {
                         lastWords = lastBracketWordPositions(sql);
                     }
-                    returning = lastWords[BRACKET_WORD_RETURNING];
-                    update = lastWords[BRACKET_WORD_UPDATE];
-                    otherVerb = lastWords[BRACKET_WORD_OTHER_VERB];
-                    insert = lastWords[BRACKET_WORD_INSERT];
+                    System.arraycopy(lastWords, 0, last, 0, BRACKET_WORD_KINDS);
                 }
 
                 if (regions == null && region != null && region.from >= 0) {
@@ -6102,10 +6256,7 @@ public final class SqlParser {
                 }
                 region.from = fromIndex;
                 region.stop = i;
-                region.returning = returning;
-                region.update = update;
-                region.otherVerb = otherVerb;
-                region.insert = insert;
+                System.arraycopy(last, 0, region.last, 0, BRACKET_WORD_KINDS);
                 if (regions != null) {
                     regions.put(region.stop, region);
                 }
@@ -6119,14 +6270,16 @@ public final class SqlParser {
     private static final class BracketRegion {
         private int from = -1;
         private int stop;
-        private int returning;
-        private int update;
-        private int otherVerb;
-        private int insert;
+        private final int[] last = new int[BRACKET_WORD_KINDS]; // last start position of each bracketWordKind, or -1
 
         int wordKindsAfter(final int fromIndex) {
-            return (returning >= fromIndex ? 1 << BRACKET_WORD_RETURNING : 0) | (update >= fromIndex ? 1 << BRACKET_WORD_UPDATE : 0)
-                    | (otherVerb >= fromIndex ? 1 << BRACKET_WORD_OTHER_VERB : 0) | (insert >= fromIndex ? 1 << BRACKET_WORD_INSERT : 0);
+            int kinds = 0;
+            for (int kind = 0; kind < BRACKET_WORD_KINDS; kind++) {
+                if (last[kind] >= fromIndex) {
+                    kinds |= 1 << kind;
+                }
+            }
+            return kinds;
         }
     }
 
@@ -6134,6 +6287,264 @@ public final class SqlParser {
     private static final int BRACKET_WORD_UPDATE = 1;
     private static final int BRACKET_WORD_OTHER_VERB = 2; // DELETE, UPSERT, MERGE
     private static final int BRACKET_WORD_INSERT = 3;
+    private static final int BRACKET_WORD_INTO_TO = 4; // INTO or TO, after BACKUP and its targets
+    private static final int BRACKET_WORD_FROM = 5; // FROM, after RESTORE and its targets
+    private static final int BRACKET_WORD_SPLIT = 6; // SPLIT, UNSPLIT, SCATTER, RELOCATE or EXPERIMENTAL_RELOCATE, after ALTER TABLE ...
+    private static final int BRACKET_WORD_KINDS = 7;
+
+    /**
+     * First words of CockroachDB statements other than DML that can return rows, and so run as a {@code [...]} source.
+     * Each is vetoed only when its own grammar follows (see {@link #isNonDmlStatementSource}).
+     */
+    private static final String[] BRACKET_NON_DML_VERBS = { "EXPORT", "IMPORT", "BACKUP", "RESTORE", "ALTER", "CANCEL", "PAUSE", "RESUME", "CREATE",
+            "EXPERIMENTAL", "CHECK", "CALL", "EXECUTE", "EXEC" };
+
+    private static final String[] BRACKET_IMPORT_WORDS = { "INTO", "TABLE", "PGDUMP", "MYSQLDUMP" };
+    private static final String[] BRACKET_ALTER_OBJECT_WORDS = { "TABLE", "INDEX", "RANGE", "PARTITION", "MATERIALIZED" };
+    private static final String[] BRACKET_JOB_WORDS = { "JOB", "JOBS", "QUERY", "QUERIES", "SESSION", "SESSIONS", "SCHEDULE", "SCHEDULES" };
+    private static final String[] BRACKET_SPLIT_WORDS = { "SPLIT", "UNSPLIT", "SCATTER", "RELOCATE", "EXPERIMENTAL_RELOCATE" };
+
+    /** Whether {@code sql[start, end)} equals one of {@code words}, case-insensitively (Unicode folding, to fail closed). */
+    private static boolean matchesAnyBracketWord(final String sql, final int start, final int end, final String[] words) {
+        return matchingBracketWord(sql, start, end, words) != null;
+    }
+
+    /** The element of {@code words} that {@code sql[start, end)} equals as {@link #matchesAnyBracketWord} matches, or {@code null}. */
+    private static String matchingBracketWord(final String sql, final int start, final int end, final String[] words) {
+        for (final String word : words) {
+            if (matchesToken(sql, start, end, word, false)) {
+                return word;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Whether the non-DML CockroachDB statement verb {@code verb} (ending at {@code verbEnd}) is followed by that
+     * statement's own grammar under any comment reading, so that the bracketed region runs as a row source. Matching
+     * the next words, rather than a companion anywhere in the region, keeps bracketed names, and bracketed tags in
+     * string literals and comments, accepted: {@code [Export To Excel]}, {@code [Cancel All]}, {@code [Backup To Cloud]},
+     * {@code [Call's Total]}, {@code '[Export to CSV] failed'}, {@code '[Call (555) 123-4567]'}. Vetoed:
+     * <ul>
+     * <li>{@code EXPORT INTO}; {@code IMPORT INTO|TABLE|PGDUMP|MYSQLDUMP}; {@code CREATE CHANGEFEED|SCHEDULE};
+     *     {@code EXPERIMENTAL CHANGEFEED|SCRUB};</li>
+     * <li>{@code BACKUP INTO|TO} and {@code RESTORE FROM} followed by a value (a literal, placeholder, list or
+     *     {@code LATEST}, not a plain word), or followed by targets ({@code BACKUP TABLE t}, {@code BACKUP t}) and a
+     *     later {@code INTO}/{@code TO}, respectively {@code FROM}, in the region (any target token, {@code _t} and
+     *     {@code "t"} included, to fail closed);</li>
+     * <li>{@code ALTER TABLE|INDEX|RANGE|PARTITION|MATERIALIZED} with a later {@code SPLIT}, {@code UNSPLIT},
+     *     {@code SCATTER}, {@code RELOCATE} or {@code EXPERIMENTAL_RELOCATE} in the region;</li>
+     * <li>{@code CANCEL|PAUSE|RESUME JOB(S)|QUER(Y|IES)|SESSION(S)|SCHEDULE(S)} with an operand, and
+     *     {@code CANCEL|PAUSE|RESUME ALL <type> JOBS} (any type name: {@code _x}, {@code "x"});</li>
+     * <li>{@code CHECK EXTERNAL CONNECTION} followed by a value;</li>
+     * <li>{@code CALL}, {@code EXECUTE} or {@code EXEC} followed by a (possibly qualified) routine name and its
+     *     {@code (} (a quoted name part fails closed). {@code EXECUTE p} without arguments cannot be told from a name
+     *     such as {@code [Execute Time]} and stays accepted.</li>
+     * </ul>
+     */
+    private static boolean isNonDmlStatementSource(final String sql, final String verb, final int verbEnd, final BracketStatementMemo memo) {
+        for (final RawCommentSkipper gap : memo.gapSkippers()) {
+            if (isNonDmlStatementSource(sql, verb, verbEnd, gap, memo)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isNonDmlStatementSource(final String sql, final String verb, final int verbEnd, final RawCommentSkipper gap,
+            final BracketStatementMemo memo) {
+        final int word = gap.skip(verbEnd);
+
+        if ("CALL".equals(verb) || "EXECUTE".equals(verb) || "EXEC".equals(verb)) {
+            return startsRoutineCall(sql, word, gap);
+        }
+
+        if ("BACKUP".equals(verb) || "RESTORE".equals(verb)) {
+            return isBackupOrRestoreSource(sql, "BACKUP".equals(verb), word, gap, memo);
+        }
+
+        if (word >= sql.length() || !Character.isLetter(sql.charAt(word))) {
+            return false;
+        }
+
+        final int wordEnd = identifierEnd(sql, word);
+
+        switch (verb) {
+            case "EXPORT":
+                return matchesToken(sql, word, wordEnd, "INTO", false);
+            case "IMPORT":
+                return matchesAnyBracketWord(sql, word, wordEnd, BRACKET_IMPORT_WORDS);
+            case "ALTER":
+                return matchesAnyBracketWord(sql, word, wordEnd, BRACKET_ALTER_OBJECT_WORDS)
+                        && (memo.wordKindsAfter(sql, wordEnd) & (1 << BRACKET_WORD_SPLIT)) != 0;
+            case "CANCEL", "PAUSE", "RESUME":
+                if (matchesAnyBracketWord(sql, word, wordEnd, BRACKET_JOB_WORDS)) {
+                    final int operand = gap.skip(wordEnd);
+                    return operand < sql.length() && sql.charAt(operand) != ']';
+                }
+                if (matchesToken(sql, word, wordEnd, "ALL", false)) {
+                    // The job type is any name, not only a letter-led word: "ALL _x JOBS", "ALL \"x\" JOBS" (fail closed).
+                    final int type = gap.skip(wordEnd);
+                    if (type < sql.length() && sql.charAt(type) != ']') {
+                        final int jobs = gap.skip(bracketOperandEnd(sql, type, gap));
+                        return jobs < sql.length() && Character.isLetter(sql.charAt(jobs)) && matchesToken(sql, jobs, identifierEnd(sql, jobs), "JOBS", false);
+                    }
+                }
+                return false;
+            case "CREATE":
+                return matchesToken(sql, word, wordEnd, "CHANGEFEED", false) || matchesToken(sql, word, wordEnd, "SCHEDULE", false);
+            case "EXPERIMENTAL":
+                return matchesToken(sql, word, wordEnd, "CHANGEFEED", false) || matchesToken(sql, word, wordEnd, "SCRUB", false);
+            case "CHECK":
+                if (matchesToken(sql, word, wordEnd, "EXTERNAL", false)) {
+                    final int connection = gap.skip(wordEnd);
+                    if (connection < sql.length() && Character.isLetter(sql.charAt(connection))) {
+                        final int connectionEnd = identifierEnd(sql, connection);
+                        return matchesToken(sql, connection, connectionEnd, "CONNECTION", false) && isBracketStatementValue(sql, gap.skip(connectionEnd));
+                    }
+                }
+                return false;
+            default:
+                return false;
+        }
+    }
+
+    /**
+     * {@code BACKUP INTO|TO <value>} or {@code RESTORE FROM <value>}, or a first target followed by a later
+     * {@code INTO}/{@code TO} (respectively {@code FROM}) in the region. The target is any token but the end of the
+     * region: CockroachDB names may start with {@code _} ({@code BACKUP _sales INTO 'x'}) or be quoted
+     * ({@code RESTORE "t" FROM 'x'}), so requiring a letter there reopened the veto (fail closed instead).
+     */
+    private static boolean isBackupOrRestoreSource(final String sql, final boolean backup, final int word, final RawCommentSkipper gap,
+            final BracketStatementMemo memo) {
+        if (word >= sql.length() || sql.charAt(word) == ']') {
+            return false;
+        }
+
+        int target = word;
+        if (Character.isLetter(sql.charAt(word))) {
+            final int wordEnd = identifierEnd(sql, word);
+            target = gap.skip(wordEnd);
+            if (backup ? matchesToken(sql, word, wordEnd, "INTO", false) || matchesToken(sql, word, wordEnd, "TO", false)
+                    : matchesToken(sql, word, wordEnd, "FROM", false)) {
+                return isBracketStatementValue(sql, target);
+            }
+        }
+
+        // A quote anywhere in the target list can contain ']' (RESTORE TABLE a, "b]c" FROM ...).
+        // Skip each quoted operand, so [Restore snapshot for "today"] stops at its own closing
+        // bracket instead of borrowing FROM from the enclosing SELECT.
+        final int kind = backup ? BRACKET_WORD_INTO_TO : BRACKET_WORD_FROM;
+        while (target < sql.length() && sql.charAt(target) != ']') {
+            final char ch = sql.charAt(target);
+            if (ch == '"' || ch == '\'') {
+                final int start = target;
+                target = gap.skip(bracketOperandEnd(sql, start, gap));
+                // A nested raw bracket can start another scan in the same text. Resume the cached
+                // scan after this operand to avoid repeatedly walking an overlapping suffix.
+                if (sql.indexOf('[', start + 1, target) >= 0) {
+                    break;
+                }
+            } else if (opensRawRegion(sql, target)) {
+                break;
+            } else if (isNumericLiteralStart(sql, target)) {
+                target = numericLiteralEnd(sql, target, false);
+            } else if (isIdentifierChar(ch)) {
+                final int end = identifierEnd(sql, target);
+                if (bracketWordKind(sql, target, end) == kind) {
+                    return true;
+                }
+                target = end;
+            } else {
+                target = ch == '(' ? gap.skip(target + 1) : target + 1;
+            }
+        }
+        return target < sql.length() && sql.charAt(target) != ']' && (memo.wordKindsAfter(sql, target) & (1 << kind)) != 0;
+    }
+
+    /**
+     * The end of the (possibly dotted) name or operand token at {@code index}, which is not the end of the text: a
+     * {@code "..."} or {@code '...'} part (a doubled quote escapes; unterminated, the end of the text), a run of
+     * identifier characters ({@code _x}, {@code $1}, {@code 1x}), or else the single character. Scanning a quoted part
+     * stops at the first lone closing quote, so the scans from distinct starts stay linear in total.
+     */
+    private static int bracketOperandEnd(final String sql, int index, final RawCommentSkipper gap) {
+        final int len = sql.length();
+
+        while (true) {
+            final char ch = sql.charAt(index);
+            int end;
+
+            if (ch == '"' || ch == '\'') {
+                end = index + 1;
+                while (end < len && (sql.charAt(end) != ch || end + 1 < len && sql.charAt(end + 1) == ch)) {
+                    end += sql.charAt(end) == ch ? 2 : 1;
+                }
+                end = Math.min(end + 1, len);
+            } else if (isIdentifierChar(ch)) {
+                end = identifierEnd(sql, index);
+            } else {
+                end = index + 1;
+            }
+
+            final int dot = gap.skip(end);
+            if (dot >= len || sql.charAt(dot) != '.') {
+                return end;
+            }
+
+            final int part = gap.skip(dot + 1);
+            if (part >= len || sql.charAt(part) == ']') {
+                return end;
+            }
+
+            index = part;
+        }
+    }
+
+    /**
+     * Whether a value of a CockroachDB statement starts at {@code index}: anything but the end of the text, a
+     * {@code ]} or a plain word, which only a bracketed name such as {@code [Backup To Cloud]} has there; the word
+     * {@code LATEST} ({@code RESTORE FROM LATEST IN ...}) and a prefixed string ({@code e'...'}) are values.
+     */
+    private static boolean isBracketStatementValue(final String sql, final int index) {
+        if (index >= sql.length() || sql.charAt(index) == ']') {
+            return false;
+        }
+
+        if (!Character.isLetter(sql.charAt(index))) {
+            return true; // a string, placeholder ($1) or parenthesized list
+        }
+
+        final int end = identifierEnd(sql, index);
+        return matchesToken(sql, index, end, "LATEST", false) || end < sql.length() && sql.charAt(end) == '\'';
+    }
+
+    /**
+     * Whether a routine call ({@code name(}, {@code schema.name (}) starts at {@code index}, the word after
+     * {@code CALL}/{@code EXECUTE}. A name with no {@code (} after it ({@code [Call Time]}) or no name at all
+     * ({@code [Call (Mobile)]}, {@code [Call's Total]}) is not one; a quoted name part fails closed.
+     */
+    private static boolean startsRoutineCall(final String sql, int index, final RawCommentSkipper gap) {
+        while (index < sql.length()) {
+            final char ch = sql.charAt(index);
+
+            if (ch == '"') {
+                return true;
+            } else if (!Character.isLetter(ch) && ch != '_') {
+                return false;
+            }
+
+            final int next = gap.skip(identifierEnd(sql, index));
+
+            if (next >= sql.length() || sql.charAt(next) != '.') {
+                return next < sql.length() && sql.charAt(next) == '(';
+            }
+
+            index = gap.skip(next + 1);
+        }
+
+        return false;
+    }
 
     private static int bracketWordKind(final String sql, final int start, final int end) {
         if (matchesToken(sql, start, end, "RETURNING", false)) {
@@ -6145,6 +6556,12 @@ public final class SqlParser {
             return BRACKET_WORD_OTHER_VERB;
         } else if (matchesToken(sql, start, end, "INSERT", false)) {
             return BRACKET_WORD_INSERT;
+        } else if (matchesToken(sql, start, end, "INTO", false) || matchesToken(sql, start, end, "TO", false)) {
+            return BRACKET_WORD_INTO_TO;
+        } else if (matchesToken(sql, start, end, "FROM", false)) {
+            return BRACKET_WORD_FROM;
+        } else if (matchesAnyBracketWord(sql, start, end, BRACKET_SPLIT_WORDS)) {
+            return BRACKET_WORD_SPLIT;
         }
 
         return -1;
@@ -6152,7 +6569,8 @@ public final class SqlParser {
 
     /** The last start position of each {@link #bracketWordKind} word in the raw text, or -1. */
     private static int[] lastBracketWordPositions(final String sql) {
-        final int[] last = { -1, -1, -1, -1 };
+        final int[] last = new int[BRACKET_WORD_KINDS];
+        Arrays.fill(last, -1);
         int numberEnd = -1;
         int i = 0;
 
@@ -6186,7 +6604,8 @@ public final class SqlParser {
     }
 
     /**
-     * Skips whitespace (in the lenient sense of {@link #isLenientWhitespace}), opening parentheses, {@code /*...*}{@code /} and {@code --}
+     * Skips whitespace (in the lenient sense of {@link #isLenientWhitespace}), opening parentheses (unless built without
+     * {@code skipsParentheses}), {@code /*...*}{@code /} and {@code --}
      * comments in raw text, read independently of any dialect: line comments end at {@code \n} or {@code \r}, the
      * earliest end any dialect uses (or, without {@code crEndsLineComment}, only at {@code \n}, as CockroachDB reads
      * them), and block comments end at the first {@code *}{@code /} or, with {@code nesting},
@@ -6200,6 +6619,7 @@ public final class SqlParser {
         private final String sql;
         private final boolean nesting;
         private final boolean crEndsLineComment;
+        private final boolean skipsParentheses; // false: only whitespace and comments (the gaps between a statement's words)
         private int[] nestedOpeners; // nesting: every "/*" the left-to-right pass reads as an opener, in order
         private int[] nestedEnds; // nesting: the index just past the "*/" that closes each of them, or -1
         private int nestedCount;
@@ -6217,9 +6637,14 @@ public final class SqlParser {
         }
 
         RawCommentSkipper(final String sql, final boolean nesting, final boolean crEndsLineComment) {
+            this(sql, nesting, crEndsLineComment, true);
+        }
+
+        RawCommentSkipper(final String sql, final boolean nesting, final boolean crEndsLineComment, final boolean skipsParentheses) {
             this.sql = sql;
             this.nesting = nesting;
             this.crEndsLineComment = crEndsLineComment;
+            this.skipsParentheses = skipsParentheses;
         }
 
         int skip(int index) {
@@ -6229,7 +6654,7 @@ public final class SqlParser {
             while (index < len) {
                 final char ch = sql.charAt(index);
 
-                if (ch == '(' || isLenientWhitespace(ch)) {
+                if (ch == '(' && skipsParentheses || isLenientWhitespace(ch)) {
                     index++;
                     continue;
                 } else if (ch == '/' && index + 1 < len && sql.charAt(index + 1) == '*') {
@@ -6271,7 +6696,7 @@ public final class SqlParser {
                 rememberFinalSkip(commentEnd, result + 1);
                 int index = commentEnd;
 
-                while (index < result && (sql.charAt(index) == '(' || isLenientWhitespace(sql.charAt(index)))) {
+                while (index < result && (sql.charAt(index) == '(' && skipsParentheses || isLenientWhitespace(sql.charAt(index)))) {
                     index++;
                 }
 
@@ -8976,8 +9401,10 @@ public final class SqlParser {
     }
 
     /**
-     * Whether the word at {@code startIndex} is in an operand position: at the start of the text, after an operator,
-     * {@code (} or {@code ,}, or after a keyword that a select-list or predicate operand follows ({@code SELECT},
+     * Whether the word at {@code startIndex} is in an operand position: at the start of the text, after {@code (},
+     * {@code ,} or one of the operators {@code = < > + - / % | & ^ !} (deliberately not {@code *}, which is also the
+     * select-list star: the {@code INTO} of {@code SELECT * INTO .t FROM s} must stay a keyword, not become the
+     * qualifier of {@code into.t}), or after a keyword that a select-list or predicate operand follows ({@code SELECT},
      * {@code FROM}, {@code DISTINCT}, {@code ALL}, {@code BY}, {@code WHERE}), rather than after a value. Anything
      * else, including other keywords, is treated as a value (fail closed).
      */

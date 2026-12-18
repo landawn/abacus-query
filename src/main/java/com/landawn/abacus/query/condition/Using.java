@@ -145,13 +145,18 @@ public class Using extends Cell {
      * // SQL: RIGHT JOIN accounts USING (user_id, account_id)
      * }</pre>
      *
+     * <p>Empty delimited names ({@code ""}, {@code []} or two backticks) are representable for SQLite.
+     * Query builders for other targets reject them when rendering the clause.</p>
+     *
      * @param columnNames variable number of column names to join on.
      *                    All columns must exist in both tables with identical names. Must not be {@code null} or empty,
      *                    and individual names must not be {@code null}, empty, or blank. Names must be unqualified
      *                    (cannot contain a {@code .}) and must each be a single, optionally quoted, column name (cannot contain
-     *                    {@code ,}, {@code (}, or {@code )}; an unquoted name also no whitespace or other non-identifier character such as
-     *                    {@code -}, and no numeric literal). Quoted names use {@code "..."}, {@code `...`} or {@code [...]}; a
-     *                    single-quoted {@code '...'} item is a string literal and is rejected.
+     *                    {@code ,}, {@code (}, or {@code )}; an unquoted name also no inner whitespace or other non-identifier character
+     *                    such as {@code -}, and no numeric literal). Surrounding whitespace is allowed and kept: {@link #columnNames()}
+     *                    reports it, and {@link #toSql(NamingPolicy)} shows it as a single space; a query builder renders the bare
+     *                    name. Quoted names use {@code "..."}, {@code `...`} or
+     *                    {@code [...]}; a single-quoted {@code '...'} item is a string literal and is rejected.
      * @throws IllegalArgumentException if {@code columnNames} is {@code null}, empty, contains a {@code null}, empty,
      *                                  or blank entry, a qualified (dotted) column name, unquoted non-whitespace control characters,
      *                                  a name with unmatched quotes or brackets, quotes/brackets that do not delimit the whole name,
@@ -199,12 +204,16 @@ public class Using extends Cell {
      * // SQL: RIGHT JOIN locations USING (region_id, country_id, state_id)
      * }</pre>
      *
+     * <p>Empty delimited names are accepted for SQLite. Other query builders reject them when rendering.</p>
+     *
      * @param columnNames collection of column names to join on. Must not be {@code null} or empty, and individual
      *                    names must not be {@code null}, empty, or blank. Names must be unqualified
      *                    (cannot contain a {@code .}) and must each be a single, optionally quoted, column name (cannot contain
-     *                    {@code ,}, {@code (}, or {@code )}; an unquoted name also no whitespace or other non-identifier character such as
-     *                    {@code -}, and no numeric literal). Quoted names use {@code "..."}, {@code `...`} or {@code [...]}; a
-     *                    single-quoted {@code '...'} item is a string literal and is rejected.
+     *                    {@code ,}, {@code (}, or {@code )}; an unquoted name also no inner whitespace or other non-identifier character
+     *                    such as {@code -}, and no numeric literal). Surrounding whitespace is allowed and kept: {@link #columnNames()}
+     *                    reports it, and {@link #toSql(NamingPolicy)} shows it as a single space; a query builder renders the bare
+     *                    name. Quoted names use {@code "..."}, {@code `...`} or
+     *                    {@code [...]}; a single-quoted {@code '...'} item is a string literal and is rejected.
      *                    The collection is read once and snapshotted. Order matters for some databases; use a
      *                    {@code LinkedHashSet} or {@code List} to preserve insertion order.
      * @throws IllegalArgumentException if {@code columnNames} is {@code null}, empty, yields no elements when iterated,
@@ -705,6 +714,7 @@ public class Using extends Cell {
         int lastCommentOpener = -2;
         int lastDelimiter = -2;
 
+        // Keep empty delimited names for SQLite. The enclosing builder checks the rendered list for its target.
         for (int i = 1; i < len; i++) {
             if (trimmed.charAt(i) != close) {
                 continue;

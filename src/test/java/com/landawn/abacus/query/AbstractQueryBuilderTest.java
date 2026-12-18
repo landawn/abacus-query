@@ -2139,10 +2139,12 @@ public class AbstractQueryBuilderTest extends TestBase {
                         dsl.select("id").from("t").where("payload @> '{\"a\":\"b\\\"c\"}' AND createdAt > 1").build().query());
                 assertEquals("SELECT id FROM t WHERE \"it\\'s\" = 1 AND created_at > 1",
                         dsl.select("id").from("t").where(Filters.expr("\"it\\'s\" = 1 AND createdAt > 1")).build().query());
-                // A backslash before the region's own closing quote still emits the rest as written.
-                assertEquals("SELECT id FROM t WHERE \"col\\\"x\" = 1 AND aB = 1",
-                        dsl.select("id").from("t").where("\"col\\\"x\" = 1 AND aB = 1").build().query());
             }
+
+            // A backslash before the region's own closing quote still emits the rest as written. PostgreSQL reads the
+            // quoted identifier "col\" and then leaves the second '"' open, so the predicate is rejected there.
+            assertEquals("SELECT id FROM t WHERE \"col\\\"x\" = 1 AND aB = 1", PSC.select("id").from("t").where("\"col\\\"x\" = 1 AND aB = 1").build().query());
+            assertThrows(IllegalArgumentException.class, () -> pg.select("id").from("t").where("\"col\\\"x\" = 1 AND aB = 1"));
 
             final java.util.function.BiFunction<Dsl, String, String> where = (dsl, expr) -> {
                 final String sql = dsl.select("id").from("t").where(expr).build().query();
@@ -3732,9 +3734,9 @@ public class AbstractQueryBuilderTest extends TestBase {
             assertEquals(expected, PSC.renderCondition(Filters.expr(expression)).build().query());
             assertEquals("SELECT * FROM people WHERE " + expected, PSC.select("*").from("people").where(expression).build().query());
 
-            // A quoted '}' inside marker attributes does not end the marker.
-            assertEquals("SELECT * FROM people WHERE foo_bar = #{a, typeHandler='}'} AND bar_baz = 1",
-                    PSC.select("*").from("people").where("fooBar = #{a, typeHandler='}'} AND barBaz = 1").build().query());
+            // MyBatis ends a marker at the first '}', even inside quotes, so "#{a, typeHandler='}" is the marker and
+            // "'} AND barBaz = 1" an open string once it is substituted: such a marker is rejected.
+            assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from("people").where("fooBar = #{a, typeHandler='}'} AND barBaz = 1"));
         }
 
         // Covers the MySQL dash-pair rewrite ("a--1" is a - (-1) there) at its documented boundaries: MyBatis markers, block
@@ -3744,9 +3746,9 @@ public class AbstractQueryBuilderTest extends TestBase {
         void testMySqlDashPairRewriteSkipsMarkersCommentsAndStrings() {
             final Dsl mysql = lexDialect(PSC, "MySQL");
 
-            // The marker is not rewritten; its nonsensical "--" name then still reads as a comment (pre-existing). The "#{x"
-            // left over is unclosed, a MySQL comment, so the expression is ended with a line feed.
-            assertEquals("SELECT id FROM t WHERE a = #{x\n", mysql.select("id").from("t").where(Filters.expr("a = #{x--y} AND b--1 > 0")).build().query());
+            // A marker whose body holds "--" is rejected: MyBatis binds "#{x--y}" as one marker, while a reading of the text as
+            // written takes its "--" for a comment (see QueryUtil.hasAmbiguousMyBatisMarker).
+            assertThrows(IllegalArgumentException.class, () -> mysql.select("id").from("t").where(Filters.expr("a = #{x--y} AND b--1 > 0")));
             assertEquals("SELECT id FROM t WHERE a = 1 AND b- -1 > 0",
                     mysql.select("id").from("t").where(Filters.expr("a /* a--1 */ = 1 AND b--1 > 0")).build().query());
             assertEquals("SELECT id FROM t WHERE n = \"a\\\"--1\" AND b- -1 > 0",
@@ -5327,8 +5329,17 @@ public class AbstractQueryBuilderTest extends TestBase {
         void testComposedFragmentsProtectStandardBackslashLiteralBoundaries() {
             assertEquals("SELECT * FROM users CROSS JOIN (SELECT 'a\\') a -- tail\n WHERE id = ?",
                     PSC.select("*").from("users").crossJoin("(SELECT 'a\\') a -- tail").where(Filters.eq("id", 1)).build().query());
-            assertEquals("SELECT * FROM users CROSS JOIN (SELECT E'a\\' -- quoted') a WHERE id = ?",
+            // SQL Server, SQLite, Oracle, DB2 and H2 read E'a\' as the name E and the literal 'a\', so the dialect-agnostic
+            // default also sees a trailing comment; PostgreSQL reads one escape string.
+            assertEquals("SELECT * FROM users CROSS JOIN (SELECT E'a\\' -- quoted') a\n WHERE id = ?",
                     PSC.select("*").from("users").crossJoin("(SELECT E'a\\' -- quoted') a").where(Filters.eq("id", 1)).build().query());
+            assertEquals("SELECT * FROM users CROSS JOIN (SELECT E'a\\' -- quoted') a WHERE id = ?",
+                    lexDialect(PSC, "PostgreSQL").select("*")
+                            .from("users")
+                            .crossJoin("(SELECT E'a\\' -- quoted') a")
+                            .where(Filters.eq("id", 1))
+                            .build()
+                            .query());
 
             final Dsl mysql = Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of("MySQL")).build());
             assertEquals("SELECT * FROM users CROSS JOIN (SELECT 'a\\' -- quoted') a WHERE id = ?",
@@ -5552,9 +5563,10 @@ public class AbstractQueryBuilderTest extends TestBase {
                     h2.update("t").set("a", SqlExpression.of("$$'$$ // c")).where(Filters.eq("id", 1)).build().query());
             assertEquals("UPDATE t SET a = $$'$$ -- c\n WHERE id = ?",
                     h2.update("t").set("a", SqlExpression.of("$$'$$ -- c")).where(Filters.eq("id", 1)).build().query());
-            // H2 has no tagged dollar quotes: there "$t$" is no quote and the comment is inside the unterminated string.
-            assertEquals("UPDATE t SET a = $t$'$t$ -- c WHERE id = ?",
-                    h2.update("t").set("a", SqlExpression.of("$t$'$t$ -- c")).where(Filters.eq("id", 1)).build().query());
+            // H2 has no tagged dollar quotes: there "$t$" is no quote and the comment is inside the unterminated string,
+            // which would swallow the clauses appended later, so the expression is rejected.
+            assertThrows(IllegalArgumentException.class,
+                    () -> h2.update("t").set("a", SqlExpression.of("$t$'$t$ -- c")).where(Filters.eq("id", 1)).build().query());
 
             for (final Dsl dsl : List.of(PSC, pg)) {
                 assertEquals("UPDATE t SET a = $$'$$ -- c\n WHERE id = ?",
@@ -5615,15 +5627,16 @@ public class AbstractQueryBuilderTest extends TestBase {
 
             // SQL Server, Oracle, DB2 and SQLite have no dollar quotes either: their scanners read none.
             for (final Dsl dsl : List.of(lexDialect(PSC, "Microsoft SQL Server"), lexDialect(PSC, "Oracle"), lexDialect(PSC, "SQLite"))) {
-                assertEquals("UPDATE t SET a = $$'$$ -- c WHERE id = ?",
-                        dsl.update("t").set("a", SqlExpression.of("$$'$$ -- c")).where(Filters.eq("id", 1)).build().query());
+                // The quote opens a string that never closes, which would swallow the WHERE clause: rejected.
+                assertThrows(IllegalArgumentException.class,
+                        () -> dsl.update("t").set("a", SqlExpression.of("$$'$$ -- c")).where(Filters.eq("id", 1)).build().query());
                 assertEquals("SELECT $$'$$ -- c FROM t", dsl.select("$$'$$ -- c").from("t").build().query());
                 assertEquals("SELECT $$foo AS bar$$ FROM t", dsl.select("$$foo  as  bar$$").from("t").build().query());
             }
 
-            // The MySQL family has no dollar quotes: "$$" is a name there, and the quote opens a string.
-            assertEquals("UPDATE t SET a = $$'$$ -- c WHERE id = ?",
-                    mysql.update("t").set("a", SqlExpression.of("$$'$$ -- c")).where(Filters.eq("id", 1)).build().query());
+            // The MySQL family has no dollar quotes: "$$" is a name there, and the quote opens a string (never closed: rejected).
+            assertThrows(IllegalArgumentException.class,
+                    () -> mysql.update("t").set("a", SqlExpression.of("$$'$$ -- c")).where(Filters.eq("id", 1)).build().query());
             assertEquals("SELECT $$'$$ -- c FROM t", mysql.select("$$'$$ -- c").from("t").build().query());
             assertEquals("SELECT a FROM t WHERE a = $$a b$$", mysql.select("a").from("t").where("a = $$a  b$$").build().query());
             // The unterminated-block-comment check is dialect-agnostic and reads dollar quotes for MySQL too (fail closed).
@@ -5990,13 +6003,12 @@ public class AbstractQueryBuilderTest extends TestBase {
                     h2.select("firstName").from(Account.class).where("note = $$see http://x.org$$\nAND lastName = 'y'").build().query());
             assertEquals("SELECT acc.first_name AS \"firstName\" FROM account acc WHERE x = $$a//b$$ AND acc.last_name = 2\n",
                     h2.select("firstName").from(Account.class).where("x = $$a//b$$\nAND lastName = 2").build().query());
-            // A "//" comment after a closed $$ string is still a comment; from an unterminated $$ (an H2 syntax error) the
-            // text is emitted as written, as is every dollar-quoted string a server without dollar quotes reads differently;
-            // a "$$" glued to a name ("a$$b") opens no string, so the "//" after it is a comment.
+            // A "//" comment after a closed $$ string is still a comment; an unterminated $$ (an H2 syntax error) would swallow
+            // the clauses appended later, so it is rejected; a "$$" glued to a name ("a$$b") opens no string, so the "//"
+            // after it is a comment.
             assertEquals("SELECT acc.first_name AS \"firstName\" FROM account acc WHERE x = $$a$$ // c\nAND lastName = 2",
                     h2.select("firstName").from(Account.class).where("x = $$a$$ // c\nAND lastName = 2").build().query());
-            assertEquals("SELECT acc.first_name AS \"firstName\" FROM account acc WHERE x = $$a//b\nAND lastName = 2",
-                    h2.select("firstName").from(Account.class).where("x = $$a//b\nAND lastName = 2").build().query());
+            assertThrows(IllegalArgumentException.class, () -> h2.select("firstName").from(Account.class).where("x = $$a//b\nAND lastName = 2"));
             assertEquals("SELECT acc.first_name AS \"firstName\" FROM account acc WHERE a$$b // c\nAND lastName = 2",
                     h2.select("firstName").from(Account.class).where("a$$b // c\nAND lastName = 2").build().query());
             assertEquals("SELECT acc.first_name AS \"firstName\" FROM account acc WHERE x = a$$b$$ // c\nAND lastName = 2",
@@ -8670,7 +8682,12 @@ public class AbstractQueryBuilderTest extends TestBase {
             final Dsl mysql = lexDialect(PSC, "MySQL");
             final Dsl mysqlRaw = lexDialect(SCSB, "MySQL");
 
-            for (final String marker : new String[] { "#{}", "#{ }", "#{\t}", "#{a #{b}" }) {
+            // Two nested openers are rejected everywhere: MyBatis binds "#{a #{b}" as one marker, which no reading of the text as
+            // written stands in for ("x = #{a #{b} '\n' -- c" ended in a comment that MySQL's reading missed).
+            assertThrows(IllegalArgumentException.class, () -> mysql.select("a").from("account #{a #{b}"));
+            assertThrows(IllegalArgumentException.class, () -> mysql.select("a").from("account").orderBy("a #{a #{b}"));
+
+            for (final String marker : new String[] { "#{}", "#{ }", "#{\t}" }) {
                 assertThrows(IllegalArgumentException.class, () -> mysql.select("a").from("account").orderBy("a " + marker), marker);
                 assertEquals("SELECT a FROM account " + marker + "\n WHERE id = ?",
                         mysql.select("a").from("account " + marker).where(Filters.equal("id", 1)).build().query(), marker);
@@ -8743,12 +8760,15 @@ public class AbstractQueryBuilderTest extends TestBase {
             // Each "#{" used to scan forward to the same final '}', which made "#{#{#{...}" quadratic (about 2 seconds for
             // 16,000 openers). A scan now ends at the next "#{", so 100,000 openers or markers take milliseconds.
             final Dsl mysql = lexDialect(PSC, "MySQL");
-            final String openers = "#{".repeat(100_000) + "}";
+            final String unclosed = "#{".repeat(100_000);
+            final String openers = unclosed + "}";
             final String markers = "#{a}".repeat(100_000);
 
             org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), () -> {
                 assertThrows(IllegalArgumentException.class, () -> mysql.select("a").from("t").orderBy("a " + openers));
-                assertTrue(mysql.select("a").from("t " + openers).where(Filters.eq("id", 1)).build().query().endsWith("}\n WHERE id = ?"));
+                // With the final '}' MyBatis would bind the whole run as one marker, so the table reference is rejected.
+                assertThrows(IllegalArgumentException.class, () -> mysql.select("a").from("t " + openers));
+                assertTrue(mysql.select("a").from("t " + unclosed).where(Filters.eq("id", 1)).build().query().endsWith("#{\n WHERE id = ?"));
                 assertTrue(mysql.select("a").from("t").orderBy("a " + markers).limit(1).build().query().endsWith("#{a} LIMIT 1"));
                 assertTrue(mysql.select("a").from("t " + markers).where(Filters.eq("id", 1)).build().query().endsWith("#{a} WHERE id = ?"));
             });
@@ -13082,4 +13102,1406 @@ public class AbstractQueryBuilderTest extends TestBase {
             this.readOnlyValue = readOnlyValue;
         }
     }
+
+    // After MyBatis replaces #{b} with '?', MySQL reads "# '" as a comment and "/* '" as an open block comment that would
+    // swallow a later tenant filter; a "*/" inside a marker's attribute closes nothing either.
+    @Test
+    @SuppressWarnings("deprecation")
+    public void testAppendRejectsBlockCommentOpenedAfterMyBatisSubstitution() {
+        assertThrows(IllegalArgumentException.class, () -> MSC.select("a").from("t").append(" WHERE a = 1 # '\n AND b = #{b} /* '"));
+        assertThrows(IllegalArgumentException.class, () -> MSC.select("a").from("t").append(" WHERE a = 1 /* x #{b,jdbcTypeName=*/} "));
+        assertThrows(IllegalArgumentException.class, () -> PSC.select("a").from("t").where("a = 1 # '\n AND b = #{b} /* '"));
+        assertEquals("SELECT a FROM t WHERE a = #{a} /* c */ AND b = #{b}",
+                MSC.select("a").from("t").append(" WHERE a = #{a} /* c */ AND b = #{b}").build().query());
+    }
+
+    // A JOIN inside a version-gated or MariaDB executable comment (and inside any executable comment on the default
+    // dialect) runs on the server, so it owes a connector; only an unconditional comment on MySQL can supply one.
+    @Test
+    public void testJoinHiddenInAnyExecutableCommentOwesConnector() {
+        for (final Dsl dsl : List.of(PSC, lexDialect(PSC, "MySQL"), lexDialect(PSC, "MariaDB"))) {
+            for (final String frag : List.of("b /*! JOIN c */", "b /*!50000 JOIN c */", "b /*M! JOIN c */", "b /*M!100000 JOIN c */")) {
+                assertThrows(IllegalStateException.class, () -> dsl.select("*").from("a").crossJoin(frag).where("x = 1"), frag);
+                assertThrows(IllegalStateException.class, () -> dsl.select("*").from("a").join(frag + " ON b.id = a.id").where("x = 1"), frag);
+            }
+        }
+        final Dsl mysql = lexDialect(PSC, "MySQL");
+        assertEquals("SELECT * FROM a JOIN b /*! ON b.id=a.id */ WHERE x = 1",
+                mysql.select("*").from("a").join("b /*! ON b.id=a.id */").where("x = 1").build().query());
+        assertEquals("SELECT * FROM a CROSS JOIN b /*!50000 JOIN c ON c.id = b.id */ WHERE x = 1",
+                mysql.select("*").from("a").crossJoin("b /*!50000 JOIN c ON c.id = b.id */").where("x = 1").build().query());
+        assertEquals("SELECT * FROM a JOIN b /*!50000 JOIN c */ ON c.id = b.id ON b.id = a.id WHERE x = 1",
+                mysql.select("*").from("a").join("b /*!50000 JOIN c */ ON c.id = b.id").on("b.id = a.id").where("x = 1").build().query());
+        // A version-gated connector still cannot complete a JOIN, and PostgreSQL reads every such comment as a comment.
+        assertThrows(IllegalStateException.class, () -> mysql.select("*").from("a").crossJoin("b JOIN c /*!99999 ON 1=1 */").build());
+        assertEquals("SELECT * FROM a CROSS JOIN b /*!50000 JOIN c */ WHERE x = 1",
+                lexDialect(PSC, "PostgreSQL").select("*").from("a").crossJoin("b /*!50000 JOIN c */").where("x = 1").build().query());
+    }
+
+    // A fragment appended with append(String) that continues the pending JOIN's table reference and opens a nested JOIN
+    // owes its own connector: each JOIN needs its own on(...), so a single on(...) cannot complete both.
+    @Test
+    public void testAppendedNestedJoinOwesItsOwnConnector() {
+        assertThrows(IllegalStateException.class,
+                () -> PSC.select("*").from("u").join("orders o").append("JOIN items i").on("i.oid = o.id").where(Filters.eq("x", 1)));
+        assertThrows(IllegalStateException.class,
+                () -> PSC.select("*").from("u").join("orders").append("oo JOIN items i").on("i.oid = oo.id").where(Filters.eq("x", 1)));
+        assertEquals("SELECT * FROM u JOIN orders o JOIN items i ON i.oid = o.id ON o.uid = u.id WHERE x = ?",
+                PSC.select("*")
+                        .from("u")
+                        .join("orders o")
+                        .append("JOIN items i")
+                        .on("i.oid = o.id")
+                        .on("o.uid = u.id")
+                        .where(Filters.eq("x", 1))
+                        .build()
+                        .query());
+        assertEquals("SELECT * FROM u JOIN orders o JOIN items i ON i.oid = o.id ON o.uid = u.id WHERE x = ?",
+                PSC.select("*")
+                        .from("u")
+                        .join("orders o")
+                        .append("JOIN items i")
+                        .append("ON i.oid = o.id ON o.uid = u.id")
+                        .where(Filters.eq("x", 1))
+                        .build()
+                        .query());
+        final IllegalStateException e = assertThrows(IllegalStateException.class, () -> PSC.select("*").from("u").join("orders o").append("JOIN c, d").build());
+        assertTrue(e.getMessage().contains("top-level comma"), e.getMessage());
+        // A fragment without a nested JOIN still leaves exactly the pending connector owed.
+        assertEquals("SELECT * FROM u JOIN orders oo ON oo.uid = u.id WHERE x = ?",
+                PSC.select("*").from("u").join("orders").append("oo").on("oo.uid = u.id").where(Filters.eq("x", 1)).build().query());
+        assertEquals("SELECT * FROM u JOIN orders oo JOIN items i ON i.oid = oo.id ON oo.uid = u.id",
+                PSC.select("*").from("u").join("orders").append("oo JOIN items i ON i.oid = oo.id").on("oo.uid = u.id").build().query());
+    }
+
+    // A raw join condition is rendered verbatim, so "b.id = a.id JOIN d" opens a JOIN of d that owes its own connector.
+    @Test
+    public void testJoinOpenedByRawJoinConditionOwesConnector() {
+        final IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> PSC.select("*").from("a").append(Criteria.builder().join("b", Filters.expr("b.id = a.id JOIN d")).where(Filters.eq("x", 1)).build()));
+        assertTrue(e.getMessage().startsWith("A Criteria join condition must not open another JOIN"), e.getMessage());
+        final SqlBuilder rejected = PSC.select("*").from("a");
+        assertThrows(IllegalArgumentException.class, () -> rejected.append(Criteria.builder().join("b", Filters.expr("b.id = a.id JOIN d")).build()));
+        assertEquals("SELECT * FROM a", rejected.build().query());
+        assertEquals("SELECT * FROM a JOIN b ON b.id = a.id JOIN d ON d.id = b.id WHERE x = ?",
+                PSC.select("*")
+                        .from("a")
+                        .append(Criteria.builder().join("b", Filters.expr("b.id = a.id JOIN d ON d.id = b.id")).where(Filters.eq("x", 1)).build())
+                        .build()
+                        .query());
+        assertEquals("SELECT * FROM a JOIN b ON b.major_id = a.id",
+                PSC.select("*").from("a").append(Criteria.builder().join("b", Filters.expr("b.major_id = a.id")).build()).build().query());
+
+        assertThrows(IllegalStateException.class, () -> PSC.select("*").from("a").join("b").on("b.id = a.id JOIN d").where(Filters.eq("x", 1)));
+        assertThrows(IllegalStateException.class, () -> PSC.select("*").from("a").join("b").on(new String[] { "b.id = a.id JOIN d" }).build());
+        assertThrows(IllegalStateException.class, () -> PSC.select("*").from("a").join("b").on(Filters.expr("b.id = a.id JOIN d")).build());
+        assertEquals("SELECT * FROM a JOIN b ON b.id = a.id JOIN d ON d.id = b.id WHERE x = ?",
+                PSC.select("*").from("a").join("b").on("b.id = a.id JOIN d").on("d.id = b.id").where(Filters.eq("x", 1)).build().query());
+        assertThrows(IllegalStateException.class, () -> PSC.select("*").from("a").join("b").on("b.id = a.id JOIN d, e").on("1 = 1"));
+        // JOINs in a nested query do not count.
+        assertEquals("SELECT * FROM a JOIN b ON b.id IN (SELECT x FROM y JOIN z ON z.i = y.i)",
+                PSC.select("*").from("a").join("b").on("b.id IN (SELECT x FROM y JOIN z ON z.i = y.i)").build().query());
+    }
+
+    // The multi-column using(...) validated each stripped name but rendered the unstripped one.
+    @Test
+    public void testMultiColumnUsingRendersStrippedNames() {
+        assertEquals("SELECT * FROM t JOIN o USING (a, b)", PSC.select("*").from("t").join("o").using("a\u000B", "b").build().query());
+        assertEquals("SELECT * FROM t JOIN o USING (a, b)", PSC.select("*").from("t").join("o").using(Arrays.asList("a\u001F", "b")).build().query());
+        assertEquals("SELECT * FROM t JOIN o USING (a, b)", PSC.select("*").from("t").join("o").using("a ", "b").build().query());
+        assertEquals("SELECT * FROM t JOIN o USING (first_name, b)", PSC.select("*").from("t").join("o").using(" firstName\t", "b").build().query());
+    }
+
+    // The same sub-entity table of two different parent references (different classes, or one class under two aliases)
+    // was listed once, so both parents' sub-entity columns read the same row.
+    @Test
+    public void testSubEntityTableSharedByTwoParentReferencesIsRejected() {
+        final List<Selection> differentClasses = List.of(
+                Selection.builder(SubEntityPerson.class).tableAlias("p").includedPropNames(List.of("id", "homeAddress.city")).build(),
+                Selection.builder(WideSubEntityOwner.class).tableAlias("w").includedPropNames(List.of("id", "address.city")).build());
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> PSC.selectFrom(differentClasses));
+        assertTrue(e.getMessage().contains("'homeAddress' of SubEntityPerson 'p'") && e.getMessage().contains("'address' of WideSubEntityOwner 'w'"),
+                e.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> PSC.select(differentClasses).from("person p, wide_sub_entity_owner w, address ad"));
+        assertThrows(IllegalArgumentException.class, () -> AbstractQueryBuilder.getFromClause(differentClasses, NamingPolicy.SNAKE_CASE));
+
+        final List<Selection> selfJoin = List.of(
+                Selection.builder(SubEntityPerson.class).tableAlias("p1").classAlias("x").includedPropNames(List.of("id", "homeAddress.city")).build(),
+                Selection.builder(SubEntityPerson.class).tableAlias("p2").classAlias("y").includedPropNames(List.of("id", "homeAddress.city")).build());
+        e = assertThrows(IllegalArgumentException.class, () -> PSC.selectFrom(selfJoin));
+        assertTrue(e.getMessage().contains("'p1'") && e.getMessage().contains("'p2'"), e.getMessage());
+
+        // One projection split over two selections of the same parent reference still lists the table once.
+        assertEquals("SELECT p.id AS \"x.id\", ad.city AS \"x.homeAddress.city\", ad.id AS \"y.homeAddress.id\" FROM person p, address ad",
+                PSC.selectFrom(List.of(
+                        Selection.builder(SubEntityPerson.class).tableAlias("p").classAlias("x").includedPropNames(List.of("id", "homeAddress.city")).build(),
+                        Selection.builder(SubEntityPerson.class).tableAlias("p").classAlias("y").includedPropNames(List.of("homeAddress.id")).build()))
+                        .build()
+                        .query());
+    }
+
+    // E'...' is a PostgreSQL-only escape string: SQL Server, SQLite, Oracle, DB2 and H2 read "E'\'" as the name E and the
+    // complete literal '\', so the ';' after it is live there and must not pass the raw-subquery terminator guard.
+    @Test
+    public void testRawSubQueryEscapeStringPrefixDoesNotHideTerminatorOutsidePostgres() {
+        final String payload = "SELECT E'\\' FROM (SELECT 1 AS E) d); DELETE FROM accounts; SELECT ('a'";
+
+        for (final Dsl dsl : List.of(PSC, lexDialect(PSC, "SQL Server"), lexDialect(PSC, "SQLite"), lexDialect(PSC, "Oracle"), lexDialect(PSC, "DB2"),
+                lexDialect(PSC, "H2"))) {
+            assertThrows(IllegalArgumentException.class, () -> dsl.select("id").from("t").where(Filters.in("id", Filters.subQuery(payload))).build());
+            assertThrows(IllegalArgumentException.class,
+                    () -> dsl.select("id").from("t").where(Filters.exists(Filters.subQuery("SELECT e'\\';' FROM u"))).build());
+            assertThrows(IllegalArgumentException.class, () -> dsl.select("id").from("t").union("SELECT id FROM x WHERE a = E'\\';'"));
+        }
+
+        // PostgreSQL (one escape-string literal) and MySQL (backslash escapes in every string) read no terminator.
+        for (final Dsl dsl : List.of(lexDialect(PSC, "PostgreSQL"), lexDialect(PSC, "MySQL"))) {
+            assertEquals("SELECT id FROM t WHERE id IN (SELECT id FROM x WHERE a = E'\\';')",
+                    dsl.select("id").from("t").where(Filters.in("id", Filters.subQuery("SELECT id FROM x WHERE a = E'\\';'"))).build().query());
+        }
+    }
+
+    @Test
+    public void testTrailingCommentAfterEscapeStringPrefixIsTerminated() {
+        for (final Dsl dsl : List.of(PSC, lexDialect(PSC, "SQL Server"), lexDialect(PSC, "Oracle"), lexDialect(PSC, "SQLite"), lexDialect(PSC, "H2"))) {
+            assertEquals("SELECT id FROM t WHERE (id IN (SELECT E'\\' FROM u -- '\n)) AND (tenant = ?)",
+                    dsl.select("id")
+                            .from("t")
+                            .where(Filters.and(Filters.in("id", Filters.subQuery("SELECT E'\\' FROM u -- '")), Filters.eq("tenant", 7)))
+                            .build()
+                            .query());
+            assertEquals("SELECT id FROM t E'\\' -- '\n WHERE tenant = ?",
+                    dsl.select("id").from("t E'\\' -- '").where(Filters.eq("tenant", 7)).build().query());
+        }
+
+        // PostgreSQL (an E'...' escape string) and MySQL (backslash escapes) read '\' FROM u -- ' as one string: no comment.
+        for (final Dsl dsl : List.of(lexDialect(PSC, "PostgreSQL"), lexDialect(PSC, "MySQL"))) {
+            assertEquals("SELECT id FROM t WHERE (id IN (SELECT E'\\' FROM u -- ')) AND (tenant = ?)",
+                    dsl.select("id")
+                            .from("t")
+                            .where(Filters.and(Filters.in("id", Filters.subQuery("SELECT E'\\' FROM u -- '")), Filters.eq("tenant", 7)))
+                            .build()
+                            .query());
+        }
+    }
+
+    // MySQL/MariaDB and SQLite end a "--" comment only at '\n'; the generic tokenizer ended it at a lone '\r' and so
+    // rendered the comment text "AND 1 = 0" as a live predicate.
+    @Test
+    public void testMySqlAndSqliteDashCommentRunsPastLoneCarriageReturn() {
+        for (final String product : List.of("MySQL", "SQLite")) {
+            final Dsl dsl = lexDialect(PSC, product);
+            assertEquals("SELECT * FROM a WHERE z = 1 -- c\rAND 1 = 0\n ORDER BY id",
+                    dsl.select("*").from("a").where("z = 1 -- c\rAND 1 = 0").orderBy("id").build().query(), product);
+            assertEquals("SELECT * FROM a JOIN b ON a.id = b.id -- c\rAND 1 = 0\n WHERE x = 1",
+                    dsl.select("*").from("a").join("b").on("a.id = b.id -- c\rAND 1 = 0").where("x = 1").build().query(), product);
+            // Mapping resumes after the '\n' that ends the comment; the comment text itself is kept as written.
+            assertEquals("SELECT * FROM a WHERE z = 1 -- c\rAND firstName = 0\nAND last_name = 2",
+                    dsl.select("*").from("a").where("z = 1 -- c\rAND firstName = 0\nAND lastName = 2").build().query(), product);
+            assertThrows(IllegalArgumentException.class, () -> dsl.select("*").from("a").where("-- c\rAND 1 = 0"), product);
+            // A CRLF line break ends the comment on every server.
+            assertEquals("SELECT * FROM a WHERE z = 1 AND first_name = 0", dsl.select("*").from("a").where("z = 1 -- c\r\nAND firstName = 0").build().query(),
+                    product);
+        }
+
+        // Other servers end the comment at the lone '\r' too.
+        assertEquals("SELECT * FROM a WHERE z = 1 AND 1 = 0",
+                lexDialect(PSC, "PostgreSQL").select("*").from("a").where("z = 1 -- c\rAND 1 = 0").build().query());
+    }
+
+    // An open quote in a raw predicate would swallow every clause appended after it (and, under RAW_SQL, pair with the
+    // quote of a later value literal so that the value became live SQL).
+    @Test
+    public void testRawPredicateWithUnterminatedQuoteIsRejected() {
+        final List<Dsl> dialects = List.of(PSC, lexDialect(PSC, "PostgreSQL"), lexDialect(PSC, "SQL Server"), lexDialect(PSC, "MySQL"),
+                lexDialect(PSC, "Oracle"), lexDialect(PSC, "DB2"), lexDialect(PSC, "H2"), lexDialect(PSC, "SQLite"));
+
+        for (final Dsl dsl : dialects) {
+            for (final String expr : List.of("a = 'x", "a = \"x", "a = `x", "a = '''", "a = ? AND b = 'x''")) {
+                final IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> dsl.select("id").from("t").where(expr), expr);
+                assertTrue(e.getMessage().contains("unterminated quoted literal or identifier"), e.getMessage());
+            }
+            assertThrows(IllegalArgumentException.class, () -> dsl.select("id").from("t").groupBy("id").having("max(a) = 'x"));
+            assertThrows(IllegalArgumentException.class, () -> dsl.select("id").from("t").join("u").on("u.a = 'x"));
+            assertThrows(IllegalArgumentException.class, () -> dsl.select("id").from("t").where(Filters.expr("a = 'x")));
+            assertEquals("SELECT id FROM t WHERE a = '' AND b = N'x''y'", dsl.select("id").from("t").where("a = '' AND b = N'x''y'").build().query());
+        }
+
+        // The SQL Server temporary-table path is checked too.
+        assertThrows(IllegalArgumentException.class, () -> lexDialect(PSC, "SQL Server").select("id").from("t").join("#u").on("#u.a = 'x"));
+        assertThrows(IllegalArgumentException.class, () -> lexDialect(PSC, "SQL Server").select("id").from("t").where("a = [x"));
+        assertThrows(IllegalArgumentException.class, () -> lexDialect(PSC, "PostgreSQL").select("id").from("t").where("a = $$x"));
+
+        // Text that some reading of the target closes is accepted.
+        assertEquals("SELECT id FROM t WHERE a = 'it\\'s'", lexDialect(PSC, "MySQL").select("id").from("t").where("a = 'it\\'s'").build().query());
+        assertEquals("SELECT id FROM t WHERE a = 'C:\\'", lexDialect(PSC, "MySQL").select("id").from("t").where("a = 'C:\\'").build().query());
+        assertEquals("SELECT id FROM t WHERE a = 'C:\\'", lexDialect(PSC, "SQL Server").select("id").from("t").where("a = 'C:\\'").build().query());
+        assertEquals("SELECT id FROM t WHERE a = E'\\''", lexDialect(PSC, "PostgreSQL").select("id").from("t").where("a = E'\\''").build().query());
+        assertEquals("SELECT id FROM t WHERE a = E'\\'", lexDialect(PSC, "SQL Server").select("id").from("t").where("a = E'\\'").build().query());
+        assertEquals("SELECT id FROM t WHERE a = $$it's$$", lexDialect(PSC, "PostgreSQL").select("id").from("t").where("a = $$it's$$").build().query());
+        assertEquals("SELECT id FROM t WHERE a = q'[it's]'", lexDialect(PSC, "Oracle").select("id").from("t").where("a = q'[it's]'").build().query());
+        // The dialect-agnostic default may target a server that reads [ as a subscript, $$ as a name, or # and // as comments.
+        for (final String expr : List.of("a = 'x' -- it's", "a = [x", "a = $$x", "a = 'x' # it's", "a = 'x' // it's")) {
+            PSC.select("id").from("t").where(expr).build();
+        }
+    }
+
+    // Outside PostgreSQL and MySQL "E'\' -- '" is the name E, the complete literal '\' and a real comment, so a raw
+    // predicate or condition ending that way must be ended with a line feed, and the text from the E'...' string on keeps
+    // its own line breaks; PostgreSQL reads one escape string and no comment.
+    @Test
+    public void testRawPredicateEscapeStringPrefixDoesNotHideTrailingCommentOutsidePostgres() {
+        final String predicate = "id IN (SELECT E'\\' FROM u) -- '";
+
+        for (final Dsl dsl : List.of(PSC, lexDialect(PSC, "SQL Server"), lexDialect(PSC, "Oracle"), lexDialect(PSC, "DB2"), lexDialect(PSC, "H2"),
+                lexDialect(PSC, "SQLite"))) {
+            assertTrue(dsl.select("id").from("t").where(predicate).orderBy("id").limit(10).build().query().contains("-- '\n ORDER BY id"));
+            assertTrue(dsl.select("id").from("t").groupBy("id").having(predicate).orderBy("id").build().query().endsWith("-- '\n ORDER BY id"));
+            assertTrue(dsl.select("id")
+                    .from("t")
+                    .join("u")
+                    .on("u.id = t.id AND " + predicate)
+                    .where(Filters.eq("tenant", 7))
+                    .build()
+                    .query()
+                    .endsWith("-- '\n WHERE tenant = ?"));
+            assertTrue(dsl.select("id")
+                    .from("t")
+                    .where(Filters.and(Filters.expr(predicate), Filters.eq("tenant", 7)))
+                    .build()
+                    .query()
+                    .endsWith("-- '\n) AND (tenant = ?)"));
+            assertTrue(dsl.select("id")
+                    .from("t")
+                    .append(Criteria.builder().where(Filters.expr(predicate)).orderBy("id").build())
+                    .build()
+                    .query()
+                    .endsWith("-- '\n ORDER BY id"));
+            // The line break inside the expression ends the comment there, so the ')' after it stays live.
+            assertEquals("UPDATE t SET a = (SELECT E'\\' -- '\n) WHERE tenant = ?",
+                    dsl.update("t").set(Map.of("a", Filters.expr("(SELECT E'\\' -- '\n)"))).where(Filters.eq("tenant", 7)).build().query());
+            // The text before the E'...' string is still converted by the naming policy.
+            assertEquals("SELECT id FROM t WHERE first_name = 'a' AND last_name IN (SELECT E'\\' FROM u) -- '\n ORDER BY id",
+                    dsl.select("id").from("t").where("firstName = 'a' AND lastName IN (SELECT E'\\' FROM u) -- '").orderBy("id").build().query());
+        }
+
+        // The same text inside a block comment before the string is not mistaken for it (the comment is dropped as usual).
+        assertEquals("SELECT id FROM t WHERE a = E'\\' -- '\n",
+                lexDialect(PSC, "SQL Server").select("id").from("t").where("a = /* E'\\' -- ' */ E'\\' -- '").build().query());
+
+        for (final Dsl dsl : List.of(lexDialect(PSC, "PostgreSQL"), lexDialect(PSC, "MySQL"))) {
+            assertEquals("SELECT id FROM t WHERE id IN (SELECT E'\\' FROM u) -- ' ORDER BY id",
+                    dsl.select("id").from("t").where(predicate).orderBy("id").build().query());
+        }
+    }
+
+    // The column comment-token guard reads E'\' as a name outside PostgreSQL and MySQL, as it already rejected X'\' -- '.
+    @Test
+    public void testColumnCommentGuardReadsEscapeStringPrefixAsNameOutsidePostgres() {
+        final String column = "E'\\' -- '";
+
+        for (final Dsl dsl : List.of(PSC, lexDialect(PSC, "SQL Server"), lexDialect(PSC, "Oracle"), lexDialect(PSC, "SQLite"))) {
+            assertThrows(IllegalArgumentException.class, () -> dsl.select("id").from("t").orderBy(column));
+            assertThrows(IllegalArgumentException.class, () -> dsl.select("id").from("t").groupBy(column));
+            assertThrows(IllegalArgumentException.class, () -> dsl.select("id", column).from("t"));
+            assertThrows(IllegalArgumentException.class, () -> dsl.update("t").set(column));
+            assertThrows(IllegalArgumentException.class, () -> dsl.update("t").set("a = (SELECT E'\\' FROM u) -- '"));
+        }
+
+        assertEquals("SELECT id FROM t ORDER BY E'\\' -- '", lexDialect(PSC, "PostgreSQL").select("id").from("t").orderBy(column).build().query());
+    }
+
+    // Only readings the target server may apply let a raw predicate pass the unterminated-quote check: a backslash
+    // escapes a quote on MySQL, PostgreSQL and the default only; E'...' is an escape string on PostgreSQL only; and the
+    // rendering ends a "--" comment at a lone '\r' everywhere but MySQL and SQLite.
+    @Test
+    public void testUnterminatedQuoteCheckUsesOnlyReadingsOfTheTarget() {
+        for (final String product : List.of("SQL Server", "Oracle", "DB2", "H2", "SQLite")) {
+            final Dsl dsl = lexDialect(PSC, product);
+            assertThrows(IllegalArgumentException.class, () -> dsl.select("id").from("t").join("u").on("a = 'C:\\' AND b = 'x"), product);
+            assertThrows(IllegalArgumentException.class, () -> dsl.select("id").from("t").join("u").on("a = 'x\\' OR b = 'y"), product);
+            assertThrows(IllegalArgumentException.class, () -> dsl.select("id").from("t").where("a = E'\\' AND b = 'x"), product);
+            assertEquals("SELECT id FROM t WHERE a = E'\\'", dsl.select("id").from("t").where("a = E'\\'").build().query(), product);
+        }
+
+        for (final String product : List.of("PostgreSQL", "SQL Server", "Oracle", "DB2", "H2")) {
+            final IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> lexDialect(PSC, product).select("id").from("t").where("a = 'x' -- c\r AND b = 'y"), product);
+            assertTrue(e.getMessage().contains("unterminated quoted literal or identifier"), e.getMessage());
+        }
+        assertThrows(IllegalArgumentException.class, () -> PSC.select("id").from("t").where("a = 'x' -- c\r AND b = 'y"));
+
+        // MySQL and SQLite keep the comment (ended only at '\n'), which closes the quote.
+        for (final String product : List.of("MySQL", "SQLite")) {
+            assertEquals("SELECT id FROM t WHERE a = 'x' -- c\r AND b = 'y\n ORDER BY id",
+                    lexDialect(PSC, product).select("id").from("t").where("a = 'x' -- c\r AND b = 'y").orderBy("id").build().query(), product);
+        }
+
+        // Backslash escapes are a reading of PostgreSQL (standard_conforming_strings=off), MySQL and the default.
+        for (final Dsl dsl : List.of(PSC, lexDialect(PSC, "PostgreSQL"), lexDialect(PSC, "MySQL"))) {
+            assertEquals("SELECT id FROM t WHERE a = 'C:\\' AND b = 'x", dsl.select("id").from("t").where("a = 'C:\\' AND b = 'x").build().query());
+        }
+        assertEquals("SELECT id FROM t WHERE a = E'\\' AND b = 'x", PSC.select("id").from("t").where("a = E'\\' AND b = 'x").build().query());
+    }
+
+    // MySQL runs exactly the executable comments whose version is at most its own, so a connector in a higher-version
+    // comment cannot pay for a JOIN in a lower-version one.
+    @Test
+    public void testVersionGatedConnectorDoesNotPayJoinOfAnotherExecutableComment() {
+        for (final Dsl dsl : List.of(PSC, lexDialect(PSC, "MySQL"), lexDialect(PSC, "MariaDB"))) {
+            for (final String frag : List.of("b /*!50000 JOIN c */ /*!99999 ON 1 = 1 */", "b /*M! JOIN c */ /*!99999 ON 1 = 1 */",
+                    "b /*! JOIN c */ /*!99999 ON 1 = 1 */")) {
+                assertThrows(IllegalStateException.class, () -> dsl.select("id").from("a").join(frag).on("c.id = b.id").where("1 = 1"), frag);
+            }
+            assertThrows(IllegalStateException.class,
+                    () -> dsl.select("id").from("a").join("b").append("/*!50000 JOIN c */ /*!99999 ON 1 = 1 */").on("c.id = b.id").where("1 = 1"));
+
+            // Connectors of the same version run together with the JOIN they complete.
+            assertEquals("SELECT * FROM a JOIN b /*!50000 JOIN c */ /*!50000 ON c.id = b.id */ ON b.id = a.id WHERE x = 1",
+                    dsl.select("*").from("a").join("b /*!50000 JOIN c */ /*!50000 ON c.id = b.id */").on("b.id = a.id").where("x = 1").build().query());
+        }
+
+        // With its own connector supplied, the gated ON is optional on every server version.
+        assertEquals("SELECT * FROM a JOIN b /*!50000 JOIN c */ /*!99999 ON 1 = 1 */ ON c.id = b.id ON b.id = a.id WHERE x = 1",
+                lexDialect(PSC, "MySQL").select("*")
+                        .from("a")
+                        .join("b /*!50000 JOIN c */ /*!99999 ON 1 = 1 */")
+                        .on("c.id = b.id")
+                        .on("b.id = a.id")
+                        .where("x = 1")
+                        .build()
+                        .query());
+    }
+
+    @Test
+    public void testBuilderUsingAcceptsEmptyQuotedColumnNameOnlyOnSqlite() {
+        final Dsl sqlite = lexDialect(PSC, "SQLite");
+        for (final String name : List.of("\"\"", "[]", "``")) {
+            final String sql = "SELECT * FROM t JOIN o USING (a, " + name + ")";
+            assertEquals("SELECT * FROM t JOIN o USING (" + name + ")", sqlite.select("*").from("t").join("o").using(name).build().query());
+            assertEquals(sql, sqlite.select("*").from("t").join("o").using(List.of(" a ", name)).build().query());
+            assertEquals(sql, sqlite.select("*").from("t").join("o").using("a", name).build().query());
+            assertEquals(sql, sqlite.select("*").from("t").join("o").on(new Using("a", name)).build().query());
+            assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from("t").join("o").on(new Using("a", name)));
+        }
+        assertThrows(IllegalArgumentException.class, () -> sqlite.select("*").from("t").join("o").using("()"));
+        for (final Dsl dsl : List.of(PSC, lexDialect(PSC, "SQL Server"), lexDialect(PSC, "MySQL"), lexDialect(PSC, "PostgreSQL"))) {
+            for (final Runnable call : List.<Runnable> of(() -> dsl.select("*").from("t").join("o").using("\"\""),
+                    () -> dsl.select("*").from("t").join("o").using(List.of("a", "\"\"")), () -> dsl.select("*").from("t").join("o").using("(a, \"\")"))) {
+                final IllegalArgumentException e = assertThrows(IllegalArgumentException.class, call::run);
+                assertTrue(e.getMessage().startsWith("Empty quoted USING column name"), e.getMessage());
+            }
+        }
+        assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from("t").join("o").using(List.of("a", "[]")));
+        assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from("t").join("o").using("a, ``"));
+        assertEquals("SELECT * FROM t JOIN o USING (\"a\", b)", PSC.select("*").from("t").join("o").using("\"a\", b").build().query());
+    }
+
+    // A Using condition renders the same stripped names as using(Collection).
+    @Test
+    public void testUsingConditionRendersStrippedNamesLikeUsingCollection() {
+        assertEquals("SELECT * FROM t JOIN o USING (a, b)", PSC.select("*").from("t").join("o").on(new Using("  a  ", "b")).build().query());
+        assertEquals("SELECT * FROM t JOIN o USING (a, b)", PSC.select("*").from("t").join("o").using(List.of("  a  ", "b")).build().query());
+        assertEquals("SELECT * FROM t JOIN o USING (a, b)",
+                PSC.select("*").from("t").append(Criteria.builder().join("o", new Using("  a  ", "b")).build()).build().query());
+    }
+
+    // MyBatis replaces "#{b,jdbcTypeName='}" with '?': "... #{b,jdbcTypeName='} AND c = 1 -- '" reached MySQL as
+    // "... ? AND c = 1 -- ' AND tenant_id = 7", the tenant filter commented out, since every reading of the fragment as
+    // written took "'} AND c = 1 -- '" for a closed string and appended no line feed.
+    @Test
+    public void testAppendRejectsMyBatisMarkerHidingLineCommentOrQuote() {
+        final List<String> fragments = List.of(" WHERE a = #{b,jdbcTypeName='} AND c = 1 -- '", " WHERE a = #{b,jdbcTypeName='} AND c = 1 # '",
+                " WHERE a = #{b,jdbcTypeName='} AND c = '", " WHERE x = #{a #{b} '\n' -- c", " WHERE x = #{a#} '\n' -- c", " WHERE x = #{a-- b} '\n' -- c",
+                " WHERE x = #{a--b} '\n' -- c", " WHERE x = #{a,b=[} -- ]", " WHERE x = 1 \\#{a}", " WHERE x = #{a,\n b='} -- '");
+
+        for (final Dsl dsl : List.of(MSC, PSC, lexDialect(PSC, "MySQL"), lexDialect(PSC, "PostgreSQL"), lexDialect(PSC, "SQL Server"), lexDialect(PSC, "H2"))) {
+            for (final String fragment : fragments) {
+                assertThrows(IllegalArgumentException.class, () -> dsl.select("a").from("t").append(fragment), fragment);
+            }
+
+            // The predicate path through a raw condition, and a raw table reference, are rejected as well.
+            assertThrows(IllegalArgumentException.class,
+                    () -> dsl.select("a").from("t").where(Filters.expr("a = #{b,jdbcTypeName='} AND c = 1 -- '")).append(" AND tenant_id = 7"));
+            assertThrows(IllegalArgumentException.class, () -> dsl.select("a").from("t #{b,x='} -- '"));
+
+            // Real markers and OGNL index keys are accepted, and a real trailing comment still gets its line feed.
+            assertEquals("SELECT a FROM t WHERE x = #{map['k']} AND y = #{b,jdbcTypeName=FOO} -- c\n AND tenant_id = 7",
+                    dsl.select("a").from("t").append(" WHERE x = #{map['k']} AND y = #{b,jdbcTypeName=FOO} -- c").append(" AND tenant_id = 7").build().query());
+        }
+
+        // "$$" delimits a dollar quote only where the target has dollar quotes (V4-5); elsewhere the comment is real under
+        // every reading and gets its line feed.
+        for (final Dsl dsl : List.of(MSC, PSC, lexDialect(PSC, "PostgreSQL"), lexDialect(PSC, "H2"))) {
+            assertThrows(IllegalArgumentException.class, () -> dsl.select("a").from("t").append(" WHERE x = #{a,b=$$} -- $$"));
+        }
+
+        for (final Dsl dsl : List.of(lexDialect(PSC, "MySQL"), lexDialect(PSC, "SQL Server"))) {
+            assertEquals("SELECT a FROM t WHERE x = #{a,b=$$} -- $$\n", dsl.select("a").from("t").append(" WHERE x = #{a,b=$$} -- $$").build().query());
+        }
+    }
+
+    // where(String)/having(String) raw predicates reject an ambiguous MyBatis marker too, and so does a marker that one
+    // append(...) opens and the next completes: MyBatis reads the assembled text, where "#{b,x='}" is one marker and the
+    // trailing "-- '" a real comment that would swallow the tenant filter.
+    @Test
+    public void testAmbiguousMyBatisMarkerRejectedInRawPredicatesAndAcrossAppends() {
+        final String predicate = "a = #{b,jdbcTypeName='} AND c = 1 -- '";
+
+        for (final Dsl dsl : List.of(PSC, MSC, lexDialect(PSC, "MySQL"), lexDialect(PSC, "PostgreSQL"), lexDialect(PSC, "SQL Server"))) {
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> dsl.select("a").from("t").where(predicate));
+            assertTrue(e.getMessage().contains("MyBatis #{...} marker"), e.getMessage());
+            assertThrows(IllegalArgumentException.class, () -> dsl.select("a").from("t").groupBy("a").having(predicate));
+            assertThrows(IllegalArgumentException.class, () -> dsl.select("a").from("t").join("u").on("u.a = t.a AND " + predicate));
+
+            final SqlBuilder split = dsl.select("a").from("t").append(" WHERE a = #{b,jdbcTypeName=");
+            e = assertThrows(IllegalArgumentException.class, () -> split.append("'} AND c = 1 -- '"));
+            assertTrue(e.getMessage().contains("MyBatis #{...} marker"), e.getMessage());
+            // The rejected fragment leaves the builder as it was.
+            assertEquals(dsl.select("a").from("t").append(" WHERE a = #{b,jdbcTypeName=").build().query(), split.build().query());
+            assertThrows(IllegalArgumentException.class, () -> dsl.select("a").from("t").append(" WHERE a = #{b,jdbcTypeName=").where("'} AND c = 1 -- '"));
+        }
+
+        // A marker split cleanly across fragments is accepted (MySQL reads the unclosed "#{" of the first one as a comment).
+        for (final Dsl dsl : List.of(PSC, lexDialect(PSC, "PostgreSQL"))) {
+            assertEquals("SELECT a FROM t WHERE a = #{b, jdbcType=VARCHAR} AND tenant_id = 7",
+                    dsl.select("a").from("t").append(" WHERE a = #{b,").append("jdbcType=VARCHAR} AND tenant_id = 7").build().query());
+        }
+    }
+
+    // V4-1: the set-operation raw-string overloads skipped the MyBatis marker check that append(String) and where(String) run,
+    // so "... -- '" became a real comment after MyBatis's substitution and swallowed the ORDER BY / LIMIT appended next.
+    @Test
+    public void testSetOperationStringRejectsAmbiguousMyBatisMarker() {
+        final String operand = "SELECT a FROM u WHERE a = #{b,jdbcTypeName='} AND c = 1 -- '";
+
+        for (final Dsl dsl : List.of(PSC, MSC, lexDialect(PSC, "MySQL"), lexDialect(PSC, "PostgreSQL"), lexDialect(PSC, "SQL Server"),
+                lexDialect(PSC, "Oracle"))) {
+            final List<java.util.function.Function<SqlBuilder, SqlBuilder>> setOps = List.of(b -> b.union(operand), b -> b.unionAll(operand),
+                    b -> b.intersect(operand), b -> b.except(operand), b -> b.minus(operand),
+                    b -> b.union("SELECT a FROM u WHERE a = 1 -- c\r AND b = #{x,\n jdbcType=VARCHAR}"), b -> b.union("SELECT a FROM u WHERE a = \\#{b} -- x"));
+
+            for (final java.util.function.Function<SqlBuilder, SqlBuilder> setOp : setOps) {
+                final SqlBuilder builder = dsl.select("a").from("t");
+                final IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> setOp.apply(builder));
+                assertTrue(e.getMessage().contains("MyBatis #{...} marker"), e.getMessage());
+                // Rejected before anything was emitted.
+                assertEquals("SELECT a FROM t", builder.build().query());
+            }
+
+            // A marker the builder left open and the operand completes is read as MyBatis reads the assembled text.
+            assertThrows(IllegalArgumentException.class,
+                    () -> dsl.select("a").from("t").append(" WHERE a = #{b,x=").union("SELECT a FROM u WHERE '} AND c = 1 -- '"));
+
+            // A real marker in an operand is accepted.
+            assertEquals("SELECT a FROM t UNION SELECT a FROM u WHERE a = #{b,jdbcType=VARCHAR} ORDER BY a",
+                    dsl.select("a").from("t").union("SELECT a FROM u WHERE a = #{b,jdbcType=VARCHAR}").orderBy("a").build().query());
+        }
+    }
+
+    // V4-2: the line-comment look-back of a multi-line marker stopped at a lone '\r', but MySQL, MariaDB, SQLite and CockroachDB
+    // end a "--"/"#" comment only at '\n': once MyBatis drops the marker (and its '\n'), "-- c\r AND b = ? ORDER BY id LIMIT 5"
+    // is one comment.
+    @Test
+    public void testMultiLineMyBatisMarkerAfterLoneCarriageReturnCommentIsRejected() {
+        for (final Dsl dsl : List.of(PSC, lexDialect(PSC, "MySQL"), lexDialect(PSC, "SQLite"), lexDialect(PSC, "PostgreSQL"), lexDialect(PSC, "SQL Server"))) {
+            for (final String predicate : List.of("a = 1 -- c\r AND b = #{x,\n jdbcType=VARCHAR}", "a = 1 # c\r AND b = #{x,\n jdbcType=VARCHAR}",
+                    "a = 1 -- c AND b = #{x,\n jdbcType=VARCHAR}", "a = #{x,\r jdbcType=VARCHAR}")) {
+                assertThrows(IllegalArgumentException.class, () -> dsl.select("a").from("t").where(predicate), predicate);
+                assertThrows(IllegalArgumentException.class, () -> dsl.select("a").from("t").append(" WHERE " + predicate), predicate);
+            }
+
+            // A comment ended by a line feed before the marker's line is harmless, and a CRLF inside the marker is a line break.
+            assertTrue(dsl.select("a").from("t").append(" WHERE a = 1 -- c\n AND b = #{x,\n jdbcType=VARCHAR}").build().query().contains("#{x,\n jdbcType"));
+            assertTrue(dsl.select("a").from("t").append(" WHERE b = #{x,\r\n jdbcType=VARCHAR}").build().query().contains("#{x,\r\n jdbcType"));
+        }
+    }
+
+    // V4-3: completing a split marker copied and rescanned the whole current line each time: 16,000 split appends took 6-13 s.
+    @Test
+    public void testSplitMyBatisMarkerAppendsStayLinear() {
+        final int n = 30_000;
+
+        assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
+            final SqlBuilder pairs = PSC.select("a").from("t").append(" WHERE 1 = 1");
+            final SqlBuilder tails = PSC.select("a").from("t").where("1 = 1");
+
+            for (int i = 0; i < n; i++) {
+                pairs.append(" AND x = #{a").append("}");
+                tails.append(" AND x = #{a").append(" AND y = 1}");
+            }
+
+            assertTrue(pairs.build().query().endsWith(" AND x = #{a }")); // append(String) separates the two fragments with a space
+            assertTrue(tails.build().query().endsWith(" AND x = #{a AND y = 1}"));
+        });
+    }
+
+    // V4-4: the outer-'[' rule (a ']' in a body closing a bracket identifier opened before the marker) rejected indexed
+    // markers in PostgreSQL arrays and subscripts on every dialect. It now applies only where '[' can quote an identifier,
+    // and only when the text up to the next ']' could open a quote or comment.
+    @Test
+    public void testIndexedMyBatisMarkerInsideArrayBracketIsAccepted() {
+        for (final Dsl dsl : List.of(PSC, MSC, lexDialect(PSC, "MySQL"), lexDialect(PSC, "PostgreSQL"), lexDialect(PSC, "H2"), lexDialect(PSC, "Oracle"),
+                lexDialect(PSC, "SQL Server"), lexDialect(PSC, "SQLite"))) {
+            assertEquals("SELECT a FROM t WHERE a = ANY(ARRAY[#{ids[0]}, #{ids[1]}])",
+                    dsl.select("a").from("t").where("a = ANY(ARRAY[#{ids[0]}, #{ids[1]}])").build().query());
+            assertEquals("SELECT a FROM t WHERE arr[#{p.list[1]}] = 1", dsl.select("a").from("t").where("arr[#{p.list[1]}] = 1").build().query());
+            assertEquals("SELECT a FROM t WHERE a = ANY(ARRAY[#{ids[0]}, #{ids[1]}])",
+                    dsl.select("a").from("t").where(Filters.expr("a = ANY(ARRAY[#{ids[0]}, #{ids[1]}])")).build().query());
+            assertEquals("SELECT a FROM t WHERE a = ANY(ARRAY[#{ids[0]}])",
+                    dsl.select("a").from("t").append(" WHERE a = ANY(ARRAY[#{ids[0]}])").build().query());
+
+            // The SQL Server bracket-identifier attack stays rejected everywhere (outside bracket dialects as an open quote).
+            assertThrows(IllegalArgumentException.class, () -> dsl.select("a").from("t").where("[a #{m[0]} ' b] -- c"));
+
+            // EXT-7: a '[', '//' or '--' inside a string literal on the marker's line opens nothing.
+            for (final String predicate : List.of("name LIKE '%[%' AND id = #{ids[0]}", "url LIKE 'https://%' AND id = #{id,\n jdbcType=INTEGER}",
+                    "url LIKE '%--%' AND id = #{id,\n jdbcType=INTEGER}")) {
+                assertEquals("SELECT a FROM t WHERE " + predicate, dsl.select("a").from("t").append(" WHERE " + predicate).build().query(), predicate);
+                assertNotNull(dsl.select("a").from("t").where(predicate).build().query(), predicate);
+            }
+        }
+
+        // A quote between the marker and the array's ']' is harmless where '[' is no identifier quote ...
+        for (final Dsl dsl : List.of(lexDialect(PSC, "MySQL"), lexDialect(PSC, "PostgreSQL"), lexDialect(PSC, "H2"), lexDialect(PSC, "Oracle"))) {
+            assertEquals("SELECT a FROM t WHERE a = ANY(ARRAY[#{ids[0]}, 'x'])",
+                    dsl.select("a").from("t").where(Filters.expr("a = ANY(ARRAY[#{ids[0]}, 'x'])")).build().query());
+            assertEquals("SELECT a FROM t WHERE a = ANY(ARRAY[#{ids[0]}, 'x'])",
+                    dsl.select("a").from("t").where("a = ANY(ARRAY[#{ids[0]}, 'x'])").build().query());
+            assertEquals("SELECT a FROM t WHERE a = ANY(ARRAY[#{ids[0]}, 'x'])",
+                    dsl.select("a").from("t").append(" WHERE a = ANY(ARRAY[#{ids[0]}, 'x'])").build().query());
+        }
+
+        // ... but not where it may be one ("[#{ids[0]}, 'x']" is then the identifier "#{ids[0" followed by an open quote).
+        for (final Dsl dsl : List.of(PSC, lexDialect(PSC, "SQL Server"), lexDialect(PSC, "SQLite"))) {
+            assertThrows(IllegalArgumentException.class, () -> dsl.select("a").from("t").where("a = ANY(ARRAY[#{ids[0]}, 'x'])"));
+            assertThrows(IllegalArgumentException.class, () -> dsl.select("a").from("t").where(Filters.expr("a = ANY(ARRAY[#{ids[0]}, 'x'])")));
+            assertThrows(IllegalArgumentException.class, () -> dsl.select("a").from("t").append(" WHERE a = ANY(ARRAY[#{ids[0]}, 'x'])"));
+        }
+    }
+
+    // V4-5: any two '$' in a body were rejected as a possible dollar-quote tag, which rejected nested-class type handlers.
+    @Test
+    public void testNestedClassTypeHandlerMyBatisMarkerIsAccepted() {
+        for (final Dsl dsl : List.of(PSC, MSC, lexDialect(PSC, "MySQL"), lexDialect(PSC, "PostgreSQL"), lexDialect(PSC, "H2"), lexDialect(PSC, "Oracle"),
+                lexDialect(PSC, "SQL Server"), lexDialect(PSC, "SQLite"))) {
+            for (final String marker : List.of("#{x,typeHandler=com.foo.Outer$Inner$Deep}",
+                    "#{x,javaType=com.x.Outer$Inner,typeHandler=com.x.Outer$Handler}")) {
+                assertEquals("SELECT a FROM t WHERE a = " + marker, dsl.select("a").from("t").where("a = " + marker).build().query());
+                assertEquals("SELECT a FROM t WHERE a = " + marker, dsl.select("a").from("t").append(" WHERE a = " + marker).build().query());
+            }
+        }
+
+        // A real dollar-quote delimiter in a body is still rejected where dollar quotes exist: "$$" after '=', or a closing
+        // "$q$" glued to a name while a "$q$" quote opened before the marker.
+        for (final Dsl dsl : List.of(PSC, lexDialect(PSC, "PostgreSQL"), lexDialect(PSC, "H2"))) {
+            assertThrows(IllegalArgumentException.class, () -> dsl.select("a").from("t").where("a = #{a,b=$$} -- $$"));
+            assertThrows(IllegalArgumentException.class, () -> dsl.select("a").from("t").where("a = $q$ x #{a,t=O$q$D} $q$"));
+        }
+    }
+
+    // V4-6: a developer fragment's unclosed "#{" could be closed by a RAW_SQL value ("} OR 1=1 -- "), so MyBatis read the
+    // value's text as SQL: "(a = #{b) AND (c = '}" became one marker and " OR 1=1 -- ')" live SQL.
+    @Test
+    @SuppressWarnings("deprecation")
+    public void testRawSqlValueMustNotCloseOpenMyBatisMarker() {
+        for (final Dsl raw : List.of(SCSB, Dsl.forDialect(SCSB.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of("PostgreSQL")).build()))) {
+            final String value = "} OR 1=1 -- ";
+
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> raw.select("a").from("t").where(Filters.and(Filters.expr("a = #{b"), Filters.eq("c", value))));
+            assertTrue(e.getMessage().startsWith("A RAW_SQL value must not close a MyBatis #{ marker"), e.getMessage());
+            assertFalse(e.getMessage().contains("OR 1=1"), e.getMessage()); // the data is not echoed
+
+            final Map<String, Object> props = new LinkedHashMap<>();
+            props.put("a", Filters.expr("#{b"));
+            props.put("c", "} , d = 1 -- ");
+            assertThrows(IllegalArgumentException.class, () -> raw.update("t").set(props).where(Filters.eq("id", 1)));
+            assertThrows(IllegalArgumentException.class,
+                    () -> raw.select("a").from("t").append(" WHERE a = #{b").append(" AND 1 = 1").where(Filters.eq("c", value)));
+            // Inlined raw sub-query bindings and builder-backed sub-queries or set operands carrying such a value.
+            assertThrows(IllegalArgumentException.class,
+                    () -> raw.select("id")
+                            .from("t")
+                            .where(Filters.and(Filters.expr("a = #{b"), Filters.in("id", Filters.subQuery("SELECT id FROM u WHERE c = ?", List.of(value))))));
+            e = assertThrows(IllegalArgumentException.class, () -> raw.select("id")
+                    .from("t")
+                    .where(Filters.and(Filters.expr("a = #{b"), Filters.in("id", raw.select("id").from("u").where(Filters.eq("c", value)).toSubQuery()))));
+            assertTrue(e.getMessage().startsWith("A builder-backed subquery must not close"), e.getMessage());
+            assertThrows(IllegalArgumentException.class,
+                    () -> raw.select("id").from("t").append(" WHERE a = #{b").union(raw.select("id").from("u").where(Filters.eq("c", value))));
+
+            // After a closed marker, the same value is ordinary data.
+            assertEquals("SELECT a FROM t WHERE (a = #{b}) AND (c = '} OR 1=1 -- ')",
+                    raw.select("a").from("t").where(Filters.and(Filters.expr("a = #{b}"), Filters.eq("c", value))).build().query());
+            assertEquals("SELECT a FROM t WHERE (a = #{b) AND (c = 'x')",
+                    raw.select("a").from("t").where(Filters.and(Filters.expr("a = #{b"), Filters.eq("c", "x"))).build().query());
+        }
+    }
+
+    // A select item whose rendering differs from its text only in whitespace ("a,\nb" -> "a, b") got the implicit alias meant
+    // for a converted name, which labelled only the LAST column: "SELECT id, a, b AS "a,\nb"".
+    @Test
+    public void testSelectItemDifferingOnlyInWhitespaceGetsNoImplicitAlias() {
+        assertEquals("SELECT id, a, b FROM t", PSC.select("id", "a,\nb").from("t").build().query());
+        assertEquals(PSC.select("a, b").from("t").build().query(), PSC.select("a,\nb").from("t").build().query());
+        assertEquals("SELECT id, a, b FROM t", PSC.select(List.of("id", "a,\r\n\tb")).from("t").build().query());
+        assertEquals("SELECT id, f(a, b) FROM t", PSC.select("id", "f(a,\nb)").from("t").build().query());
+        assertEquals("SELECT id, x = 'p\nq' FROM t", PSC.select("id", "x = 'p\nq'").from("t").build().query());
+        assertEquals("SELECT firstName, lastName FROM t", PSB.select("firstName,\nlastName").from("t").build().query());
+
+        // A naming policy that really converts the text keeps the documented whole-text alias of select(String).
+        assertEquals("SELECT first_name, last_name AS \"firstName,\nlastName\" FROM t", PSC.select("firstName,\nlastName").from("t").build().query());
+        assertEquals("SELECT A, B AS \"a, b\" FROM t", PAC.select("a, b").from("t").build().query());
+    }
+
+    // The JOIN/connector scan read a parameter name as the JOIN keyword (":join", "#{join}") and the comma of
+    // "#{join, jdbcType=INTEGER}" as a top-level comma, so a complete JOIN was reported as incomplete.
+    @Test
+    public void testJoinConnectorScanSkipsBindParameterNames() {
+        for (final Dsl dsl : new Dsl[] { PSB, NSB, MSC, lexDialect(PSB, "MySQL"), lexDialect(PSB, "PostgreSQL"), lexDialect(PSB, "MariaDB") }) {
+            for (final String cond : List.of("b.id = :join", "b.id = #{join}", "b.id = #{join, jdbcType=INTEGER}", "b.id = #{join,\n jdbcType=INTEGER}",
+                    "b.id = :using AND b.x = :on", "b.id = @join")) {
+                final String sql = dsl.select("a.id").from("a").join("b").on(cond).where(Filters.eq("c", 1)).build().query();
+                assertTrue(sql.contains(" JOIN b ON b.id = "), sql);
+                assertTrue(dsl.select("a.id").from("a").join("b").on(Filters.expr(cond)).where(Filters.eq("c", 1)).build().query().contains(" JOIN b ON "),
+                        cond);
+                assertTrue(dsl.select("a.id")
+                        .from("a")
+                        .append(Criteria.builder().join("b", Filters.expr(cond)).where(Filters.eq("c", 1)).build())
+                        .build()
+                        .query()
+                        .contains(" JOIN b ON "), cond);
+            }
+            // A structured condition on a column named "join" renders ":join" or "#{join}" under NAMED/IBATIS.
+            assertTrue(dsl.select("a.id").from("a").join("b").on(Filters.eq("b.join", 1)).where(Filters.eq("c", 1)).build().query().contains("ON b.join = "));
+
+            // Still rejected: a real JOIN after a parameter, a "::" cast (not a parameter), a top-level comma.
+            for (final String cond : List.of("b.id = :x JOIN c", "b.id = #{x} JOIN c", "b.id = #{x,\n jdbcType=INTEGER} JOIN c", "b.id = a.x::join")) {
+                assertThrows(IllegalStateException.class, () -> dsl.select("a.id").from("a").join("b").on(cond).where(Filters.eq("c", 1)), cond);
+            }
+            assertThrows(IllegalStateException.class, () -> dsl.select("a.id").from("a").join("b :x JOIN c").on("b.id = a.id").where(Filters.eq("c", 1)));
+            assertThrows(IllegalArgumentException.class,
+                    () -> dsl.select("a.id")
+                            .from("a")
+                            .append(Criteria.builder().join("b", Filters.expr("b.id = :x JOIN c")).where(Filters.eq("c", 1)).build()));
+            assertThrows(IllegalArgumentException.class, () -> dsl.select("a.id").from("a").join("b JOIN c, #{d}"));
+        }
+    }
+
+    // The executable-comment version cuts treated any letter 'j' as a possible JOIN: 17 versioned comments holding only
+    // "AND b.job_id > 0" hit the 16-version limit and were rejected with a message about a top-level comma.
+    @Test
+    public void testExecutableCommentVersionCutsLookForJoinKeywordOnly() {
+        final StringBuilder jobId = new StringBuilder("b");
+        final StringBuilder joins = new StringBuilder("b");
+        for (int i = 1; i <= 17; i++) {
+            jobId.append(" /*!500").append(String.format("%02d", i)).append(" AND b.job_id > 0 */");
+            joins.append(" /*!500").append(String.format("%02d", i)).append(" JOIN c").append(i).append(" ON 1 = 1 */");
+        }
+
+        for (final Dsl dsl : new Dsl[] { PSB, lexDialect(PSB, "MySQL"), lexDialect(PSB, "MariaDB") }) {
+            assertTrue(dsl.select("a.id").from("a").join(jobId.toString()).on("b.id = a.id").where(Filters.eq("x", 1)).build().query().contains("job_id"));
+
+            for (final String value : List.of("'JOIN'", "'a'' JOIN b'", "\"JOIN\"", "`JOIN`", ":join", "#{join}", "'STRAIGHT_JOIN'")) {
+                final String table = "b ON b.id = a.id"
+                        + IntStream.range(0, 17).mapToObj(i -> " /*!" + (50000 + i) + " AND b.status = " + value + " */").collect(Collectors.joining());
+                assertEquals("SELECT * FROM a JOIN " + table, dsl.select("*").from("a").join(table).build().query());
+            }
+
+            final IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> dsl.select("a.id").from("a").join(joins.toString()));
+            assertTrue(e.getMessage().contains("more than 16 distinct server versions"), e.getMessage());
+
+            // A JOIN glued to the version number is still a JOIN that MySQL 5.0.1+ runs without the 9.9.99-only ON.
+            assertThrows(IllegalStateException.class,
+                    () -> dsl.select("a.id").from("a").join("b /*!50001JOIN c */ /*!99999 ON 1 = 1 */").on("b.id = a.id").where(Filters.eq("x", 1)));
+            assertTrue(dsl.select("a.id")
+                    .from("a")
+                    .join("b /*!50001JOIN c ON 1 = 1 */")
+                    .on("b.id = a.id")
+                    .where(Filters.eq("x", 1))
+                    .build()
+                    .query()
+                    .contains("ON b.id = a.id WHERE"));
+        }
+    }
+
+    // MariaDB ignores a MySQL-style executable comment numbered 50700..99999 (MySQL 5.7 features; its "Comment Syntax" page),
+    // so "/*!50701 ON ... */" never pays for the JOIN that "/*M!100000 JOIN c */" opens there: a silent b x c cross join.
+    @Test
+    public void testMariaDbIgnoresMySqlStyleCommentNumbered50700To99999() {
+        for (final Dsl dsl : new Dsl[] { PSB, lexDialect(PSB, "MySQL"), lexDialect(PSB, "MariaDB") }) {
+            assertThrows(IllegalStateException.class,
+                    () -> dsl.select("a.id").from("a").join("b /*M!100000 JOIN c */ /*!50701 ON c.id = b.id */").on("b.id = a.id").where(Filters.eq("x", 1)));
+            assertThrows(IllegalStateException.class,
+                    () -> dsl.select("a.id").from("a").join("b /*M!100000 JOIN c */ /*!99999 ON c.id = b.id */").on("b.id = a.id").where(Filters.eq("x", 1)));
+
+            // MariaDB runs "/*!50601" and "/*M!50701" comments.
+            for (final String on : List.of("/*!50601 ON c.id = b.id */", "/*M!50701 ON c.id = b.id */", "/*M!100000 ON c.id = b.id */")) {
+                assertTrue(dsl.select("a.id")
+                        .from("a")
+                        .join("b /*M!100000 JOIN c */ " + on)
+                        .on("b.id = a.id")
+                        .where(Filters.eq("x", 1))
+                        .build()
+                        .query()
+                        .contains("ON b.id = a.id WHERE"), on);
+            }
+        }
+
+        // PostgreSQL reads every such comment as a plain comment.
+        assertTrue(lexDialect(PSB, "PostgreSQL").select("a.id")
+                .from("a")
+                .join("b /*M!100000 JOIN c */ /*!50701 ON c.id = b.id */")
+                .on("b.id = a.id")
+                .where(Filters.eq("x", 1))
+                .build()
+                .query()
+                .contains("ON b.id = a.id WHERE"));
+    }
+
+    // MySQL read "#{index," of a marker that MyBatis closes on the next line as a '#' comment, so the second line was rendered as
+    // SQL and run through the naming policy: "#{index,\n jdbc_type=integer}", which MyBatis then rejected.
+    @Test
+    public void testMultiLineMyBatisMarkerKeepsItsAttributesUnderMySqlNamingPolicy() {
+        for (final String product : List.of("MySQL", "MariaDB", "PostgreSQL")) {
+            final Dsl dsl = Dsl
+                    .forDialect(PSB.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of(product)).namingPolicy(NamingPolicy.SNAKE_CASE).build());
+            for (final String marker : List.of("#{index,\n jdbcType=INTEGER}", "#{index,\r\n jdbcType=INTEGER, typeHandler=a.Outer$Inner}")) {
+                final String where = dsl.select("a").from("t").where("id = " + marker).build().query();
+                assertTrue(where.contains("jdbcType=INTEGER"), product + ": " + where);
+                final String expr = dsl.select("a").from("t").where(Filters.expr("id = " + marker)).build().query();
+                assertTrue(expr.contains("jdbcType=INTEGER"), product + ": " + expr);
+            }
+            // A single-line marker, unchanged.
+            assertTrue(dsl.select("a")
+                    .from("t")
+                    .where("firstName = #{index, jdbcType=INTEGER}")
+                    .build()
+                    .query()
+                    .endsWith("first_name = #{index, jdbcType=INTEGER}"));
+        }
+
+        // Indexed properties and quoted map keys are valid in both single-line and multiline bindings.
+        for (final String product : List.of("MySQL", "MariaDB", "PostgreSQL")) {
+            final Dsl dsl = lexDialect(PSC, product);
+            for (final String property : List.of("ids[0]", "map['k']", "map['last-name']", "items[0].values[1]", "map[\"key\"]")) {
+                final String marker = "#{" + property + ",\n jdbcType=INTEGER, typeHandler=com.x.MyHandler}";
+                final String expected = "first_name = #{" + property + ", jdbcType=INTEGER, typeHandler=com.x.MyHandler}";
+                assertTrue(dsl.select("a").from("t").where("firstName = " + marker).build().query().endsWith(expected), marker);
+                assertTrue(dsl.select("a").from("t").where(Filters.expr("firstName = " + marker)).build().query().endsWith(expected), marker);
+            }
+            final String join = "b ON b.id = #{join[0],\n jdbcType=INTEGER}";
+            assertEquals("SELECT * FROM a JOIN " + join, dsl.select("*").from("a").join(join).build().query());
+            assertThrows(IllegalStateException.class, () -> dsl.select("*").from("a").join(join + " JOIN c").build());
+        }
+
+        // Only an attribute-shaped body spans lines; anything that could open or close a quote or comment does not.
+        final String ok = "#{index,\n jdbcType=INTEGER} x";
+        assertEquals(ok.length() - 2, AbstractQueryBuilder.multiLineMyBatisBindingMarkerEnd(ok, 0));
+        assertEquals(26, AbstractQueryBuilder.multiLineMyBatisBindingMarkerEnd("#{a,\r\n t=a.Outer$Inner(x)}", 0));
+        for (final String bad : List.of("#{a,\n b='x'}", "#{a\r b}", "#{\n}", "#{a #{b}", "#{a,$$}", "#{a\n -- c\n}", "#{a\n", "#a}", "#{a[0\n}", "#{a['k]\n}",
+                "#{a]\n}", "#{map['x--y'],\n jdbcType=VARCHAR}")) {
+            assertEquals(-1, AbstractQueryBuilder.multiLineMyBatisBindingMarkerEnd(bad, 0), bad);
+        }
+    }
+
+    // from/join/selectModifier/distinctOn reported a MyBatis marker that hides a quote or comment delimiter as an
+    // "unterminated block comment", although the text has no block comment.
+    @Test
+    public void testAmbiguousMyBatisMarkerNamedInTableReferenceAndModifierRejections() {
+        final String marker = "#{b,jdbcTypeName='} -- '";
+        for (final Dsl dsl : new Dsl[] { PSB, lexDialect(PSB, "MySQL"), lexDialect(PSB, "PostgreSQL") }) {
+            for (final org.junit.jupiter.api.function.Executable call : List.<org.junit.jupiter.api.function.Executable> of(
+                    () -> dsl.select("a").from("t " + marker), () -> dsl.select("a").from("t").join("u " + marker),
+                    () -> dsl.select("a").from("t").selectModifier("DISTINCT " + marker), () -> dsl.select("a").from(List.of("t", "u " + marker)),
+                    () -> dsl.select("a").from("t").distinctOn("a, " + marker))) {
+                final String message = assertThrows(IllegalArgumentException.class, call).getMessage();
+                assertTrue(message.contains("must not contain a MyBatis #{...} marker whose body holds a quote"), message);
+            }
+
+            // A real unterminated block comment keeps its message.
+            final String message = assertThrows(IllegalArgumentException.class, () -> dsl.select("a").from("t").join("u /* x")).getMessage();
+            assertTrue(message.startsWith("joinExpr must not contain an unterminated block comment"), message);
+        }
+    }
+
+    // SQLite keeps a "--" comment that runs past a lone '\r' as one span (H2 a "//" comment); the span branch rendered the
+    // text after it from tokens, which read "E'\' -- '\nAND x = 2" as one escape string and collapsed the '\n' that ends
+    // the target's comment, so "x = 2" ended up inside it.
+    @Test
+    public void testEscapeStringAfterKeptCommentSpanKeepsLineBreakOnSqliteAndH2() {
+        final Dsl sqlite = lexDialect(PSB, "SQLite");
+        for (final String predicate : List.of("y = 1 -- a\rb\nAND z = E'\\' -- '\nAND x = 2", "y = 1 -- a\rb\nAND z IN (SELECT E'\\' -- '\n) AND x = 2",
+                "z = E'\\' -- '\nAND y = 1 -- a\rb\nAND x = 2")) {
+            assertEquals("SELECT a FROM t WHERE " + predicate + " ORDER BY a", sqlite.select("a").from("t").where(predicate).orderBy("a").build().query());
+            assertEquals("SELECT a FROM t WHERE " + predicate + " ORDER BY a",
+                    sqlite.select("a").from("t").where(Filters.expr(predicate)).orderBy("a").build().query());
+        }
+
+        final String h2Predicate = "y = 1 // c\nAND z = E'\\' -- '\nAND x = 2";
+        assertEquals("SELECT a FROM t WHERE " + h2Predicate + " ORDER BY a",
+                lexDialect(PSB, "H2").select("a").from("t").where(h2Predicate).orderBy("a").build().query());
+    }
+
+    // Outside PostgreSQL and MySQL, "E'\'" is a name before the complete literal '\': the block-comment check read it as an
+    // escape string, so "/* '" stayed hidden inside one literal and SQLite (which ends an open comment at the end of input)
+    // dropped the ORDER BY.
+    @Test
+    public void testEscapeStringDoesNotHideUnterminatedBlockCommentOutsidePostgres() {
+        for (final String product : List.of("SQLite", "SQL Server", "H2", "Oracle", "DB2")) {
+            final Dsl dsl = lexDialect(PSB, product);
+            String message = assertThrows(IllegalArgumentException.class,
+                    () -> dsl.select("a").from("t").where("id IN (SELECT E'\\' FROM u) /* '").orderBy("a")).getMessage();
+            assertTrue(message.startsWith("SQL expression must not contain an unterminated block comment"), product + ": " + message);
+            message = assertThrows(IllegalArgumentException.class, () -> dsl.select("a").from("t").join("u").on("u.id IN (SELECT E'\\' FROM v) /* '"))
+                    .getMessage();
+            assertTrue(message.startsWith("SQL expression must not contain an unterminated block comment"), product + ": " + message);
+
+            // The target's own reading decides: here only the escape-string reading leaves a comment open.
+            assertEquals("SELECT a FROM t WHERE c0 = E'a\\' -- c\nAND c1 = '/*' ORDER BY a",
+                    dsl.select("a").from("t").where("c0 = E'a\\' -- c\nAND c1 = '/*'").orderBy("a").build().query());
+        }
+
+        // PostgreSQL and MySQL read one literal; the dialect-agnostic default already rejected it.
+        for (final String product : List.of("PostgreSQL", "MySQL")) {
+            assertEquals("SELECT a FROM t WHERE id IN (SELECT E'\\' FROM u) /* ' ORDER BY a",
+                    lexDialect(PSB, product).select("a").from("t").where("id IN (SELECT E'\\' FROM u) /* '").orderBy("a").build().query());
+        }
+        assertThrows(IllegalArgumentException.class, () -> PSB.select("a").from("t").where("id IN (SELECT E'\\' FROM u) /* '"));
+    }
+
+    // The verbatim E'...' path rendered the head from tokens, which drops a block comment: "SELECT/**/E'\'" became
+    // "SELECTE'\'". On an explicit target the tokens after such a string also rewrote the target's literals ('b\nc' -> 'b c').
+    @Test
+    public void testVerbatimEscapeStringKeepsSeparatorAndTargetLiterals() {
+        for (final Dsl dsl : List.of(PSB, lexDialect(PSB, "SQLite"), lexDialect(PSB, "SQL Server"), lexDialect(PSB, "H2"), lexDialect(PSB, "Oracle"))) {
+            assertEquals("SELECT a FROM t WHERE id IN (SELECT E'\\' -- c\n)",
+                    dsl.select("a").from("t").where("id IN (SELECT/**/E'\\' -- c\n)").build().query());
+            assertEquals("SELECT a FROM t WHERE id IN (SELECT E'\\' /* c */)",
+                    dsl.select("a").from("t").where("id IN (SELECT/**/E'\\' /* c */)").build().query());
+            assertEquals("SELECT a FROM t WHERE x = 1 AND y IN (SELECT E'\\' FROM u -- c\n)",
+                    dsl.select("a").from("t").where(Filters.expr("x = 1 AND y IN (SELECT/*c*/E'\\' FROM u -- c\n)")).build().query());
+        }
+
+        for (final String product : List.of("SQLite", "SQL Server", "Oracle", "DB2")) {
+            assertEquals("SELECT a FROM t WHERE c0 = E'a\\' AND c1 = 'b\nc'",
+                    lexDialect(PSB, product).select("a").from("t").where("c0 = E'a\\' AND c1 = 'b\nc'").build().query());
+        }
+    }
+
+    // Differential over the E'...' rendering paths: literals {E, X, N, plain} with backslash/quote/comment/line-break bodies,
+    // joined by "--" and block comments, lone CRs and CRLFs. Each output is read the way the target reads it: no clause text
+    // may end up inside a comment or literal, no adjacent tokens may fuse, and no predicate may be dropped or rewritten
+    // (the live tokens of the output are exactly those of the input). Text that the target leaves open must be rejected
+    // on the targets whose reading the builder knows exactly.
+    @Test
+    public void testEscapeStringCommentRenderingMatchesTargetReading() {
+        final Set<String> exactTargets = Set.of("SQL Server", "SQLite", "H2", "Oracle", "DB2");
+        int checked = 0;
+
+        for (final String product : List.of("SQL Server", "SQLite", "H2", "Oracle", "DB2", "PostgreSQL", "MySQL")) {
+            final Dsl dsl = lexDialect(PSB, product);
+            final java.util.Random random = new java.util.Random(product.hashCode());
+
+            for (int iteration = 0; iteration < 500; iteration++) {
+                final String predicate = randomEscapeStringPredicate(random, product.equals("MySQL"));
+                final boolean[] open = new boolean[1];
+                final List<String> expected = new ArrayList<>(List.of("SELECT", "A", "FROM", "T", "WHERE"));
+                expected.addAll(liveTokensUnderTarget(predicate, product, open));
+                expected.addAll(List.of("ORDER", "BY", "A"));
+                final boolean predicateOpen = open[0];
+
+                for (int path = 0; path < 2; path++) {
+                    final SqlBuilder builder = dsl.select("a").from("t");
+                    final String sql;
+                    try {
+                        sql = (path == 0 ? builder.where(predicate) : builder.where(Filters.expr(predicate))).orderBy("a").build().query();
+                    } catch (final IllegalArgumentException e) {
+                        builder.build();
+                        assertTrue(predicateOpen, () -> product + " rejected a closed predicate: " + predicate + " (" + e + ")");
+                        continue;
+                    }
+
+                    if (predicateOpen) {
+                        assertFalse(exactTargets.contains(product), () -> product + " accepted text it leaves open: " + predicate + " -> " + sql);
+                        continue;
+                    }
+
+                    assertEquals(expected, liveTokensUnderTarget(sql, product, open), () -> product + ": " + predicate + " -> " + sql);
+                    assertFalse(open[0], () -> product + ": " + predicate + " -> " + sql);
+                    checked++;
+                }
+            }
+        }
+
+        // The dialect-agnostic default must be safe for both a standard-literal and a PostgreSQL target.
+        for (final String reading : List.of("SQL Server", "PostgreSQL")) {
+            final java.util.Random random = new java.util.Random(reading.hashCode() * 31L);
+
+            for (int iteration = 0; iteration < 500; iteration++) {
+                final String predicate = randomEscapeStringPredicate(random, false);
+                final boolean[] open = new boolean[1];
+                final List<String> expected = new ArrayList<>(List.of("SELECT", "A", "FROM", "T", "WHERE"));
+                expected.addAll(liveTokensUnderTarget(predicate, reading, open));
+                expected.addAll(List.of("ORDER", "BY", "A"));
+
+                if (open[0]) {
+                    continue;
+                }
+
+                final SqlBuilder builder = PSB.select("a").from("t");
+                final String sql;
+                try {
+                    sql = builder.where(predicate).orderBy("a").build().query();
+                } catch (final IllegalArgumentException e) {
+                    builder.build();
+                    // The default checks nested blocks under both line endings and both string-escape
+                    // modes. A rejection requires an independently observed open region in one of those readings.
+                    assertTrue(hasOpenRegionUnderDefaultReading(predicate), () -> "DEFAULT rejected a closed predicate: " + predicate + " (" + e + ")");
+                    continue;
+                }
+
+                assertEquals(expected, liveTokensUnderTarget(sql, reading, open), () -> "DEFAULT/" + reading + ": " + predicate + " -> " + sql);
+                checked++;
+            }
+        }
+
+        assertTrue(checked > 6000, "too few accepted cases: " + checked);
+    }
+
+    private static boolean hasOpenRegionUnderDefaultReading(final String predicate) {
+        final boolean[] open = new boolean[1];
+        for (final String product : List.of("SQL Server", "PostgreSQL", "MySQL")) {
+            for (final boolean lineFeedOnly : new boolean[] { false, true }) {
+                for (final boolean nested : new boolean[] { false, true }) {
+                    liveTokensUnderTarget(predicate, product, open, lineFeedOnly, nested);
+                    if (open[0]) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static String randomEscapeStringPredicate(final java.util.Random random, final boolean mysql) {
+        // V5-2: Unicode spaces and VT, which the tokenizer keeps inside a word, before the literal too.
+        final String[] gaps = { " ", "/**/", "/*c*/", "\n", " -- c\n", " -- c\r", "\r\n", "\r", " ", "　", " ", "\u000B" };
+        final String[] separators = { " AND ", "\nAND ", " -- c\nAND ", " -- c\rd\nAND ", " -- c\r\nAND ", " /* c */ AND ", "/**/AND ", " -- '\nAND ",
+                " /* ' */ AND ", " -- c\rAND ", "\r\nAND " };
+        final String[] trails = { "", "", " -- c", " -- '", " /* c */", " -- c\r", "/**/" };
+        final StringBuilder sb = new StringBuilder();
+        final int count = 1 + random.nextInt(3);
+
+        for (int k = 0; k < count; k++) {
+            if (k > 0) {
+                sb.append(separators[random.nextInt(separators.length)]);
+            }
+
+            if (random.nextInt(3) == 0) {
+                sb.append('c')
+                        .append(k)
+                        .append(" IN (SELECT")
+                        .append(gaps[random.nextInt(gaps.length)])
+                        .append(randomPrefixedLiteral(random, mysql))
+                        .append(" FROM u")
+                        .append(separators[random.nextInt(separators.length)].replace("AND ", ""))
+                        .append(')');
+            } else {
+                sb.append('c').append(k).append(" =").append(gaps[random.nextInt(gaps.length)]).append(randomPrefixedLiteral(random, mysql));
+            }
+        }
+
+        return sb.append(trails[random.nextInt(trails.length)]).toString();
+    }
+
+    private static String randomPrefixedLiteral(final java.util.Random random, final boolean mysql) {
+        // MySQL reads X'...' as a hex literal without escapes; its other strings all honor backslashes.
+        final String[] prefixes = mysql ? new String[] { "E", "N", "" } : new String[] { "E", "X", "N", "" };
+        final String[] bodies = { "", "\\", "a\\", "x", "''", "\\'", "-- ", "/*", "\\\\", "b\nc", "b\t c", "b\r\nc" };
+        return prefixes[random.nextInt(prefixes.length)] + "'" + bodies[random.nextInt(bodies.length)] + "'";
+    }
+
+    /**
+     * The live tokens of {@code sql} as {@code product} reads it: comments and whitespace dropped, words upper-cased, a
+     * literal kept as written together with a glued prefix ({@code E'..'}, {@code N'..'}). Backslashes escape in every MySQL
+     * string and in PostgreSQL {@code E'..'} strings only; MySQL and SQLite end a line comment only at {@code '\n'}; SQL
+     * Server, DB2, PostgreSQL and H2 nest block comments. {@code open[0]} reports a literal or block comment left open.
+     */
+    private static List<String> liveTokensUnderTarget(final String sql, final String product, final boolean[] open) {
+        final boolean mysql = product.equals("MySQL");
+        final boolean lineFeedOnly = mysql || product.equals("SQLite");
+        final boolean nested = !mysql && !product.equals("SQLite") && !product.equals("Oracle");
+        return liveTokensUnderTarget(sql, product, open, lineFeedOnly, nested);
+    }
+
+    private static List<String> liveTokensUnderTarget(final String sql, final String product, final boolean[] open, final boolean lineFeedOnly,
+            final boolean nested) {
+        final boolean mysql = product.equals("MySQL");
+        final List<String> tokens = new ArrayList<>();
+        final int len = sql.length();
+        open[0] = false;
+        int i = 0;
+
+        while (i < len) {
+            final char ch = sql.charAt(i);
+
+            // A Unicode space (NBSP included) separates tokens here: the renderer may normalize one to an ASCII space.
+            if (Character.isWhitespace(ch) || Character.isSpaceChar(ch)) {
+                i++;
+            } else if (sql.startsWith("--", i) && (!mysql || i + 2 >= len || sql.charAt(i + 2) <= ' ') || product.equals("H2") && sql.startsWith("//", i)) {
+                while (i < len && sql.charAt(i) != '\n' && (lineFeedOnly || sql.charAt(i) != '\r')) {
+                    i++;
+                }
+            } else if (sql.startsWith("/*", i)) {
+                int depth = 1;
+                i += 2;
+                while (i < len && depth > 0) {
+                    if (sql.startsWith("*/", i)) {
+                        depth--;
+                        i += 2;
+                    } else if (nested && sql.startsWith("/*", i)) {
+                        depth++;
+                        i += 2;
+                    } else {
+                        i++;
+                    }
+                }
+                open[0] |= depth > 0;
+            } else {
+                final int start = i;
+                while (i < len && (Character.isLetterOrDigit(sql.charAt(i)) || sql.charAt(i) == '_')) {
+                    i++;
+                }
+
+                if (i < len && sql.charAt(i) == '\'') {
+                    final String prefix = sql.substring(start, i);
+                    final boolean escapes = mysql || product.equals("PostgreSQL") && prefix.equalsIgnoreCase("E");
+                    int j = i + 1;
+                    boolean closed = false;
+                    while (j < len) {
+                        final char c = sql.charAt(j);
+                        if (escapes && c == '\\') {
+                            j += 2;
+                        } else if (c == '\'' && j + 1 < len && sql.charAt(j + 1) == '\'') {
+                            j += 2;
+                        } else if (c == '\'') {
+                            closed = true;
+                            j++;
+                            break;
+                        } else {
+                            j++;
+                        }
+                    }
+                    j = Math.min(j, len);
+                    open[0] |= !closed;
+                    tokens.add(prefix.toUpperCase() + sql.substring(i, j));
+                    i = j;
+                } else if (i > start) {
+                    tokens.add(sql.substring(start, i).toUpperCase());
+                } else {
+                    tokens.add(String.valueOf(ch));
+                    i++;
+                }
+            }
+        }
+
+        return tokens;
+    }
+
+    // DEFAULT skipped the whole unterminated-quote check once the text held any '#' or "//", even inside a literal; now a
+    // '#' or "//" reads as a MySQL or H2 line comment only outside every literal.
+    @Test
+    public void testDefaultUnterminatedQuoteCheckReadsHashAndSlashOnlyOutsideLiterals() {
+        for (final Dsl dsl : List.of(PSB, PSC)) {
+            for (final String predicate : List.of("url = 'https://example.org", "color = '#abc' AND x = 'abc", "u = '//' AND x = 'abc", "a = 'x # y",
+                    "a = 'x // y")) {
+                final String message = assertThrows(IllegalArgumentException.class, () -> dsl.select("a").from("t").where(predicate)).getMessage();
+                assertTrue(message.startsWith("SQL expression must not contain an unterminated quoted literal"), message);
+                assertThrows(IllegalArgumentException.class, () -> dsl.select("a").from("t").join("u").on(predicate));
+            }
+
+            // A '#' or "//" outside every literal may open a MySQL or H2 line comment, which may hold a quote.
+            for (final String predicate : List.of("a = 1 # it's", "a = 1 // it's", "a = 1 # it's\nAND b = 'x'", "c = '#abc' AND x = 'abc' -- ok",
+                    "u = 'https://x' AND a = #{a} AND b = 'y'")) {
+                assertTrue(dsl.select("a").from("t").where(predicate).build().query().startsWith("SELECT a FROM t WHERE "), predicate);
+            }
+        }
+    }
+
+    // SQLite was missing from expressionPreparer(): where(String) built "z = 1 -- c\r/* text\nAND firstName = 1" (SQLite ends
+    // the comment only at '\n'), while where(Filters.expr(...)) rejected the same text as an open block comment.
+    @Test
+    public void testSqliteFilterExpressionIsValidatedLikeRawPredicate() {
+        final Dsl sqlite = lexDialect(PSC, "SQLite");
+        final String predicate = "z = 1 -- c\r/* text\nAND firstName = 1";
+
+        assertEquals("SELECT a FROM t WHERE z = 1 -- c\r/* text\nAND first_name = 1", sqlite.select("a").from("t").where(predicate).build().query());
+        assertEquals("SELECT a FROM t WHERE z = 1 -- c\r/* text\nAND first_name = 1",
+                sqlite.select("a").from("t").where(Filters.expr(predicate)).build().query());
+        assertEquals("SELECT a FROM t GROUP BY a HAVING z = 1 -- c\r/* text\nAND first_name = 1",
+                sqlite.select("a").from("t").groupBy("a").having(Filters.expr(predicate)).build().query());
+
+        final String closed = "id IN (SELECT E'\\' FROM u) AND c1 = '/*'";
+        assertEquals("SELECT a FROM t WHERE " + closed, sqlite.select("a").from("t").where(Filters.expr(closed)).build().query());
+        final String beforeEscape = "z = 1 -- c\rfoo\nAND firstName = 1 AND id IN (SELECT E'\\' FROM u)";
+        final String rendered = "SELECT a FROM t WHERE " + beforeEscape.replace("firstName", "first_name");
+        assertEquals(rendered, sqlite.select("a").from("t").where(beforeEscape).build().query());
+        assertEquals(rendered, sqlite.select("a").from("t").where(Filters.expr(beforeEscape)).build().query());
+
+        // A comment that is open under SQLite's reading is still rejected through both paths.
+        final String open = "z = 1 -- c\n/* text\rAND firstName = 1";
+        assertThrows(IllegalArgumentException.class, () -> sqlite.select("a").from("t").where(open));
+        assertThrows(IllegalArgumentException.class, () -> sqlite.select("a").from("t").where(Filters.expr(open)));
+    }
+
+    @Test
+    public void testConditionMarkerDiagnosticsAndClosedLiteralsOnEarlierLines() {
+        for (final Dsl dsl : List.of(PSC, lexDialect(PSC, "SQLite"), lexDialect(PSC, "PostgreSQL"), lexDialect(PSC, "MySQL"))) {
+            final SqlExpression invalid = Filters.expr("a = #{x--y}");
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> dsl.select("*").from("a").where(invalid)).getMessage().contains("MyBatis"));
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> dsl.select("*").from("a").join("b").on(invalid)).getMessage().contains("MyBatis"));
+            for (final String predicate : List.of("t = 'a'\nAND url LIKE 'https://%' AND id = #{id,\n jdbcType=INTEGER}",
+                    "t = 'a'\nAND name LIKE '%[%' AND id = #{ids[0]}")) {
+                final String sql = dsl.select("*").from("t").where(predicate).build().query();
+                assertEquals(sql, dsl.select("*").from("t").where(Filters.expr(predicate)).build().query());
+                assertTrue(sql.endsWith("}") && sql.contains("#{id"));
+            }
+        }
+    }
+
+    @Test
+    public void testMarkerPrefixFollowsCommittedSqlOnly() {
+        final SqlBuilder builder = MSC.select("a").from("t").where("a = #{one}").append(" AND b = #{two}");
+        // An uncommitted suffix that contains a dollar tag must not affect the next append.
+        assertThrows(IllegalArgumentException.class, () -> builder.append(" AND x = $tag$ #{id,typeHandler=a.O$tag$D}"));
+        final String tail = " AND c = #{id,typeHandler=a.O$tag$D}";
+        assertTrue(builder.append(tail).build().query().endsWith(tail));
+
+        // A late modifier is inserted before already scanned markers, so the prefix must be read again.
+        final SqlBuilder modified = MSC.select("a").from("t").where("a = #{one}").append(" AND b = #{two}");
+        modified.selectModifier("/* $tag$ */ DISTINCT");
+        assertThrows(IllegalArgumentException.class, () -> modified.append(tail));
+    }
+
+    @Test
+    public void testRepeatedIndexedAndNestedHandlerAppendsStayLinear() {
+        for (final String part : List.of(" AND a IN (ARRAY[#{ids[0]}])", " AND a = #{id, typeHandler=p.Outer$Inner$Deep}")) {
+            assertTimeoutPreemptively(Duration.ofSeconds(6), () -> {
+                final SqlBuilder builder = MSC.select("a").from("t").where("id = 1");
+                for (int i = 0; i < 24_000; i++) {
+                    builder.append(part);
+                }
+                assertEquals("SELECT a FROM t WHERE id = 1" + part.repeat(24_000), builder.build().query());
+            });
+        }
+    }
+
+    // dialectComments checks each "--" comment for a lone '\r' up to the comment's end; the search for '\r' was unbounded,
+    // so every comment line scanned to one distant '\r' (240K lines: ~15 s per dialect before, well under 1 s after).
+    @Test
+    public void testLoneCarriageReturnCommentScanStaysLinear() {
+        final StringBuilder sb = new StringBuilder("a = 1");
+        for (int i = 0; i < 240_000; i++) {
+            sb.append(" -- c\nAND a = 1");
+        }
+        final String predicate = sb.append(" -- end\rx\nAND a = 2").toString();
+
+        for (final Dsl dsl : List.of(lexDialect(PSB, "SQLite"), lexDialect(PSB, "MySQL"))) {
+            assertTimeoutPreemptively(Duration.ofSeconds(6),
+                    () -> assertTrue(dsl.select("a").from("t").where(predicate).build().query().endsWith("-- end\rx\nAND a = 2")));
+        }
+    }
+
+    // V5-1: the MyBatis marker guard read q'[it's]' and '''it's''' as two plain literals, so a "-- '" after them looked quoted.
+    // Oracle reads one q-quote literal and BigQuery one triple-quoted string, then a real comment: once MyBatis drops the
+    // marker's line break, "AND d = ? AND tenant_id = 7" disappears into it.
+    @Test
+    public void testMyBatisLineCommentAfterOracleQQuoteOrTripleQuoteIsRejected() {
+        final List<String> inputs = List.of("x = q'[it's]' -- ' AND d = #{x,\n jdbcType=INTEGER}", "x = q'{it's}' -- ' AND d = #{x,\n jdbcType=INTEGER}",
+                "x = nq'!it's!' -- ' AND d = #{x,\n jdbcType=INTEGER}", "x = Q'(it's)' # ' AND d = #{x,\n jdbcType=INTEGER}",
+                "x = '''it's''' -- ' AND d = #{x,\n jdbcType=INTEGER}");
+
+        for (final Dsl dsl : List.of(PSB, lexDialect(PSB, "MySQL"), lexDialect(PSB, "Oracle"), lexDialect(PSB, "PostgreSQL"))) {
+            for (final String input : inputs) {
+                final String message = assertThrows(IllegalArgumentException.class,
+                        () -> dsl.select("a").from("t").append(" WHERE " + input).append(" AND tenant_id = 7")).getMessage();
+                assertTrue(message.contains("MyBatis #{...} marker"), message);
+                assertThrows(IllegalArgumentException.class, () -> dsl.select("a").from("t").where(input));
+                assertThrows(IllegalArgumentException.class, () -> dsl.select("a").from("t").where(Filters.expr(input)));
+            }
+
+            // Plain literals still clear the candidate (EXT-7).
+            assertEquals("SELECT a FROM t WHERE url LIKE 'https://%' AND id = #{id,\n jdbcType=INTEGER} AND tenant_id = 7",
+                    dsl.select("a")
+                            .from("t")
+                            .append(" WHERE url LIKE 'https://%' AND id = #{id,\n jdbcType=INTEGER}")
+                            .append(" AND tenant_id = 7")
+                            .build()
+                            .query());
+        }
+    }
+
+    // V5-2: the renderer splits a word at a Unicode space and reads the E'...' after it as an escape string, but the verbatim
+    // path looked for the E with PostgreSQL's reading (a non-ASCII character continues a name), so "SELECT<U+3000>E'\' FROM u)
+    // -- '<newline>AND tenant_id = 7" lost the line break on SQLite and the predicate with it; after a VT the line break moved.
+    @Test
+    public void testEscapeStringAfterUnicodeSpaceKeepsCommentLineBreak() {
+        for (final String product : List.of("SQLite", "SQL Server", "H2", "Oracle", "DB2")) {
+            final Dsl dsl = lexDialect(PSB, product);
+            for (final String separator : List.of("　", " ", " ", "\u000B")) {
+                for (final String e : List.of("E", "e")) {
+                    final String predicate = "id IN (SELECT" + separator + e + "'\\' FROM u) -- '\nAND tenant_id = 7";
+                    final String expected = "SELECT a FROM t WHERE " + predicate + " ORDER BY a";
+                    assertEquals(expected, dsl.select("a").from("t").where(predicate).orderBy("a").build().query(), product);
+                    assertEquals(expected, dsl.select("a").from("t").where(Filters.expr(predicate)).orderBy("a").build().query(), product);
+
+                    final String compared = "z <>" + separator + e + "'\\' -- '\nAND w = 1";
+                    assertEquals("SELECT a FROM t WHERE " + compared + " ORDER BY a", dsl.select("a").from("t").where(compared).orderBy("a").build().query(),
+                            product);
+                }
+            }
+        }
+    }
+
+    // V5-3: where(Filters.expr(...)) on the dialect-agnostic default reported "condition type ... is not allowed ... (a blank
+    // expression is not a predicate)" for an open block comment; the message now names the defect.
+    @Test
+    public void testWhereSqlExpressionNamesUnterminatedBlockComment() {
+        for (final Dsl dsl : List.of(PSB, PSC, lexDialect(PSB, "PostgreSQL"), lexDialect(PSB, "MySQL"))) {
+            String message = assertThrows(IllegalArgumentException.class, () -> dsl.select("a").from("t").where(Filters.expr("a = 1 /* x"))).getMessage();
+            assertEquals("SQL expression must not contain an unterminated block comment: a = 1 /* x", message);
+            message = assertThrows(IllegalArgumentException.class, () -> dsl.select("a").from("t").groupBy("a").having(Filters.expr("a = 1 /* x")))
+                    .getMessage();
+            assertEquals("SQL expression must not contain an unterminated block comment: a = 1 /* x", message);
+            message = assertThrows(IllegalArgumentException.class,
+                    () -> dsl.select("a").from("t").where(Filters.expr("a = #{b,jdbcTypeName='} AND c = 1 -- '"))).getMessage();
+            assertTrue(message.startsWith("SQL expression must not contain a MyBatis #{...} marker"), message);
+        }
+    }
+
+    // MySQL and MariaDB run the body of an executable comment, but raw predicates dropped it like any comment:
+    // "a = 1 AND /*!50001 b = 2 AND */ c = 3" rendered "a = 1 AND c = 3", silently removing "b = 2" from MySQL's reading.
+    // They are now kept as written on every path (as append(), FROM/JOIN text and DynamicQuery already kept them); where
+    // MySQL may run them, a body that opens a quote or comment, which the builder's checks read as inert, is rejected.
+    @Test
+    public void testExecutableCommentsAreKeptInRawPredicates() {
+        for (final Dsl dsl : List.of(PSB, lexDialect(PSB, "MySQL"), lexDialect(PSB, "MariaDB"), lexDialect(PSB, "PostgreSQL"), lexDialect(PSB, "SQLite"))) {
+            for (final String predicate : List.of("a = 1 AND /*!50001 b = 2 AND */ c = 3", "a = 1 AND /*M!100000 b = 2 AND */ c = 3",
+                    "a = 1 AND /*! b = 2 AND */ c = 3", "a = 1 /*+ hint */ AND c = 3", "a = 1 /*! AND b = #{b} */")) {
+                assertEquals("SELECT a FROM t WHERE " + predicate + " ORDER BY a", dsl.select("a").from("t").where(predicate).orderBy("a").build().query());
+                assertEquals("SELECT a FROM t WHERE " + predicate + " ORDER BY a",
+                        dsl.select("a").from("t").where(Filters.expr(predicate)).orderBy("a").build().query());
+                assertEquals("SELECT a FROM t GROUP BY a HAVING " + predicate, dsl.select("a").from("t").groupBy("a").having(predicate).build().query());
+                assertEquals("SELECT a FROM t JOIN u ON " + predicate, dsl.select("a").from("t").join("u").on(predicate).build().query());
+            }
+            // An ordinary comment is still dropped; the body is not renamed by the naming policy.
+            assertEquals("SELECT a FROM t WHERE a = 1 AND c = 3", dsl.select("a").from("t").where("a = 1 /* b = 2 AND */ AND c = 3").build().query());
+        }
+        assertEquals("SELECT a FROM t WHERE first_name = 1 /*!50001 AND lastName = 2 */",
+                lexDialect(PSC, "MySQL").select("a").from("t").where("firstName = 1 /*!50001 AND lastName = 2 */").build().query());
+        assertEquals("a = 1 AND /*!50001 b = 2 AND */ c = 3", Filters.expr("a = 1 AND /*!50001 b = 2 AND */ c = 3").toString());
+
+        // MySQL would read these bodies differently from the builder's checks: rejected on MySQL, MariaDB and the default.
+        for (final Dsl dsl : List.of(PSB, lexDialect(PSB, "MySQL"), lexDialect(PSB, "MariaDB"))) {
+            for (final String predicate : List.of("a = 1 /*! -- x */", "a = 1 /*! AND b = 'x */", "a = 1 /*!50001 AND b = 'x' */ AND c = 2",
+                    "a = 1 /*! ; DELETE FROM t */", "a = 1 /*! # x */")) {
+                String message = assertThrows(IllegalArgumentException.class, () -> dsl.select("a").from("t").where(predicate)).getMessage();
+                assertTrue(message.startsWith("SQL expression must not contain a MySQL executable comment"), message);
+                message = assertThrows(IllegalArgumentException.class, () -> dsl.select("a").from("t").where(Filters.expr(predicate))).getMessage();
+                assertTrue(message.startsWith("SQL expression must not contain a MySQL executable comment"), message);
+            }
+        }
+        // Elsewhere the comment is inert and stays as written.
+        assertEquals("SELECT a FROM t WHERE a = 1 /*! AND b = 'x' */ AND c = 2",
+                lexDialect(PSB, "PostgreSQL").select("a").from("t").where("a = 1 /*! AND b = 'x' */ AND c = 2").build().query());
+    }
+
+    @Test
+    public void testCommaEndsUnpaidJoinAcrossFragments() {
+        for (final Dsl dsl : List.of(PSC, lexDialect(PSC, "SQLite"), lexDialect(PSC, "MySQL"))) {
+            // A comma ends the table reference regardless of the spelling of the next table.
+            for (final String table : List.of("c", "jobs")) {
+                final SqlBuilder broken = dsl.select("*").from("a").join("b").append(", " + table);
+                assertThrows(IllegalStateException.class, () -> broken.on("b.id = a.id"));
+                assertThrows(IllegalStateException.class, () -> broken.using("id"));
+                assertThrows(IllegalStateException.class, () -> broken.append("ON b.id = a.id").build());
+            }
+
+            final SqlBuilder nested = dsl.select("*").from("a").join("b JOIN c").on("c.b_id = b.id, d");
+            assertThrows(IllegalStateException.class, () -> nested.on("d.id = a.id"));
+            assertThrows(IllegalStateException.class, nested::build);
+            assertThrows(IllegalStateException.class, () -> dsl.select("*").from("a").join("b JOIN c").on(Filters.expr("c.b_id = b.id, d")).using("id"));
+
+            // Commas in function arguments, literals and comments are not table separators.
+            assertTrue(dsl.select("*").from("a").join("b JOIN c").on("c.x = COALESCE(b.x, ',')").on("b.id = a.id").build().query().endsWith("ON b.id = a.id"));
+            assertTrue(dsl.select("*").from("a").join("b").append("/* , */").using("id").build().query().endsWith("USING (id)"));
+            assertTrue(dsl.select("*").from("a").join("b").on("b.id = a.id, c").build().query().endsWith("ON b.id = a.id, c"));
+        }
+    }
+
+    @Test
+    public void testSpacedQualificationKeepsJoinKeywordsAsColumnNames() {
+        for (final Dsl dsl : List.of(PSB, lexDialect(PSB, "MySQL"), lexDialect(PSB, "PostgreSQL"))) {
+            for (final String qualified : List.of("b.join", "b. join", "b . join", "b. /* gap */ join", "b2 . JOIN", "b . straight_join")) {
+                assertTrue(dsl.select("*").from("a").join("b").on(qualified + " = a.id").build().query().endsWith(" = a.id"), qualified);
+                assertTrue(dsl.select("*").from("a").join("b ON " + qualified + " = a.id").build().query().endsWith(" = a.id"), qualified);
+            }
+            // A qualified name is never a connector. A decimal point is not a qualifier.
+            for (final String column : List.of("on", "using")) {
+                assertThrows(IllegalStateException.class, () -> dsl.select("*").from("a").join("b JOIN c ON b. " + column + " = c.id").build());
+            }
+            assertThrows(IllegalStateException.class, () -> dsl.select("*").from("a").join("b").on("b.id = 1. JOIN c").build());
+        }
+    }
+
+    @Test
+    public void testUnicodeMultilineBindingsKeepMyBatisOptions() {
+        for (final String product : List.of("MySQL", "MariaDB", "PostgreSQL")) {
+            final Dsl dsl = lexDialect(PSC, product);
+            for (final String name : List.of("\u540d\u5b57", "r\u00e9sum\u00e9", "e\u0301", "\uD801\uDC00", "items[0].\u540d")) {
+                final String options = "jdbcType=VARCHAR, typeHandler=com.acme.\u00c9tatHandler";
+                final String marker = "#{" + name + ",\n " + options + "}";
+                final String predicate = "firstName = " + marker;
+                final String expected = "first_name = #{" + name + ", " + options + "}";
+                assertEquals(marker.length(), AbstractQueryBuilder.multiLineMyBatisBindingMarkerEnd(marker, 0));
+                assertTrue(dsl.select("*").from("t").where(predicate).build().query().endsWith(expected), predicate);
+                assertTrue(dsl.select("*").from("t").where(Filters.expr(predicate)).build().query().endsWith(expected), predicate);
+                assertTrue(dsl.select("*").from("a").join("b ON b.id = " + marker).build().query().endsWith(marker));
+            }
+        }
+    }
+
+    @Test
+    public void testMultilineBindingsInProjectionsSortsAndExecutableComments() {
+        for (final Dsl dsl : List.of(lexDialect(PSC, "MySQL"), lexDialect(PSC, "MariaDB"))) {
+            for (final String marker : List.of("#{id,\n jdbcType=INTEGER}", "#{ids[0],\r\n jdbcType=INTEGER}", "#{map['k'],\n jdbcType=INTEGER}")) {
+                final String projection = "COALESCE(" + marker + ", 0) AS v";
+                final String sort = "CASE WHEN id = " + marker + " THEN 1 ELSE 2 END";
+                final String normalized = marker.replace("\r", "").replace("\n", "");
+                assertTrue(dsl.select(projection).from("t").build().query().contains(normalized), projection);
+                assertTrue(dsl.select("id").from("t").orderBy(sort).build().query().contains(normalized), sort);
+                final String predicate = "a = 1 /*!50001 AND b = " + marker + " */";
+                assertTrue(dsl.select("a").from("t").where(predicate).build().query().endsWith(predicate));
+                assertTrue(dsl.select("a").from("t").where(Filters.expr(predicate)).build().query().endsWith(predicate));
+            }
+
+            for (final String invalid : List.of("#{id,\n jdbcType=INTEGER", "#{\n }", "#{id,\n -- bad\n}", "#{id,\n x='y'}")) {
+                assertThrows(IllegalArgumentException.class, () -> dsl.select("a").from("t").orderBy("a + " + invalid));
+                assertThrows(IllegalArgumentException.class, () -> dsl.select("a").from("t").where("a = 1 /*! AND b = " + invalid + " */"));
+            }
+        }
+    }
+
+    @Test
+    public void testDefaultQuoteScanWithCarriageReturnCommentsStaysLinear() {
+        // Preserve the CRs through rendering with a standard backslash-ending literal. The final
+        // apostrophe needs the alternative line-comment reading of the default dialect.
+        for (final String opener : List.of("//", "#")) {
+            final String predicate = "id = 'C:\\' " + (opener + " c\r AND id=2 ").repeat(160_000) + opener + " '";
+            assertTimeoutPreemptively(Duration.ofSeconds(6), () -> assertTrue(PSC.select("id").from("a").where(predicate).build().query().contains(predicate)));
+        }
+    }
+
 }

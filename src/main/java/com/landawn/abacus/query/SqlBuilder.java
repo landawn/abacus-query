@@ -180,8 +180,12 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
      * @throws IllegalArgumentException if {@code cond} is {@code null} or an unsupported condition type; if a rendered column
      *         name contains a SQL comment token or would expand a sub-entity in a predicate (use a scalar property path
      *         such as {@code address.city} instead); if a {@link SqlExpression} is blank or contains only comments under this
-     *         builder's tokenizer (for example a leading {@code #name}, which is a hash comment outside SQL Server
-     *         dialects); if a {@link Using} condition
+     *         builder's tokenizer (for example a leading {@code #name}, which is a hash comment except under SQL Server
+     *         and PostgreSQL dialects) or contains an ambiguous MyBatis marker (see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)});
+     *         if a raw expression on MySQL, MariaDB or the default dialect contains an executable comment rejected by
+     *         {@link QueryUtil#hasExecutableCommentHidingDelimiter(String)},
+     *         if a customized {@code IN}/{@code NOT IN} condition supplies no membership values;
+     *         if a {@link Using} condition
      *         renders a table- or schema-qualified column name; if a
      *         structured {@link SubQuery} (one not defined by raw SQL) has no selected property/column names, or its entity
      *         class maps to a table name that {@link #from(Class)} rejects (one containing an unterminated block comment, or
@@ -258,7 +262,9 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
             // (such as "[:a--b]") cannot swallow subsequent columns inside a joined SqlExpression.
             final List<String> columns = using.getClass() == Using.class ? using.columnNames() : null;
             if (columns != null && !columns.isEmpty()) {
-                appendUsingColumns(columns);
+                // Using keeps surrounding whitespace in columnNames() ("  a  "); appendUsingColumns strips it from each
+                // name, so the same columns give "USING (a, b)" here as with using(Collection), not "USING (a , b)".
+                appendUsingColumns(columns, true);
             } else {
                 appendUsingClause(() -> appendCondition(using.condition()));
             }
@@ -465,23 +471,27 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
      * @param membership the source of the membership values
      * @param propName the property/column name
      * @param operator the operator ({@link Operator#IN} or {@link Operator#NOT_IN})
-     * @param values the membership values; a {@code null} list renders as an empty value list
+     * @param values the membership values (must not be {@code null} or empty)
      * @throws IllegalStateException if this builder is closed, a nested structured subquery has incomplete or out-of-order clauses,
      *         or a named-parameter handler emits an empty token under {@code NAMED_SQL}
-     * @throws IllegalArgumentException if a rendered column is blank or contains a SQL comment token, or a nested condition, subquery,
+     * @throws IllegalArgumentException if {@code values} is {@code null} or empty (possible only for a customized condition that
+     *         bypasses the constructor checks), a rendered column is blank or contains a SQL comment token, or a nested condition, subquery,
      *         or raw numeric literal is rejected as described by {@link #appendCondition(Condition)}
      * @throws UnsupportedOperationException if nested entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if a configured named-parameter handler or a raw value's custom string conversion throws an unchecked exception
      */
     private void appendInClause(final Condition membership, final String propName, final Operator operator, final List<?> values) {
         N.checkArgNotNull(operator, cs.operator);
+        // A customized condition can bypass the constructor checks. Reject an empty list consistently with
+        // appendMultiColumnInClause because IN () is not portable, even though SQLite accepts it.
+        N.checkArgNotEmpty(values, cs.values);
         appendPredicateColumn(propName);
 
         _sb.append(_SPACE);
         _sb.append(operator.toString());
         _sb.append(SK.SPACE_PARENTHESIS_L);
 
-        if (values != null && !appendPositionalInValues(membership, propName, values)) {
+        if (!appendPositionalInValues(membership, propName, values)) {
             final boolean indexedParamName = _sqlPolicy == SqlPolicy.NAMED_SQL || _sqlPolicy == SqlPolicy.IBATIS_SQL;
             String baseParamName = null;
 

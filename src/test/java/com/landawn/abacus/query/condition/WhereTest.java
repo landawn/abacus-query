@@ -322,4 +322,61 @@ public class WhereTest extends TestBase {
         Where where = new Where(orCondition);
         assertEquals(2, where.parameters().size());
     }
+
+    // A comment-only or unterminated-comment operand is rejected with a message naming that defect;
+    // only clause-led text is reported as "cannot be nested inside a clause".
+    @Test
+    public void testWhereRejectionMessageNamesCommentOnlyAndUnterminatedComment() {
+        final IllegalArgumentException commentOnly = assertThrows(IllegalArgumentException.class, () -> Filters.where("/* x */"));
+        assertTrue(commentOnly.getMessage().contains("no SQL tokens"), commentOnly.getMessage());
+        final IllegalArgumentException unterminated = assertThrows(IllegalArgumentException.class, () -> new Where(Filters.expr("a = 1 /* x")));
+        assertTrue(unterminated.getMessage().contains("unterminated block comment"), unterminated.getMessage());
+        final IllegalArgumentException clause = assertThrows(IllegalArgumentException.class, () -> new Where(Filters.expr("ORDER BY a")));
+        assertTrue(clause.getMessage().contains("cannot be nested inside a clause"), clause.getMessage());
+    }
+
+    // Text that is entirely inside an unterminated block comment has no SQL tokens, but the reported defect is the missing "*/".
+    @Test
+    public void testWhereReportsUnterminatedCommentForTextInsideOpenComment() {
+        for (final String text : List.of("/* x", "/* a */ /* b", "/*/ x")) {
+            final String expected = "Condition SqlExpression \"" + text + "\" contains an unterminated block comment and cannot be wrapped in a clause";
+            assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.where(SqlExpression.of(text)), text).getMessage());
+            assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> new Having(Filters.expr(text)), text).getMessage());
+            assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Criteria.builder().where(Filters.expr(text)), text).getMessage());
+        }
+
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> Filters.where(SqlExpression.of("/* x */"))).getMessage().contains("no SQL tokens"));
+        assertEquals("Invalid condition for where: empty predicates are not supported",
+                assertThrows(IllegalArgumentException.class, () -> Criteria.builder().where(Filters.expr("/* x */"))).getMessage());
+    }
+
+    // The unterminated-comment check also rejects a MyBatis marker whose body could open or close a quote or comment. Text
+    // without "/*" has no block comment, so the message names the marker instead of a comment that is not there.
+    @Test
+    public void testWhereReportsAmbiguousMyBatisMarkerInsteadOfUnterminatedComment() {
+        for (final String text : List.of("a = #{b,jdbcTypeName='} AND c = 1 -- '", "a = \\#{b} AND c = 1", "-- #{b,jdbcTypeName='}")) {
+            final String expected = "Condition SqlExpression \"" + text + "\" contains a MyBatis #{...} marker whose body holds a quote, comment"
+                    + " or escape character (MyBatis replaces the marker with '?', which changes where quotes and comments end),"
+                    + " or an escaped \\#{, and cannot be wrapped in a clause";
+            assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> new Where(Filters.expr(text)), text).getMessage());
+            assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.where(text), text).getMessage());
+            assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> new Having(Filters.expr(text)), text).getMessage());
+            assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Criteria.builder().where(Filters.expr(text)), text).getMessage());
+            assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Criteria.builder().having(text), text).getMessage());
+        }
+
+        // With both a "/*" and an ambiguous marker, the marker check (which runs first) failed: the message names the marker only.
+        final String both = "a = #{b,jdbcTypeName='} /* x */ AND c = 1 -- '";
+        final String message = assertThrows(IllegalArgumentException.class, () -> new Where(Filters.expr(both))).getMessage();
+        assertTrue(message.contains("\" contains a MyBatis #{...} marker whose body holds"), message);
+
+        // A harmless marker beside an open comment is not the defect: the message names the comment only.
+        assertEquals("Condition SqlExpression \"a = #{b} AND c = 1 /* x\" contains an unterminated block comment and cannot be wrapped in a clause",
+                assertThrows(IllegalArgumentException.class, () -> new Where(Filters.expr("a = #{b} AND c = 1 /* x"))).getMessage());
+        assertEquals("Condition SqlExpression \"a = 1 /* x\" contains an unterminated block comment and cannot be wrapped in a clause",
+                assertThrows(IllegalArgumentException.class, () -> new Where(Filters.expr("a = 1 /* x"))).getMessage());
+
+        // A harmless marker is still accepted.
+        assertEquals("WHERE a = #{b}", new Where(Filters.expr("a = #{b}")).toSql(NamingPolicy.NO_CHANGE));
+    }
 }
