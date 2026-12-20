@@ -116,6 +116,8 @@ import com.landawn.abacus.util.u.Optional;
  *
  * <p>Supply complete expressions for columns, inline aliases, assignments and predicates. A quote left open under
  * every supported reading of the configured dialect causes an {@link IllegalArgumentException}.
+ * This check also applies to a mapped {@code @Column} name or expression when the builder uses it.
+ * A mapping for an unused property does not prevent rendering other columns.
  * GROUP BY and ORDER BY also reject empty items such as {@code "a,,b"}. Pass separate keys to
  * {@link #orderByDesc(String...)} to apply the direction to every key. A single expression such
  * as {@code "a, b"} receives one trailing direction and produces {@code ORDER BY a, b DESC}.</p>
@@ -435,9 +437,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
     // Allocate the projection slots only for classes used in an unaliased full SELECT. Each naming policy
     // has two slots because the generated column labels embed either double quotes or backticks.
-    private static final ClassValue<AtomicReferenceArray<String>> FULL_SELECTS = new ClassValue<>() {
+    // Each entry holds the projection followed by any mapped expressions that need dialect-specific quote checks.
+    private static final ClassValue<AtomicReferenceArray<String[]>> FULL_SELECTS = new ClassValue<>() {
         @Override
-        protected AtomicReferenceArray<String> computeValue(final Class<?> type) {
+        protected AtomicReferenceArray<String[]> computeValue(final Class<?> type) {
             return new AtomicReferenceArray<>(2 * NamingPolicy.values().length);
         }
     };
@@ -6159,7 +6162,6 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         {@code appendColumnName}, for a staged {@link Selection} list too)
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      */
-    @SuppressWarnings("deprecation")
     private void appendSelectListAndFromClause(final String tableName, final String fromClause, final String fromClauseRejection) {
         final boolean pendingInsert = !_sb.isEmpty() && !_hasSetOperation && isInsertStatementPrefix();
         appendOperationBeforeFrom(tableName);
@@ -6191,39 +6193,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             if (getClass() == SqlBuilder.class && _entityClass != null && _entityInfo != null && !withAlias
                     && _propOrColumnNames == QueryUtil.selectPropNames(_entityClass, false, null)) { // NOSONAR
 
-                final AtomicReferenceArray<String> fullSelectPartsCache = FULL_SELECTS.get(_entityClass);
-                final int slot = 2 * _namingPolicy.ordinal() + (_identifierQuote == SK._BACKTICK ? 1 : 0);
-                String fullSelectParts = fullSelectPartsCache.get(slot);
-
-                if (Strings.isEmpty(fullSelectParts)) {
-                    final StringBuilder sb = new StringBuilder();
-
-                    int i = 0;
-                    for (final String columnName : _propOrColumnNames) {
-                        if (i++ > 0) {
-                            sb.append(SK.COMMA_SPACE);
-                        }
-
-                        sb.append(normalizeColumnName(_propColumnNameMap, columnName));
-
-                        if (_namingPolicy != NamingPolicy.NO_CHANGE) {
-                            sb.append(SPACE_AS_SPACE).append(_identifierQuote).append(columnName).append(_identifierQuote);
-                        }
-                    }
-
-                    fullSelectParts = sb.toString();
-
-                    if (fullSelectPartsCache.compareAndSet(slot, null, fullSelectParts)) {
-                        final Map<NamingPolicy, Map<Class<?>, String>> projections = _identifierQuote == SK._BACKTICK ? fullSelectPartsPoolForBacktick
-                                : fullSelectPartsPool;
-                        final Map<Class<?>, String> published = projections.get(_namingPolicy);
-                        if (published != null) {
-                            published.put(_entityClass, fullSelectParts);
-                        }
-                    }
-                }
-
-                _sb.append(fullSelectParts);
+                _sb.append(fullSelectParts());
             } else {
                 checkSelectedTableRefs(_propOrColumnNames);
 
@@ -6342,6 +6312,53 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         }
 
         _hasFromBeenSet = true;
+    }
+
+    /**
+     * Returns an unqualified full projection. The cached SQL is shared by dialects with the same
+     * label delimiter, but a mapping such as {@code [customer's name]} is a complete identifier on
+     * SQL Server and contains an open string on PostgreSQL. Recheck only mappings with potential
+     * quote openers. Checking the combined SQL could let one column close another column's quote.
+     */
+    @SuppressWarnings("deprecation")
+    private String fullSelectParts() {
+        final AtomicReferenceArray<String[]> cache = FULL_SELECTS.get(_entityClass);
+        final int slot = 2 * _namingPolicy.ordinal() + (_identifierQuote == SK._BACKTICK ? 1 : 0);
+        final String[] cached = cache.get(slot);
+        if (cached != null) {
+            for (int i = 1; i < cached.length; i++) {
+                checkedMappedColumnName(cached[i]);
+            }
+            return cached[0];
+        }
+
+        final StringBuilder sb = new StringBuilder();
+        final List<String> quoted = new ArrayList<>();
+        for (final String propName : _propOrColumnNames) {
+            if (!sb.isEmpty()) {
+                sb.append(SK.COMMA_SPACE);
+            }
+            final String column = normalizeColumnName(_propColumnNameMap, propName);
+            if (mayOpenQuote(column)) {
+                quoted.add(column);
+            }
+            sb.append(column);
+            if (_namingPolicy != NamingPolicy.NO_CHANGE) {
+                sb.append(SPACE_AS_SPACE).append(_identifierQuote).append(propName).append(_identifierQuote);
+            }
+        }
+
+        final String sql = sb.toString();
+        quoted.addFirst(sql);
+        if (cache.compareAndSet(slot, null, quoted.toArray(String[]::new))) {
+            final Map<NamingPolicy, Map<Class<?>, String>> projections = _identifierQuote == SK._BACKTICK ? fullSelectPartsPoolForBacktick
+                    : fullSelectPartsPool;
+            final Map<Class<?>, String> published = projections.get(_namingPolicy);
+            if (published != null) {
+                published.put(_entityClass, sql);
+            }
+        }
+        return sql;
     }
 
     private void checkSelectedTableRefs(final Collection<String> projection) {
@@ -12303,8 +12320,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * dialect-agnostic default). The caller's mutation checkpoint removes the rendered text.
      *
      * @param sortCondition the clause's condition
-     * @throws IllegalArgumentException if removing comments leaves an empty item, or (for a literal containing {@code '#'},
-     *         outside SQL Server and PostgreSQL) a direction without its key
+     * @throws IllegalArgumentException if interpreting comments under the configured dialect leaves an empty item
+     *         or a sort direction without its key
      */
     private void appendSortClauseCondition(final Condition sortCondition) {
         final int renderStart = _sb.length();
@@ -12322,7 +12339,11 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         }
 
         final String rendered = renderedFragment(renderStart, source);
-        if (hasComma && rendersEmptyListItem(rendered)) {
+        // A constructor may accept "a,--b" as MySQL subtraction or "a # 1," as a MySQL
+        // comment. Other dialects can see an empty key before the appended direction.
+        // Check the original line boundary before tokenization erases the comment or newline.
+        final boolean directionAfterComment = (source.contains("--") || source.indexOf('#') >= 0) && (source.contains("\n ASC") || source.contains("\n DESC"));
+        if (hasComma && (rendersEmptyListItem(rendered) || directionAfterComment && rendersEmptyListItem(source, true))) {
             throw new IllegalArgumentException("SQL expression must contain more than comments in each comma-separated item: " + source);
         }
         if (checkHash) {
@@ -12342,6 +12363,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * content. Commas inside parentheses do not separate items.
      */
     private boolean rendersEmptyListItem(final String rendered) {
+        return rendersEmptyListItem(rendered, false);
+    }
+
+    private boolean rendersEmptyListItem(final String rendered, final boolean checkDirection) {
         final FragmentScan scan = scanContext(rendered);
         final boolean dollarQuotes = _dialectFamily == DialectFamily.DEFAULT && SqlParser.containsDollarQuoteOpener(rendered, false);
 
@@ -12350,7 +12375,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 // Also keep $$a,b$$ intact under the dialect-agnostic default.
                 continue;
             }
-            if (rendersEmptyListItem(rendered, reading, scan)) {
+            if (rendersEmptyListItem(rendered, reading, scan, checkDirection)) {
                 return true;
             }
         }
@@ -12358,7 +12383,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         return false;
     }
 
-    private boolean rendersEmptyListItem(final String rendered, final LexicalReading reading, final FragmentScan scan) {
+    private boolean rendersEmptyListItem(final String rendered, final LexicalReading reading, final FragmentScan scan, final boolean checkDirection) {
         boolean itemHasContent = false;
         int depth = 0;
 
@@ -12380,6 +12405,18 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
                 itemHasContent = false;
             } else if (!QueryUtil.isControlOrSpaceChar(ch)) {
+                // terminateLineComment inserts a newline before the direction. A quoted
+                // identifier, expression or ordinary column named "desc" remains content.
+                if (checkDirection && !itemHasContent && i >= 2 && rendered.charAt(i - 2) == '\n' && rendered.charAt(i - 1) == ' ') {
+                    if (isSqlWordAt(rendered, i, "ASC")) {
+                        i += 2;
+                        continue;
+                    }
+                    if (isSqlWordAt(rendered, i, "DESC")) {
+                        i += 3;
+                        continue;
+                    }
+                }
                 itemHasContent = true;
                 depth += ch == '(' ? 1 : ch == ')' && depth > 0 ? -1 : 0;
             }
@@ -17588,6 +17625,14 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         return new IllegalArgumentException("SQL expression must not contain an unterminated quoted literal or identifier: " + expr);
     }
 
+    /** A plain property token can resolve to quoted SQL without going through the expression tokenizer. */
+    private String checkedMappedColumnName(final String column) {
+        if (mayOpenQuote(column) && hasUnterminatedQuote(column)) {
+            throw unterminatedExpressionQuote(column);
+        }
+        return column;
+    }
+
     /**
      * Reports whether a complete expression leaves a quoted string or identifier ({@code '}, {@code "}, {@code `},
      * a bracket-quoted {@code [}, or a dollar-quoted string) open under EVERY lexical reading this builder's target
@@ -18572,7 +18617,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                         _sb.append(propEntityTableAliasOrName).append(SK._PERIOD);
                     }
 
-                    _sb.append(subTp != null ? subTp.columnName() : normalizeColumnName(subPropName, _namingPolicy));
+                    _sb.append(subTp != null ? checkedMappedColumnName(subTp.columnName()) : normalizeColumnName(subPropName, _namingPolicy));
                     appendSortDirection(direction);
 
                     if (isForSelect) {
@@ -18780,7 +18825,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 if (labels == null) {
                     labels = new String[subPropNames.size()];
                 }
-                labels[labelled++] = column.columnName();
+                labels[labelled++] = checkedMappedColumnName(column.columnName());
             }
         }
 
@@ -19117,7 +19162,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             _sb.append(tableAlias).append(SK._PERIOD);
         }
 
-        _sb.append(column.columnName());
+        _sb.append(checkedMappedColumnName(column.columnName()));
 
         if (isForSelect && (Strings.isNotEmpty(propAlias) || withClassAlias || labelSubEntityPath || _namingPolicy != NamingPolicy.NO_CHANGE)) {
             _sb.append(_SPACE_AS_SPACE);
@@ -19488,7 +19533,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @param propColumnNameMap the property-to-column-name mapping, or {@code null}
      * @param propName the property name to normalize; must not be {@code null}
      * @return the normalized column name, optionally prefixed with a table alias
-     * @throws IllegalArgumentException if {@code propName} is {@code null}
+     * @throws IllegalArgumentException if {@code propName} is {@code null} or a mapped column leaves a quote open under
+     *         every supported reading of this dialect
      */
     protected String normalizeColumnName(final ImmutableMap<String, ColumnInfo> propColumnNameMap, final String propName) {
         N.checkArgNotNull(propName, cs.propName);
@@ -19502,10 +19548,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                         propName, tp.columnName());
             }
 
-            if (tp.isUnqualified() && _tableAlias != null && !_tableAlias.isEmpty()) {
-                return _tableAlias + "." + tp.columnName();
-            }
-            return tp.columnName();
+            final String column = checkedMappedColumnName(tp.columnName());
+            return tp.isUnqualified() && _tableAlias != null && !_tableAlias.isEmpty() ? _tableAlias + "." + column : column;
         }
 
         if (_aliasPropColumnNameMap != null && !_aliasPropColumnNameMap.isEmpty()) {
@@ -19524,7 +19568,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                             checkSubEntityPathQualifier(QueryUtil.beanInfoForColumnInfoMap(newPropColumnNameMap), newPropName, tp.columnName());
                         }
 
-                        return tp.isUnqualified() ? propTableAlias + "." + tp.columnName() : tp.columnName();
+                        final String column = checkedMappedColumnName(tp.columnName());
+                        return tp.isUnqualified() ? propTableAlias + "." + column : column;
                     }
 
                     // Preserve the declared table alias's exact case when an unmapped column is normalized under that alias.

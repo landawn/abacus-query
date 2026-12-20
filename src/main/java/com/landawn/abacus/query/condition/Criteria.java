@@ -1627,7 +1627,8 @@ public class Criteria extends AbstractCondition {
          *
          * @param propOrColumnName the property or column name to group by ascending
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
+         * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, or comment-only,
+         *                                  or contains an unterminated block comment or an empty comma-separated item at the top level
          */
         public Builder groupByAsc(final String propOrColumnName) {
             addCondition(Filters.groupByAsc(propOrColumnName));
@@ -1649,8 +1650,10 @@ public class Criteria extends AbstractCondition {
          *
          * @param propNames the property names to group by ascending
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements or an element containing an unterminated block comment,
-         *                                  or a repeated element after stripping surrounding whitespace and control padding
+         * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty,
+         *                                  if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
+         *                                  block comment or an empty comma-separated item at the top level,
+         *                                  or if names repeat after stripping surrounding whitespace and control padding
          */
         public Builder groupByAsc(final String... propNames) {
             addCondition(Filters.groupByAsc(propNames));
@@ -1674,8 +1677,10 @@ public class Criteria extends AbstractCondition {
          *                  (use an ordered collection such as {@link List} or {@link java.util.LinkedHashSet}
          *                  to preserve the column order)
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements or an element containing an unterminated block comment,
-         *                                  or a repeated element after stripping surrounding whitespace and control padding
+         * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields no elements,
+         *                                  if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
+         *                                  block comment or an empty comma-separated item at the top level,
+         *                                  or if names repeat after stripping surrounding whitespace and control padding
          */
         public Builder groupByAsc(final Collection<String> propNames) {
             return groupBy(propNames, SortDirection.ASC);
@@ -1694,7 +1699,8 @@ public class Criteria extends AbstractCondition {
          *
          * @param propOrColumnName the property or column name to group by descending
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
+         * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, or comment-only,
+         *                                  or contains an unterminated block comment or an empty comma-separated item at the top level
          */
         public Builder groupByDesc(final String propOrColumnName) {
             addCondition(Filters.groupByDesc(propOrColumnName));
@@ -1716,8 +1722,10 @@ public class Criteria extends AbstractCondition {
          *
          * @param propNames the property names to group by descending
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements or an element containing an unterminated block comment,
-         *                                  or a repeated element after stripping surrounding whitespace and control padding
+         * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty,
+         *                                  if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
+         *                                  block comment or an empty comma-separated item at the top level,
+         *                                  or if names repeat after stripping surrounding whitespace and control padding
          */
         public Builder groupByDesc(final String... propNames) {
             addCondition(Filters.groupByDesc(propNames));
@@ -1741,8 +1749,10 @@ public class Criteria extends AbstractCondition {
          *                  (use an ordered collection such as {@link List} or {@link java.util.LinkedHashSet}
          *                  to preserve the column order)
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements or an element containing an unterminated block comment,
-         *                                  or a repeated element after stripping surrounding whitespace and control padding
+         * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields no elements,
+         *                                  if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
+         *                                  block comment or an empty comma-separated item at the top level,
+         *                                  or if names repeat after stripping surrounding whitespace and control padding
          */
         public Builder groupByDesc(final Collection<String> propNames) {
             return groupBy(propNames, SortDirection.DESC);
@@ -1804,8 +1814,10 @@ public class Criteria extends AbstractCondition {
          *
          * @param propNames the property names to group by
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or contains a {@code null}, empty, blank, or comment-only element or an element containing an unterminated block comment,
-         *                                  or a repeated element after stripping surrounding whitespace and control padding
+         * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty,
+         *                                  if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
+         *                                  block comment or an empty comma-separated item at the top level,
+         *                                  or if names repeat after stripping surrounding whitespace and control padding
          */
         public Builder groupBy(final String... propNames) {
             addCondition(new GroupBy(propNames));
@@ -1827,7 +1839,9 @@ public class Criteria extends AbstractCondition {
          * @param propName the property name to group by
          * @param direction the sort direction
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, or comment-only or contains an unterminated block comment, or if {@code direction} is {@code null}
+         * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, or comment-only,
+         *                                  if it contains an unterminated block comment or an empty comma-separated item at the top level,
+         *                                  or if {@code direction} is {@code null}
          */
         public Builder groupBy(final String propName, final SortDirection direction) {
             addCondition(new GroupBy(propName, direction));
@@ -1851,8 +1865,11 @@ public class Criteria extends AbstractCondition {
          * @param propName2 the second property name to group by
          * @param direction2 the sort direction for the second property
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if a property name is {@code null}, empty, blank, or comment-only or contains an unterminated block comment, or its sort direction is {@code null}
-         *                                  (pairs are checked in signature order), or if the two property names are equal
+         * @throws IllegalArgumentException if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
+         *                                  block comment or an empty comma-separated item at the top level,
+         *                                  if a direction is {@code null}, or if names repeat after stripping surrounding whitespace
+         *                                  and control padding. Pairs are checked in signature order before comparing names
+         *                                  case-sensitively (for example, {@code "a"} and {@code " a"} match)
          */
         public Builder groupBy(final String propName, final SortDirection direction, final String propName2, final SortDirection direction2) {
             addCondition(GroupBy.of(propName, direction, propName2, direction2));
@@ -1878,8 +1895,11 @@ public class Criteria extends AbstractCondition {
          * @param propName3 the third property name to group by
          * @param direction3 the sort direction for the third property
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if a property name is {@code null}, empty, blank, or comment-only or contains an unterminated block comment, or its sort direction is {@code null}
-         *                                  (pairs are checked in signature order), or if any two property names are equal
+         * @throws IllegalArgumentException if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
+         *                                  block comment or an empty comma-separated item at the top level,
+         *                                  if a direction is {@code null}, or if names repeat after stripping surrounding whitespace
+         *                                  and control padding. Pairs are checked in signature order before comparing names
+         *                                  case-sensitively (for example, {@code "a"} and {@code " a"} match)
          */
         public Builder groupBy(final String propName, final SortDirection direction, final String propName2, final SortDirection direction2,
                 final String propName3, final SortDirection direction3) {
@@ -1906,8 +1926,10 @@ public class Criteria extends AbstractCondition {
          *                  (use an ordered collection such as {@link List} or {@link java.util.LinkedHashSet}
          *                  to preserve the column order; must not be {@code null} or empty)
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or contains a {@code null}, empty, blank, or comment-only element or an element containing an unterminated block comment,
-         *                                  or a repeated element after stripping surrounding whitespace and control padding
+         * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields no elements,
+         *                                  if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
+         *                                  block comment or an empty comma-separated item at the top level,
+         *                                  or if names repeat after stripping surrounding whitespace and control padding
          */
         public Builder groupBy(final Collection<String> propNames) {
             addCondition(new GroupBy(propNames));
@@ -1933,8 +1955,11 @@ public class Criteria extends AbstractCondition {
          *                  to preserve the column order)
          * @param direction the sort direction for all properties
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements or an element containing an unterminated block comment,
-         *                                  a repeated element after stripping surrounding whitespace and control padding, or if {@code direction} is {@code null}
+         * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields no elements,
+         *                                  if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
+         *                                  block comment or an empty comma-separated item at the top level,
+         *                                  if names repeat after stripping surrounding whitespace and control padding,
+         *                                  or if {@code direction} is {@code null}
          */
         public Builder groupBy(final Collection<String> propNames, final SortDirection direction) {
             addCondition(new GroupBy(propNames, direction));
@@ -1960,10 +1985,11 @@ public class Criteria extends AbstractCondition {
          *
          * @param groupings a map of property names to sort directions
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code groupings} is {@code null}, empty, contains a {@code null} entry,
-         *                                  or contains {@code null}, empty, blank, or comment-only keys, keys containing an unterminated block comment,
-         *                                  {@code null} values, or two distinct keys that are equal once surrounding whitespace padding is
-         *                                  ignored (such as {@code "a"} and {@code " a"})
+         * @throws IllegalArgumentException if {@code groupings} is {@code null}, yields no entries, or contains a null entry or direction,
+         *                                  if a key is {@code null}, empty, blank, or comment-only, or contains an unterminated
+         *                                  block comment or an empty comma-separated item at the top level,
+         *                                  or if keys match after stripping surrounding whitespace and control padding
+         *                                  (such as {@code "a"} and {@code " a"})
          */
         public Builder groupBy(final Map<String, SortDirection> groupings) {
             addCondition(new GroupBy(groupings));
@@ -2066,7 +2092,8 @@ public class Criteria extends AbstractCondition {
          *
          * @param propOrColumnName the property or column name to order by ascending
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
+         * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, or comment-only,
+         *                                  or contains an unterminated block comment or an empty comma-separated item at the top level
          */
         public Builder orderByAsc(final String propOrColumnName) {
             addCondition(Filters.orderByAsc(propOrColumnName));
@@ -2088,8 +2115,10 @@ public class Criteria extends AbstractCondition {
          *
          * @param propNames the property names to order by ascending
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements or an element containing an unterminated block comment,
-         *                                  or a repeated element after stripping surrounding whitespace and control padding
+         * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty,
+         *                                  if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
+         *                                  block comment or an empty comma-separated item at the top level,
+         *                                  or if names repeat after stripping surrounding whitespace and control padding
          */
         public Builder orderByAsc(final String... propNames) {
             addCondition(Filters.orderByAsc(propNames));
@@ -2113,8 +2142,10 @@ public class Criteria extends AbstractCondition {
          *                  (use an ordered collection such as {@link List} or {@link java.util.LinkedHashSet}
          *                  to preserve the column order)
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements or an element containing an unterminated block comment,
-         *                                  or a repeated element after stripping surrounding whitespace and control padding
+         * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields no elements,
+         *                                  if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
+         *                                  block comment or an empty comma-separated item at the top level,
+         *                                  or if names repeat after stripping surrounding whitespace and control padding
          */
         public Builder orderByAsc(final Collection<String> propNames) {
             return orderBy(propNames, SortDirection.ASC);
@@ -2133,7 +2164,8 @@ public class Criteria extends AbstractCondition {
          *
          * @param propOrColumnName the property or column name to order by descending
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
+         * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, or comment-only,
+         *                                  or contains an unterminated block comment or an empty comma-separated item at the top level
          */
         public Builder orderByDesc(final String propOrColumnName) {
             addCondition(Filters.orderByDesc(propOrColumnName));
@@ -2155,8 +2187,10 @@ public class Criteria extends AbstractCondition {
          *
          * @param propNames the property names to order by descending
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements or an element containing an unterminated block comment,
-         *                                  or a repeated element after stripping surrounding whitespace and control padding
+         * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty,
+         *                                  if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
+         *                                  block comment or an empty comma-separated item at the top level,
+         *                                  or if names repeat after stripping surrounding whitespace and control padding
          */
         public Builder orderByDesc(final String... propNames) {
             addCondition(Filters.orderByDesc(propNames));
@@ -2180,8 +2214,10 @@ public class Criteria extends AbstractCondition {
          *                  (use an ordered collection such as {@link List} or {@link java.util.LinkedHashSet}
          *                  to preserve the column order)
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements or an element containing an unterminated block comment,
-         *                                  or a repeated element after stripping surrounding whitespace and control padding
+         * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields no elements,
+         *                                  if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
+         *                                  block comment or an empty comma-separated item at the top level,
+         *                                  or if names repeat after stripping surrounding whitespace and control padding
          */
         public Builder orderByDesc(final Collection<String> propNames) {
             return orderBy(propNames, SortDirection.DESC);
@@ -2244,8 +2280,10 @@ public class Criteria extends AbstractCondition {
          *
          * @param propNames the property names to order by
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or contains a {@code null}, empty, blank, or comment-only element or an element containing an unterminated block comment,
-         *                                  or a repeated element after stripping surrounding whitespace and control padding
+         * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty,
+         *                                  if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
+         *                                  block comment or an empty comma-separated item at the top level,
+         *                                  or if names repeat after stripping surrounding whitespace and control padding
          */
         public Builder orderBy(final String... propNames) {
             addCondition(new OrderBy(propNames));
@@ -2267,7 +2305,9 @@ public class Criteria extends AbstractCondition {
          * @param propName the property name to order by
          * @param direction the sort direction
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, or comment-only or contains an unterminated block comment, or if {@code direction} is {@code null}
+         * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, or comment-only,
+         *                                  if it contains an unterminated block comment or an empty comma-separated item at the top level,
+         *                                  or if {@code direction} is {@code null}
          */
         public Builder orderBy(final String propName, final SortDirection direction) {
             addCondition(new OrderBy(propName, direction));
@@ -2291,8 +2331,11 @@ public class Criteria extends AbstractCondition {
          * @param propName2 the second property name to order by
          * @param direction2 the sort direction for the second property
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if a property name is {@code null}, empty, blank, or comment-only or contains an unterminated block comment, or its sort direction is {@code null}
-         *                                  (pairs are checked in signature order), or if the two property names are equal
+         * @throws IllegalArgumentException if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
+         *                                  block comment or an empty comma-separated item at the top level,
+         *                                  if a direction is {@code null}, or if names repeat after stripping surrounding whitespace
+         *                                  and control padding. Pairs are checked in signature order before comparing names
+         *                                  case-sensitively (for example, {@code "a"} and {@code " a"} match)
          */
         public Builder orderBy(final String propName, final SortDirection direction, final String propName2, final SortDirection direction2) {
             addCondition(OrderBy.of(propName, direction, propName2, direction2));
@@ -2318,8 +2361,11 @@ public class Criteria extends AbstractCondition {
          * @param propName3 the third property name to order by
          * @param direction3 the sort direction for the third property
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if a property name is {@code null}, empty, blank, or comment-only or contains an unterminated block comment, or its sort direction is {@code null}
-         *                                  (pairs are checked in signature order), or if any two property names are equal
+         * @throws IllegalArgumentException if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
+         *                                  block comment or an empty comma-separated item at the top level,
+         *                                  if a direction is {@code null}, or if names repeat after stripping surrounding whitespace
+         *                                  and control padding. Pairs are checked in signature order before comparing names
+         *                                  case-sensitively (for example, {@code "a"} and {@code " a"} match)
          */
         public Builder orderBy(final String propName, final SortDirection direction, final String propName2, final SortDirection direction2,
                 final String propName3, final SortDirection direction3) {
@@ -2347,8 +2393,10 @@ public class Criteria extends AbstractCondition {
          *                  (use an ordered collection such as {@link List} or {@link java.util.LinkedHashSet}
          *                  to preserve the column order; must not be {@code null} or empty)
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or contains a {@code null}, empty, blank, or comment-only element or an element containing an unterminated block comment,
-         *                                  or a repeated element after stripping surrounding whitespace and control padding
+         * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields no elements,
+         *                                  if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
+         *                                  block comment or an empty comma-separated item at the top level,
+         *                                  or if names repeat after stripping surrounding whitespace and control padding
          */
         public Builder orderBy(final Collection<String> propNames) {
             addCondition(new OrderBy(propNames));
@@ -2374,8 +2422,11 @@ public class Criteria extends AbstractCondition {
          *                  to preserve the column order)
          * @param direction the sort direction for all properties
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements or an element containing an unterminated block comment,
-         *                                  a repeated element after stripping surrounding whitespace and control padding, or if {@code direction} is {@code null}
+         * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields no elements,
+         *                                  if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
+         *                                  block comment or an empty comma-separated item at the top level,
+         *                                  if names repeat after stripping surrounding whitespace and control padding,
+         *                                  or if {@code direction} is {@code null}
          */
         public Builder orderBy(final Collection<String> propNames, final SortDirection direction) {
             addCondition(new OrderBy(propNames, direction));
@@ -2401,10 +2452,11 @@ public class Criteria extends AbstractCondition {
          *
          * @param orders a map of property names to sort directions
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code orders} is {@code null}, empty, contains a {@code null} entry,
-         *                                  or contains {@code null}, empty, blank, or comment-only keys, keys containing an unterminated block comment,
-         *                                  {@code null} values, or two distinct keys that are equal once surrounding whitespace padding is
-         *                                  ignored (such as {@code "a"} and {@code " a"})
+         * @throws IllegalArgumentException if {@code orders} is {@code null}, yields no entries, or contains a null entry or direction,
+         *                                  if a key is {@code null}, empty, blank, or comment-only, or contains an unterminated
+         *                                  block comment or an empty comma-separated item at the top level,
+         *                                  or if keys match after stripping surrounding whitespace and control padding
+         *                                  (such as {@code "a"} and {@code " a"})
          */
         public Builder orderBy(final Map<String, SortDirection> orders) {
             addCondition(new OrderBy(orders));

@@ -46,6 +46,11 @@ import com.landawn.abacus.util.u.Optional;
  * {@link SqlBuilder} configured for that operation. Dsl instances are immutable and thread-safe when
  * any custom named-parameter handler configured on their {@link SqlDialect} is safe for concurrent invocation; the
  * {@link SqlBuilder} instances they produce are not.</p>
+ *
+ * <p>The builder checks mapped column expressions when it renders them. If a mapping leaves a
+ * quote open under every supported reading of this dialect, {@code selectFrom(...)} throws
+ * {@link IllegalArgumentException} for a selected property. A staged {@code select(...)} performs
+ * the same check when {@code from(...)} renders its projection.</p>
  */
 public final class Dsl {
 
@@ -1313,6 +1318,7 @@ public final class Dsl {
      * @param entityClass the entity class to select from
      * @return a new SqlBuilder instance configured for SELECT operation
      * @throws IllegalArgumentException if {@code entityClass} is {@code null}, is not a valid entity bean class, declares no selectable property,
+     *                                  maps a selected property to an expression with an unterminated quote,
      *                                  or resolves to a blank or comment-only mapped table name
      *                                  (or one consisting only of control or space characters, containing an unterminated block comment, or ending inside a line comment under this DSL's
      *                                  dialect, such as {@code t -- note}, or {@code #tmp} on MySQL), or if the entity's {@code @Table}

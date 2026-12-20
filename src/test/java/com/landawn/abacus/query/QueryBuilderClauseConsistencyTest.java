@@ -8,9 +8,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 
+import com.landawn.abacus.annotation.Column;
 import com.landawn.abacus.query.condition.GroupBy;
 import com.landawn.abacus.query.condition.OrderBy;
 import com.landawn.abacus.query.entity.Account;
@@ -57,7 +59,9 @@ class QueryBuilderClauseConsistencyTest {
 
         final Dsl pg = dialect("PostgreSQL");
         assertEquals("SELECT * FROM t ORDER BY a # 1, b # 2 DESC", pg.select("*").from("t").orderByDesc("a # 1, b # 2").build().query());
-        assertThrows(IllegalArgumentException.class, () -> pg.select("*").from("t").orderByDesc("a # 1,"));
+        final SqlBuilder retry = pg.select("*").from("t");
+        assertThrows(IllegalArgumentException.class, () -> retry.orderByDesc("a # 1,"));
+        assertEquals("SELECT * FROM t ORDER BY a # 1 DESC", retry.orderByDesc("a # 1").build().query());
 
         // Subclass overrides of appendColumnName(String) that emit commas are also checked for empty items.
         final SqlBuilder custom = new SqlBuilder(PSC.sqlDialect()) {
@@ -75,6 +79,18 @@ class QueryBuilderClauseConsistencyTest {
         custom.from("t");
         assertThrows(IllegalArgumentException.class, () -> custom.orderByDesc("trailingComma"));
         assertEquals("SELECT * FROM t ORDER BY id DESC", custom.orderByDesc("id").build().query());
+    }
+
+    @Test
+    void testFullSelectRechecksQuotedMappingsAcrossDialects() {
+        final Dsl server = dialect("SQL Server");
+        final Dsl postgres = dialect("PostgreSQL");
+        final String sql = "SELECT [customer's name] AS \"name\" FROM quoted_column";
+        // Both dialects reuse the projection with double-quoted result labels. Only SQL Server
+        // treats the apostrophe inside the bracketed mapping as part of the identifier.
+        assertSql(sql, List.of(), server.selectFrom(QuotedColumn.class).build());
+        assertThrows(IllegalArgumentException.class, () -> postgres.selectFrom(QuotedColumn.class));
+        assertSql(sql, List.of(), server.selectFrom(QuotedColumn.class).build());
     }
 
     @Test
@@ -99,6 +115,36 @@ class QueryBuilderClauseConsistencyTest {
         assertEquals("SELECT id AS \"[myLabel\" FROM t", dialect("SQL Server").select(Map.of("id", "[myLabel")).from("t").build().query());
         QueryTestSupport.assertRejectedProjection(PSC.select(Map.of("'bad", "label")), query -> query.from("t"));
         assertEquals(active, AbstractQueryBuilder.activeStringBuilderCounter.get());
+    }
+
+    @Test
+    void testMappedColumnChecksApplyOnlyToRenderedProperties() {
+        assertThrows(IllegalArgumentException.class, () -> NSC.selectFrom(BrokenMapping.class));
+        assertSql("SELECT name AS \"name\" FROM broken_mapping", List.of(), NSC.selectFrom(BrokenMapping.class, Set.of("invalidName")).build());
+
+        final SqlBuilder query = NSC.select("name").from(BrokenMapping.class, "r");
+        assertThrows(IllegalArgumentException.class, () -> query.where(Filters.eq("invalidName", 1)));
+        assertThrows(IllegalArgumentException.class, () -> query.where(Filters.eq("r.invalidName", 1)));
+        assertThrows(IllegalArgumentException.class, () -> query.where("invalidName"));
+        assertThrows(IllegalArgumentException.class, () -> query.where("UPPER(r.invalidName) IS NOT NULL"));
+        assertThrows(IllegalArgumentException.class, () -> query.groupBy("invalidName"));
+        assertThrows(IllegalArgumentException.class, () -> query.orderBy("r.invalidName"));
+        assertSql("SELECT r.name AS \"name\" FROM broken_mapping r WHERE r.name = :name", List.of("Bob"), query.where(Filters.eq("name", "Bob")).build());
+
+        QueryTestSupport.assertRejectedProjection(PSC.select("child"), builder -> builder.from(Parent.class));
+        QueryTestSupport.assertRejectedProjection(PSC.select("child.invalidName"), builder -> builder.from(Parent.class));
+    }
+
+    @Test
+    void testMappedColumnRejectionRollsBackAssignments() {
+        final SqlBuilder update = NSC.update("t");
+        assertThrows(IllegalArgumentException.class, () -> update.set(BrokenMapping.class));
+        assertSql("UPDATE t SET name = :name WHERE id = :id", List.of("Bob", 1), update.set("name", "Bob").where(Filters.eq("id", 1)).build());
+
+        final SqlBuilder mapped = NSC.update(BrokenMapping.class);
+        assertThrows(IllegalArgumentException.class, () -> mapped.set("name", "Bob", "invalidName", "Alice"));
+        assertSql("UPDATE broken_mapping SET name = :name", List.of("Carol"), mapped.set("name", "Carol").build());
+        QueryTestSupport.assertRejectedProjection(PSC.insert("invalidName"), builder -> builder.into(BrokenMapping.class));
     }
 
     @Test
@@ -150,10 +196,25 @@ class QueryBuilderClauseConsistencyTest {
         assertThrows(IllegalArgumentException.class, () -> server.orderBy("#temp.[bad"));
         assertEquals("SELECT id FROM #temp ORDER BY #temp.[good]", server.orderBy("#temp.[good]").build().query());
 
-        assertThrows(IllegalArgumentException.class, () -> PSC.insert("id", "'bad").into("t"));
+        QueryTestSupport.assertRejectedProjection(PSC.insert("id", "'bad"), builder -> builder.into("t"));
     }
 
     private static Dsl dialect(final String name) {
         return Dsl.forDialect(NSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of(name)).build());
+    }
+
+    public static class BrokenMapping {
+        public String name;
+        @Column("\"oops")
+        public String invalidName;
+    }
+
+    public static class Parent {
+        public BrokenMapping child;
+    }
+
+    public static class QuotedColumn {
+        @Column("[customer's name]")
+        public String name;
     }
 }

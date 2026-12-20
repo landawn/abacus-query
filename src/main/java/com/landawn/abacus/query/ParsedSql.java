@@ -205,6 +205,10 @@ import com.landawn.abacus.util.Strings;
  * adjacent question marks form an escape: {@code doc ?? ?} has one positional parameter, while
  * {@code ? ?? ?} has two; whitespace or comments between the question marks prevent pairing.</p>
  *
+ * <p>In an operand position, {@code minus}, {@code limit} and {@code offset} can name JSON columns.
+ * For example, {@code WHERE (offset ? 'rows') AND id = ?} binds only the last marker. A pagination
+ * clause such as {@code LIMIT ? OFFSET ?} or {@code OFFSET ? ROWS} still binds each row count.</p>
+ *
  * <p>Compact positional expressions such as {@code ?||?||?} and {@code ?-1} retain every binding,
  * including at the start of the select list after {@code DISTINCT ON (...)}, {@code TOP}, {@code FIRST}
  * or {@code FIRST n SKIP m}, and after a
@@ -3716,12 +3720,11 @@ public final class ParsedSql {
                         // A row limit starts the select list, including compact bindings like "?-1".
                         // A parenthesized count can also be a function call returning a JSON operand.
                         previousIsOperand = !previousClosesDistinctOn
-                                && (!previousEndsRowLimit || previousWord.equals(")") && followsRowLimitFunction(word, next)) && (previousWord.equals(")")
-                                        || previousWord.equals("]") || SqlParser.defaultSeparatorLength(previousWord, 0) != previousWord.length())
-                                // MINUS can name a JSON column where a value is expected. After a
-                                // completed query it keeps its usual set-operation meaning.
+                                && (!previousEndsRowLimit || previousWord.equals(")") && followsRowLimitFunction(word, next))
+                                && (previousWord.equals(")") || previousWord.equals("]")
+                                        || SqlParser.defaultSeparatorLength(previousWord, 0) != previousWord.length())
                                 && (canPrecedeJsonQuestionOperator(previousWord) || "XOR".equalsIgnoreCase(previousWord)
-                                        || "MINUS".equalsIgnoreCase(previousWord) && (startsOperand || wordBeforePrevious.equals("(")
+                                        || isClauseNamedColumn(previousWord, word, next) && (startsOperand || wordBeforePrevious.equals("(")
                                                 || introducesColumnOperand(wordBeforePrevious, i, jsonObjectScope)))
                                 && !isContextualPlaceholderKeyword(startsOperand ? Strings.EMPTY : wordBeforePrevious, previousWord, word, operandWordAt(next),
                                         this)
@@ -3776,6 +3779,24 @@ public final class ParsedSql {
             }
 
             return indexes == null ? N.EMPTY_INT_ARRAY : indexes.toArray();
+        }
+
+        // These words still introduce clauses after a completed query. Only allow the
+        // column reading where an operand is expected, as in WHERE (offset ? 'rows').
+        private boolean isClauseNamedColumn(final String word, final String marker, final int next) {
+            if ("MINUS".equalsIgnoreCase(word)) {
+                return true;
+            }
+            final boolean offset = "OFFSET".equalsIgnoreCase(word);
+            if (next < 0 || !offset && !"LIMIT".equalsIgnoreCase(word)) {
+                return false;
+            }
+            if (!marker.equals(SK.QUESTION_MARK)) {
+                // A compact count expression such as LIMIT ?-1 still contains a binding.
+                return marker.equals("?|") || marker.equals("?&");
+            }
+            final String key = words.get(next);
+            return !offset || !("ROW".equalsIgnoreCase(key) || "ROWS".equalsIgnoreCase(key));
         }
 
         private static boolean isBareHashLine(final String word) {

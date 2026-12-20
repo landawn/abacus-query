@@ -3458,6 +3458,7 @@ public final class QueryUtil {
      * QueryUtil.convertPropName("COALESCE(nickName, 'N/A')", NamingPolicy.SNAKE_CASE); // "COALESCE(nick_name, 'N/A')"
      * QueryUtil.convertPropName("$$HelloWorld$$", NamingPolicy.SNAKE_CASE);            // "$$HelloWorld$$"
      * QueryUtil.convertPropName("0xDE_AD", NamingPolicy.CAMEL_CASE);                   // "0xDE_AD" (digit separators are preserved)
+     * QueryUtil.convertPropName("0o_1_755", NamingPolicy.KEBAB_CASE);                  // "0o_1_755" (separator after the radix prefix)
      * QueryUtil.convertPropName("price-tax", NamingPolicy.SNAKE_CASE);                 // "price-tax" (a subtraction)
      * QueryUtil.convertPropName("COUNT(user#id)", NamingPolicy.SNAKE_CASE);            // "count(user#id)" (as convertIdentifier)
      * QueryUtil.convertPropName("@rowNum", NamingPolicy.SNAKE_CASE);                   // "@rowNum" (a variable, kept)
@@ -3514,7 +3515,9 @@ public final class QueryUtil {
             boolean digit = false;
             for (int i = 2; i < token.length(); i++) {
                 final char ch = token.charAt(i);
-                if (ch == '_' && digit) {
+                // PostgreSQL also allows one separator just after the prefix (0o_1_755).
+                // Still require a digit after it, excluding 0x_, 0x__1 and trailing separators.
+                if (ch == '_' && (digit || i == 2)) {
                     digit = false;
                 } else if (ch < 128 && Character.digit(ch, radix) >= 0) {
                     digit = true;
@@ -3856,7 +3859,9 @@ public final class QueryUtil {
 
         int verbatimFrom = -1;
         // Split first: a dollar quote can open right after a non-ASCII space glued to the word before it ("x ||" U+3000 "$$a  b$$").
-        List<String> words = splitAtNonSeparatorWhitespace(tokens);
+        // Use the same dollar-quote rules in both passes. On MySQL, two occurrences of a
+        // dollar-prefixed identifier must not hide Unicode spaces between them.
+        List<String> words = splitAtNonSeparatorWhitespace(tokens, !backslashEscapesOnly);
 
         if (!backslashEscapesOnly && expr.indexOf('$') >= 0) {
             final int[] dollarVerbatimFrom = { -1 };
@@ -3949,7 +3954,7 @@ public final class QueryUtil {
         for (int i = 0; i < size; i++) {
             String token = tokens.get(i);
             int tokenStart = offsets == null ? -1 : offsets[i];
-            boolean afterClosedDollarQuote = false;
+            int from = 0;
 
             if (stringEnd >= 0 && tokenStart < stringEnd) {
                 // A token the tokenizer split off inside the last merged string. A whitespace token has no offset of its own: it
@@ -3960,22 +3965,23 @@ public final class QueryUtil {
 
                 if (tokenStart >= 0) {
                     // "b$$c": the text after the closing tag is a token of its own.
-                    token = token.substring(stringEnd - tokenStart);
+                    from = stringEnd - tokenStart;
                     tokenStart = stringEnd;
-                    afterClosedDollarQuote = true;
                 }
             }
 
             // A top-level dollar quote must start a token. A '$' glued to a name continues it,
             // except directly after the closing tag of a preceding dollar-quoted literal ("$$a$$$$b$$").
-            while (token != null && token.length() > 1 && token.charAt(0) == '$' && SqlParser.dollarQuoteEnd(token, 0, false) != 0) {
+            // Keep an offset into the original token. Copying the remaining suffix on each
+            // iteration made a run of adjacent literals allocate quadratically.
+            while (from < token.length() && token.charAt(from) == '$' && SqlParser.dollarQuoteTagEndAtBoundary(token, from) >= 0) {
                 if (offsets == null) {
                     offsets = tokenSourceOffsets(expr, tokens, size - 1, hashComments);
                     tokenStart = offsets[i];
                 }
 
                 final int end = tokenStart < 0 ? -1
-                        : afterClosedDollarQuote ? SqlParser.dollarQuoteEndAtBoundary(expr, tokenStart) : SqlParser.dollarQuoteEnd(expr, tokenStart, false);
+                        : from > 0 ? SqlParser.dollarQuoteEndAtBoundary(expr, tokenStart) : SqlParser.dollarQuoteEnd(expr, tokenStart, false);
 
                 // 0: glued to a name in expr
                 if (end == 0) {
@@ -3999,22 +4005,22 @@ public final class QueryUtil {
 
                 result.add(expr.substring(tokenStart, end));
                 stringEnd = end;
-                if (tokenStart + token.length() <= end) {
-                    token = null;
-                } else {
-                    // "$$a$$b" or "$$a$$$$b$$": the text after the closing tag is a token of its own.
-                    token = token.substring(end - tokenStart);
-                    tokenStart = end;
-                    afterClosedDollarQuote = true;
-                }
+                from += end - tokenStart;
+                tokenStart = end;
+            }
+
+            if (from >= token.length()) {
+                continue;
+            }
+            if (from > 0) {
+                token = token.substring(from);
             }
 
             // A subscript can hide a quote that remains open on a server without dollar
             // quoting. Render the subscript normally (including identifiers before the
             // quote), then keep the entire original suffix, even across other tokens.
-            if (token != null && token.indexOf('$') >= 0 && token.indexOf('[') >= 0) {
-                final int close = ambiguousSubscriptEnd(token,
-                        !afterClosedDollarQuote && i > 0 && (tokens.get(i - 1).endsWith("]") || tokens.get(i - 1).equals(")")));
+            if (token.indexOf('$') >= 0 && token.indexOf('[') >= 0) {
+                final int close = ambiguousSubscriptEnd(token, from == 0 && i > 0 && (tokens.get(i - 1).endsWith("]") || tokens.get(i - 1).equals(")")));
                 if (close >= 0) {
                     if (offsets == null) {
                         tokenStart = tokenSourceStart(expr, tokens, i, hashComments);
@@ -4033,7 +4039,7 @@ public final class QueryUtil {
                 }
             }
 
-            if (token != null && result != null) {
+            if (result != null) {
                 result.add(token);
             }
         }
@@ -4641,7 +4647,7 @@ public final class QueryUtil {
             final char ch = token.charAt(i);
 
             if ((ch == '#' || ch == '$') && i + 1 < len && token.charAt(i + 1) == '{') {
-                final int close = token.indexOf('}', i + 2);
+                final int close = bracedMarkerClose(token, i + 2, quotes);
                 if (close < 0) {
                     break;
                 }
@@ -4730,7 +4736,7 @@ public final class QueryUtil {
      * {@code " "} token, so the parts render exactly like separately written words (names converted, functions, keywords
      * and collations kept). Returns {@code tokens} itself when no token needs splitting.
      */
-    private static List<String> splitAtNonSeparatorWhitespace(final List<String> tokens) {
+    private static List<String> splitAtNonSeparatorWhitespace(final List<String> tokens, final boolean dollarQuotes) {
         // Only a character above U+007F can be a non-separator space (see isNonSeparatorWhitespace): all-ASCII tokens,
         // the common case, need none of the quote- and marker-aware scanning below.
         if (allAscii(tokens)) {
@@ -4766,7 +4772,7 @@ public final class QueryUtil {
             int start = 0;
             while (from < token.length()) {
                 openDelimiter[0] = null;
-                final int ws = indexOfSplittableWhitespace(token, from, afterDollarClose, openDelimiter);
+                final int ws = indexOfSplittableWhitespace(token, from, dollarQuotes, afterDollarClose, openDelimiter);
                 afterDollarClose = false;
                 if (ws < 0) {
                     final String opened = openDelimiter[0];
@@ -4865,10 +4871,11 @@ public final class QueryUtil {
     }
 
     /**
-     * {@link #indexOfSplittableWhitespace(String, int)} with boundary tracking after a closed multi-token dollar quote and
-     * optional reporting of an unclosed braced marker ({@code "}"}) or dollar-quote tag into {@code openDelimiter[0]}.
+     * Like {@link #indexOfSplittableWhitespace(String, int)}, with dialect-specific dollar quoting.
+     * Reports an open marker or dollar tag in {@code openDelimiter[0]} so scanning can continue across tokens.
      */
-    private static int indexOfSplittableWhitespace(final String token, final int from, final boolean afterDollarClose, final String[] openDelimiter) {
+    private static int indexOfSplittableWhitespace(final String token, final int from, final boolean dollarQuotes, final boolean afterDollarClose,
+            final String[] openDelimiter) {
         final int len = token.length();
 
         if (from == 0
@@ -4891,7 +4898,7 @@ public final class QueryUtil {
                 // A ']' in a dollar quote or comment cannot expose a space inside a literal.
                 i = SqlParser.subscriptEndIndex(token, i + 1, false, quotes);
             } else if ((ch == '#' || ch == '$') && i + 1 < len && token.charAt(i + 1) == '{') {
-                final int close = token.indexOf('}', i + 2);
+                final int close = bracedMarkerClose(token, i + 2, quotes);
 
                 if (close < 0) {
                     if (openDelimiter != null) {
@@ -4901,7 +4908,7 @@ public final class QueryUtil {
                 }
 
                 i = close;
-            } else if (ch == '$') {
+            } else if (ch == '$' && dollarQuotes) {
                 final int tagEnd = i == dollarBoundary ? SqlParser.dollarQuoteTagEndAtBoundary(token, i) : SqlParser.dollarQuoteTagEnd(token, i, true);
                 if (tagEnd >= 0) {
                     final String tag = tagEnd == i + 1 ? "$$" : token.substring(i, tagEnd + 1);
@@ -4981,7 +4988,7 @@ public final class QueryUtil {
             } else if (ch == SK._SINGLE_QUOTE || ch == SK._DOUBLE_QUOTE || ch == SK._BACKTICK) {
                 return false; // a quoted region always ends the token
             } else if ((ch == '#' || ch == '$') && i + 1 < len && token.charAt(i + 1) == '{') {
-                final int close = token.indexOf('}', i + 2);
+                final int close = bracedMarkerClose(token, i + 2, quotes);
 
                 if (close < 0) {
                     return false;
@@ -5053,7 +5060,7 @@ public final class QueryUtil {
             if (ch == SK._SINGLE_QUOTE || ch == SK._DOUBLE_QUOTE || ch == SK._BACKTICK) {
                 break;
             } else if ((ch == '#' || ch == '$') && i + 1 < len && token.charAt(i + 1) == '{') {
-                final int close = token.indexOf('}', i + 2);
+                final int close = bracedMarkerClose(token, i + 2, quotes);
 
                 if (close < 0) {
                     break;
@@ -5238,7 +5245,7 @@ public final class QueryUtil {
             return;
         }
 
-        List<String> interiorTokens = splitAtNonSeparatorWhitespace(tokenizeSubscriptInterior(interior, rendering.tokenizer()));
+        List<String> interiorTokens = splitAtNonSeparatorWhitespace(tokenizeSubscriptInterior(interior, rendering.tokenizer()), true);
         int verbatimStart = -1;
 
         if (interior.indexOf('$') >= 0) {
@@ -5382,13 +5389,44 @@ public final class QueryUtil {
     /** Whether a braced marker starts at or after {@code from} and continues into the next token. */
     private static boolean hasOpenBracedMarker(final String token, final int from) {
         final int open = Math.max(token.lastIndexOf("#{"), token.lastIndexOf("${"));
-        return open >= from && open > token.lastIndexOf('}') && token.indexOf('\'', from, open) < 0 && token.indexOf('"', from, open) < 0
-                && token.indexOf('`', from, open) < 0 && token.indexOf('[', from, open) < 0;
+        return open >= from && token.indexOf('\'', from, open) < 0 && token.indexOf('"', from, open) < 0 && token.indexOf('`', from, open) < 0
+                && token.indexOf('[', from, open) < 0 && bracedMarkerClose(token, open + 2, null) < 0;
+    }
+
+    /**
+     * Returns the index of the {@code '}'} that closes a braced marker whose body starts at {@code bodyStart},
+     * skipping quoted map keys ({@code '}, {@code "}, {@code `}) so a {@code '}'} inside a quoted key such as
+     * {@code #{map['a}b']}} does not close the marker early, or {@code -1} if unclosed.
+     */
+    private static int bracedMarkerClose(final String text, final int bodyStart, SqlParser.QuoteScanMemo quotes) {
+        final int len = text.length();
+        for (int i = bodyStart; i < len; i++) {
+            final char ch = text.charAt(i);
+            if (ch == '}') {
+                return i;
+            }
+            if (ch == SK._SINGLE_QUOTE || ch == SK._DOUBLE_QUOTE || ch == SK._BACKTICK) {
+                quotes = SqlParser.quoteMemoAt(text, i, quotes);
+                i = SqlParser.parameterQuotedRegionEnd(text, i, true, quotes);
+            }
+        }
+        return -1;
     }
 
     /** Index of the closing brace of a MyBatis marker, or -1 for a quoted literal or a token with no closing brace. */
     private static int bracedPlaceholderEnd(final String token) {
-        return token.startsWith("'") || token.startsWith("\"") ? -1 : token.indexOf('}');
+        if (token.startsWith("'") || token.startsWith("\"")) {
+            return -1;
+        }
+        final int close = token.indexOf('}');
+        if (close < 0) {
+            return -1;
+        }
+        // Only scan quotes when a quote character appears before the first '}' (e.g. #{map['a}b']}).
+        if (token.indexOf('\'', 0, close) < 0 && token.indexOf('"', 0, close) < 0 && token.indexOf('`', 0, close) < 0) {
+            return close;
+        }
+        return bracedMarkerClose(token, 0, null);
     }
 
     /**
@@ -6093,8 +6131,9 @@ public final class QueryUtil {
     /**
      * Reports whether a comma-separated sort or grouping key leaves any top-level item empty (only whitespace,
      * control characters, or SQL block/dash-line comments). Commas inside parentheses, quotes, brackets, dollar
-     * quotes, braced markers, or comments do not split items, and {@code '#'} counts as content so dialect-specific
-     * forms such as PostgreSQL {@code # route} and SQL Server {@code #tmp} remain accepted at construction time.
+     * quotes, braced markers, or comments do not split items. At construction time the dialect is unknown,
+     * so a valid MySQL reading of {@code --} or {@code #} is also accepted. The builder checks the rendered
+     * list with its configured dialect.
      *
      * @param expr the sort or grouping key expression to inspect
      * @return {@code true} if any top-level comma-separated item contains no non-comment content
@@ -6105,10 +6144,33 @@ public final class QueryUtil {
             return false;
         }
 
+        SortListScan scan = scanSortList(expr, true, false);
+        if (scan == SortListScan.OPEN_QUOTE && expr.indexOf('\\') >= 0) {
+            // A standard SQL path ending in a backslash can hide its trailing comma in the
+            // escape-aware reading. A complete escaped MySQL string needs no second scan.
+            scan = scanSortList(expr, false, false);
+        }
+
+        // A dollar-prefixed identifier has no closing tag in MySQL. Likewise, a comma may
+        // belong to a hash comment, or "--1" may be two minus operators rather than a comment.
+        if (scan == SortListScan.OPEN_DOLLAR || scan == SortListScan.EMPTY_ITEM && (expr.indexOf('#') >= 0 || expr.contains("--"))) {
+            final SortListScan mysql = scanSortList(expr, true, true);
+            return scan == SortListScan.OPEN_DOLLAR ? mysql == SortListScan.EMPTY_ITEM : mysql != SortListScan.COMPLETE;
+        }
+        return scan == SortListScan.EMPTY_ITEM;
+    }
+
+    private enum SortListScan {
+        COMPLETE, EMPTY_ITEM, OPEN_QUOTE, OPEN_DOLLAR
+    }
+
+    private static SortListScan scanSortList(final String expr, final boolean backslashEscapes, final boolean mysql) {
         final int len = expr.length();
         SqlParser.QuoteScanMemo quotes = null;
         boolean itemHasContent = false;
         int depth = 0;
+        // Track the index immediately after a closed dollar quote so adjacent $$...$$$$...$$ still opens.
+        int dollarBoundary = -1;
 
         for (int i = 0; i < len; i++) {
             final char ch = expr.charAt(i);
@@ -6123,8 +6185,9 @@ public final class QueryUtil {
                 continue;
             }
 
-            if (ch == '-' && i + 1 < len && expr.charAt(i + 1) == '-') {
-                while (i + 1 < len && expr.charAt(i + 1) != '\n' && expr.charAt(i + 1) != '\r') {
+            if (ch == '-' && i + 1 < len && expr.charAt(i + 1) == '-' && (!mysql || !isMySqlNonCommentDashes(expr, i))
+                    || mysql && ch == '#' && !AbstractQueryBuilder.isMyBatisBindingMarker(expr, i)) {
+                while (i + 1 < len && expr.charAt(i + 1) != '\n' && (mysql || expr.charAt(i + 1) != '\r')) {
                     i++;
                 }
                 continue;
@@ -6132,7 +6195,7 @@ public final class QueryUtil {
 
             if (ch == ',' && depth == 0) {
                 if (!itemHasContent) {
-                    return true;
+                    return SortListScan.EMPTY_ITEM;
                 }
                 itemHasContent = false;
                 continue;
@@ -6142,21 +6205,27 @@ public final class QueryUtil {
 
             if (ch == SK._SINGLE_QUOTE || ch == SK._DOUBLE_QUOTE || ch == SK._BACKTICK) {
                 quotes = SqlParser.quoteMemoAt(expr, i, quotes);
-                i = SqlParser.parameterQuotedRegionEnd(expr, i, true, quotes);
+                i = SqlParser.parameterQuotedRegionEnd(expr, i, backslashEscapes, quotes);
+                if (i >= len) {
+                    return SortListScan.OPEN_QUOTE;
+                }
             } else if (ch == '[') {
-                i = SqlParser.subscriptEndIndex(expr, i + 1, false, quotes);
+                // In a bracketed identifier only ]] escapes the closer. An apostrophe or
+                // "--" is part of the name. An array subscript has normal SQL expressions inside.
+                i = mayStartArrayAccess(expr, i) ? SqlParser.subscriptEndIndex(expr, i + 1, false, quotes) : skipQuotedIdentifier(expr, i + 1, ']');
             } else if ((ch == '#' || ch == '$') && i + 1 < len && expr.charAt(i + 1) == '{') {
-                final int close = expr.indexOf('}', i + 2);
+                final int close = bracedMarkerClose(expr, i + 2, quotes);
                 if (close < 0) {
                     break;
                 }
                 i = close;
-            } else if (ch == '$') {
-                final int end = SqlParser.dollarQuoteEnd(expr, i, false);
+            } else if (ch == '$' && !mysql) {
+                final int end = i == dollarBoundary ? SqlParser.dollarQuoteEndAtBoundary(expr, i) : SqlParser.dollarQuoteEnd(expr, i, false);
                 if (end < 0) {
-                    break;
+                    return SortListScan.OPEN_DOLLAR;
                 }
                 if (end > 0) {
+                    dollarBoundary = end;
                     i = end - 1;
                 }
             } else if (ch == '(') {
@@ -6166,7 +6235,7 @@ public final class QueryUtil {
             }
         }
 
-        return !itemHasContent;
+        return itemHasContent ? SortListScan.COMPLETE : SortListScan.EMPTY_ITEM;
     }
 
     private static boolean isRetainedHashComment(final String token) {

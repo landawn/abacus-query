@@ -267,7 +267,8 @@ public abstract class AbstractCondition implements Condition {
      * {@code minus @> tags}, {@code minus <@ tags}, {@code minus @@ query}, {@code minus @? '$.id'},
      * {@code minus ? 'key'}, {@code minus ?| keys}, {@code minus ?& keys}) or when an array subscript is glued to it
      * ({@code minus[1] + 2 > 0}). Row counts such as {@code OFFSET ISNULL(@skip, 0) ROWS},
-     * {@code OFFSET @@ROWCOUNT ROWS}, {@code OFFSET match ROWS}, {@code LIMIT ? LOCK IN SHARE MODE},
+     * {@code OFFSET @@ROWCOUNT ROWS}, {@code OFFSET match + 1 ROWS}, {@code LIMIT match(1) OFFSET 10},
+     * {@code LIMIT ? LOCK IN SHARE MODE},
      * {@code LIMIT ? WITH TIES}, {@code LIMIT ? FORMAT JSON}, and {@code LIMIT ? SETTINGS max_threads=2}
      * still introduce clauses. In other positions it is classified as a clause,
      * so quote such an identifier ({@code "offset"}) when in doubt. {@code WHERE}, {@code HAVING}, {@code UNION} and
@@ -373,15 +374,27 @@ public abstract class AbstractCondition implements Condition {
                         return pagination && "(".equals(key);
                     }
                     if ("@@".equals(rawSecondToken)) {
-                        // @@ROWCOUNT can be a count, but @@to_tsquery(...) is a text search operator and a function.
+                        // @@ROWCOUNT can be a count, but @@to_tsquery(...) is a text search operator and a function,
+                        // and @@query AND enabled / @@query = true are PostgreSQL full-text predicates.
                         if (!pagination || operatorEnd == literal.length() || !Character.isUnicodeIdentifierPart(literal.codePointAt(operatorEnd))) {
                             return false;
                         }
-                        final String next = SqlParser.nextToken(literal, SqlParser.nextTokenEndIndex(literal, operatorEnd));
-                        return !"(".equals(next)
-                                && (position == ExpressionPosition.PREDICATE || hasClauseOperand(literal, firstToken, rawSecondToken, position));
+                        final int nextStart = SqlParser.nextTokenEndIndex(literal, operatorEnd);
+                        final String next = SqlParser.nextToken(literal, nextStart);
+                        if ("(".equals(next) || isPredicateOperatorToken(literal, next, nextStart)) {
+                            return false;
+                        }
+                        return position == ExpressionPosition.PREDICATE || hasClauseOperand(literal, firstToken, rawSecondToken, position);
                     }
                     return !canFollowJsonQuestionOperator(key) || pagination && followsPaginationCount(literal, operatorEnd, key, limit);
+                }
+                // A count can start with a name that also spells a pattern operator. Only examine
+                // the first such name, not a NOT MATCH predicate or every link in a chain of operators.
+                if (pagination
+                        && (equalsAsciiIgnoreCase("MATCH", rawSecondToken) || equalsAsciiIgnoreCase("GLOB", rawSecondToken)
+                                || equalsAsciiIgnoreCase("RLIKE", rawSecondToken) || equalsAsciiIgnoreCase("REGEXP", rawSecondToken))
+                        && hasClauseOperand(literal, firstToken, rawSecondToken, position)) {
+                    return true;
                 }
                 if (position != ExpressionPosition.PREDICATE && continuesScalarExpression(literal, firstToken, rawSecondToken, position)) {
                     return false;
@@ -399,7 +412,7 @@ public abstract class AbstractCondition implements Condition {
             // outside Oracle) can be an unquoted column name. Directly followed by a comparison or predicate
             // operator ("offset > 5", "minus IS NULL", "offset REGEXP 'x'") it is an identifier: no clause keyword
             // is ever followed by one (see isPredicateOperatorToken for the ambiguous cases).
-            return !isPredicateOperatorToken(literal, rawSecondToken, secondTokenStart, pagination, limit);
+            return !isPredicateOperatorToken(literal, rawSecondToken, secondTokenStart);
         }
 
         // Neither a one-word clause nor the head of a multi-word one ("ORDER" of ORDER BY): no later token can make
@@ -503,7 +516,7 @@ public abstract class AbstractCondition implements Condition {
             // Reject word predicate operators (ISNULL, NOTNULL, ILIKE, REGEXP, MATCH, SIMILAR TO, ...)
             // that ParsedSql.canFollowJsonQuestionOperator allows as identifier-like keys.
             return !next.isEmpty() && Character.isUnicodeIdentifierStart(next.codePointAt(0)) && canFollowJsonQuestionOperator(next)
-                    && !isPredicateOperatorToken(literal, next, end, false, false);
+                    && !isPredicateOperatorToken(literal, next, end);
         }
         return false;
     }
@@ -539,23 +552,24 @@ public abstract class AbstractCondition implements Condition {
         };
     }
 
-    /** A parenthesis can start a function call or a query, and a sign can be arithmetic or part of a row count. */
+    /** A sign, function call, or ambiguous identifier may begin a row count or be part of a scalar expression. */
     private static boolean hasClauseOperand(final String literal, final String keyword, final String token, final ExpressionPosition position) {
         final boolean limit = equalsAsciiIgnoreCase("LIMIT", keyword);
         final boolean offset = equalsAsciiIgnoreCase("OFFSET", keyword);
         final SqlParser.TokenCursor cursor = SqlParser.cursor(literal);
         cursor.next(); // clause-like identifier
-        cursor.next(); // opening parenthesis or sign
+        cursor.next(); // opening parenthesis, sign, @@ prefix, or possible count identifier
 
         if (!limit && !offset) {
             // EXCEPT, INTERSECT and MINUS take a query, possibly inside several pairs of parentheses.
             return "(".equals(token) && startsSetQuery(cursor);
         }
 
-        // Keep "offset + 1" and function arguments such as "limit(a, b)" scalar. Only a
-        // pagination or locking clause at the outer level identifies a signed or grouped count.
+        // A pagination suffix may follow the name directly (OFFSET match ROWS) or only after
+        // an expression (LIMIT match(1) + 2 OFFSET 10). Ignore suffixes inside argument lists.
         int depth = "(".equals(token) ? 1 : 0;
-        boolean afterValue = false;
+        boolean bareName = depth == 0 && !"+".equals(token) && !"-".equals(token) && !"@@".equals(token);
+        boolean afterValue = bareName;
         while (cursor.next()) {
             final String word = cursor.token();
             if ("(".equals(word)) {
@@ -563,10 +577,10 @@ public abstract class AbstractCondition implements Condition {
             } else if (")".equals(word)) {
                 afterValue = --depth == 0;
             } else if (depth == 0) {
-                // A comma after a function call ends this sort item. Later keys cannot
-                // turn it into a LIMIT clause, even if one of them is named offset.
+                // LIMIT match, 10 is always a count pair. Once a sort expression has
+                // continued past the name, a comma starts another independent sort item.
                 if (",".equals(word)) {
-                    return position != ExpressionPosition.SORT_KEY && limit && afterValue;
+                    return limit && afterValue && (bareName || position != ExpressionPosition.SORT_KEY);
                 }
                 if (afterValue && continuesPaginationClause(literal, cursor.startIndex(), word, limit)) {
                     return true;
@@ -575,6 +589,7 @@ public abstract class AbstractCondition implements Condition {
                 // so that a variable such as @count can still supply the row count.
                 afterValue = ".+-*/%^&|~!=<>#@".indexOf(word.charAt(word.length() - 1)) < 0 && !expectsOperandAfter(word);
             }
+            bareName = false;
         }
         return false;
     }
@@ -637,7 +652,7 @@ public abstract class AbstractCondition implements Condition {
      * or the {@code NOT} form of one of the word predicates ({@code NOT IN}, {@code NOT REGEXP}, …). A word operator
      * glued to a quoted operand ({@code LIKE'x%'}, which the tokenizer returns as one token) is recognized as well.
      */
-    private static boolean isPredicateOperatorToken(final String literal, String token, int tokenStart, final boolean pagination, final boolean limit) {
+    private static boolean isPredicateOperatorToken(final String literal, String token, int tokenStart) {
         boolean afterNot = false;
         boolean negate = false;
 
@@ -679,12 +694,6 @@ public abstract class AbstractCondition implements Condition {
                     token = SqlParser.nextToken(literal, tokenStart);
                     if (token.isEmpty()) {
                         return negate;
-                    }
-                    // Directly after LIMIT/OFFSET (not after NOT or a chained operator), a pagination
-                    // continuation means this word is the row-count identifier (e.g. "OFFSET match ROWS",
-                    // "LIMIT match OFFSET 10", "LIMIT match FOR UPDATE", "LIMIT match, 10"), not an operator.
-                    if (pagination && !afterNot && !negate && (limit && ",".equals(token) || continuesPaginationClause(literal, tokenStart, token, limit))) {
-                        return false;
                     }
                     negate = !negate;
                     afterNot = false;

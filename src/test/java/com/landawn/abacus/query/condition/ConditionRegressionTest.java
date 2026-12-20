@@ -19,8 +19,8 @@ import com.landawn.abacus.query.SortDirection;
 class ConditionRegressionTest {
     @Test
     void testActualPaginationAndSetClausesKeepTheirOriginalRole() {
-        for (final String text : List.of("LIMIT ?", "LIMIT ? OFFSET ?", "OFFSET ? ROW", "OFFSET ? ROWS", "OFFSET ? FETCH FIRST 1 ROW ONLY",
-                "OFFSET @@count ROWS", "MINUS SELECT id FROM archive", "WHERE minus ISNULL")) {
+        for (final String text : List.of("LIMIT ?", "LIMIT ? OFFSET ?", "LIMIT @@ROWCOUNT", "OFFSET @@ROWCOUNT", "OFFSET ? ROW", "OFFSET ? ROWS",
+                "OFFSET ? FETCH FIRST 1 ROW ONLY", "OFFSET @@count ROWS", "MINUS SELECT id FROM archive", "WHERE minus ISNULL")) {
             final SqlExpression clause = SqlExpression.of(text);
             assertTrue(AbstractCondition.isClause(clause), text);
             assertThrows(IllegalArgumentException.class, () -> new Where(clause), text);
@@ -32,13 +32,17 @@ class ConditionRegressionTest {
     void testClauseLikeIdentifiersStillIntroducePredicates() {
         for (final String text : List.of("minus ISNULL", "minus NOTNULL", "minus MATCH 'abc'", "minus NOT MATCH 'abc'", "minus AND enabled", "minus OR enabled",
                 "minus && tags", "minus @> tags", "minus <@ tags", "minus @@ query", "minus @? '$.id'", "minus ? 'key'", "minus ?| keys", "minus ?& keys",
-                "offset ISNULL", "offset MATCH 'abc'", "offset NOT MATCH 'abc'", "offset @@to_tsquery('a')", "limit ? lock", "limit ? with",
-                "limit ? lock in (1, 2)", "LIMIT ? LOCK IN SHARE", "limit ? format", "limit ? format AND x = 1", "limit ? format ISNULL",
-                "limit ? format NOTNULL", "limit ? format ILIKE 'a'", "limit ? format REGEXP 'a'", "limit ? format RLIKE 'a'", "limit ? format GLOB 'a'",
-                "limit ? format MATCH 'a'", "limit ? format SIMILAR TO 'a'", "limit ? format XOR flag", "limit ? rows", "offset ? 'rows'")) {
+                "offset ISNULL", "offset MATCH 'abc'", "offset NOT MATCH 'abc'", "offset @@to_tsquery('a')", "offset @@query AND enabled",
+                "offset @@query OR flag", "offset @@query = true", "offset @@query IS NOT NULL", "offset @@query ISNULL", "limit @@query ISNULL",
+                "limit @@query AND active = 1", "limit ? lock", "limit ? with", "limit ? lock in (1, 2)", "LIMIT ? LOCK IN SHARE", "limit ? format",
+                "limit ? format AND x = 1", "limit ? format ISNULL", "limit ? format NOTNULL", "limit ? format ILIKE 'a'", "limit ? format REGEXP 'a'",
+                "limit ? format RLIKE 'a'", "limit ? format GLOB 'a'", "limit ? format MATCH 'a'", "limit ? format SIMILAR TO 'a'", "limit ? format XOR flag",
+                "limit ? rows", "offset ? 'rows'")) {
             final SqlExpression predicate = SqlExpression.of(text);
             assertFalse(AbstractCondition.isClause(predicate), text);
             assertEquals("WHERE " + text, new Where(predicate).toString());
+            assertEquals("id = " + text, new Equal("id", predicate).toString());
+            assertEquals("ORDER BY " + text, new OrderBy(predicate).toString());
             assertEquals("SELECT id FROM t WHERE " + text, new SubQuery("t", "id", predicate).toString());
             assertEquals(" WHERE " + text, Criteria.builder().add(predicate).build().toString());
         }
@@ -95,9 +99,22 @@ class ConditionRegressionTest {
         assertThrows(IllegalArgumentException.class, () -> new OrderBy(Map.of("a,,b", SortDirection.ASC)));
         assertThrows(IllegalArgumentException.class, () -> OrderBy.of("a,", SortDirection.DESC, "b", SortDirection.ASC));
         assertThrows(IllegalArgumentException.class, () -> GroupBy.of("a", SortDirection.ASC, "b, /* comment */", SortDirection.DESC));
+        assertThrows(IllegalArgumentException.class, () -> new OrderBy("'C:\\',", SortDirection.DESC));
+        assertThrows(IllegalArgumentException.class, () -> new GroupBy("'C:\\',", SortDirection.DESC));
+        assertThrows(IllegalArgumentException.class, () -> new OrderBy("'C:\\', , a"));
+        assertThrows(IllegalArgumentException.class, () -> new OrderBy("${map['a}, ,b']}, ", SortDirection.DESC));
+        assertThrows(IllegalArgumentException.class, () -> new GroupBy("${map[\"a}, ,b\"]},", SortDirection.DESC));
 
         assertEquals("ORDER BY COALESCE(a, b) DESC", new OrderBy("COALESCE(a, b)", SortDirection.DESC).toString());
         assertEquals("ORDER BY a, b DESC", new OrderBy("a, b", SortDirection.DESC).toString());
+        assertEquals("ORDER BY $$one$$$$, ,$$", new OrderBy("$$one$$$$, ,$$").toString());
+        assertEquals("ORDER BY $$one$$$$, ,$$ DESC", new OrderBy("$$one$$$$, ,$$", SortDirection.DESC).toString());
+        assertEquals("ORDER BY ${map['a}, ,b']}", new OrderBy("${map['a}, ,b']}").toString());
+        assertEquals("ORDER BY ${map['a}, ,b']} DESC", new OrderBy("${map['a}, ,b']}", SortDirection.DESC).toString());
+        assertEquals("GROUP BY ${map[\"a}, ,b\"]}", new GroupBy("${map[\"a}, ,b\"]}").toString());
+        assertEquals("ORDER BY ${map['a''}, ,b']}", new OrderBy("${map['a''}, ,b']}").toString());
+        assertEquals("ORDER BY 'a\\', , b'", new OrderBy("'a\\', , b'").toString());
+        assertEquals("ORDER BY 'a\\', , b' DESC", new OrderBy("'a\\', , b'", SortDirection.DESC).toString());
         // Dialect-specific '#' operators (e.g. PostgreSQL "# route") stay accepted at construction time.
         assertEquals("a, # route\n", ((SqlExpression) new OrderBy("a, # route").condition()).literal());
     }
