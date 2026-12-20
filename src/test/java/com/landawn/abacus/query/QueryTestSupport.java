@@ -2,6 +2,7 @@ package com.landawn.abacus.query;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -9,6 +10,7 @@ import java.util.Collection;
 import java.util.Date;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
@@ -25,6 +27,15 @@ public final class QueryTestSupport {
 
     static void assertSql(final String expectedSql, final List<?> expectedParameters, final SP actual) {
         assertAll(() -> assertEquals(expectedSql, actual.query(), "SQL"), () -> assertEquals(expectedParameters, actual.parameters(), "ordered parameters"));
+    }
+
+    // A rejected FROM or INTO leaves the SELECT open for retry. These tests deliberately abandon it.
+    static void assertRejectedProjection(final SqlBuilder builder, final Consumer<SqlBuilder> render) {
+        try {
+            assertThrows(IllegalArgumentException.class, () -> render.accept(builder));
+        } finally {
+            builder.releaseResources();
+        }
     }
 
     static List<LogRecord> captureLogs(final Class<?> owner, final Runnable action) {

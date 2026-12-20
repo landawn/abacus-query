@@ -220,7 +220,16 @@ public final class Dsl {
     }
 
     /**
-     * Returns the {@link SqlDialect} this DSL is bound to; every {@link SqlBuilder} it produces renders SQL with this dialect.
+     * Returns the {@link SqlDialect} used by every builder this DSL creates. Derive a new dialect
+     * with {@code toBuilder()} to keep the parameter style and naming policy while changing the database.
+     *
+     * <p><b>Usage example</b></p>
+     * <pre>{@code
+     * var dialect = Dsl.NSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of("PostgreSQL")).build();
+     * var postgres = Dsl.forDialect(dialect);
+     * postgres.select("userId").from("orders").limit(5).build().query();
+     * // SELECT user_id AS "userId" FROM orders LIMIT 5
+     * }</pre>
      *
      * @return the complete rendering and tokenizer configuration bound to this DSL
      */
@@ -1042,7 +1051,9 @@ public final class Dsl {
      * {@code p . fullName} resolves like {@code p.fullName}, including inside an expression.
      * A wildcard such as {@code *} or {@code p.*} cannot have a result alias. The builder rejects
      * {@code p.* AS result} when {@code from(...)} renders the projection. An expression such as
-     * {@code COUNT(*) AS total} has one result and can be aliased.</p>
+     * {@code COUNT(*) AS total} has one result and can be aliased. When {@code from(...)} or {@code into(...)}
+     * renders the projection, it rejects an expression or inline alias that leaves a quote open under every
+     * supported reading of the configured dialect.</p>
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -1122,8 +1133,9 @@ public final class Dsl {
      *
      * <p>Each key is a property name or expression, rendered according to this DSL's naming policy.
      * Each value supplies the result alias. When {@code from(...)} renders the projection, it rejects
-     * wildcard keys and keys that already have a top-level {@code AS} alias. An {@code AS} inside
-     * an expression such as {@code CAST(id AS varchar)} is valid.</p>
+     * wildcard keys, keys that contain a SQL comment token or leave a quote open, and keys that already
+     * have a top-level {@code AS} alias. An {@code AS} inside an expression such as
+     * {@code CAST(id AS varchar)} is valid.</p>
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -1795,10 +1807,11 @@ public final class Dsl {
      *                                  contains a selection whose entity class is not a valid entity bean class and that
      *                                  lists no included property names (or whose class is neither a bean nor a
      *                                  {@code Map} type and that has a table alias). A Map selection with a table alias
-     *                                  qualifies its plain column names with that alias. Two included sub-entity properties
-     *                                  that would read the same table reference (same table and alias), or a selected
-     *                                  sub-entity property that references the entity's own class, are rejected by the
-     *                                  {@code from(...)} call that renders the selections
+     *                                  qualifies its plain column names with that alias. An included property name (or its
+     *                                  inline {@code AS} alias) that contains a SQL comment token or leaves a quote open,
+     *                                  two included sub-entity properties that would read the same table reference (same table
+     *                                  and alias), or a selected sub-entity property that references the entity's own class,
+     *                                  are rejected by the {@code from(...)} call that renders the selections
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
      *         for a {@code LocalDate} or {@code LocalTime} property
      */
@@ -1926,7 +1939,7 @@ public final class Dsl {
      * @param selection the selection descriptor defining the entity, aliases, and property filtering; must not be {@code null}
      * @return a new SqlBuilder instance with SELECT and FROM configured
      * @throws IllegalArgumentException if {@code selection} is {@code null}, has a {@code null}, empty, or blank
-     *                                  included property name, carries a blank (including Unicode space and ASCII control characters), quoted, invalid as a qualifier, or comment-bearing table or
+     *                                  included property name, or an included property name (or its inline {@code AS} alias) that contains a SQL comment token or leaves a quote open, carries a blank (including Unicode space and ASCII control characters), quoted, invalid as a qualifier, or comment-bearing table or
      *                                  class alias, resolves to no selectable property, has an entity class that is
      *                                  not a valid entity bean class, or produces a blank generated FROM clause,
      *                                  or lists a mapped table name that is comment-only, contains an unterminated block comment or ends inside a line comment
@@ -1999,7 +2012,7 @@ public final class Dsl {
      * @param selections list of Selection objects defining what to select from each entity
      * @return a new SqlBuilder instance with SELECT and FROM configured
      * @throws IllegalArgumentException if {@code selections} is {@code null} or empty, contains a null or non-{@link Selection} element,
-     *                                  a {@code null}, empty, or blank included property name, or a blank (including Unicode space and ASCII control characters), quoted, invalid as a qualifier, or
+     *                                  a {@code null}, empty, or blank included property name, or an included property name (or its inline {@code AS} alias) that contains a SQL comment token or leaves a quote open, or a blank (including Unicode space and ASCII control characters), quoted, invalid as a qualifier, or
      *                                  comment-bearing table or class alias, resolves to no properties in total,
      *                                  contains an entity class that is not a valid entity bean class, or produces a
      *                                  blank generated FROM clause, assigns one qualifier to different tables,

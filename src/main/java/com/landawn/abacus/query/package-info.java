@@ -104,17 +104,18 @@
  * </ul>
  *
  * <h2>Thread-safety</h2>
- * <p>{@code Dsl}, {@code SqlDialect}, and {@code Selection} are immutable and safe to share (a
- * {@code Dsl} being thread-safe additionally requires any custom named-parameter handler on its
- * dialect to tolerate concurrent invocation). {@link com.landawn.abacus.query.ParsedSql} and
+ * <p>{@code Dsl}, {@code SqlDialect}, and {@code Selection} are immutable. When sharing them across
+ * threads, use a thread-safe named-parameter handler and a stable, thread-safe comparator for any
+ * sorted set of excluded properties. {@link com.landawn.abacus.query.ParsedSql} and
  * {@link com.landawn.abacus.query.SqlParser.Tokenizer} are also immutable and safe to share.
  * {@code SqlMapper} is mutable and requires external synchronization when reads and writes occur
- * concurrently. {@code SqlBuilder} and
- * {@link com.landawn.abacus.query.DynamicQuery.Builder} are <em>not</em> thread-safe and are
- * single-use: create one per query and finish it (finishing a {@code SqlBuilder} releases its internal pooled
- * buffer; a {@code DynamicQuery.Builder} holds no pooled resources). A {@code SqlBuilder} is finished by {@code build()}, {@code toSubQuery()}, or one of the terminal helpers
- * {@code apply(...)}, {@code accept(...)}, and {@code debugPrint()}; a {@code DynamicQuery.Builder}
- * is finished by {@code build()}.</p>
+ * concurrently.</p>
+ *
+ * <p>Create a separate {@code SqlBuilder} or {@link com.landawn.abacus.query.DynamicQuery.Builder}
+ * for each query and confine it to one thread. Finish either builder with {@code build()}.
+ * A {@code SqlBuilder} also accepts {@code toSubQuery()}, {@code apply(...)}, {@code accept(...)}
+ * or {@code debugPrint()} as a terminal operation. Finishing a {@code SqlBuilder} releases its
+ * pooled buffer.</p>
  *
  * <h2>Usage example</h2>
  * <pre>{@code

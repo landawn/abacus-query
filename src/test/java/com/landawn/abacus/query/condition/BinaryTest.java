@@ -1401,7 +1401,11 @@ public class BinaryTest extends TestBase {
                 assertEquals(List.of(1, 2, 3), exposed);
                 assertEquals(List.of(1, 2, 3), typedExposure);
                 assertEquals(List.of(1, 2, 3), params);
-                assertEquals(List.of(1, 2, 3), condition.parameters());
+                // Earlier snapshots stay immutable. The next expansion must agree with the
+                // current SQL, exactly as it does when the condition is inside a junction.
+                assertEquals("id " + membershipOperator + " (9, 2, 3)", condition.toString());
+                assertEquals(List.of(9, 2, 3), condition.parameters());
+                assertEquals(condition.parameters(), new And(condition).parameters());
                 assertThrows(UnsupportedOperationException.class, () -> params.add(4));
             }
         }

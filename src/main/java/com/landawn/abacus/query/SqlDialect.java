@@ -430,10 +430,15 @@ public class SqlDialect {
          * <p>Comparison uses the leading dot-separated run of ASCII decimal components.
          * See {@link #isVersionAtLeast(String)} for the parsing and padding rules.</p>
          *
-         * <p>Returns {@code false} (not comparable) when either this {@link #version()} or {@code maxVersion}
-         * is {@code null}, blank, does not begin with an integer component (leading space and control characters
-         * are skipped), has an empty or non-numeric component after a dot (for example {@code "8."}, {@code "8..0"}
-         * or {@code "8.x"}), or has a component that overflows {@code long}.</p>
+         * <p>An unknown or malformed version fails both comparison methods. Use this method directly
+         * when checking support for an older version. Negating {@code isVersionAtLeast} would also
+         * match a product whose version is unknown.</p>
+         *
+         * <p><b>Usage examples</b></p>
+         * <pre>{@code
+         * ProductInfo.of("Oracle", "19c").isVersionAtMost("19.0"); // true
+         * ProductInfo.of("Oracle").isVersionAtMost("19.0");        // false
+         * }</pre>
          *
          * @param maxVersion the maximum version to compare against, such as {@code "8.0"} or {@code "19"}
          * @return {@code true} if this product's version parses and is less than or equal to {@code maxVersion};

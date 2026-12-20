@@ -109,13 +109,18 @@
  * </ul>
  *
  * <h2>What can be combined with what</h2>
- * <p>Only conditions extending {@code ComposableCondition} take part in boolean logic. Clauses and
- * joins are structural query components and deliberately have no {@code and()}/{@code or()}/
- * {@code not()} &mdash; two WHERE clauses cannot be ANDed together; combine the conditions inside a
- * single WHERE instead. Junctions enforce this at construction time and reject clause conditions and
+ * <p>{@code ComposableCondition} supplies the fluent Boolean operations. They also accept a custom
+ * {@code Condition} as an operand when it represents a predicate. Clauses and joins are structural
+ * query components. Combine the predicates inside a single WHERE before wrapping them in a clause.
+ * Junctions enforce this at construction time and reject clause conditions and
  * {@code Criteria} with {@link java.lang.IllegalArgumentException}. Quantified operands
  * ({@code All}, {@code Any}, {@code Some}) inherit the composition methods for type compatibility but
  * are rejected when composed directly.</p>
+ *
+ * <p>To accumulate filters, call {@link com.landawn.abacus.query.condition.Criteria.Builder#add(Condition)}
+ * with each predicate. The builder combines the predicates with {@code AND}. Calling
+ * {@link com.landawn.abacus.query.condition.Criteria.Builder#where(Condition)} or adding an explicit
+ * {@link com.landawn.abacus.query.condition.Where} replaces the entire WHERE clause.</p>
  *
  * <p>A raw {@code SqlExpression} used as a predicate or scalar value must contain a SQL token.
  * Leading clauses or join connectors, blank text, comment-only text and unterminated block comments
@@ -126,11 +131,15 @@
  *
  * <h2>Immutability and rendering</h2>
  * <p>Conditions are structurally immutable: nothing can be added or removed after construction, and
- * collection accessors return unmodifiable views. Arrays, {@link java.util.Date}, and
- * {@link java.util.Calendar} parameter values are snapshotted at construction and returned as defensive
- * copies; other application-defined mutable values and custom {@code Condition} implementations are
- * retained by reference, so callers must not mutate them while a containing condition is in use.
- * Standard {@code toString()} implementations delegate to {@code toSql(NamingPolicy.NO_CHANGE)} and inline
+ * accessors for structural collections return unmodifiable views. A membership list is copied on
+ * construction. A collection bound as one scalar value, for example the value of an {@code Equal},
+ * keeps its original type and identity. Arrays, {@link java.util.Date}, and {@link java.util.Calendar}
+ * supplied as parameters or membership elements are snapshotted at construction and returned as
+ * defensive copies. Scalar collections, other application-defined mutable values and custom
+ * {@code Condition} implementations are retained by reference. Keep them unchanged while a containing
+ * condition is in use.</p>
+ *
+ * <p>Standard {@code toString()} implementations delegate to {@code toSql(NamingPolicy.NO_CHANGE)} and inline
  * ordinary literal values. Raw and builder-backed subqueries retain their query text and may still contain
  * placeholders, so these methods do not promise a fully interpolated query. Use them for diagnostics;
  * parameter binding happens when a query builder renders the condition, according to the builder's

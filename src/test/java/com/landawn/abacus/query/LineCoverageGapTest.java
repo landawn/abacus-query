@@ -150,8 +150,9 @@ public class LineCoverageGapTest extends TestBase {
         assertTrue(unclosed.contains("DISTINCT ON (a id"), unclosed);
 
         final Dsl postgres = Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(ProductInfo.of("PostgreSQL")).build());
-        final String dollar = postgres.select("DISTINCT ON ($tag$no-close id").into("backup").from("source").build().query();
-        assertTrue(dollar.contains("$tag$"), dollar);
+        QueryTestSupport.assertRejectedProjection(postgres.select("DISTINCT ON ($tag$no-close id"), query -> query.into("backup"));
+        assertEquals("INSERT INTO backup (id) SELECT DISTINCT ON ($tag$)$tag$) id FROM source",
+                postgres.select("DISTINCT ON ($tag$)$tag$) id").into("backup").from("source").build().query());
     }
 
     @Test

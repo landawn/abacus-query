@@ -14,13 +14,18 @@
 
 package com.landawn.abacus.query;
 
+import java.lang.reflect.Modifier;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Calendar;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
+import java.util.Deque;
+import java.util.GregorianCalendar;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -709,10 +714,12 @@ public final class Filters {
     private static List<Condition> equalConditions(final Map<?, ?> props, final String emptyErrorMessage) {
         // AbstractMap implements both isEmpty() and size() via entrySet(). Capture that view just
         // once so a changing map cannot supply different entries to validation and rendering.
-        return equalConditionsForEntries(props == null ? null : props.entrySet(), emptyErrorMessage);
+        return equalConditionsForEntries(props == null ? null : props.entrySet(), emptyErrorMessage, null, 0);
     }
 
-    private static List<Condition> equalConditionsForEntries(final Set<? extends Map.Entry<?, ?>> entries, final String emptyErrorMessage) {
+    // In a batch, return null only when the row has been queued for completion after the final input row.
+    private static List<Condition> equalConditionsForEntries(final Set<? extends Map.Entry<?, ?>> entries, final String emptyErrorMessage,
+            final List<DeferredEqualityRow> pending, final int rowIndex) {
         if (entries == null) {
             throw new IllegalArgumentException(emptyErrorMessage);
         }
@@ -731,6 +738,30 @@ public final class Filters {
             final Object value = prop.getValue();
             hasNext = iterator.hasNext();
 
+            // Validation and clone() can run user code. A callback on the very last entry of a row
+            // can still replace a binding in the next map or ID. Delay only rows whose values can actually
+            // invoke user code (Conditions, custom Date/Calendar subclasses, or Object[] containing them) so
+            // plain Date/Calendar/Object[] values in later rows are still snapshotted before earlier callbacks run.
+            final boolean mayInvokeCallback = mayInvokeEqualityCallback(value);
+            if (mayInvokeCallback && (hasNext || pending != null)) {
+                final int remaining = conditions == null ? (hasNext ? QueryUtil.mapSnapshotSizeHint(entries) : 1) : sizeHint - conditions.size();
+                final List<Object> pairs = new ArrayList<>(2 * Math.max(1, remaining));
+                pairs.add(name);
+                pairs.add(value);
+                while (hasNext) {
+                    final Map.Entry<?, ?> entry = iterator.next();
+                    pairs.add(checkedEqualityKey(entry));
+                    pairs.add(entry.getValue());
+                    hasNext = iterator.hasNext();
+                }
+                final DeferredEqualityRow row = new DeferredEqualityRow(rowIndex, conditions, pairs);
+                if (pending == null) {
+                    return row.finish();
+                }
+                pending.add(row);
+                return null;
+            }
+
             if (conditions == null) {
                 if (!hasNext) {
                     return List.of(equal(name, value));
@@ -739,14 +770,69 @@ public final class Filters {
                 conditions = new ArrayList<>(sizeHint);
             }
 
-            if (hasNext && (value instanceof Condition || value instanceof Date || value instanceof Calendar || value instanceof Object[])) {
-                appendRemainingEqualConditions(conditions, name, value, iterator, sizeHint);
-                break;
-            }
             conditions.add(equal(name, value));
         } while (hasNext);
 
         return conditions;
+    }
+
+    private static boolean mayInvokeEqualityCallback(final Object value) {
+        if (value == null) {
+            return false;
+        }
+        if (value instanceof Condition) {
+            return true;
+        }
+        if (value instanceof Date) {
+            return !isStandardDateClass(value.getClass());
+        }
+        if (value instanceof final Calendar calendar) {
+            return !isStandardCalendar(calendar);
+        }
+        if (value instanceof final Object[] array) {
+            return arrayMayInvokeEqualityCallback(array);
+        }
+        return false;
+    }
+
+    private static boolean isStandardDateClass(final Class<?> type) {
+        return type == Date.class || type == java.sql.Date.class || type == java.sql.Time.class || type == java.sql.Timestamp.class;
+    }
+
+    private static boolean isStandardCalendar(final Calendar calendar) {
+        return calendar.getClass() == GregorianCalendar.class && calendar.getTimeZone().getClass().getClassLoader() == null;
+    }
+
+    private static boolean arrayMayInvokeEqualityCallback(final Object[] array) {
+        if (array.length == 0) {
+            return false;
+        }
+        final Class<?> component = array.getClass().getComponentType();
+        if (Modifier.isFinal(component.getModifiers()) && !component.isArray() && !Date.class.isAssignableFrom(component)
+                && !Calendar.class.isAssignableFrom(component)) {
+            return false;
+        }
+
+        final IdentityHashMap<Object[], Boolean> seen = new IdentityHashMap<>(4);
+        final Deque<Object[]> stack = new ArrayDeque<>(4);
+        seen.put(array, Boolean.TRUE);
+        stack.push(array);
+        while (!stack.isEmpty()) {
+            for (final Object element : stack.pop()) {
+                if (element instanceof final Object[] nested) {
+                    if (seen.put(nested, Boolean.TRUE) == null) {
+                        stack.push(nested);
+                    }
+                } else if (element instanceof Condition) {
+                    return true;
+                } else if (element instanceof Date && !isStandardDateClass(element.getClass())) {
+                    return true;
+                } else if (element instanceof final Calendar calendar && !isStandardCalendar(calendar)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static String checkedEqualityKey(final Map.Entry<?, ?> entry) {
@@ -756,21 +842,51 @@ public final class Filters {
         return (String) name;
     }
 
-    // Validating a condition or copying a mutable value can invoke user code, even inside an array.
-    // Capture the remaining pairs before that code can replace a later entry.
-    private static void appendRemainingEqualConditions(final List<Condition> conditions, final String name, final Object value,
-            final Iterator<? extends Map.Entry<?, ?>> iterator, final int sizeHint) {
-        final List<Object> remaining = new ArrayList<>(2 * Math.max(1, sizeHint - conditions.size() - 1));
-        do {
-            final Map.Entry<?, ?> entry = iterator.next();
-            remaining.add(checkedEqualityKey(entry));
-            remaining.add(entry.getValue());
-        } while (iterator.hasNext());
-
-        conditions.add(equal(name, value));
-        for (int i = 0; i < remaining.size(); i += 2) {
-            conditions.add(equal((String) remaining.get(i), remaining.get(i + 1)));
+    private record DeferredEqualityRow(int index, List<Condition> prefix, List<Object> pairs) {
+        List<Condition> finish() {
+            if (prefix == null && pairs.size() == 2) {
+                return List.of(equal((String) pairs.get(0), pairs.get(1)));
+            }
+            final List<Condition> conditions = prefix == null ? new ArrayList<>(pairs.size() / 2) : prefix;
+            for (int i = 0; i < pairs.size(); i += 2) {
+                conditions.add(equal((String) pairs.get(i), pairs.get(i + 1)));
+            }
+            return conditions;
         }
+    }
+
+    private static Or anyOfEntryRows(final Object[] rows, final int count, final boolean entityIds) {
+        final String emptyMessage = entityIds ? "'entityId' cannot be null or empty" : "Map elements of entitiesOrPropMaps must not be empty";
+        if (count == 1) {
+            final List<Condition> row = equalConditionsForEntries(equalityEntries(rows[0], entityIds), emptyMessage, null, 0);
+            return Or.ofValidated(List.of(And.ofValidated(row)));
+        }
+
+        final List<Condition> groups = new ArrayList<>(count);
+        final List<DeferredEqualityRow> pending = new ArrayList<>();
+
+        for (int i = 0; i < count; i++) {
+            final Set<? extends Map.Entry<?, ?>> entries = equalityEntries(rows[i], entityIds);
+            // Reserve a slot only for rows with callbacks. Plain rows can snapshot their values
+            // immediately, without retaining every remaining entry until the callbacks finish.
+            final List<Condition> row = equalConditionsForEntries(entries, emptyMessage, i + 1 == count && pending.isEmpty() ? null : pending, i);
+            groups.add(row == null ? null : And.ofValidated(row));
+        }
+
+        for (final DeferredEqualityRow row : pending) {
+            groups.set(row.index(), And.ofValidated(row.finish()));
+        }
+        return Or.ofValidated(groups);
+    }
+
+    private static Set<? extends Map.Entry<?, ?>> equalityEntries(final Object row, final boolean entityId) {
+        if (entityId) {
+            N.checkArgument(row != null, "entityIds must not contain null");
+            N.checkArgument(row instanceof EntityId, "Elements in entityIds must be EntityId instances");
+            return ((EntityId) row).entrySet();
+        }
+        N.checkArgument(row instanceof Map, "All non-null elements must be Map when the first non-null element is Map");
+        return ((Map<?, ?>) row).entrySet();
     }
 
     /**
@@ -1073,7 +1189,9 @@ public final class Filters {
      * its own class's property mappings. As with {@link #allEqual(Object)}, a
      * {@code null} property value renders as {@code propName IS NULL} and an unset primitive property contributes
      * its default value, so every selected property constrains its row. {@code null} elements are skipped. The
-     * outer collection is snapshotted before its element kind is determined.</p>
+     * outer collection is snapshotted before its element kind is determined. For maps, each key and value
+     * reference is captured before validation of condition-valued operands can replace a later entry.
+     * Keep the contents of mutable values unchanged during construction.</p>
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -1123,14 +1241,7 @@ public final class Filters {
         N.checkArgument(count > 0, "All specified entities/maps are null.");
 
         if (rows[0] instanceof Map) {
-            final List<Condition> condList = new ArrayList<>(count);
-
-            for (int i = 0; i < count; i++) {
-                N.checkArgument(rows[i] instanceof Map, "All non-null elements must be Map when the first non-null element is Map");
-                condList.add(And.ofValidated(equalConditions((Map<?, ?>) rows[i], "Map elements of entitiesOrPropMaps must not be empty")));
-            }
-
-            return Or.ofValidated(condList);
+            return anyOfEntryRows(rows, count, false);
         }
 
         final Class<?> firstClass = rows[0].getClass();
@@ -1482,12 +1593,14 @@ public final class Filters {
      */
     public static And idToCond(final EntityId entityId) {
         N.checkArgNotNull(entityId, cs.entityId);
-        return And.ofValidated(equalConditionsForEntries(entityId.entrySet(), "'entityId' cannot be null or empty"));
+        return And.ofValidated(equalConditionsForEntries(entityId.entrySet(), "'entityId' cannot be null or empty", null, 0));
     }
 
     /**
      * Combines each ID's key comparisons with {@code AND} and joins the resulting groups with {@code OR}.
-     * The collection is snapshotted in iteration order before any ID or value is inspected.
+     * The collection is snapshotted in iteration order before any ID or value is inspected. Each key and
+     * value reference is captured before validation of condition-valued operands can replace a later entry.
+     * Keep the contents of mutable values unchanged during construction.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -1511,23 +1624,7 @@ public final class Filters {
         // not be able to remove another ID from the OR while we are reading the collection.
         final Object[] ids = entityIds.toArray();
         N.checkArgNotEmpty(ids, cs.entityIds);
-        if (ids.length == 1) {
-            return Or.ofValidated(List.of(idCondition(ids[0])));
-        }
-
-        final List<Condition> conditions = new ArrayList<>(ids.length);
-
-        for (final Object id : ids) {
-            conditions.add(idCondition(id));
-        }
-
-        return Or.ofValidated(conditions);
-    }
-
-    private static And idCondition(final Object id) {
-        N.checkArgument(id != null, "entityIds must not contain null");
-        N.checkArgument(id instanceof EntityId, "Elements in entityIds must be EntityId instances");
-        return idToCond((EntityId) id);
+        return anyOfEntryRows(ids, ids.length, true);
     }
 
     /**

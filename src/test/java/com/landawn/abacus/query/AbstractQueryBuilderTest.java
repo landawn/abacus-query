@@ -461,8 +461,8 @@ public class AbstractQueryBuilderTest extends TestBase {
 
             // Neither is an expression, literal or subquery unwrapped, with or without whitespace, nor an unbalanced group.
             assertEquals("INSERT INTO t2 ((a + b)) SELECT (a + b) FROM t", PSC.select("(a + b)").into("t2").from("t").build().query());
-            for (final String expr : new String[] { "(a+b)", "(lower(name))", "(now())", "(a::text)", "('lit')", "(1)", "(a.)", "(\"a)", "((a)",
-                    "(a) + (b)" }) {
+            QueryTestSupport.assertRejectedProjection(PSC.select("DISTINCT (\"a)"), query -> query.into("t2"));
+            for (final String expr : new String[] { "(a+b)", "(lower(name))", "(now())", "(a::text)", "('lit')", "(1)", "(a.)", "((a)", "(a) + (b)" }) {
                 final String query = PSC.select("DISTINCT " + expr).into("t2").from("t").build().query();
                 assertTrue(query.startsWith("INSERT INTO t2 (" + expr + ") SELECT DISTINCT " + expr), query);
             }
@@ -5630,14 +5630,14 @@ public class AbstractQueryBuilderTest extends TestBase {
                 // The quote opens a string that never closes, which would swallow the WHERE clause: rejected.
                 assertThrows(IllegalArgumentException.class,
                         () -> dsl.update("t").set("a", SqlExpression.of("$$'$$ -- c")).where(Filters.eq("id", 1)).build().query());
-                assertEquals("SELECT $$'$$ -- c FROM t", dsl.select("$$'$$ -- c").from("t").build().query());
+                QueryTestSupport.assertRejectedProjection(dsl.select("$$'$$ -- c"), query -> query.from("t"));
                 assertEquals("SELECT $$foo AS bar$$ FROM t", dsl.select("$$foo  as  bar$$").from("t").build().query());
             }
 
             // The MySQL family has no dollar quotes: "$$" is a name there, and the quote opens a string (never closed: rejected).
             assertThrows(IllegalArgumentException.class,
                     () -> mysql.update("t").set("a", SqlExpression.of("$$'$$ -- c")).where(Filters.eq("id", 1)).build().query());
-            assertEquals("SELECT $$'$$ -- c FROM t", mysql.select("$$'$$ -- c").from("t").build().query());
+            QueryTestSupport.assertRejectedProjection(mysql.select("$$'$$ -- c"), query -> query.from("t"));
             assertEquals("SELECT a FROM t WHERE a = $$a b$$", mysql.select("a").from("t").where("a = $$a  b$$").build().query());
             // The unterminated-block-comment check is dialect-agnostic and reads dollar quotes for MySQL too (fail closed).
             assertThrows(IllegalArgumentException.class, () -> mysql.select("a").from("t WHERE c = $$ OR d = '$$ /* x '"));
@@ -8745,12 +8745,12 @@ public class AbstractQueryBuilderTest extends TestBase {
         @Test
         void testMayOpenHashCommentTellsBindingMarkersFromComments() {
             // false only when every '#' opens a binding marker: the MySQL comment scans are skipped for such text.
-            for (final String text : new String[] { "", "a = 1", "a = #{a}", "a = #{ a } AND b = #{b,jdbcType=INTEGER}", "#{a}#{b}", "#{ }" }) {
+            for (final String text : new String[] { "", "a = 1", "a = #{a}", "a = #{ a } AND b = #{b,jdbcType=INTEGER}", "#{a}#{b}", "#{\u00A0a\u00A0}" }) {
                 assertFalse(AbstractQueryBuilder.mayOpenHashComment(text), text);
             }
 
             for (final String text : new String[] { "#", "a ## b", "a = '#'", "#{", "a = #{}", "#{ }", "#{\t}", "#{a\n}", "#{a\r}", "#{a #{b}", "#{a#b}",
-                    "#{a} #x" }) {
+                    "#{a} #x", "#{\u00A0}", "#{\u2007}", "#{\u202F}" }) {
                 assertTrue(AbstractQueryBuilder.mayOpenHashComment(text), text);
             }
         }

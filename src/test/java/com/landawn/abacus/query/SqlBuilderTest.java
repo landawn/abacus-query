@@ -1923,11 +1923,17 @@ public class SqlBuilderTest extends TestBase {
 
             // These lexical fixtures require the second default reading. They are not validated SQL assignment targets.
             // The first has balanced standard quotes; the second leaves a standard quote open before reaching '='.
-            for (final String expression : List.of("'a\\'b' = 'c\\'d'", "'a\\'b' = 1", "\"a\\\"b\" = 1")) {
+            for (final String expression : List.of("'a\\'b' = 'c\\'d'", "'a\\'b' = 1")) {
                 assertSetExpression(defaultDialect, expression, expression);
                 assertSetExpression(standardDialect, expression, expression + " = ?");
                 assertSetExpression(mysql, expression, expression);
             }
+
+            // PostgreSQL double-quoted identifiers use doubled quotes. A backslash cannot close this identifier.
+            final String escapedDoubleQuote = "\"a\\\"b\" = 1";
+            assertSetExpression(defaultDialect, escapedDoubleQuote, escapedDoubleQuote);
+            assertSetExpression(mysql, escapedDoubleQuote, escapedDoubleQuote);
+            assertRejectedSetExpression(standardDialect, escapedDoubleQuote);
 
             final String quotedColumn = "\"metric=\\\"";
             assertSetExpression(defaultDialect, quotedColumn, quotedColumn + " = ?");
@@ -4602,7 +4608,11 @@ public class SqlBuilderTest extends TestBase {
                 for (final String quoted : List.of("'a\\'=b'", "\"a\\\"=b\"")) {
                     assertSetExpression(mysql, quoted, quoted + " = ?");
                     assertSetExpression(defaultDialect, quoted, quoted);
-                    assertSetExpression(standardDialect, quoted, quoted);
+                    if (quoted.charAt(0) == '"') {
+                        assertRejectedSetExpression(standardDialect, quoted);
+                    } else {
+                        assertSetExpression(standardDialect, quoted, quoted);
+                    }
                     assertSetExpression(mysql, quoted + " = 1", quoted + " = 1");
                 }
 
@@ -4846,18 +4856,22 @@ public class SqlBuilderTest extends TestBase {
         }
 
         @Test
-        void testUnterminatedSetQuotesDoNotEstablishAnAssignment() {
-            // An added placeholder does not repair malformed SQL; these assertions specify only assignment detection.
+        void testUnterminatedSetQuotesAreRejectedBeforeOrAfterAssignment() {
             for (final String product : new String[] { null, "PostgreSQL", "MySQL", "MariaDB", "SQL Server" }) {
                 final Dsl dsl = setExpressionDsl(product);
 
-                for (final String expression : List.of("'metric=value", "\"metric=value", "`metric=value", "[metric=value")) {
-                    assertSetExpression(dsl, expression, expression + " = ?");
+                for (final String quote : List.of("'", "\"", "`")) {
+                    assertRejectedSetExpression(dsl, quote + "metric=value");
+                    assertRejectedSetExpression(dsl, "metric = " + quote + "unterminated");
                 }
 
-                for (final String expression : List.of("metric = 'unterminated", "metric = \"unterminated", "metric = `unterminated",
-                        "metric = [unterminated")) {
-                    assertSetExpression(dsl, expression, expression);
+                if ("SQL Server".equals(product)) {
+                    assertRejectedSetExpression(dsl, "[metric=value");
+                    assertRejectedSetExpression(dsl, "metric = [unterminated");
+                } else {
+                    // A bracket may open an array subscript. The quote check does not validate array syntax.
+                    assertSetExpression(dsl, "[metric=value", "[metric=value = ?");
+                    assertSetExpression(dsl, "metric = [unterminated", "metric = [unterminated");
                 }
             }
         }
@@ -6951,6 +6965,13 @@ public class SqlBuilderTest extends TestBase {
                 .namingPolicy(NamingPolicy.NO_CHANGE)
                 .sqlPolicy(SqlPolicy.PARAMETERIZED_SQL)
                 .build());
+    }
+
+    private static void assertRejectedSetExpression(final Dsl dsl, final String expression) {
+        final SqlBuilder update = dsl.update("measurements");
+        final IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> update.set(expression), expression);
+        assertTrue(error.getMessage().contains("unterminated quoted literal or identifier"), error.getMessage());
+        assertEquals("UPDATE measurements SET metric = ?", update.set("metric", 1).build().query());
     }
 
     private static void assertSetExpression(final Dsl dsl, final String expression, final String expectedSetClause) {

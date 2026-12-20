@@ -126,25 +126,10 @@ public final class DynamicQuery {
     }
 
     private static void checkNoUnterminatedBlockComment(final String value, final String argName) {
-        checkNoAmbiguousMyBatisMarker(value, argName);
-
         final String rejection = AbstractQueryBuilder.unterminatedBlockCommentRejection(argName, value);
 
         if (rejection != null) {
             throw new IllegalArgumentException(rejection);
-        }
-    }
-
-    /**
-     * Rejects a fragment holding a MyBatis marker whose substitution can move the end of a quote or comment. The block
-     * comment check below rejects it too (see {@link QueryUtil#hasUnterminatedBlockComment(String)}); this check only
-     * names the real cause. MyBatis sends {@code a = #{b,jdbcTypeName='} AND c = 1 -- '} as
-     * {@code a = ? AND c = 1 -- '}, whose comment would swallow the {@code AND} predicate appended next, while every
-     * reading of the text as written sees a closed string.
-     */
-    private static void checkNoAmbiguousMyBatisMarker(final String value, final String argName) {
-        if (QueryUtil.hasAmbiguousMyBatisMarker(value)) {
-            throw new IllegalArgumentException(QueryUtil.ambiguousMyBatisMarkerMessage(argName, value));
         }
     }
 
@@ -178,12 +163,9 @@ public final class DynamicQuery {
             }
         }
 
+        final String elementName = "Element in " + argName;
         for (final String value : copy) {
-            checkNoAmbiguousMyBatisMarker(value, "Element in " + argName);
-
-            if (QueryUtil.hasUnterminatedBlockComment(value)) {
-                throw new IllegalArgumentException("Element in " + argName + " must not contain an unterminated block comment: " + value);
-            }
+            checkNoUnterminatedBlockComment(value, elementName);
         }
 
         return copy;
@@ -2103,9 +2085,10 @@ public final class DynamicQuery {
                 // A quote in one clause can close a quote in another, exposing a previously quoted "/*".
                 // Reuse the final String for the final check spanning all clauses and set operations.
                 // A marker can also form across fragments ("a = #{b,x=" then "'} AND c = 1 -- '").
-                checkNoAmbiguousMyBatisMarker(sql, "The assembled SQL");
-
-                if (QueryUtil.hasUnterminatedBlockComment(sql)) {
+                if (QueryUtil.hasAmbiguousMyBatisMarker(sql)) {
+                    throw new IllegalArgumentException(QueryUtil.ambiguousMyBatisMarkerMessage("The assembled SQL", sql));
+                }
+                if (QueryUtil.hasUnterminatedBlockCommentAfterMarkerCheck(sql, true)) {
                     throw new IllegalArgumentException("The assembled SQL contains an unterminated block comment");
                 }
 

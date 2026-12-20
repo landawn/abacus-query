@@ -255,6 +255,13 @@ public final class Selection {
     /**
      * Creates a builder with the required entity class.
      *
+     * <p><b>Usage example</b></p>
+     * <pre>{@code
+     * var account = Selection.builder(Account.class).tableAlias("a").classAlias("acc")
+     *         .includedPropNames(List.of("id")).build();
+     * Dsl.PSC.selectFrom(account).build().query(); // SELECT a.id AS "acc.id" FROM account a
+     * }</pre>
+     *
      * @param entityClass the entity class to select; must not be {@code null}
      * @return a new selection builder
      * @throws IllegalArgumentException if {@code entityClass} is {@code null}
@@ -471,7 +478,9 @@ public final class Selection {
         }
 
         /**
-         * Sets whether properties from sub-entities are included.
+         * Includes sub-entity properties when deriving the projection from the entity class.
+         * A nonempty {@link #includedPropNames(Collection) explicit projection} takes precedence.
+         * Supply the join predicates for any additional tables in the resulting FROM clause.
          *
          * @param includeSubEntityProperties the inclusion flag
          * @return this builder

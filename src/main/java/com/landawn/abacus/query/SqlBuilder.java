@@ -57,9 +57,10 @@ import com.landawn.abacus.util.Strings;
  * A fluent SQL builder that extends {@link AbstractQueryBuilder} with concrete SQL generation,
  * including condition rendering, operator handling, and NULL semantics.
  *
- * <p>Create a separate builder for each query. Instances are single-use and are not thread-safe. Finish with
- * {@code build()} or one of the terminal helpers ({@code apply(...)}, {@code accept(...)},
- * {@code toSubQuery()}, or {@code debugPrint()}) to finalize construction and release internal resources.</p>
+ * <p>Create a separate builder for each query. Instances are single-use and are not thread-safe.
+ * {@link #build()} returns SQL and supplied values in binding order. {@link #toSubQuery()} captures
+ * a reusable SELECT operand. Both operations consume the builder. A parent query can rename
+ * generated parameters in that operand to avoid collisions with its own bindings.</p>
  *
  * <p>Use one of the predefined {@link Dsl} constants based on the desired parameter style and naming
  * convention. The constant name encodes both the parameter style and the identifier naming policy. The
@@ -110,11 +111,13 @@ import com.landawn.abacus.util.Strings;
  * // INSERT from entity
  * String insertSql = PSC.insert(user).into("users").build().query();
  *
- * // UPDATE
- * String updateSql = PSC.update("users")
- *     .set(List.of("status", "lastModified"))
+ * // Supply values for both assignments and the predicate.
+ * var update = PSC.update("users")
+ *     .set("status", "active", "lastModified", timestamp)
  *     .where(Filters.equal("id", userId))
- *     .build().query();
+ *     .build();
+ * // update.query() returns UPDATE users SET status = ?, last_modified = ? WHERE id = ?
+ * // update.parameters() contains ["active", timestamp, userId] in that order.
  *
  * // Named parameters (NSC generates :name placeholders)
  * String namedSql = NSC.select("*")
@@ -178,7 +181,7 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
      *         ({@code null}, {@code this}, closed, already used, or with a mismatched {@link SqlPolicy}), or a
      *         named-parameter handler emits an empty token under {@code NAMED_SQL}
      * @throws IllegalArgumentException if {@code cond} is {@code null} or an unsupported condition type; if a rendered column
-     *         name contains a SQL comment token or would expand a sub-entity in a predicate (use a scalar property path
+     *         name contains a SQL comment token, leaves a quote open, or would expand a sub-entity in a predicate (use a scalar property path
      *         such as {@code address.city} instead); if a {@link SqlExpression} is blank or contains only comments under this
      *         builder's tokenizer (for example a leading {@code #name}, which is a hash comment except under SQL Server
      *         and PostgreSQL dialects) or contains an ambiguous MyBatis marker (see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)});
@@ -434,7 +437,7 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
      * @param maxValue the upper bound (inclusive)
      * @throws IllegalStateException if this builder is closed, a nested structured subquery has incomplete or out-of-order clauses,
      *         or a named-parameter handler emits an empty token under {@code NAMED_SQL}
-     * @throws IllegalArgumentException if a rendered column is blank or contains a SQL comment token, or a nested condition, subquery,
+     * @throws IllegalArgumentException if a rendered column is blank, contains a SQL comment token, or leaves a quote open, or a nested condition, subquery,
      *         or raw numeric literal is rejected as described by {@link #appendCondition(Condition)}
      * @throws UnsupportedOperationException if nested entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if a configured named-parameter handler or a raw value's custom string conversion throws an unchecked exception
@@ -475,7 +478,7 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
      * @throws IllegalStateException if this builder is closed, a nested structured subquery has incomplete or out-of-order clauses,
      *         or a named-parameter handler emits an empty token under {@code NAMED_SQL}
      * @throws IllegalArgumentException if {@code values} is {@code null} or empty (possible only for a customized condition that
-     *         bypasses the constructor checks), a rendered column is blank or contains a SQL comment token, or a nested condition, subquery,
+     *         bypasses the constructor checks), a rendered column is blank, contains a SQL comment token, or leaves a quote open, or a nested condition, subquery,
      *         or raw numeric literal is rejected as described by {@link #appendCondition(Condition)}
      * @throws UnsupportedOperationException if nested entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if a configured named-parameter handler or a raw value's custom string conversion throws an unchecked exception
@@ -598,7 +601,7 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
      * @param propNames the property/column names (one or more)
      * @throws IllegalStateException if this builder is closed, a nested structured subquery has incomplete or out-of-order clauses,
      *         or a named-parameter handler emits an empty token under {@code NAMED_SQL}
-     * @throws IllegalArgumentException if the tuple list is null or empty, a rendered column is blank or contains a SQL comment token,
+     * @throws IllegalArgumentException if the tuple list is null or empty, a rendered column is blank, contains a SQL comment token, or leaves a quote open,
      *         or a nested condition, subquery or raw numeric literal is rejected as described by {@link #appendCondition(Condition)}
      * @throws UnsupportedOperationException if nested entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if a configured named-parameter handler or a raw value's custom string conversion throws an unchecked exception
@@ -733,7 +736,7 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
      * @param subQuery the subquery whose result set the column value(s) are tested against
      * @throws IllegalStateException if this builder is closed, a nested structured subquery has incomplete or out-of-order clauses,
      *         or a named-parameter handler emits an empty token under {@code NAMED_SQL}
-     * @throws IllegalArgumentException if a rendered column is blank or contains a SQL comment token, or a nested condition, subquery,
+     * @throws IllegalArgumentException if a rendered column is blank, contains a SQL comment token, or leaves a quote open, or a nested condition, subquery,
      *         or raw numeric literal is rejected as described by {@link #appendCondition(Condition)}
      * @throws UnsupportedOperationException if nested entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if a configured named-parameter handler or a raw value's custom string conversion throws an unchecked exception
@@ -777,7 +780,7 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
      * @param inner the condition to wrap in parentheses
      * @throws IllegalStateException if this builder is closed, a nested structured subquery has incomplete or out-of-order clauses,
      *         or a named-parameter handler emits an empty token under {@code NAMED_SQL}
-     * @throws IllegalArgumentException if a rendered column is blank or contains a SQL comment token, or a nested condition, subquery,
+     * @throws IllegalArgumentException if a rendered column is blank, contains a SQL comment token, or leaves a quote open, or a nested condition, subquery,
      *         or raw numeric literal is rejected as described by {@link #appendCondition(Condition)}
      * @throws UnsupportedOperationException if nested entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if a configured named-parameter handler or a raw value's custom string conversion throws an unchecked exception

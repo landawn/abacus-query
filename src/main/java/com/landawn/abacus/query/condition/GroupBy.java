@@ -141,8 +141,8 @@ public class GroupBy extends Clause {
      * }</pre>
      *
      * @param propNames the property names to group by, in order. Must not be {@code null} or empty and must not contain {@code null}, empty, or blank elements.
-     * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements or an element that ends inside an
-     *                                  unterminated block comment, or repeats a property name after stripping surrounding whitespace and control padding
+     * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements, an element that ends inside an
+     *                                  unterminated block comment or contains an empty comma-separated item, or repeats a property name after stripping surrounding whitespace and control padding
      */
     public GroupBy(final String... propNames) {
         super(Operator.GROUP_BY, SqlExpression.of(AbstractCondition.createSortSpec(propNames)), true);
@@ -171,8 +171,8 @@ public class GroupBy extends Clause {
      *
      * @param propNames the collection of property names to group by, in iteration order. Must not be {@code null} or empty and must not contain {@code null},
      *                  empty, or blank elements.
-     * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, yields no elements when iterated, or contains {@code null}, empty, blank, or comment-only elements or an element that ends inside an
-     *                                  unterminated block comment, or repeats a property name after stripping surrounding whitespace and control padding
+     * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, yields no elements when iterated, or contains {@code null}, empty, blank, or comment-only elements, an element that ends inside an
+     *                                  unterminated block comment or contains an empty comma-separated item, or repeats a property name after stripping surrounding whitespace and control padding
      */
     public GroupBy(final Collection<String> propNames) {
         super(Operator.GROUP_BY, SqlExpression.of(AbstractCondition.createSortSpec(propNames)), true);
@@ -197,8 +197,8 @@ public class GroupBy extends Clause {
      *
      * @param propOrColumnName the property or column name to group by. Must not be {@code null}, empty, or blank.
      * @param direction the sort direction (ASC or DESC). Must not be {@code null}.
-     * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, or comment-only or ends inside an unterminated
-     *                                  block comment, or if {@code direction} is {@code null}
+     * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, or comment-only, ends inside an unterminated
+     *                                  block comment, contains an empty comma-separated item, or if {@code direction} is {@code null}
      */
     public GroupBy(final String propOrColumnName, final SortDirection direction) {
         super(Operator.GROUP_BY, SqlExpression.of(AbstractCondition.createSortSpec(propOrColumnName, direction)), true);
@@ -225,8 +225,8 @@ public class GroupBy extends Clause {
      * @param propNames the collection of property names to group by. Must not be {@code null} or empty and must not contain {@code null}, empty, or blank elements.
      * @param direction the sort direction to apply to all properties. Must not be {@code null}.
      * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, yields no elements when iterated, or contains
-     *                                  {@code null}, empty, blank, or comment-only elements or an element that ends inside an
-     *                                  unterminated block comment, or repeats a property name after stripping surrounding whitespace and control padding,
+     *                                  {@code null}, empty, blank, or comment-only elements, an element that ends inside an
+     *                                  unterminated block comment or contains an empty comma-separated item, or repeats a property name after stripping surrounding whitespace and control padding,
      *                                  or if {@code direction} is {@code null}
      */
     public GroupBy(final Collection<String> propNames, final SortDirection direction) {
@@ -263,7 +263,7 @@ public class GroupBy extends Clause {
      *                  {@code null}.
      * @throws IllegalArgumentException if {@code groupings} is {@code null}, empty, yields no entries when iterated, contains a {@code null} entry,
      *                                  or contains {@code null}, empty, blank, or comment-only keys, keys that end inside an
-     *                                  unterminated block comment, {@code null} values, or two distinct keys that are equal once
+     *                                  unterminated block comment or contain an empty comma-separated item, {@code null} values, or two distinct keys that are equal once
      *                                  surrounding whitespace and control padding is ignored (such as {@code "a"} and {@code " a"})
      */
     public GroupBy(final Map<String, SortDirection> groupings) {

@@ -328,7 +328,7 @@ public abstract class AbstractIn extends ComposableCondition {
             // A primitive-array row (int[], long[], byte[] ...) is positional like an Object[] row. Check the width
             // first so an empty array reports the width mismatch instead of the boxing helper's "non-empty" message.
             checkRowWidth(java.lang.reflect.Array.getLength(row), arity);
-            System.arraycopy(ConditionValues.boxPrimitiveArray(row, cs.valueRows), 0, tuple, 0, arity);
+            ConditionValues.boxPrimitiveArrayInto(row, tuple);
         } else if (row instanceof final Iterable<?> iterable) {
             if (row instanceof final Collection<?> collection) {
                 checkRowWidth(collection.size(), arity);

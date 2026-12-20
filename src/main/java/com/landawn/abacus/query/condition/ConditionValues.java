@@ -53,7 +53,13 @@ final class ConditionValues {
 
         final Object[] boxed = new Object[Array.getLength(array)];
         N.checkArgNotEmpty(boxed, argumentName);
+        boxPrimitiveArrayInto(array, boxed);
+        return boxed;
+    }
 
+    // Both callers have checked the primitive array's width. Row-value IN can write
+    // directly into its reusable tuple instead of allocating a second array per row.
+    static void boxPrimitiveArrayInto(final Object array, final Object[] boxed) {
         switch (array) {
             case final boolean[] a -> {
                 for (int i = 0; i < a.length; i++) {
@@ -97,8 +103,6 @@ final class ConditionValues {
             }
             default -> throw new AssertionError("Unexpected array type: " + array.getClass().getName());
         }
-
-        return boxed;
     }
 
     static Object snapshot(final Object value) {
@@ -141,6 +145,8 @@ final class ConditionValues {
     record ArraySnapshot(Object[] values, boolean shared) {
     }
 
+    private static final Object COPYING = new Object();
+
     static ArraySnapshot copyArray(final Object[] source) {
         final Object[] result = source.clone();
         if (!needsElementCopies(source)) {
@@ -155,9 +161,9 @@ final class ConditionValues {
         // so the snapshot keeps the input's sharing and stays linear in size instead of expanding into a tree
         // (exponential in depth) or into one copy per slot. Reads copy the snapshot again, so a caller only ever sees
         // the same aliasing its own input had, never an array shared with this condition.
+        // The same identity table tracks the active path (COPYING) and completed arrays.
         // Arrays without nested arrays allocate no stack or map.
-        IdentityHashMap<Object[], Boolean> active = null;
-        IdentityHashMap<Object, Object> done = null;
+        IdentityHashMap<Object, Object> copies = null;
         Parent parent = null;
         Object[] original = source;
         Object[] copy = result;
@@ -169,8 +175,7 @@ final class ConditionValues {
                 if (parent == null) {
                     return new ArraySnapshot(result, shared);
                 }
-                active.remove(original);
-                done.put(original, copy);
+                copies.put(original, copy);
                 original = parent.original();
                 copy = parent.copy();
                 index = parent.next();
@@ -179,29 +184,23 @@ final class ConditionValues {
             }
 
             final Object element = copy[index];
-            if (element != null && element.getClass().isArray()) {
-                if (done == null) {
-                    done = new IdentityHashMap<>();
-                } else {
-                    // A finished sub-array is never on the active path, so reusing its copy cannot hide a
-                    // cycle: any cycle through it was already detected while it was being copied.
-                    final Object finished = done.get(element);
-                    if (finished != null) {
-                        shared = true;
-                        copy[index++] = finished;
-                        continue;
-                    }
-                }
+            if (element == null || !element.getClass().isArray()) {
+                copy[index++] = snapshot(element);
+                continue;
             }
-            if (element instanceof final Object[] nested && needsElementCopies(nested)) {
-                if (active == null) {
-                    active = new IdentityHashMap<>();
-                    active.put(source, Boolean.TRUE);
-                }
-                if (active.put(nested, Boolean.TRUE) != null) {
-                    throw new IllegalArgumentException("Cyclic object arrays are not supported as condition values");
-                }
 
+            if (copies == null) {
+                copies = new IdentityHashMap<>(4);
+                copies.put(source, COPYING);
+            }
+            final Object previous = copies.get(element);
+            if (previous == COPYING) {
+                throw new IllegalArgumentException("Cyclic object arrays are not supported as condition values");
+            } else if (previous != null) {
+                shared = true;
+                copy[index++] = previous;
+            } else if (element instanceof final Object[] nested && needsElementCopies(nested)) {
+                copies.put(nested, COPYING);
                 final Object[] nestedCopy = nested.clone();
                 copy[index++] = nestedCopy;
                 parent = new Parent(original, copy, index, parent);
@@ -210,9 +209,7 @@ final class ConditionValues {
                 index = 0;
             } else {
                 final Object elementCopy = snapshot(element);
-                if (element != null && element.getClass().isArray()) {
-                    done.put(element, elementCopy);
-                }
+                copies.put(element, elementCopy);
                 copy[index++] = elementCopy;
             }
         }

@@ -142,10 +142,6 @@ public class Binary extends ComposableCondition {
     /** Lazily memoized parameters (performance only; unused when {@link #rebuildParametersPerCall} is {@code true}). */
     private transient ImmutableList<Object> cachedParameters;
 
-    // Set only when the cached list always represents a single value. A stale false can at
-    // worst rebuild that list, while a cached IN list is never used for a scalar operator.
-    private transient boolean scalarParametersCached;
-
     /**
      * Default constructor for serialization frameworks like Kryo.
      * This constructor creates an uninitialized Binary instance and should not be used
@@ -391,8 +387,8 @@ public class Binary extends ComposableCondition {
      *
      * <p>Plain scalar values and {@link SqlExpression} instances allow reuse of the result. Arrays,
      * dates and calendars are copied on every call, including inside a membership list. Nested conditions
-     * supply their own parameters each time. A subclass can change its reported operator, so a collection
-     * it binds as a single value receives a fresh wrapper independent of any cached membership bindings.
+     * supply their own parameters each time. A subclass can change its reported operator. Only a
+     * collection supplied to the constructor as a membership list can have its expanded bindings cached.
      * Other mutable values, including caller-owned scalar collections, are retained
      * by reference and must not be mutated while in use.</p>
      *
@@ -408,7 +404,8 @@ public class Binary extends ComposableCondition {
         }
 
         final ImmutableList<Object> cached = cachedParameters;
-        if (cached != null && (scalarParametersCached || isCollectionOperator(op))) {
+        // An overridden operator can turn an owned membership list into a single scalar.
+        if (cached != null && (!isCollectionOperator(operator) || isCollectionOperator(op))) {
             return cached;
         }
 
@@ -420,25 +417,21 @@ public class Binary extends ComposableCondition {
                 result = ImmutableList.wrap(list);
             } else {
                 final List<Object> parameters = hasExpression ? new ArrayList<>() : new ArrayList<>(membershipSizeHint(values));
-                final boolean reusable = appendMembershipParameters(parameters, values);
+                appendMembershipParameters(parameters, values);
                 result = parameters.isEmpty() ? ImmutableList.empty() : ImmutableList.wrap(parameters);
 
-                if (rebuildParametersPerCall || !reusable) {
+                // A scalar collection exposed as IN by a subclass is still caller-owned. Its
+                // iterator can yield different values the next time SQL and bindings are read.
+                if (rebuildParametersPerCall || !isCollectionOperator(operator)) {
                     return result;
                 }
             }
         } else if (propValue instanceof final Condition condition) {
             return condition.parameters();
-        } else if (isCollectionOperator(operator) || copyValuesOnRead) {
+        } else if (isCollectionOperator(operator) || copyValuesOnRead || propValue instanceof Collection<?> && !hasStablePredicateShape(this)) {
             return ImmutableList.of(scalarParameter());
         } else {
             result = ImmutableList.of(propValue);
-            // A subclass may later report IN for its scalar collection. Keep its cache free
-            // for the expanded bindings so switching back never overwrites the membership list.
-            if (!hasStablePredicateShape(this) && propValue instanceof Collection<?>) {
-                return result;
-            }
-            scalarParametersCached = true;
         }
 
         cachedParameters = result;

@@ -17,6 +17,7 @@
 package com.landawn.abacus.query;
 
 import static com.landawn.abacus.query.QueryUtil.isAliasIdentifierChar;
+import static com.landawn.abacus.query.QueryUtil.isWhitespaceOrSpaceChar;
 import static com.landawn.abacus.query.QueryUtil.stripControlAndSpacePadding;
 import static com.landawn.abacus.util.SK._SPACE;
 
@@ -102,16 +103,22 @@ import com.landawn.abacus.util.u.Optional;
  * <p>{@link SqlBuilder} supplies the concrete SQL renderer. Choose a predefined {@link Dsl} constant
  * by parameter style and naming policy, or use {@link Dsl#forDialect(SqlDialect)} for custom settings.</p>
  *
- * <p>Instances are <b>not thread-safe</b>; build one per thread or per query and finish it with
+ * <p>Instances are single-use and <b>not thread-safe</b>. Create one per statement and finish it with
  * {@link #build()} or a terminal helper such as {@code apply(...)}, {@code accept(...)}, or
  * {@link #debugPrint()} to release pooled resources. Once a terminal operation begins final rendering,
  * the builder is closed and must not be reused; attempting to build it again throws {@link IllegalStateException}.
  * Preliminary validation can fail without closing the builder; see {@link #build()}.</p>
  *
- * <p>SELECT clauses are order-checked as they are added: {@code from(...)} must precede JOIN,
- * WHERE, GROUP BY, HAVING, ORDER BY, pagination, and FOR UPDATE; each later clause prevents an
- * earlier clause from being appended afterward. Invalid calls fail before changing builder state,
- * so the caller may still complete or build the statement.</p>
+ * <p>Call {@code from(...)} before JOIN, WHERE, GROUP BY, HAVING, ORDER BY, pagination and FOR UPDATE.
+ * Structured clauses must follow SQL order. If a clause fails validation, the builder discards the
+ * partial clause and its bindings so you can correct the input and retry. A child builder consumed
+ * during composition remains closed even if its parent rejects the rendered query.</p>
+ *
+ * <p>Supply complete expressions for columns, inline aliases, assignments and predicates. A quote left open under
+ * every supported reading of the configured dialect causes an {@link IllegalArgumentException}.
+ * GROUP BY and ORDER BY also reject empty items such as {@code "a,,b"}. Pass separate keys to
+ * {@link #orderByDesc(String...)} to apply the direction to every key. A single expression such
+ * as {@code "a, b"} receives one trailing direction and produces {@code ORDER BY a, b DESC}.</p>
  *
  * <p>A name in a select list, GROUP BY or ORDER BY that resolves to a sub-entity property of the builder's entity class
  * expands to the sub-entity's columns, qualified with the sub-entity's table alias (or name). Every such method therefore
@@ -152,7 +159,7 @@ import com.landawn.abacus.util.u.Optional;
  * and the conditions, which render without a dialect, read dollar-quoted strings both ways for every dialect,
  * MySQL included (where {@code $$} can be a name), as that check also reads nesting block comments for every
  * dialect.
- * In a raw predicate an explicit PostgreSQL dialect treats {@code #} as an operator. Dialect-neutral
+ * An explicit PostgreSQL dialect treats {@code #} as an operator in expressions and JOIN clauses. Dialect-neutral
  * parsing, including {@link ParsedSql#parse(String)}, can read the same character as a line comment.
  * Explicit MySQL/MariaDB dialects use backslash escapes, require whitespace or a control character after
  * {@code --} to start a comment, and treat {@code #} as a comment except in a <code>#{...}</code> marker.</p>
@@ -2071,6 +2078,14 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     /**
      * Returns the {@link SqlDialect} this builder renders SQL with.
      *
+     * <p><b>Usage example</b></p>
+     * <pre>{@code
+     * var query = Dsl.PSC.select("id").from("orders");
+     * var sameDialect = Dsl.forDialect(query.sqlDialect());
+     * query.unionAll(sameDialect.select("id").from("archive")).build().query();
+     * // SELECT id FROM orders UNION ALL SELECT id FROM archive
+     * }</pre>
+     *
      * @return the complete rendering and tokenizer configuration bound to this builder
      */
     public SqlDialect sqlDialect() {
@@ -2122,8 +2137,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
      * @throws IllegalArgumentException if {@code tableName} is {@code null}, blank, contains only comments or control and
      *         space characters, or contains an unterminated block comment,
-     *         or if a staged column name contains a SQL comment token, two staged columns (also of a column-only template) target the same rendered
-     *         column, a value is a {@link NamedProperty}, or a structured value subquery selects multiple columns;
+     *         or if a staged column or inline alias contains a SQL comment token or an unterminated quote,
+     *         two staged columns (including template columns) target the same rendered column, a value is a {@link NamedProperty},
+     *         or a structured value subquery selects multiple columns;
      *         or if, for a plain {@code INSERT}, a staged column names a sub-entity property of the entity mapping or one of its
      *         {@code root.prop} paths (its columns belong to the sub-entity's table, while {@code VALUES} has one value per staged name);
      *         or if, for {@code INSERT ... SELECT}, a wildcard select item ({@code *} or {@code alias.*}) is combined with other select items,
@@ -2158,7 +2174,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @param targetMappingInstalled whether the installed entity mapping is the target entity's ({@code into(Class)} /
      *        {@code into(String, Class)}). Otherwise each source supplies its own mapping.
      * @throws IllegalArgumentException if {@code normalizedTableName} contains an unterminated block comment (checked last),
-     *         if a column is null, blank, or contains a SQL comment token, an INSERT ... SELECT wildcard
+     *         if a column is null or blank, contains a SQL comment token, or leaves a quote open, if an INSERT ... SELECT wildcard
      *         item is combined with other select items, an INSERT column or INSERT ... SELECT item names a sub-entity property
      *         or one of its {@code root.prop} paths, or a rendered value has an invalid condition,
      *         incompatible subquery, or non-finite or non-decimal RAW_SQL number
@@ -3177,8 +3193,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @throws IllegalArgumentException if {@code entityClass} is {@code null} or is not a valid entity bean class, if its mapped table
      *         name is blank or comment-only, contains an unterminated block comment, or ends inside a line
      *         comment under this builder's dialect (for example {@code t -- note}, or {@code #tmp} on MySQL, where {@code '#'} opens a
-     *         comment), or if a staged column name contains a SQL comment token, two staged columns (also of a column-only template) target the same rendered
-     *         column, a value is a {@link NamedProperty}, or a structured value subquery selects multiple columns,
+     *         comment), or if a staged column or inline alias contains a SQL comment token or an unterminated quote,
+     *         two staged columns (including template columns) target the same rendered column, a value is a {@link NamedProperty},
+     *         or a structured value subquery selects multiple columns,
      *         or if, for a plain {@code INSERT}, a staged column names a sub-entity property of {@code entityClass} or one of its
      *         {@code root.prop} paths (its columns belong to the sub-entity's table, while {@code VALUES} has one value per staged name);
      *         or if, for {@code INSERT ... SELECT}, a wildcard select item ({@code *} or {@code alias.*}) is combined with other select items,
@@ -3222,8 +3239,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @throws IllegalArgumentException if {@code tableName} is {@code null}, blank, contains only comments or control and
      *         space characters, or contains an unterminated block comment,
      *         or if {@code entityClass} is not {@code null} and not a valid entity bean class,
-     *         or if a staged column name contains a SQL comment token, two staged columns (also of a column-only template) target the same rendered
-     *         column, a value is a {@link NamedProperty}, or a structured value subquery selects multiple columns,
+     *         or if a staged column or inline alias contains a SQL comment token or an unterminated quote,
+     *         two staged columns (including template columns) target the same rendered column, a value is a {@link NamedProperty},
+     *         or a structured value subquery selects multiple columns,
      *         or if, for a plain {@code INSERT}, a staged column names a sub-entity property of the entity mapping or one of its
      *         {@code root.prop} paths (its columns belong to the sub-entity's table, while {@code VALUES} has one value per staged name);
      *         or if, for {@code INSERT ... SELECT}, a wildcard select item ({@code *} or {@code alias.*}) is combined with other select items,
@@ -3454,8 +3472,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         an element consisting only of comments or control and space characters,
      *         or an element that contains an unterminated block comment or an ambiguous MyBatis marker,
      *         if an {@code INSERT ... SELECT} projection names a sub-entity property (see {@link #into(String)}),
-     *         or if a staged select column name contains a SQL comment token
-     *         or has an explicit top-level {@code AS} alias containing a quote character, line break, or SQL comment token,
+     *         or if a staged column expression or inline alias
+     *         contains an unterminated quote, a column contains a SQL comment token, or its explicit
+     *         {@code AS} alias contains a single quote, double quote, backtick, line break or SQL comment token,
      *         or if a staged {@link Selection} table alias contains H2's {@code //} comment token,
      *         or if a selected column is qualified with an included sub-entity's {@code @Table} alias that contains a line break or a
      *         SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block
@@ -3493,8 +3512,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         an element consisting only of comments or control and space characters,
      *         or an element that contains an unterminated block comment or an ambiguous MyBatis marker,
      *         if an {@code INSERT ... SELECT} projection names a sub-entity property (see {@link #into(String)}),
-     *         or if a staged select column name contains a SQL comment token
-     *         or has an explicit top-level {@code AS} alias containing a quote character, line break, or SQL comment token,
+     *         or if a staged column expression or inline alias
+     *         contains an unterminated quote, a column contains a SQL comment token, or its explicit
+     *         {@code AS} alias contains a single quote, double quote, backtick, line break or SQL comment token,
      *         or if a staged {@link Selection} table alias contains H2's {@code //} comment token,
      *         or if a selected column is qualified with an included sub-entity's {@code @Table} alias that contains a line break or a
      *         SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block
@@ -3585,8 +3605,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         contains only comments, or contains an unterminated block comment or an ambiguous MyBatis marker
      *         (see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)}),
      *         if an {@code INSERT ... SELECT} projection names a sub-entity property (see {@link #into(String)}),
-     *         or if a staged select column name contains a SQL comment token
-     *         or has an explicit top-level {@code AS} alias containing a quote character, line break, or SQL comment token,
+     *         or if a staged column expression or inline alias
+     *         contains an unterminated quote, a column contains a SQL comment token, or its explicit
+     *         {@code AS} alias contains a single quote, double quote, backtick, line break or SQL comment token,
      *         or if a staged {@link Selection} table alias contains H2's {@code //} comment token,
      *         or if a selected column is qualified with an included sub-entity's {@code @Table} alias that contains a line break or a
      *         SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block
@@ -3654,9 +3675,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *                                  repeats {@code AS} in the alias, has an empty or
      *                                  unterminated quoted alias, or contains an unterminated block comment
      *                                  (reported before the child is finalized), if an {@code INSERT ... SELECT} projection
-     *                                  names a sub-entity property (see {@link #into(String)}), or if a staged select column name contains a
-     *                                  SQL comment token or has an explicit top-level {@code AS} alias containing a quote character,
-     *                                  line break, or SQL comment token, or if a staged {@link Selection} table alias contains H2's
+     *                                  names a sub-entity property (see {@link #into(String)}), or if a staged column expression or inline alias
+     *                                  contains an unterminated quote, a column contains a SQL comment token, or its explicit
+     *                                  {@code AS} alias contains a single quote, double quote, backtick, line break or SQL comment token,
+     *                                  or if a staged {@link Selection} table alias contains H2's
      *                                  {@code //} comment token
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
@@ -5160,6 +5182,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     }
 
     private FragmentScan scanContext(final String sql) {
+        if (isPostgres()) {
+            // A PostgreSQL hash is an operator, so no context-sensitive temp-table lookup is needed.
+            return FragmentScan.ORDINARY;
+        }
         return scanContext(sql, _dialectFamily == DialectFamily.SQL_SERVER, _dialectFamily == DialectFamily.MYSQL, _tokenizer.tokenizerConfig(),
                 expressionQuoteMemo(sql));
     }
@@ -5245,7 +5271,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             return afterNestedBlockComment(sql, start);
         }
 
-        if (ch == '#' && isIdentifierContinuingHash(sql, start, scan)) {
+        // PostgreSQL has no '#' line comments ('#' is an operator); skip comment scanning for '#'.
+        if (ch == '#' && (isPostgres() || isIdentifierContinuingHash(sql, start, scan))) {
             return start;
         }
 
@@ -5365,8 +5392,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         (see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)}), if {@code entityClass} is not a valid entity bean class,
      *         or if, for an {@code INSERT ... SELECT} ({@code select(...).into(...)}), a select item names a sub-entity property
      *         of {@code entityClass} or one of its {@code root.prop} paths (see {@link #into(String)}),
-     *         or if a staged select column name contains a SQL comment token
-     *         or has an explicit top-level {@code AS} alias containing a quote character, line break, or SQL comment token,
+     *         or if a staged column expression or inline alias
+     *         contains an unterminated quote, a column contains a SQL comment token, or its explicit
+     *         {@code AS} alias contains a single quote, double quote, backtick, line break or SQL comment token,
      *         or if a staged {@link Selection} table alias contains H2's {@code //} comment token,
      *         or if a selected column is qualified with an included sub-entity's {@code @Table} alias that contains a line break or a
      *         SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block
@@ -5438,9 +5466,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         line break, malformed {@code AS} prefix, invalid identifier quotes, a SQL comment token, an unquoted reserved SQL keyword,
      *         or multiple tokens beyond optional table or index hints, if, for an {@code INSERT ... SELECT} ({@code select(...).into(...)}), a select
      *         item names a sub-entity property of {@code entityClass} or one of its {@code root.prop} paths (see
-     *         {@link #into(String)}), or if a staged select
-     *         column name contains a SQL comment token or has an explicit top-level {@code AS} alias containing a quote character, line break,
-     *         or SQL comment token, or if a staged {@link Selection} table alias contains H2's {@code //} comment token,
+     *         {@link #into(String)}), or if a staged column expression or inline alias
+     *         contains an unterminated quote, a column contains a SQL comment token, or its explicit
+     *         {@code AS} alias contains a single quote, double quote, backtick, line break or SQL comment token,
+     *         or if a staged {@link Selection} table alias contains H2's {@code //} comment token,
      *         or if a selected column is qualified with an included sub-entity's {@code @Table} alias that contains a line break or a
      *         SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block
      *         comment, or ends inside a line comment)
@@ -5476,9 +5505,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         contains a line break, malformed {@code AS} prefix, invalid identifier quotes, a SQL comment token, an unquoted reserved SQL keyword,
      *         or multiple tokens beyond optional table or index hints, if, for an {@code INSERT ... SELECT} ({@code select(...).into(...)}),
      *         a select item names a sub-entity property of {@code entityClass} or one of its {@code root.prop} paths (see
-     *         {@link #into(String)}), or if a staged select
-     *         column name contains a SQL comment token or has an explicit top-level {@code AS} alias containing a quote character, line break,
-     *         or SQL comment token, or if a staged {@link Selection} table alias contains H2's {@code //} comment token,
+     *         {@link #into(String)}), or if a staged column expression or inline alias
+     *         contains an unterminated quote, a column contains a SQL comment token, or its explicit
+     *         {@code AS} alias contains a single quote, double quote, backtick, line break or SQL comment token,
+     *         or if a staged {@link Selection} table alias contains H2's {@code //} comment token,
      *         or if a selected column is qualified with an included sub-entity's {@code @Table} alias that contains a line break or a
      *         SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block
      *         comment, or ends inside a line comment)
@@ -5957,9 +5987,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @throws IllegalArgumentException if {@code entityClass} is {@code null}, if {@code tableNames} is {@code null} or empty or contains a
      *         {@code null}, empty, or blank element, an element consisting only of comments or control or space characters, or an element that contains an unterminated block comment,
      *         if, for an {@code INSERT ... SELECT} ({@code select(...).into(...)}), a select item names a sub-entity property of
-     *         {@code entityClass} or one of its {@code root.prop} paths (see {@link #into(String)}), or if a staged select
-     *         column name contains a SQL comment token or has an explicit top-level {@code AS} alias containing a quote character, line break,
-     *         or SQL comment token, or if a staged {@link Selection} table alias contains H2's {@code //} comment token,
+     *         {@code entityClass} or one of its {@code root.prop} paths (see {@link #into(String)}), or if a staged column expression or inline alias
+     *         contains an unterminated quote, a column contains a SQL comment token, or its explicit
+     *         {@code AS} alias contains a single quote, double quote, backtick, line break or SQL comment token,
+     *         or if a staged {@link Selection} table alias contains H2's {@code //} comment token,
      *         or if a selected column is qualified with an included sub-entity's {@code @Table} alias that contains a line break or a
      *         SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block
      *         comment, or ends inside a line comment)
@@ -6548,7 +6579,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             final boolean dollarQuotes, final boolean allowEscapedBracket) {
         // The innermost scan reads every '#' as text under a plain-E reading, so no hash classifier is needed. A
         // backslash-escape reading escapes every string already, so it has no separate plain-E variant.
-        final IntPredicate unused = index -> false;
+        final IntPredicate unused = FragmentScan.ORDINARY.hashIdentifiers();
 
         for (final LexicalReading reading : withFailClosedVariants(LexicalReading.STANDARD_ONLY, sql)) {
             if (endsInsideLineComment(sql, reading.withPlainEscapeStrings(), false, bracketIdentifiers, h2LineComments, allowEscapedBracket, unused)) {
@@ -7380,12 +7411,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * recognizes under {@code reading}, returning {@code -1} for an unterminated block comment. The default
      * dialect also checks a reading where a {@code ##} pair begins a MySQL comment.
      */
-    private int skipAliasTrivia(final String sqlFragment, final int index, final LexicalReading reading, final FragmentScan scan) {
-        return skipSqlTrivia(sqlFragment, index, reading, scan, false);
-    }
-
-    /** A PostgreSQL query operand can contain the # operator where other dialects accept a hash comment. */
-    private int skipSqlTrivia(final String sqlFragment, int index, final LexicalReading reading, final FragmentScan scan, final boolean postgresHashOperator) {
+    private int skipAliasTrivia(final String sqlFragment, int index, final LexicalReading reading, final FragmentScan scan) {
         final int len = sqlFragment.length();
 
         while (index < len) {
@@ -7396,7 +7422,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 continue;
             }
 
-            if (ch == '-' || ch == '/' || ch == '#' && !postgresHashOperator) {
+            if (isScannedCommentStart(ch)) {
                 if (ch == '/' && sqlFragment.startsWith("/*", index)) {
                     final int close = aliasBlockCommentClose(sqlFragment, index);
                     if (close < 0) {
@@ -9083,7 +9109,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         (even a balanced literal), a comment opener or a semicolon (see {@link QueryUtil#hasExecutableCommentHidingDelimiter(String)}),
      *         or leaves a quoted literal or identifier open under every reading of this builder's dialect,
      *         or on SQL Server contains a temporary-table identifier ({@code #name}) together with a SQL comment token;
-     *         or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered,
+     *         or if a staged UPDATE column is null or blank, contains a SQL comment token, or leaves a quote open,
      *         or the UPDATE/DELETE target table name contains an unterminated block comment.
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
      */
@@ -9132,7 +9158,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         an unsafe column fragment, a comment-only raw expression, an ambiguous MyBatis marker
      *         (see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)}),
      *         an incompatible subquery parameter policy, or an invalid raw numeric literal; see {@link #appendCondition(Condition)};
-     *         or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered,
+     *         or if a staged UPDATE column is null or blank, contains a SQL comment token, or leaves a quote open,
      *         or the UPDATE/DELETE target table name contains an unterminated block comment.
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception;
@@ -9175,7 +9201,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES, UPDATE, or DELETE statement, if the current SELECT segment has no {@code FROM} clause yet or a
      *         completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination,
      *         FOR UPDATE) has already been emitted
-     * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, or blank, contains a SQL comment token,
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     *         if {@code propOrColumnName} is {@code null}, empty, or blank, contains a SQL comment token,
      *         or names a self-referencing or empty sub-entity property
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      */
@@ -9207,7 +9234,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES, UPDATE, or DELETE statement, if the current SELECT segment has no {@code FROM} clause yet or a
      *         completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination,
      *         FOR UPDATE) has already been emitted
-     * @throws IllegalArgumentException if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     *         if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
      *         element, an element containing a SQL comment token, a duplicate element, or names a self-referencing or empty sub-entity property
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      */
@@ -9240,7 +9268,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES, UPDATE, or DELETE statement, if the current SELECT segment has no {@code FROM} clause yet or a
      *         completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination,
      *         FOR UPDATE) has already been emitted
-     * @throws IllegalArgumentException if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     *         if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
      *         element, an element containing a SQL comment token, a duplicate element, or names a self-referencing or empty sub-entity property
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      */
@@ -9272,7 +9301,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES, UPDATE, or DELETE statement, if the current SELECT segment has no {@code FROM} clause yet or a
      *         completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination,
      *         FOR UPDATE) has already been emitted
-     * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, or blank, contains a SQL comment token,
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     *         if {@code propOrColumnName} is {@code null}, empty, or blank, contains a SQL comment token,
      *         or names a self-referencing or empty sub-entity property
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      */
@@ -9304,7 +9334,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES, UPDATE, or DELETE statement, if the current SELECT segment has no {@code FROM} clause yet or a
      *         completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination,
      *         FOR UPDATE) has already been emitted
-     * @throws IllegalArgumentException if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     *         if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
      *         element, an element containing a SQL comment token, a duplicate element, or names a self-referencing or empty sub-entity property
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      */
@@ -9337,7 +9368,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES, UPDATE, or DELETE statement, if the current SELECT segment has no {@code FROM} clause yet or a
      *         completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination,
      *         FOR UPDATE) has already been emitted
-     * @throws IllegalArgumentException if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     *         if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
      *         element, an element containing a SQL comment token, a duplicate element, or names a self-referencing or empty sub-entity property
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      */
@@ -9365,7 +9397,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES, UPDATE, or DELETE statement, if the current SELECT segment has no {@code FROM} clause yet or a
      *         completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination,
      *         FOR UPDATE) has already been emitted
-     * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, or blank, contains a SQL comment token,
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     *         if {@code propOrColumnName} is {@code null}, empty, or blank, contains a SQL comment token,
      *         or names a self-referencing or empty sub-entity property
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      */
@@ -9394,7 +9427,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES, UPDATE, or DELETE statement, if the current SELECT segment has no {@code FROM} clause yet or a
      *         completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination,
      *         FOR UPDATE) has already been emitted
-     * @throws IllegalArgumentException if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     *         if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
      *         element, an element containing a SQL comment token, a duplicate element, or names a self-referencing or empty sub-entity property
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      */
@@ -9426,7 +9460,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES, UPDATE, or DELETE statement, if the current SELECT segment has no {@code FROM} clause yet or a
      *         completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination,
      *         FOR UPDATE) has already been emitted
-     * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, or blank, if {@code expr} contains a SQL
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     *         if {@code expr} is {@code null}, empty, or blank, if {@code expr} contains a SQL
      *         comment token, if {@code direction} is {@code null}, or if {@code expr} names a self-referencing or empty sub-entity property
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      */
@@ -9457,7 +9492,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES, UPDATE, or DELETE statement, if the current SELECT segment has no {@code FROM} clause yet or a
      *         completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination,
      *         FOR UPDATE) has already been emitted
-     * @throws IllegalArgumentException if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     *         if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
      *         element, an element containing a SQL comment token, a duplicate element, or names a self-referencing or empty sub-entity property
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      */
@@ -9491,7 +9527,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES, UPDATE, or DELETE statement, if the current SELECT segment has no {@code FROM} clause yet or a
      *         completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination,
      *         FOR UPDATE) has already been emitted
-     * @throws IllegalArgumentException if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     *         if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
      *         element, an element containing a SQL comment token or a duplicate element, names a self-referencing or empty sub-entity property,
      *         or if {@code direction} is {@code null}
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
@@ -9532,7 +9569,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES, UPDATE, or DELETE statement, if the current SELECT segment has no {@code FROM} clause yet or a
      *         completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination,
      *         FOR UPDATE) has already been emitted
-     * @throws IllegalArgumentException if {@code groupings} is null or empty, any key is duplicated (including two distinct keys that are
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     *         if {@code groupings} is null or empty, any key is duplicated (including two distinct keys that are
      *         equal after trimming surrounding whitespace, such as {@code "a"} and {@code "a "}), non-string, null, blank or contains
      *         a SQL comment token, any value is null or not a {@link SortDirection}, or a key names a self-referencing or empty sub-entity property
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
@@ -9652,9 +9690,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES statement or an UPDATE statement that has no SET columns, if the current SELECT segment has no
      *         {@code FROM} clause yet, or if pagination or {@code FOR UPDATE} has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, or blank, contains a SQL comment token,
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     *         if {@code propOrColumnName} is {@code null}, empty, or blank, contains a SQL comment token,
      *         or names a self-referencing, empty, or partially labelled compound-query sub-entity property;
-     *         or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered,
+     *         or if a staged UPDATE column is null or blank, contains a SQL comment token, or leaves a quote open,
      *         or the UPDATE/DELETE target table name contains an unterminated block comment.
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
@@ -9684,10 +9723,11 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES statement or an UPDATE statement that has no SET columns, if the current SELECT segment has no
      *         {@code FROM} clause yet, or if pagination or {@code FOR UPDATE} has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     *         if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
      *         element, an element containing a SQL comment token, a duplicate element, or names a self-referencing, empty, or partially labelled
      *         compound-query sub-entity property;
-     *         or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered,
+     *         or if a staged UPDATE column is null or blank, contains a SQL comment token, or leaves a quote open,
      *         or the UPDATE/DELETE target table name contains an unterminated block comment.
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
@@ -9718,10 +9758,11 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES statement or an UPDATE statement that has no SET columns, if the current SELECT segment has no
      *         {@code FROM} clause yet, or if pagination or {@code FOR UPDATE} has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     *         if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
      *         element, an element containing a SQL comment token, a duplicate element, or names a self-referencing, empty, or partially labelled
      *         compound-query sub-entity property;
-     *         or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered,
+     *         or if a staged UPDATE column is null or blank, contains a SQL comment token, or leaves a quote open,
      *         or the UPDATE/DELETE target table name contains an unterminated block comment.
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
@@ -9751,9 +9792,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES statement or an UPDATE statement that has no SET columns, if the current SELECT segment has no
      *         {@code FROM} clause yet, or if pagination or {@code FOR UPDATE} has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, or blank, contains a SQL comment token,
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     *         if {@code propOrColumnName} is {@code null}, empty, or blank, contains a SQL comment token,
      *         or names a self-referencing, empty, or partially labelled compound-query sub-entity property;
-     *         or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered,
+     *         or if a staged UPDATE column is null or blank, contains a SQL comment token, or leaves a quote open,
      *         or the UPDATE/DELETE target table name contains an unterminated block comment.
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
@@ -9783,10 +9825,11 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES statement or an UPDATE statement that has no SET columns, if the current SELECT segment has no
      *         {@code FROM} clause yet, or if pagination or {@code FOR UPDATE} has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     *         if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
      *         element, an element containing a SQL comment token, a duplicate element, or names a self-referencing, empty, or partially labelled
      *         compound-query sub-entity property;
-     *         or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered,
+     *         or if a staged UPDATE column is null or blank, contains a SQL comment token, or leaves a quote open,
      *         or the UPDATE/DELETE target table name contains an unterminated block comment.
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
@@ -9817,10 +9860,11 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES statement or an UPDATE statement that has no SET columns, if the current SELECT segment has no
      *         {@code FROM} clause yet, or if pagination or {@code FOR UPDATE} has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     *         if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
      *         element, an element containing a SQL comment token, a duplicate element, or names a self-referencing, empty, or partially labelled
      *         compound-query sub-entity property;
-     *         or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered,
+     *         or if a staged UPDATE column is null or blank, contains a SQL comment token, or leaves a quote open,
      *         or the UPDATE/DELETE target table name contains an unterminated block comment.
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
@@ -9849,9 +9893,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES statement or an UPDATE statement that has no SET columns, if the current SELECT segment has no
      *         {@code FROM} clause yet, or if pagination or {@code FOR UPDATE} has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, or blank, contains a SQL comment token,
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     *         if {@code propOrColumnName} is {@code null}, empty, or blank, contains a SQL comment token,
      *         or names a self-referencing, empty, or partially labelled compound-query sub-entity property;
-     *         or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered,
+     *         or if a staged UPDATE column is null or blank, contains a SQL comment token, or leaves a quote open,
      *         or the UPDATE/DELETE target table name contains an unterminated block comment.
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
@@ -9881,10 +9926,11 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES statement or an UPDATE statement that has no SET columns, if the current SELECT segment has no
      *         {@code FROM} clause yet, or if pagination or {@code FOR UPDATE} has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     *         if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
      *         element, an element containing a SQL comment token, a duplicate element, or names a self-referencing, empty, or partially labelled
      *         compound-query sub-entity property;
-     *         or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered,
+     *         or if a staged UPDATE column is null or blank, contains a SQL comment token, or leaves a quote open,
      *         or the UPDATE/DELETE target table name contains an unterminated block comment.
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
@@ -9914,9 +9960,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES statement or an UPDATE statement that has no SET columns, if the current SELECT segment has no
      *         {@code FROM} clause yet, or if pagination or {@code FOR UPDATE} has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, or blank, if {@code expr} contains a SQL
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     *         if {@code expr} is {@code null}, empty, or blank, if {@code expr} contains a SQL
      *         comment token, if {@code direction} is {@code null}, or if {@code expr} names a self-referencing, empty, or partially labelled compound-query sub-entity property;
-     *         or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered,
+     *         or if a staged UPDATE column is null or blank, contains a SQL comment token, or leaves a quote open,
      *         or the UPDATE/DELETE target table name contains an unterminated block comment.
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
@@ -9948,10 +9995,11 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES statement or an UPDATE statement that has no SET columns, if the current SELECT segment has no
      *         {@code FROM} clause yet, or if pagination or {@code FOR UPDATE} has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     *         if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
      *         element, an element containing a SQL comment token, a duplicate element, or names a self-referencing, empty, or partially labelled
      *         compound-query sub-entity property;
-     *         or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered,
+     *         or if a staged UPDATE column is null or blank, contains a SQL comment token, or leaves a quote open,
      *         or the UPDATE/DELETE target table name contains an unterminated block comment.
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
@@ -9983,10 +10031,11 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES statement or an UPDATE statement that has no SET columns, if the current SELECT segment has no
      *         {@code FROM} clause yet, or if pagination or {@code FOR UPDATE} has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     *         if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
      *         element, an element containing a SQL comment token or a duplicate element, names a self-referencing, empty, or partially labelled
      *         compound-query sub-entity property, or if {@code direction} is {@code null};
-     *         or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered,
+     *         or if a staged UPDATE column is null or blank, contains a SQL comment token, or leaves a quote open,
      *         or the UPDATE/DELETE target table name contains an unterminated block comment.
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
@@ -10024,11 +10073,12 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES statement or an UPDATE statement that has no SET columns, if the current SELECT segment has no
      *         {@code FROM} clause yet, or if pagination or {@code FOR UPDATE} has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if {@code orders} is null or empty, any key is duplicated (including two distinct keys that are
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     *         if {@code orders} is null or empty, any key is duplicated (including two distinct keys that are
      *         equal after trimming surrounding whitespace, such as {@code "a"} and {@code " a"}), non-string, null, blank or contains
      *         a SQL comment token, any value is null or not a {@link SortDirection}, or a key names a self-referencing, empty,
      *         or partially labelled compound-query sub-entity property,
-     *         or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered,
+     *         or if a staged UPDATE column is null or blank, contains a SQL comment token, or leaves a quote open,
      *         or the UPDATE/DELETE target table name contains an unterminated block comment.
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
@@ -10104,20 +10154,26 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * overloads (which cannot hold one) do. Keys are compared case-sensitively after stripping surrounding whitespace
      * padding, which the rendering strips too ({@code "a"} and {@code " a"} both render {@code a}).
      *
-     * @param columns the validated sort/grouping keys
+     * @param columns the private snapshot of validated sort/grouping keys, no longer needed by the renderer
      * @throws IllegalArgumentException if two keys are equal
      */
     private static void checkDistinctSortColumns(final String[] columns) {
         final int len = columns.length;
 
+        if (len < 2) {
+            return;
+        }
+
         if (len <= 8) {
-            for (int i = 1; i < len; i++) {
+            // Reuse the snapshot so each padded key is stripped at most once.
+            for (int i = 0; i < len; i++) {
                 final String column = stripSelectItemPadding(columns[i]);
                 for (int j = 0; j < i; j++) {
-                    if (column.equals(stripSelectItemPadding(columns[j]))) {
+                    if (column.equals(columns[j])) {
                         throw new IllegalArgumentException("Duplicate property name: " + columns[i]);
                     }
                 }
+                columns[i] = column;
             }
         } else {
             final Set<String> seen = N.newHashSet(len);
@@ -10203,7 +10259,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
      * @throws IllegalArgumentException if {@code count} is negative, or {@code 0} on SQL Server (which requires a FETCH row
      *         count greater than zero);
-     *         or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered,
+     *         or if a staged UPDATE column is null or blank, contains a SQL comment token, or leaves a quote open,
      *         or the UPDATE/DELETE target table name contains an unterminated block comment.
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
      */
@@ -11427,7 +11483,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *                               is requested after a later one, {@code op} has already been recorded, or
      *                               the statement prefix cannot be rendered (see {@link #init(boolean)});
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered,
+     * @throws IllegalArgumentException if a staged UPDATE column is null or blank, contains a SQL comment token, or leaves a quote open,
      *         or the UPDATE/DELETE target table name contains an unterminated block comment.
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
@@ -11508,17 +11564,21 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 }
             } else if (depth == 0 && (SK.COMMA.equals(token) || SK.FROM.equalsIgnoreCase(token) && distinctFromPrefix != 3)) {
                 if (last != null && beforeLast != null && SqlParser.matchesAsciiKeyword(beforeLast, 0, beforeLast.length(), SK.AS)) {
-                    if (result == null) {
-                        result = N.newHashMap();
-                    }
-
                     // Undo only the extra escaping introduced by projectionForLabelScan (which doubles backslashes
                     // inside backtick-quoted identifiers on every dialect and double-quoted identifiers outside MySQL).
                     final char labelQuote = last.charAt(0);
                     final String label = (labelQuote == '`' || _dialectFamily != DialectFamily.MYSQL && labelQuote == '"') && last.indexOf('\\') >= 0
                             ? last.replace("\\\\", "\\")
                             : last;
-                    result.putIfAbsent(unquoteResultColumnLabel(label), new ColumnInfo(label, false));
+                    // SQLite closes a bracketed identifier at the first ']' (no ']]' escape), so a tokenizer-joined
+                    // "[my]]Label]" token is not a valid single SQLite bracket label.
+                    if (!(_sqlite && labelQuote == '[' && label.indexOf(']', 1) != label.length() - 1)) {
+                        if (result == null) {
+                            result = N.newHashMap();
+                        }
+
+                        result.putIfAbsent(unquoteResultColumnLabel(label), new ColumnInfo(label, false));
+                    }
                 }
 
                 if (!SK.COMMA.equals(token)) {
@@ -11734,6 +11794,16 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
     private String unquoteResultColumnLabel(final String label) {
         final int len = label.length();
+
+        // An explicit AS [label] keeps the caller's delimiters even if generated aliases use double quotes.
+        // SQLite closes a bracket-quoted identifier at the first ']' (']]' is not an escape), so a token
+        // containing an internal ']' is not a valid single SQLite bracket label.
+        if (_bracketQuotedIdentifiers && len >= 2 && label.charAt(0) == '[' && label.charAt(len - 1) == ']') {
+            if (label.indexOf(']', 1) == len - 1) {
+                return label.substring(1, len - 1);
+            }
+            return _sqlite ? label : label.substring(1, len - 1).replace("]]", "]");
+        }
 
         if (len >= 2 && label.charAt(0) == _identifierQuote && label.charAt(len - 1) == _identifierQuote) {
             if (label.indexOf(_identifierQuote, 1) == len - 1) {
@@ -12240,39 +12310,47 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         final int renderStart = _sb.length();
 
         appendCondition(sortCondition);
-        if (sortCondition instanceof final SqlExpression sortSpec && rendersEmptyListItem(renderStart)) {
-            throw new IllegalArgumentException("SQL expression must contain more than comments in each comma-separated item: " + sortSpec.literal());
+        if (!(sortCondition instanceof final SqlExpression expression)) {
+            return;
         }
-        if (sortCondition instanceof SqlExpression expression && expression.literal().indexOf('#') >= 0 && _dialectFamily != DialectFamily.SQL_SERVER
-                && !isPostgres()) {
+
+        final String source = expression.literal();
+        final boolean checkHash = source.indexOf('#') >= 0 && _dialectFamily != DialectFamily.SQL_SERVER && !isPostgres();
+        final boolean hasComma = _sb.indexOf(",", renderStart) >= 0;
+        if (!hasComma && !checkHash) {
+            return;
+        }
+
+        final String rendered = renderedFragment(renderStart, source);
+        if (hasComma && rendersEmptyListItem(rendered)) {
+            throw new IllegalArgumentException("SQL expression must contain more than comments in each comma-separated item: " + source);
+        }
+        if (checkHash) {
             // A direction can survive even when a hash comment erased the entire key.
-            final String rendered = _sb.substring(renderStart);
             final DialectComments comments = dialectComments(rendered);
-            QueryUtil.checkRenderedSortItems(expression.literal(), comments == null ? rendered : comments.checked(), _dialectFamily == DialectFamily.MYSQL);
+            QueryUtil.checkRenderedSortItems(source, comments == null ? rendered : comments.checked(), _dialectFamily == DialectFamily.MYSQL);
         }
     }
 
-    /**
-     * Whether the text rendered into {@code _sb} from {@code from} on has a top-level comma-separated item holding nothing
-     * but whitespace and comments (a leading, doubled or trailing comma). Quoted text counts as content; parenthesized
-     * commas do not separate items.
-     */
-    private boolean rendersEmptyListItem(final int from) {
-        if (_sb.indexOf(",", from) < 0) {
-            return false;
-        }
+    /** Reuses the input for validation when rendering preserved every character of the fragment. */
+    private String renderedFragment(final int start, final String source) {
+        return _sb.length() - start == source.length() && _sb.indexOf(source, start) == start ? source : _sb.substring(start);
+    }
 
-        final String rendered = _sb.substring(from);
+    /**
+     * Checks for a top-level item containing only whitespace or comments. Quoted text counts as
+     * content. Commas inside parentheses do not separate items.
+     */
+    private boolean rendersEmptyListItem(final String rendered) {
         final FragmentScan scan = scanContext(rendered);
         final boolean dollarQuotes = _dialectFamily == DialectFamily.DEFAULT && SqlParser.containsDollarQuoteOpener(rendered, false);
-        final boolean postgres = isPostgres();
 
         for (final LexicalReading reading : withTargetLineEnds(syntaxReadings(rendered, false, false), rendered)) {
             if (dollarQuotes && !reading.dollarQuotes()) {
                 // Also keep $$a,b$$ intact under the dialect-agnostic default.
                 continue;
             }
-            if (rendersEmptyListItem(rendered, reading, scan, postgres)) {
+            if (rendersEmptyListItem(rendered, reading, scan)) {
                 return true;
             }
         }
@@ -12280,18 +12358,12 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         return false;
     }
 
-    private boolean rendersEmptyListItem(final String rendered, final LexicalReading reading, final FragmentScan scan, final boolean postgres) {
+    private boolean rendersEmptyListItem(final String rendered, final LexicalReading reading, final FragmentScan scan) {
         boolean itemHasContent = false;
         int depth = 0;
 
         for (int i = 0, len = rendered.length(); i < len; i++) {
             final char ch = rendered.charAt(i);
-            if (postgres && ch == '#') {
-                // PostgreSQL has no '#' line comments; '#' is an operator token, so it counts as item content.
-                itemHasContent = true;
-                continue;
-            }
-
             final int next = skipScannedQuotedOrComment(rendered, i, reading, scan);
 
             if (next != i) {
@@ -12609,7 +12681,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         or if it holds, or completes from a marker an earlier fragment left open, a MyBatis <code>#{...}</code> marker
      *         whose body hides a quote or comment delimiter, or an escaped <code>\#{</code>
      *         (see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)});
-     *         or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered,
+     *         or if a staged UPDATE column is null or blank, contains a SQL comment token, or leaves a quote open,
      *         or the UPDATE/DELETE target table name contains an unterminated block comment.
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
      */
@@ -12860,8 +12932,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         {@code true} and the statement prefix cannot be rendered yet (see {@link #append(String)}).
      *         When the selected branch renders SQL, also if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
      * @throws IllegalArgumentException if {@code b} is {@code true} and {@code expr} is {@code null}, empty, or blank, or contains an
-     *         unterminated block comment; or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is
-     *         rendered, or the UPDATE/DELETE target table name contains an unterminated block comment.
+     *         unterminated block comment, if a staged UPDATE column is null or blank, contains a SQL comment token, or leaves a quote open,
+     *         or if the UPDATE/DELETE target table name contains an unterminated block comment.
      * @throws RuntimeException if the selected branch invokes a configured named-parameter handler that throws an unchecked exception
      */
     @Beta
@@ -12943,8 +13015,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         prefix cannot be rendered yet (see {@link #append(String)}).
      *         When the selected branch renders SQL, also if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
      * @throws IllegalArgumentException if the selected expression (the one chosen by {@code b}) is {@code null}, empty, or blank, or
-     *         contains an unterminated block comment; or if a staged UPDATE column is null, blank, or contains a SQL comment token when its
-     *         SET list is rendered, or the UPDATE/DELETE target table name contains an unterminated block comment.
+     *         contains an unterminated block comment, if a staged UPDATE column is null or blank, contains a SQL comment token, or leaves a quote open,
+     *         or if the UPDATE/DELETE target table name contains an unterminated block comment.
      * @throws RuntimeException if the selected branch invokes a configured named-parameter handler that throws an unchecked exception
      */
     @Beta
@@ -14175,7 +14247,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
             // In PostgreSQL "#" is an operator. Retain the generic hash-comment reading
             // for legacy fragments such as "t #it's ...\n" that otherwise leave a quote open.
-            final boolean postgresOperators = isPostgres() && sql.indexOf('#') >= 0 && !QueryUtil.endsInPostgresQuote(sql);
+            final boolean legacyHashComments = isPostgres() && sql.indexOf('#') >= 0 && QueryUtil.endsInPostgresQuote(sql);
             StringBuilder sb = null;
             int last = 0;
             int opening = 0;
@@ -14216,7 +14288,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                     i++;
                     continue;
                 }
-                if (ch == '#' && postgresOperators && isAliasScannerHashCommentStart(sql, i)) {
+                if (ch == '#' && legacyHashComments && isAliasScannerHashCommentStart(sql, i)) {
+                    i = SqlParser.lineCommentEnd(sql, i + 1) - 1;
                     continue;
                 }
 
@@ -14638,7 +14711,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 return -1;
             }
 
-            if (blank && !Character.isWhitespace(ch)) {
+            // Treat Unicode spaces (NBSP/U+2007/U+202F) as blank to match ParsedSql, so a marker like
+            // "#{\u00A0}" is not treated as a MyBatis binding and MySQL still flags it as a '#' comment.
+            if (blank && !isWhitespaceOrSpaceChar(ch)) {
                 blank = false;
             }
         }
@@ -14878,8 +14953,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *
      * <p>Quote handling follows the configured dialect. For the default dialect, a backslash can require both
      * standard and backslash-escaped readings; a top-level assignment found under either reading is preserved.
-     * This method does not validate SQL grammar. An unterminated quoted region does not supply an assignment
-     * operator under that reading.</p>
+     * An unterminated quoted region does not supply an assignment operator under that reading.
+     * If every supported reading leaves a quote open, the builder rejects the expression before adding
+     * a placeholder or another clause. Other SQL grammar checks remain the database's responsibility.</p>
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -14903,8 +14979,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @throws IllegalStateException if this builder is closed, does not represent an {@code UPDATE},
      *                               or a post-SET clause such as {@code WHERE} has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, or blank, or contains a SQL comment token, or
-     *         names a sub-entity property or sub-entity column path of the UPDATE's entity (which belongs to the sub-entity's table);
+     * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, or blank, contains a SQL comment token or
+     *         an unterminated quote, or names a sub-entity property or column path of the UPDATE's entity;
      *         or if the UPDATE target table name contains an unterminated block comment (checked when the statement prefix is emitted).
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
@@ -14942,7 +15018,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @throws IllegalStateException if this builder is closed, does not represent an {@code UPDATE},
      *                               or a post-SET clause such as {@code WHERE} has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if {@code propOrColumnNames} is {@code null} or empty, or contains a {@code null}, empty, or blank element, or an element containing a SQL comment token,
+     * @throws IllegalArgumentException if a target contains an unterminated quote,
+     *         if {@code propOrColumnNames} is {@code null} or empty, or contains a {@code null}, empty, or blank element,
+     *         an element containing a SQL comment token,
      *         two column names generating assignments to the same rendered target, or a sub-entity property or sub-entity column path of the UPDATE's entity,
      *         or if the UPDATE target table name contains an unterminated block comment (checked when the statement prefix is emitted).
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
@@ -14965,9 +15043,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * Renders a validated SET column list after the public entry point has installed its checkpoint.
      *
      * @throws IllegalStateException if this builder is closed or a named-parameter handler emits an empty token
-     * @throws IllegalArgumentException if a column names a sub-entity property of the UPDATE's entity or contains a SQL
-     *         comment token, two generated assignments target the same column, or the UPDATE target table name contains an
-     *         unterminated block comment (checked when the statement prefix is emitted)
+     * @throws IllegalArgumentException if a column names a sub-entity property of the UPDATE's entity, contains a SQL
+     *         comment token, or leaves a quote open, two generated assignments target the same column, or the UPDATE target
+     *         table name contains an unterminated block comment (checked when the statement prefix is emitted)
      * @throws RuntimeException if the configured named-parameter handler throws while rendering a placeholder
      */
     private void appendSetColumns(final List<String> propOrColumnNamesSnapshot) {
@@ -15093,7 +15171,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @throws IllegalStateException if this builder is closed, does not represent an {@code UPDATE},
      *                               or a post-SET clause such as {@code WHERE} has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if {@code props} is {@code null} or empty, contains a non-string, blank or
+     * @throws IllegalArgumentException if a target or value expression contains an unterminated quote,
+     *         if {@code props} is {@code null} or empty, contains a non-string, blank or
      *         duplicate key, two keys targeting the same rendered column, a {@link NamedProperty} or quantified operand value,
      *         a structured subquery with a known projection width other
      *         than one, or a key containing a SQL comment token,
@@ -15133,7 +15212,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @return this SqlBuilder instance for method chaining
      * @throws IllegalStateException if this builder is closed, does not represent an UPDATE, or a post-SET clause has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, or blank, or contains a SQL comment token;
+     * @throws IllegalArgumentException if a target or value expression contains an unterminated quote,
+     *         if {@code propOrColumnName} is {@code null}, empty, or blank, or contains a SQL comment token;
      *         or if a target is a sub-entity or one of its columns, a value is a {@link NamedProperty} or quantified operand,
      *         or a structured value subquery has a known column count other than one,
      *         or if a rendered value contains an invalid condition or incompatible subquery, or, under
@@ -15177,7 +15257,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @return this SqlBuilder instance for method chaining
      * @throws IllegalStateException if this builder is closed, does not represent an UPDATE, or a post-SET clause has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if either property or column name is {@code null}, empty, or blank, contains a SQL
+     * @throws IllegalArgumentException if a target or value expression contains an unterminated quote,
+     *         if either property or column name is {@code null}, empty, or blank, contains a SQL
      *         comment token, or if the same name or rendered column is given more than once;
      *         or if a target is a sub-entity or one of its columns, a value is a {@link NamedProperty} or quantified operand,
      *         or a structured value subquery has a known column count other than one,
@@ -15230,7 +15311,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @return this SqlBuilder instance for method chaining
      * @throws IllegalStateException if this builder is closed, does not represent an UPDATE, or a post-SET clause has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if any property or column name is {@code null}, empty, or blank, contains a SQL
+     * @throws IllegalArgumentException if a target or value expression contains an unterminated quote,
+     *         if any property or column name is {@code null}, empty, or blank, contains a SQL
      *         comment token, or if the same name or rendered column is given more than once;
      *         or if a target is a sub-entity or one of its columns, a value is a {@link NamedProperty} or quantified operand,
      *         or a structured value subquery has a known column count other than one,
@@ -15286,7 +15368,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *
      * @throws IllegalStateException if this builder is closed, a nested subquery is incomplete or has out-of-order
      *         clauses, or a named-parameter handler emits an empty token
-     * @throws IllegalArgumentException if a column contains a SQL comment token, a nested condition or subquery
+     * @throws IllegalArgumentException if a column contains a SQL comment token or leaves a quote open, a nested condition or subquery
      *         is invalid, or a RAW_SQL number is non-finite or its text is not a decimal SQL literal
      * @throws UnsupportedOperationException if nested entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if a named-parameter handler or a raw value's custom string conversion throws
@@ -15430,7 +15512,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @param excludedPropNames names to omit before rendering, or {@code null} to include every entry
      * @throws IllegalStateException if this builder is closed, is not an UPDATE, already emitted a post-SET clause,
      *         a nested subquery is incomplete, or a configured named-parameter handler emits an empty token under {@code NAMED_SQL}
-     * @throws IllegalArgumentException if a column is null, blank, or contains a SQL comment token, or a rendered value has an invalid condition,
+     * @throws IllegalArgumentException if a column is null or blank, contains a SQL comment token, or leaves a quote open, or a rendered value has an invalid condition,
      *         incompatible subquery, or non-finite or non-decimal RAW_SQL number
      * @throws UnsupportedOperationException if nested entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
@@ -15468,7 +15550,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @throws IllegalStateException if this builder is closed, does not represent an {@code UPDATE},
      *                               or a post-SET clause such as {@code WHERE} has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if {@code entity} is {@code null}; if {@code entity} is a {@code Collection} or array
+     * @throws IllegalArgumentException if a target or value expression contains an unterminated quote,
+     *         if {@code entity} is {@code null}; if {@code entity} is a {@code Collection} or array
      *         (use {@link #set(Collection)} for column lists); if a {@code String} {@code entity} is empty or blank or
      *         contains a SQL comment token; if a {@code Map} {@code entity} is empty, has duplicate or non-string keys, or has a {@code null}, empty, or blank
      *         key or a key containing a SQL comment token; or if any other {@code entity} is not an instance of an entity
@@ -15510,7 +15593,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @throws IllegalStateException if this builder is closed, does not represent an {@code UPDATE},
      *                               or a post-SET clause such as {@code WHERE} has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if {@code entity} is {@code null}; if {@code entity} is a {@code Collection} or array
+     * @throws IllegalArgumentException if a target or value expression contains an unterminated quote,
+     *         if {@code entity} is {@code null}; if {@code entity} is a {@code Collection} or array
      *         (use {@link #set(Collection)} for column lists); if a {@code String} {@code entity} is empty or blank or
      *         contains a SQL comment token; if a {@code Map} {@code entity} has non-string or duplicate keys, a retained
      *         key that is blank or contains a SQL comment token, or no entries left after exclusions; or if any other
@@ -15582,7 +15666,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @throws IllegalStateException if this builder is closed, does not represent an {@code UPDATE},
      *                               or a post-SET clause such as {@code WHERE} has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if {@code entityClass} is {@code null}, is not an entity bean class, declares no updatable property,
+     * @throws IllegalArgumentException if a target contains an unterminated quote,
+     *         if {@code entityClass} is {@code null}, is not an entity bean class, declares no updatable property,
      *         or two properties generate assignments to the same column,
      *         or if the UPDATE target table name contains an unterminated block comment (checked when the statement prefix is emitted).
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
@@ -15633,7 +15718,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @throws IllegalStateException if this builder is closed, does not represent an {@code UPDATE},
      *                               or a post-SET clause such as {@code WHERE} has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if {@code entityClass} is {@code null}, is not an entity bean class, or no updatable property
+     * @throws IllegalArgumentException if a target contains an unterminated quote,
+     *         if {@code entityClass} is {@code null}, is not an entity bean class, or no updatable property
      *         remains after exclusions are applied, or two retained properties generate assignments to the same column,
      *         or if the UPDATE target table name contains an unterminated block comment (checked when the statement prefix is emitted).
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
@@ -15705,7 +15791,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         select modifier that no {@code from(...)} rendered, an INSERT has no target table, or an UPDATE has no
      *         SET columns, or a qualified JOIN was appended without a following {@code on(...)}/{@code using(...)});
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered,
+     * @throws IllegalArgumentException if a staged UPDATE column is null or blank, contains a SQL comment token, or leaves a quote open,
      *         or the UPDATE/DELETE target table name contains an unterminated block comment.
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
      */
@@ -15797,7 +15883,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @throws IllegalStateException if this builder is closed or the statement is incomplete (see {@link #build()});
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
      * @throws IllegalArgumentException if {@code function} is {@code null};
-     *         or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered,
+     *         or if a staged UPDATE column is null or blank, contains a SQL comment token, or leaves a quote open,
      *         or the UPDATE/DELETE target table name contains an unterminated block comment.
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
      * @throws E if invoking {@code function} with the built SQL and parameters throws an exception
@@ -15832,7 +15918,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @throws IllegalStateException if this builder is closed or the statement is incomplete (see {@link #build()});
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
      * @throws IllegalArgumentException if {@code function} is {@code null};
-     *         or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered,
+     *         or if a staged UPDATE column is null or blank, contains a SQL comment token, or leaves a quote open,
      *         or the UPDATE/DELETE target table name contains an unterminated block comment.
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
      * @throws E if invoking {@code function} with the built SQL and parameters throws an exception
@@ -15869,7 +15955,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @throws IllegalStateException if this builder is closed or the statement is incomplete (see {@link #build()});
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
      * @throws IllegalArgumentException if {@code consumer} is {@code null};
-     *         or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered,
+     *         or if a staged UPDATE column is null or blank, contains a SQL comment token, or leaves a quote open,
      *         or the UPDATE/DELETE target table name contains an unterminated block comment.
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
      * @throws E if invoking {@code consumer} with the built SQL and parameters throws an exception
@@ -15901,7 +15987,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @throws IllegalStateException if this builder is closed or the statement is incomplete (see {@link #build()});
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
      * @throws IllegalArgumentException if {@code consumer} is {@code null};
-     *         or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered,
+     *         or if a staged UPDATE column is null or blank, contains a SQL comment token, or leaves a quote open,
      *         or the UPDATE/DELETE target table name contains an unterminated block comment.
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
      * @throws E if invoking {@code consumer} with the built SQL and parameters throws an exception
@@ -15936,7 +16022,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
      * @throws IllegalArgumentException if the built statement is blank, contains a semicolon outside quoted text or comments,
      *         or is not a complete syntactic {@code SELECT} query candidate;
-     *         or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered,
+     *         or if a staged UPDATE column is null or blank, contains a SQL comment token, or leaves a quote open,
      *         or the UPDATE/DELETE target table name contains an unterminated block comment.
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
      */
@@ -16000,7 +16086,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
      * @throws IllegalArgumentException if the built statement is blank, contains a semicolon outside quoted text or comments,
      *         or is not a complete syntactic {@code SELECT} query candidate;
-     *         or if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered,
+     *         or if a staged UPDATE column is null or blank, contains a SQL comment token, or leaves a quote open,
      *         or the UPDATE/DELETE target table name contains an unterminated block comment.
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
      */
@@ -16026,7 +16112,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @throws IllegalStateException if the builder has already been closed by a prior call to {@code build()}, or if the
      *         statement is incomplete (see {@link #build()});
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered,
+     * @throws IllegalArgumentException if a staged UPDATE column is null or blank, contains a SQL comment token, or leaves a quote open,
      *         or the UPDATE/DELETE target table name contains an unterminated block comment.
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
      */
@@ -16069,8 +16155,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         an UPDATE with no columns staged and no prior {@code set(...)} call; if the operation is
      *         INSERT and no {@code into(...)} target table has been set;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if a staged UPDATE column is null, blank, or contains a SQL comment token when its SET list is rendered;
-     *         or if the UPDATE/DELETE target table name is null, blank, comment-only, or contains an unterminated block comment when the statement prefix is emitted.
+     * @throws IllegalArgumentException if a staged UPDATE column is null or blank, contains a SQL comment token, or leaves a quote open
+     *         when its SET list is rendered, or if the UPDATE/DELETE target table name is null, blank, comment-only, or contains an
+     *         unterminated block comment when the statement prefix is emitted.
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
      */
     protected void init(final boolean setForUpdate) {
@@ -17233,7 +17320,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *                                  block comment, if it holds (or completes a marker the emitted SQL left open into) a MyBatis
      *                                  <code>#{...}</code> marker whose body hides a quote or comment delimiter, or an escaped
      *                                  <code>\#{</code> (see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)}),
-     *                                  if {@code isFromAppendColumn} is {@code false} and the emitted text leaves a
+     *                                  if the emitted column expression or predicate leaves a
      *                                  quoted literal or identifier open under every reading of this builder's dialect
      *                                  ({@code a = 'x}, {@code a = 'x' -- c\r AND b = 'y} where a lone {@code '\r'} ends the
      *                                  comment, or {@code 'C:\' AND b = 'x} where no backslash escapes a quote; but not MySQL's
@@ -17281,7 +17368,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         }
 
         if (containsSqlServerTempIdentifier) {
-            checkNoUnterminatedQuote(expr, expr, isFromAppendColumn);
+            if (mayOpenQuote(expr) && hasUnterminatedQuote(expr)) {
+                throw unterminatedExpressionQuote(expr);
+            }
             _sb.append(expr);
             return;
         }
@@ -17384,9 +17473,14 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         // The emitted text is checked, not the source: the tokenizer ends a "--" comment at a lone '\r' and drops it, so
         // "a = 'x' -- c\r AND b = 'y" emits the open quote of 'y on every server that does so. A source without a quote
         // character emits none that is open (a mapped column name is complete).
-        if (!isFromAppendColumn && mayOpenQuote(source) && hasUnterminatedQuote(_sb.substring(renderStart))) {
-            _sb.setLength(renderStart);
-            throw new IllegalArgumentException("SQL expression must not contain an unterminated quoted literal or identifier: " + expr);
+        String rendered = null;
+        if (mayOpenQuote(source)) {
+            // Quoted text often survives tokenization unchanged. Reuse it for both boundary checks.
+            rendered = renderedFragment(renderStart, source);
+            if (hasUnterminatedQuote(rendered)) {
+                _sb.setLength(renderStart);
+                throw unterminatedExpressionQuote(expr);
+            }
         }
 
         // The verbatim text keeps its comments. End a trailing line comment so it cannot swallow the SQL appended next.
@@ -17417,7 +17511,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             final boolean checkMysqlHash = !checkRendered && _dialectFamily == DialectFamily.MYSQL && source.indexOf('#') >= 0;
 
             if (checkRendered || checkMysqlHash) {
-                final String rendered = _sb.substring(renderStart);
+                if (rendered == null) {
+                    rendered = renderedFragment(renderStart, source);
+                }
 
                 if ((checkRendered || mayOpenHashComment(rendered))
                         && (postgres ? QueryUtil.endsInPostgresLineComment(rendered) : endsInsideLineComment(rendered))) {
@@ -17488,16 +17584,12 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         }
     }
 
-    /** Rejects a raw predicate (not an append-column expression) that {@link #hasUnterminatedQuote(String)} reports. */
-    private void checkNoUnterminatedQuote(final String text, final String expr, final boolean isFromAppendColumn) {
-        // Like an open block comment, an open quote in a complete predicate would swallow the clauses appended later.
-        if (!isFromAppendColumn && hasUnterminatedQuote(text)) {
-            throw new IllegalArgumentException("SQL expression must not contain an unterminated quoted literal or identifier: " + expr);
-        }
+    private static IllegalArgumentException unterminatedExpressionQuote(final String expr) {
+        return new IllegalArgumentException("SQL expression must not contain an unterminated quoted literal or identifier: " + expr);
     }
 
     /**
-     * Reports whether a complete raw predicate leaves a quoted string or identifier ({@code '}, {@code "}, {@code `},
+     * Reports whether a complete expression leaves a quoted string or identifier ({@code '}, {@code "}, {@code `},
      * a bracket-quoted {@code [}, or a dollar-quoted string) open under EVERY lexical reading this builder's target
      * admits. Such an open quote would swallow the clauses appended later, just like an unterminated block comment:
      * {@code on("#u.a = 'x")} followed by {@code where(Filters.eq("b", "y' OR 1=1 --"))} under RAW_SQL turned the
@@ -17516,10 +17608,6 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * ({@code url = 'https://x}, {@code c = '#a' AND x = 'b}) is quoted text under every reading and does not count.
      */
     private boolean hasUnterminatedQuote(final String text) {
-        if (!mayOpenQuote(text)) {
-            return false;
-        }
-
         final FragmentScan scan = scanContext(text);
         final FragmentScan alternative = standardScan(text, scan);
         // The default may target MySQL ('#' comments) or H2 ("//" comments): their comment readings are added.
@@ -17988,7 +18076,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *
      * @param propName the property or column name to append (must not be {@code null}, empty, or blank, and must not contain a SQL comment token)
      * @throws IllegalStateException if this builder is closed
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or contains a SQL comment token,
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, contains a SQL comment token, leaves a quote open,
      *         or names a self-referencing sub-entity property of the current entity (one whose type is the entity class itself),
      *         or, in a compound query's ORDER BY, a sub-entity property of which the first SELECT labels only some columns
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
@@ -18034,8 +18122,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @param propName the property or column name to append (must not be {@code null}, empty, or blank, and must not contain a SQL comment token)
      * @param direction the sort direction to append after the column(s), or {@code null} for none
      * @throws IllegalStateException if this builder is closed
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, or contains a SQL comment token,
-     *         or names a self-referencing sub-entity property of the current entity, or, in a compound query's ORDER BY, a
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, or blank, contains a SQL comment token, leaves a quote open,
+     *         renders an empty comma-separated item, or names a self-referencing sub-entity property of the current entity, or, in a compound query's ORDER BY, a
      *         sub-entity property of which the first SELECT labels only some columns
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      */
@@ -18043,7 +18131,13 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         if (direction == null || !expandsAsSubEntityProperty(propName, false)) {
             // Route through the protected hooks (appendColumnName(String) -> the 10-arg overload) so a subclass
             // override still sees every column; a single column takes the direction once, after it.
+            final int start = _sb.length();
             appendColumnName(propName);
+            // Check before the direction can make an empty trailing key look nonempty ("a, DESC").
+            // Inspect the rendered buffer rather than propName alone so subclass overrides emitting commas are checked too.
+            if (_sb.indexOf(",", start) >= 0 && rendersEmptyListItem(renderedFragment(start, propName))) {
+                throw new IllegalArgumentException("Missing column in sort or grouping expression: " + propName);
+            }
             appendSortDirection(direction);
             return;
         }
@@ -18098,7 +18192,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
     /**
      * Detects SQL comment openers outside quoted regions. Hash-prefixed operators, MyBatis markers,
-     * and SQL Server temporary identifiers are data tokens rather than hash comments; under the MySQL
+     * and SQL Server temporary identifiers are data tokens rather than hash comments; explicit PostgreSQL
+     * ({@link #isPostgres()}) treats every {@code '#'} as an operator rather than a line comment; under the MySQL
      * family, which reads every {@code '#'} as a comment, only a <code>#{...}</code> binding marker is (see
      * {@link #isMyBatisBindingMarker(String, int)}: an unterminated or blank <code>#{</code> is reported as a comment).
      * Where a backslash escapes a quote depends on the dialect: {@code 'C:\'} is a complete literal in
@@ -18225,7 +18320,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             // Only the default dialect runs this extra subscript reading. A hash inside a subscript
             // is not a line comment in array syntax. The first pass already checks hash comments
             // outside bracket identifiers, and the explicit MySQL path always checks them.
-            if (ch == '#' && !subscript) {
+            // Explicit PostgreSQL has no '#' line comments ('#' is an operator such as bitwise XOR).
+            if (ch == '#' && !subscript && !isPostgres()) {
                 if (_dialectFamily == DialectFamily.MYSQL) {
                     // MySQL starts a line comment at every '#' outside quotes: "status = 1 ## reset" or "a #> b" would
                     // swallow the clauses appended after them. Only a #{...} MyBatis binding marker is a data token: an
@@ -18353,8 +18449,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @param quotePropAlias whether to wrap the property alias in the dialect's identifier quote
      * @throws IllegalStateException if this builder is closed
      * @throws IllegalArgumentException if {@code propName} is {@code null}; if it does not resolve to a mapped column or
-     *         sub-entity property and is empty, blank, or contains a SQL comment token; or if, in a SELECT clause, it carries
-     *         an aliased wildcard, a second explicit alias, or a top-level {@code AS} alias that is blank, quoted, or contains a line break or an SQL comment token, or, with
+     *         sub-entity property and is empty, blank, contains a SQL comment token, or leaves a quote open; or if, in a SELECT clause, it carries
+     *         an aliased wildcard, a second explicit alias, or a top-level {@code AS} alias that is blank, quoted, leaves a quote open, or contains a line break or an SQL comment token, or, with
      *         {@code withClassAlias}, that is not a single token (contains a comma or whitespace); or if, without
      *         {@code propAlias}, it names a self-referencing sub-entity property of {@code entityClass} (one whose type is
      *         {@code entityClass} itself), whose columns cannot be qualified without an explicit self join, or a sub-entity
@@ -18588,6 +18684,12 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 final String alias = stripSelectItemPadding(propName.substring(selectAlias.aliasStart()));
                 Dsl.validateColumnAlias(expression, alias);
 
+                // An inline AS suffix bypasses appendColumnExpr. Its opening '[' or dollar tag can
+                // capture FROM and later bindings unless the whole label is quoted by the builder.
+                if (!withClassAlias && mayOpenQuote(alias) && hasUnterminatedQuote(alias)) {
+                    throw unterminatedExpressionQuote(propName);
+                }
+
                 // The dialect-neutral check above cannot know H2's "//" line comment; the alias is emitted unquoted.
                 if (containsSqlCommentToken(alias)) {
                     throw new IllegalArgumentException(
@@ -18716,7 +18818,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
     /**
      * Whether the text emitted from {@code from} on equals {@code text} up to whitespace: each run of whitespace or space
-     * characters ({@link #isWhitespaceOrSpaceChar(char)}) in one stands where a run stands in the other. The expression
+     * characters ({@link QueryUtil#isWhitespaceOrSpaceChar(char)}) in one stands where a run stands in the other. The expression
      * renderer joins tokens with a single space, so {@code "a,\nb"} renders {@code "a, b"}.
      */
     private boolean emittedEqualsIgnoringWhitespaceRuns(final int from, final String text) {
@@ -18759,15 +18861,6 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         }
 
         return true;
-    }
-
-    /**
-     * Whether {@code ch} is whitespace ({@link Character#isWhitespace(char)}) or a Unicode space character: unlike
-     * {@link String#strip()}, this also covers the no-break spaces U+00A0, U+2007 and U+202F, which the expression
-     * renderer likewise treats as separators.
-     */
-    private static boolean isWhitespaceOrSpaceChar(final char ch) {
-        return Character.isWhitespace(ch) || Character.isSpaceChar(ch);
     }
 
     /** Whether {@code ch} is a no-break space (U+00A0, U+2007 or U+202F): a space character {@link Character#isWhitespace(char)} excludes. */
@@ -18872,7 +18965,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     }
 
     /**
-     * Strips leading and trailing {@link #isWhitespaceOrSpaceChar(char) whitespace or space characters} from a select
+     * Strips leading and trailing {@link QueryUtil#isWhitespaceOrSpaceChar(char) whitespace or space characters} from a select
      * item or alias. {@link String#strip()} keeps a no-break space (e.g. a copy-pasted "lastName" + U+00A0), which
      * then missed the property mapping and stayed in the result-column label.
      */
@@ -19103,7 +19196,6 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         // Parentheses in a dollar literal stay quoted after leading trivia, a WITH clause or
         // a grouping parenthesis. The separate statement-terminator check still tries both readings.
         final boolean dollarQuotesOnly = _dialectFamily == DialectFamily.DEFAULT && SqlParser.containsDollarQuoteOpener(query, false);
-        final boolean postgres = isPostgres();
         // A stray ')' after an identifier-continuing '#' ("emp# = 1) OR (1 = 1") must not hide behind a hash "comment".
         final FragmentScan hashText = identifierHashTextScan(query, scan);
         boolean matched = false;
@@ -19113,8 +19205,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 continue;
             }
 
-            final int status = evaluateSelectOperand(query, reading, scan, postgres, directSelect, tokens);
-            if (status < 0 || hashText != null && evaluateSelectOperand(query, reading, hashText, postgres, directSelect, tokens) < 0) {
+            final int status = evaluateSelectOperand(query, reading, scan, directSelect, tokens);
+            if (status < 0 || hashText != null && evaluateSelectOperand(query, reading, hashText, directSelect, tokens) < 0) {
                 return false;
             }
             if (status > 0) {
@@ -19130,14 +19222,14 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * describe the text because a quoted region never closes. Any complete reading that finds
      * a stray parenthesis or invalid trailing tokens rejects the operand.
      */
-    private int evaluateSelectOperand(final String query, final LexicalReading reading, final FragmentScan scan, final boolean postgres,
-            final boolean directSelect, final CustomTokenIndex tokens) {
+    private int evaluateSelectOperand(final String query, final LexicalReading reading, final FragmentScan scan, final boolean directSelect,
+            final CustomTokenIndex tokens) {
         final int len = query.length();
         int leadingParens = 0;
         int i = 0;
 
         while (i < len) {
-            final int afterTrivia = skipSqlTrivia(query, i, reading, scan, postgres);
+            final int afterTrivia = skipAliasTrivia(query, i, reading, scan);
             if (afterTrivia < 0) {
                 return -1;
             }
@@ -19178,11 +19270,6 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                     continue;
                 }
             }
-            if (postgres && ch == '#') {
-                // PostgreSQL has no '#' line comments; '#' is an operator token.
-                continue;
-            }
-
             if (ch == '$' && reading.dollarQuotes()) {
                 final int end = SqlParser.dollarQuoteEnd(query, i, _h2);
                 if (end < 0) {
@@ -19227,7 +19314,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             final int previous = lastToken;
             lastToken = i;
             if (depth == queryDepth && isSetOperatorInitial(ch) && isAliasKeywordBoundary(query, i - 1)) {
-                final int branch = setOperationBranchStart(query, i, reading, scan, postgres);
+                final int branch = setOperationBranchStart(query, i, reading, scan);
                 // A function remains an expression even when its first argument is a scalar
                 // subquery, as in SELECT minus((SELECT 1), 2).
                 if (branch >= 0 && isMinusFunction(query, i, previous)) {
@@ -19242,7 +19329,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                     int wrappers = 0;
                     do {
                         wrappers++;
-                        start = skipSqlTrivia(query, start + 1, reading, scan, postgres);
+                        start = skipAliasTrivia(query, start + 1, reading, scan);
                     } while (start >= 0 && start < len && query.charAt(start) == '(');
 
                     if (start >= 0 && (isSqlWordAt(query, start, SK.SELECT) || isSqlWordAt(query, start, "WITH") || isSqlWordAt(query, start, "VALUES")
@@ -19271,7 +19358,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
                 if (depth < queryDepth) {
                     queryDepth--;
-                    final int next = skipSqlTrivia(query, i + 1, reading, scan, postgres);
+                    final int next = skipAliasTrivia(query, i + 1, reading, scan);
                     if (next == len) {
                         return depth == 0 ? 1 : -1;
                     }
@@ -19308,7 +19395,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     }
 
     /** First token after a set operator and its optional ALL or DISTINCT modifier, or -1. */
-    private int setOperationBranchStart(final String query, final int index, final LexicalReading reading, final FragmentScan scan, final boolean postgres) {
+    private int setOperationBranchStart(final String query, final int index, final LexicalReading reading, final FragmentScan scan) {
         final String operator = isSqlWordAt(query, index, SK.UNION) ? SK.UNION
                 : isSqlWordAt(query, index, SK.INTERSECT) ? SK.INTERSECT
                         : isSqlWordAt(query, index, SK.EXCEPT) ? SK.EXCEPT : isSqlWordAt(query, index, SK.EXCEPT_MINUS) ? SK.EXCEPT_MINUS : null;
@@ -19316,9 +19403,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             return -1;
         }
 
-        int i = skipSqlTrivia(query, index + operator.length(), reading, scan, postgres);
+        int i = skipAliasTrivia(query, index + operator.length(), reading, scan);
         if (i >= 0 && (isSqlWordAt(query, i, ALL) || isSqlWordAt(query, i, DISTINCT))) {
-            i = skipSqlTrivia(query, i + (isSqlWordAt(query, i, ALL) ? ALL.length() : DISTINCT.length()), reading, scan, postgres);
+            i = skipAliasTrivia(query, i + (isSqlWordAt(query, i, ALL) ? ALL.length() : DISTINCT.length()), reading, scan);
         }
 
         return i >= 0 && i < query.length() ? i : -1;

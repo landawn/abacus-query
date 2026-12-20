@@ -259,10 +259,17 @@ public abstract class AbstractCondition implements Condition {
      * This check recognizes builder clauses. A leading {@code SELECT} or {@code FROM} does not by itself
      * make an expression a clause, and callers remain responsible for the SQL syntax.
      * An unquoted identifier spelled like a one-word clause keyword (for example a column named {@code offset})
-     * is not a clause when a comparison or predicate operator follows it ({@code offset > 5}, {@code offset <=> 5},
-     * {@code offset !~ 'x'}, {@code minus IS NULL}, {@code offset NOT IN (1, 2)}, {@code offset REGEXP 'x'},
-     * {@code offset SIMILAR TO 'x'}, {@code offset LIKE'x%'}) or when an array subscript is glued to it
-     * ({@code minus[1] + 2 > 0}); in any other position it is classified as a clause,
+     * is not a clause when a comparison, Boolean, containment, JSON, or predicate operator follows it
+     * ({@code offset > 5}, {@code offset <=> 5}, {@code offset !~ 'x'}, {@code minus IS NULL},
+     * {@code offset NOT IN (1, 2)}, {@code offset REGEXP 'x'}, {@code minus MATCH 'abc'},
+     * {@code offset SIMILAR TO 'x'}, {@code offset LIKE'x%'}, {@code minus ISNULL}, {@code minus NOTNULL},
+     * {@code minus AND enabled}, {@code minus OR enabled}, {@code minus XOR flag}, {@code minus && tags},
+     * {@code minus @> tags}, {@code minus <@ tags}, {@code minus @@ query}, {@code minus @? '$.id'},
+     * {@code minus ? 'key'}, {@code minus ?| keys}, {@code minus ?& keys}) or when an array subscript is glued to it
+     * ({@code minus[1] + 2 > 0}). Row counts such as {@code OFFSET ISNULL(@skip, 0) ROWS},
+     * {@code OFFSET @@ROWCOUNT ROWS}, {@code OFFSET match ROWS}, {@code LIMIT ? LOCK IN SHARE MODE},
+     * {@code LIMIT ? WITH TIES}, {@code LIMIT ? FORMAT JSON}, and {@code LIMIT ? SETTINGS max_threads=2}
+     * still introduce clauses. In other positions it is classified as a clause,
      * so quote such an identifier ({@code "offset"}) when in doubt. {@code WHERE}, {@code HAVING}, {@code UNION} and
      * {@code JOIN}, which are reserved in every database, always start a clause ({@code WHERE ~ flags & 4 = 0}).
      *
@@ -352,8 +359,31 @@ public abstract class AbstractCondition implements Condition {
             final int secondTokenStart = SqlParser.nextTokenEndIndex(literal, 0);
             final String rawSecondToken = SqlParser.nextToken(literal, secondTokenStart);
 
+            final boolean limit = equalsAsciiIgnoreCase("LIMIT", firstToken);
+            final boolean pagination = limit || equalsAsciiIgnoreCase("OFFSET", firstToken);
+
             if (rawFirstToken.length() == firstToken.length()) {
-                if (position != ExpressionPosition.PREDICATE && continuesScalarExpression(literal, firstToken, rawSecondToken, secondTokenStart, position)) {
+                if ("?".equals(rawSecondToken) || "@@".equals(rawSecondToken) || equalsAsciiIgnoreCase("ISNULL", rawSecondToken)) {
+                    // A JSON key makes '?' a binary predicate even in a WHERE expression. In
+                    // OFFSET ? ROWS the same token binds a row count and must stay a clause.
+                    final int operatorEnd = SqlParser.nextTokenEndIndex(literal, secondTokenStart);
+                    final String key = SqlParser.nextToken(literal, operatorEnd);
+                    if (equalsAsciiIgnoreCase("ISNULL", rawSecondToken)) {
+                        // SQL Server can compute a count with ISNULL(...). SQLite's postfix ISNULL takes no arguments.
+                        return pagination && "(".equals(key);
+                    }
+                    if ("@@".equals(rawSecondToken)) {
+                        // @@ROWCOUNT can be a count, but @@to_tsquery(...) is a text search operator and a function.
+                        if (!pagination || operatorEnd == literal.length() || !Character.isUnicodeIdentifierPart(literal.codePointAt(operatorEnd))) {
+                            return false;
+                        }
+                        final String next = SqlParser.nextToken(literal, SqlParser.nextTokenEndIndex(literal, operatorEnd));
+                        return !"(".equals(next)
+                                && (position == ExpressionPosition.PREDICATE || hasClauseOperand(literal, firstToken, rawSecondToken, position));
+                    }
+                    return !canFollowJsonQuestionOperator(key) || pagination && followsPaginationCount(literal, operatorEnd, key, limit);
+                }
+                if (position != ExpressionPosition.PREDICATE && continuesScalarExpression(literal, firstToken, rawSecondToken, position)) {
                     return false;
                 }
                 // A direction or list separator identifies an unreserved column name. Keep
@@ -369,7 +399,7 @@ public abstract class AbstractCondition implements Condition {
             // outside Oracle) can be an unquoted column name. Directly followed by a comparison or predicate
             // operator ("offset > 5", "minus IS NULL", "offset REGEXP 'x'") it is an identifier: no clause keyword
             // is ever followed by one (see isPredicateOperatorToken for the ambiguous cases).
-            return !isPredicateOperatorToken(literal, rawSecondToken, secondTokenStart);
+            return !isPredicateOperatorToken(literal, rawSecondToken, secondTokenStart, pagination, limit);
         }
 
         // Neither a one-word clause nor the head of a multi-word one ("ORDER" of ORDER BY): no later token can make
@@ -429,9 +459,70 @@ public abstract class AbstractCondition implements Condition {
         return false;
     }
 
+    /**
+     * Guards {@link ParsedSql#canFollowJsonQuestionOperator(String)} against an unpaired UTF-16 surrogate right
+     * after {@code ':'} so {@link #isClause(Condition)} can classify arbitrary {@link SqlExpression} literals
+     * without throwing.
+     */
+    private static boolean canFollowJsonQuestionOperator(final String token) {
+        if (token.length() >= 2 && token.charAt(0) == ':' && hasUnpairedSurrogateAt(token, 1)) {
+            return false;
+        }
+        return ParsedSql.canFollowJsonQuestionOperator(token);
+    }
+
+    private static boolean hasUnpairedSurrogateAt(final String text, final int index) {
+        final char ch = text.charAt(index);
+        return Character.isLowSurrogate(ch)
+                || Character.isHighSurrogate(ch) && (index + 1 >= text.length() || !Character.isLowSurrogate(text.charAt(index + 1)));
+    }
+
+    /** A name such as LOCK can be a JSON key. Only the clause following a row count resolves the ambiguity. */
+    private static boolean followsPaginationCount(final String literal, final int start, final String word, final boolean limit) {
+        if (!limit && (equalsAsciiIgnoreCase("ROW", word) || equalsAsciiIgnoreCase("ROWS", word))) {
+            return true;
+        }
+        if (equalsAsciiIgnoreCase("WITH", word) || equalsAsciiIgnoreCase("LOCK", word) || equalsAsciiIgnoreCase("FORMAT", word)
+                || equalsAsciiIgnoreCase("SETTINGS", word)) {
+            final int end = SqlParser.nextTokenEndIndex(literal, start);
+            final String next = SqlParser.nextToken(literal, end);
+            if (equalsAsciiIgnoreCase("WITH", word)) {
+                return equalsAsciiIgnoreCase("TIES", next);
+            }
+            if (equalsAsciiIgnoreCase("LOCK", word)) {
+                if (!equalsAsciiIgnoreCase("IN", next)) {
+                    return false;
+                }
+                final int inEnd = SqlParser.nextTokenEndIndex(literal, end);
+                if (!equalsAsciiIgnoreCase("SHARE", SqlParser.nextToken(literal, inEnd))) {
+                    return false;
+                }
+                final int shareEnd = SqlParser.nextTokenEndIndex(literal, inEnd);
+                return equalsAsciiIgnoreCase("MODE", SqlParser.nextToken(literal, shareEnd));
+            }
+            // Reject word predicate operators (ISNULL, NOTNULL, ILIKE, REGEXP, MATCH, SIMILAR TO, ...)
+            // that ParsedSql.canFollowJsonQuestionOperator allows as identifier-like keys.
+            return !next.isEmpty() && Character.isUnicodeIdentifierStart(next.codePointAt(0)) && canFollowJsonQuestionOperator(next)
+                    && !isPredicateOperatorToken(literal, next, end, false, false);
+        }
+        return false;
+    }
+
+    /** Whether {@code word} (at {@code start} in {@code literal}) starts a clause that follows a LIMIT/OFFSET count. */
+    private static boolean continuesPaginationClause(final String literal, final int start, final String word, final boolean limit) {
+        if (equalsAsciiIgnoreCase("FOR", word)) {
+            return true;
+        }
+        if (limit ? equalsAsciiIgnoreCase("OFFSET", word)
+                : equalsAsciiIgnoreCase("LIMIT", word) || equalsAsciiIgnoreCase("ROW", word) || equalsAsciiIgnoreCase("ROWS", word)
+                        || equalsAsciiIgnoreCase("FETCH", word)) {
+            return true;
+        }
+        return followsPaginationCount(literal, start, word, limit);
+    }
+
     /** Distinguishes a scalar expression starting with an unreserved identifier such as {@code offset} from a clause. */
-    private static boolean continuesScalarExpression(final String literal, final String keyword, final String token, final int tokenStart,
-            final ExpressionPosition position) {
+    private static boolean continuesScalarExpression(final String literal, final String keyword, final String token, final ExpressionPosition position) {
         if ("(".equals(token) || "+".equals(token) || "-".equals(token)) {
             return !hasClauseOperand(literal, keyword, token, position);
         }
@@ -442,19 +533,9 @@ public abstract class AbstractCondition implements Condition {
         }
 
         return switch (token) {
-            case "::", "<<", ">>", "#>", "#>>", "#-", "@>", "<@", "@@", "@?", "?|", "?&" -> true;
-            case "?" -> {
-                final String key = SqlParser.nextToken(literal, SqlParser.nextTokenEndIndex(literal, tokenStart));
-                // FIRST, LAST, NEXT and ROWS can name text columns. Only a pagination
-                // clause can give the marker a row count suffix, as in OFFSET ? ROWS.
-                final boolean rowCount = (equalsAsciiIgnoreCase("OFFSET", keyword) || equalsAsciiIgnoreCase("LIMIT", keyword))
-                        && (equalsAsciiIgnoreCase("ROW", key) || equalsAsciiIgnoreCase("ROWS", key));
-                yield !rowCount && ParsedSql.canFollowJsonQuestionOperator(key);
-            }
-            // A Boolean column can be a complete operand without an explicit comparison.
+            case "::", "<<", ">>", "#>", "#>>", "#-" -> true;
             default -> equalsAsciiIgnoreCase("COLLATE", token) || equalsAsciiIgnoreCase("AT", token) || equalsAsciiIgnoreCase("DIV", token)
-                    || equalsAsciiIgnoreCase("MOD", token) || equalsAsciiIgnoreCase("AND", token) || equalsAsciiIgnoreCase("OR", token)
-                    || equalsAsciiIgnoreCase("XOR", token) || equalsAsciiIgnoreCase("ISNULL", token) || equalsAsciiIgnoreCase("NOTNULL", token);
+                    || equalsAsciiIgnoreCase("MOD", token);
         };
     }
 
@@ -487,9 +568,7 @@ public abstract class AbstractCondition implements Condition {
                 if (",".equals(word)) {
                     return position != ExpressionPosition.SORT_KEY && limit && afterValue;
                 }
-                if (afterValue && (equalsAsciiIgnoreCase("FOR", word) || (limit ? equalsAsciiIgnoreCase("OFFSET", word)
-                        : equalsAsciiIgnoreCase("LIMIT", word) || equalsAsciiIgnoreCase("ROW", word) || equalsAsciiIgnoreCase("ROWS", word)
-                                || equalsAsciiIgnoreCase("FETCH", word)))) {
+                if (afterValue && continuesPaginationClause(literal, cursor.startIndex(), word, limit)) {
                     return true;
                 }
                 // An operator can introduce a column named "rows" or "offset". Look at the end
@@ -553,11 +632,12 @@ public abstract class AbstractCondition implements Condition {
      * {@code tokenStart} in {@code literal}) is a comparison or predicate operator: a symbolic comparison
      * ({@code =}, {@code ==}, {@code !=}, {@code <>}, {@code <}, {@code <=}, {@code >}, {@code >=}, {@code <=>},
      * {@code ^=}, {@code !<}, {@code !>}, {@code ~}, {@code !~}, {@code ~*}, {@code !~*}), {@code IS}, {@code IN},
-     * {@code LIKE}, {@code ILIKE}, {@code BETWEEN}, {@code REGEXP}, {@code RLIKE}, {@code GLOB}, {@code SIMILAR TO},
+     * a Boolean, containment or JSON operator, {@code ISNULL}, {@code NOTNULL}, {@code LIKE}, {@code ILIKE},
+     * {@code BETWEEN}, {@code REGEXP}, {@code RLIKE}, {@code GLOB}, {@code MATCH}, {@code SIMILAR TO},
      * or the {@code NOT} form of one of the word predicates ({@code NOT IN}, {@code NOT REGEXP}, …). A word operator
      * glued to a quoted operand ({@code LIKE'x%'}, which the tokenizer returns as one token) is recognized as well.
      */
-    private static boolean isPredicateOperatorToken(final String literal, String token, int tokenStart) {
+    private static boolean isPredicateOperatorToken(final String literal, String token, int tokenStart, final boolean pagination, final boolean limit) {
         boolean afterNot = false;
         boolean negate = false;
 
@@ -576,7 +656,7 @@ public abstract class AbstractCondition implements Condition {
 
             final boolean gluedOperand = word.length() < token.length();
             switch (word.toUpperCase(Locale.ROOT)) {
-                case "=", "==", "!=", "<>", "<", "<=", ">", ">=", "<=>", "^=", "!<", "!>", "!~", "~*", "!~*", "IS":
+                case "=", "==", "!=", "<>", "<", "<=", ">", ">=", "<=>", "^=", "!<", "!>", "!~", "~*", "!~*", "IS", "ISNULL", "NOTNULL", "AND", "OR", "XOR", "&&", "@>", "<@", "@?", "?|", "?&":
                     return !afterNot != negate;
 
                 case "~": {
@@ -589,7 +669,7 @@ public abstract class AbstractCondition implements Condition {
                 case "IN", "LIKE", "ILIKE", "BETWEEN":
                     return !negate;
 
-                case "REGEXP", "RLIKE", "GLOB": {
+                case "REGEXP", "RLIKE", "GLOB", "MATCH": {
                     // These can also be column names. Each needs a nonempty operand that is not itself an
                     // operator. Accumulate the negations instead of recursing once per ambiguous token.
                     if (gluedOperand) {
@@ -599,6 +679,12 @@ public abstract class AbstractCondition implements Condition {
                     token = SqlParser.nextToken(literal, tokenStart);
                     if (token.isEmpty()) {
                         return negate;
+                    }
+                    // Directly after LIMIT/OFFSET (not after NOT or a chained operator), a pagination
+                    // continuation means this word is the row-count identifier (e.g. "OFFSET match ROWS",
+                    // "LIMIT match OFFSET 10", "LIMIT match FOR UPDATE", "LIMIT match, 10"), not an operator.
+                    if (pagination && !afterNot && !negate && (limit && ",".equals(token) || continuesPaginationClause(literal, tokenStart, token, limit))) {
+                        return false;
                     }
                     negate = !negate;
                     afterNot = false;
@@ -2093,14 +2179,14 @@ public abstract class AbstractCondition implements Condition {
      *
      * @param propNames the array of property names (must not be {@code null} or empty and must not contain {@code null}, empty, blank, or comment-only elements, nor elements that end inside an unterminated block comment)
      * @return a comma-separated string of property names suitable for use in a sort/grouping clause
-     * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements or an element that ends inside an unterminated block comment,
+     * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements, an element that ends inside an unterminated block comment or contains an empty comma-separated item,
      *                                  or contains the same property name more than once
      */
     protected static String createSortSpec(final String... propNames) {
         N.checkArgNotEmpty(propNames, cs.propNames);
 
         if (propNames.length == 1) {
-            checkPropName(propNames[0]);
+            checkSortPropName(propNames[0]);
             return QueryUtil.terminateLineComment(propNames[0]);
         }
 
@@ -2128,7 +2214,7 @@ public abstract class AbstractCondition implements Condition {
      * @param propNames collection of property names (must not be {@code null} or empty and must not contain {@code null}, empty, blank, or comment-only elements, nor elements that end inside an unterminated block comment)
      * @return a comma-separated string of property names suitable for use in a sort/grouping clause
      * @throws IllegalArgumentException if {@code propNames} is {@code null}/empty, yields no elements when iterated,
-     *                                  or contains {@code null}, empty, blank, or comment-only elements or an element that ends inside an unterminated block comment,
+     *                                  or contains {@code null}, empty, blank, or comment-only elements, an element that ends inside an unterminated block comment or contains an empty comma-separated item,
      *                                  or contains the same property name more than once
      */
     protected static String createSortSpec(final Collection<String> propNames) {
@@ -2142,7 +2228,7 @@ public abstract class AbstractCondition implements Condition {
         }
 
         final String first = it.next();
-        checkPropName(first);
+        checkSortPropName(first);
 
         if (!it.hasNext()) {
             return QueryUtil.terminateLineComment(first);
@@ -2173,10 +2259,10 @@ public abstract class AbstractCondition implements Condition {
      * @param propName the property name (must not be {@code null}, empty, blank, comment-only, or end inside an unterminated block comment)
      * @param direction the sort direction (must not be {@code null})
      * @return a string of the form {@code "propName direction"} suitable for a sort/grouping clause
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, or comment-only, ends inside an unterminated block comment, or {@code direction} is {@code null}
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, or comment-only, ends inside an unterminated block comment, contains an empty comma-separated item, or {@code direction} is {@code null}
      */
     protected static String createSortSpec(final String propName, final SortDirection direction) {
-        checkPropName(propName);
+        checkSortPropName(propName);
 
         if (direction == null) {
             throw new IllegalArgumentException("direction must not be null");
@@ -2198,7 +2284,7 @@ public abstract class AbstractCondition implements Condition {
      * @param direction the sort direction to apply to all properties (must not be {@code null})
      * @return a comma-separated string of {@code "propName direction"} entries
      * @throws IllegalArgumentException if {@code propNames} is {@code null}/empty, yields no elements when iterated,
-     *                                  or contains {@code null}, empty, blank, or comment-only elements or an element that ends inside an unterminated block comment,
+     *                                  or contains {@code null}, empty, blank, or comment-only elements, an element that ends inside an unterminated block comment or contains an empty comma-separated item,
      *                                  or contains the same property name more than once, or if {@code direction} is {@code null}
      */
     protected static String createSortSpec(final Collection<String> propNames, final SortDirection direction) {
@@ -2211,7 +2297,7 @@ public abstract class AbstractCondition implements Condition {
 
         for (final String propName : propNames) {
             if (count == 0) {
-                checkPropName(propName);
+                checkSortPropName(propName);
                 first = propName;
             } else {
                 if (seen == null) {
@@ -2261,7 +2347,7 @@ public abstract class AbstractCondition implements Condition {
      *               nor end inside an unterminated block comment, and entries and values must not be {@code null})
      * @return a comma-separated string of {@code "propName direction"} entries in map iteration order
      * @throws IllegalArgumentException if {@code orders} is {@code null}/empty, yields no entries when iterated, contains a {@code null} entry,
-     *                                  {@code null}, empty, blank, or comment-only keys, keys that end inside an unterminated block comment, {@code null} values,
+     *                                  {@code null}, empty, blank, or comment-only keys, keys that end inside an unterminated block comment or contain an empty comma-separated item, {@code null} values,
      *                                  or two distinct keys that name the same property once surrounding whitespace / control padding is ignored
      *                                  (such as {@code "a"} and {@code " a"})
      */
@@ -2545,27 +2631,15 @@ public abstract class AbstractCondition implements Condition {
     /**
      * Appends membership bindings in encounter order. A subclass of {@link Binary} can report a membership operator
      * for an ordinary collection, so the constructor may never have examined the elements.
-     *
-     * @return whether these bindings can be reused across calls
      */
-    static boolean appendMembershipParameters(final List<Object> out, final Collection<?> values) {
-        boolean reusable = true;
-
+    static void appendMembershipParameters(final List<Object> out, final Collection<?> values) {
         for (final Object value : values) {
             if (value instanceof final Condition condition) {
-                if (!(condition instanceof SqlExpression)) {
-                    appendParametersOf(condition, out);
-                    reusable = false;
-                }
-            } else if (isSnapshotMutableValue(value)) {
-                out.add(snapshotMutableValue(value));
-                reusable = false;
+                appendParametersOf(condition, out);
             } else {
-                out.add(value);
+                out.add(snapshotMutableValue(value));
             }
         }
-
-        return reusable;
     }
 
     /** An owned array and the results of validating its elements in a single pass. */
@@ -2629,14 +2703,28 @@ public abstract class AbstractCondition implements Condition {
     }
 
     /**
+     * Validates one property name of a sort or grouping specification: in addition to {@link #checkPropName(String)},
+     * rejects any top-level comma-separated item that has no non-comment content (such as {@code "a,"} or
+     * {@code "a, , b"}), so appending a {@link SortDirection} cannot mask an empty trailing item as {@code "a, DESC"}.
+     */
+    private static void checkSortPropName(final String propName) {
+        checkPropName(propName);
+
+        if (propName.indexOf(',') >= 0 && QueryUtil.hasEmptySortListItem(propName)) {
+            throw new IllegalArgumentException("Missing column in sort or grouping expression: " + propName);
+        }
+    }
+
+    /**
      * Validates one property and direction pair of a sort specification.
      *
      * @param propName the property name
      * @param direction the direction associated with the property
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, or comment-only, ends inside an unterminated block comment, or if {@code direction} is {@code null}
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, or comment-only, ends inside an unterminated block comment,
+     *                                  contains an empty comma-separated item, or if {@code direction} is {@code null}
      */
     static void checkSortEntry(final String propName, final SortDirection direction) {
-        checkPropName(propName);
+        checkSortPropName(propName);
 
         if (direction == null) {
             throw new IllegalArgumentException("SortDirection for '" + propName + "' must not be null");
@@ -2651,10 +2739,10 @@ public abstract class AbstractCondition implements Condition {
      *
      * @param seen the names accepted so far
      * @param propName the property name
-     * @throws IllegalArgumentException if {@code propName} is invalid (see {@link #checkPropName(String)}) or already in {@code seen}
+     * @throws IllegalArgumentException if {@code propName} is invalid (see {@link #checkPropName(String)}), contains an empty comma-separated item, or is already in {@code seen}
      */
     private static void checkDistinctPropName(final Set<String> seen, final String propName) {
-        checkPropName(propName);
+        checkSortPropName(propName);
 
         if (!seen.add(sortKey(propName))) {
             throw new IllegalArgumentException("Duplicate property name: " + propName);

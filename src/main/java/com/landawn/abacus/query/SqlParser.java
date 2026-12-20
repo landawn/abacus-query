@@ -401,6 +401,14 @@ public final class SqlParser {
      * Creates an instance-scoped tokenizer. The supplied immutable configuration is retained and
      * never changes process-wide parsing behavior.
      *
+     * <p><b>Usage example</b></p>
+     * <pre>{@code
+     * var config = SqlParser.TokenizerConfig.builder().withSeparator("+~+").build();
+     * var tokenizer = SqlParser.tokenizer(config);
+     * tokenizer.tokenize("a+~+b"); // ["a", "+~+", "b"]
+     * SqlParser.tokenize("a+~+b"); // ["a", "+", "~", "+", "b"]
+     * }</pre>
+     *
      * @param tokenizerConfig the tokenizer configuration; must not be {@code null}
      * @return a tokenizer bound to the supplied configuration
      * @throws IllegalArgumentException if {@code tokenizerConfig} is {@code null}
@@ -797,6 +805,13 @@ public final class SqlParser {
              * {@code SELECT delete FROM t} or MySQL's {@code SELECT IF(a, 1, 2)} can be rejected.
              * Batch splitting is off by default.</p>
              *
+             * <p><b>Usage example</b></p>
+             * <pre>{@code
+             * var config = SqlParser.TokenizerConfig.builder().withSemicolonlessBatches(true).build();
+             * var batch = SqlParser.tokenizer(config);
+             * batch.isSyntacticallyReadQuery("SELECT 1 DELETE FROM orders"); // false
+             * }</pre>
+             *
              * @param enabled {@code true} to split semicolon-less batches at their statement verbs
              * @return this builder
              */
@@ -924,8 +939,18 @@ public final class SqlParser {
 
         /**
          * Creates a cursor using this tokenizer's immutable separator configuration.
-         * Each cursor owns its position and lexical context; creating or advancing one never
-         * changes this tokenizer or another cursor.
+         * Each cursor owns its position and lexical context. Advancing one cursor leaves other
+         * cursors unchanged. Use the half-open source range to read a token without copying it.
+         *
+         * <p><b>Usage example</b></p>
+         * <pre>{@code
+         * var config = SqlParser.TokenizerConfig.builder().withSeparator("+~+").build();
+         * var cursor = SqlParser.tokenizer(config).cursor("a+~+b");
+         * while (cursor.next()) {
+         *     System.out.println(cursor.startIndex() + ".." + cursor.endIndex());
+         * }
+         * // Prints 0..1, 1..4 and 4..5 on separate lines.
+         * }</pre>
          *
          * @param sql the SQL statement to scan; must not be {@code null}
          * @return a new cursor positioned before the first token
@@ -4083,7 +4108,7 @@ public final class SqlParser {
                     if (memoized && !crossedLineComment && !hashClassification) {
                         // The walk started inside this comment if no line break separates its start from `left`
                         // (looked up within a short stretch only, which is all that such a walk skips in practice).
-                        recordRestarts = start - left <= 32 && !containsLineBreak(str, left + 1, start + 1);
+                        recordRestarts = start - left <= 32 && !QueryUtil.containsLineBreak(str, left + 1, start + 1);
                     }
 
                     left = commentIndex - 1;
@@ -7742,7 +7767,7 @@ public final class SqlParser {
         return tagEnd == index + 1 ? "$$" : sql.substring(index, tagEnd + 1);
     }
 
-    private static boolean isDollarQuoteTagBody(final String sql, final int start, final int end) {
+    static boolean isDollarQuoteTagBody(final String sql, final int start, final int end) {
         if (start == end) {
             return true;
         }
@@ -7786,6 +7811,17 @@ public final class SqlParser {
                 return -1;
             }
         }
+        return dollarQuoteTagEndAtBoundary(sql, index);
+    }
+
+    /**
+     * Reads the opening {@code $tag$} of a PostgreSQL dollar quote starting at {@code index}, assuming the caller has
+     * already verified that {@code index} lies at a token boundary (for example immediately after a closing dollar tag).
+     */
+    static int dollarQuoteTagEndAtBoundary(final String sql, final int index) {
+        if (index >= sql.length() || sql.charAt(index) != '$') {
+            return -1;
+        }
         int tagEnd = index + 1;
         if (tagEnd < sql.length() && isDollarQuoteTagStart(sql.charAt(tagEnd))) {
             do {
@@ -7793,6 +7829,14 @@ public final class SqlParser {
             } while (tagEnd < sql.length() && (isDollarQuoteTagStart(sql.charAt(tagEnd)) || isAsciiDigit(sql.charAt(tagEnd))));
         }
         return tagEnd < sql.length() && sql.charAt(tagEnd) == '$' ? tagEnd : -1;
+    }
+
+    /**
+     * {@link #dollarQuoteEnd(String, int, boolean)} for a {@code $} known to lie at a token boundary, such as
+     * immediately after the closing tag of a preceding dollar-quoted literal.
+     */
+    static int dollarQuoteEndAtBoundary(final String sql, final int index) {
+        return dollarQuoteEnd(sql, index, dollarQuoteTagEndAtBoundary(sql, index));
     }
 
     /**
@@ -8086,15 +8130,6 @@ public final class SqlParser {
     /** Whether this quote follows a standalone B prefix (a byte or bit literal, depending on dialect). */
     static boolean isSqlByteStringPrefix(final String sql, final int quoteIndex) {
         return stringPrefixAxis(sql, quoteIndex) == BYTE_STRING_AXIS;
-    }
-
-    private static boolean containsLineBreak(final String sql, final int fromIndex, final int toIndex) {
-        for (int i = fromIndex; i < toIndex; i++) {
-            if (sql.charAt(i) == ENTER || sql.charAt(i) == ENTER_2) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static boolean isParameterIdentifierStart(final int codePoint) {
@@ -9551,7 +9586,7 @@ public final class SqlParser {
         return start < dotIndex && isNumericLiteralStart(sql, start) && numericLiteralEnd(sql, start, false) > dotIndex;
     }
 
-    private static boolean isAsciiDigit(final char ch) {
+    static boolean isAsciiDigit(final char ch) {
         return ch >= '0' && ch <= '9';
     }
 
@@ -11140,7 +11175,7 @@ public final class SqlParser {
             while (escapeEnd <= sql.length()) {
                 final int next = skipLeadingWhitespaceAndComments(sql, escapeEnd, tokenizerConfig, memo);
 
-                if (next >= sql.length() || sql.charAt(next) != '\'' || !containsLineBreak(sql, escapeEnd, next)) {
+                if (next >= sql.length() || sql.charAt(next) != '\'' || !QueryUtil.containsLineBreak(sql, escapeEnd, next)) {
                     break;
                 }
 

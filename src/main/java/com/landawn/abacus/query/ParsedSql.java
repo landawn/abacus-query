@@ -14,6 +14,8 @@
 
 package com.landawn.abacus.query;
 
+import static com.landawn.abacus.query.QueryUtil.containsLineBreak;
+import static com.landawn.abacus.query.QueryUtil.isWhitespaceOrSpaceChar;
 import static com.landawn.abacus.query.SqlParser.isCommentOrSpaceToken;
 import static com.landawn.abacus.query.SqlParser.matchesAsciiKeyword;
 
@@ -52,9 +54,10 @@ import com.landawn.abacus.util.Strings;
  * <ul>
  *   <li>Named parameters: {@code :paramName} or a dotted property path such as
  *       {@code :user.address.city}</li>
- *   <li>iBatis/MyBatis style {@code #{paramName}} allows whitespace inside the braces.
- *       The name ends at the first comma or colon. For example, {@code #{ id, jdbcType=BIGINT }}
- *       and {@code #{id:BIGINT}} both bind {@code id}. Empty or blank bodies such as {@code #{ }}
+ *   <li>iBatis/MyBatis style {@code #{paramName}} allows whitespace inside the braces, including nonbreaking spaces.
+ *       The name ends at the first unquoted comma or colon. For example, {@code #{ id, jdbcType=BIGINT }}
+ *       and {@code #{id:BIGINT}} both bind {@code id}, while {@code #{map['a:b,c']:VARCHAR}} binds
+ *       {@code map['a:b,c']}. Empty or blank bodies such as {@code #{ }}
  *       remain literal text. The parser rejects a missing name before a comma or colon, as in
  *       {@code #{:id}}, or an unpaired UTF-16 surrogate in the property name.</li>
  *   <li>Standard JDBC placeholders: {@code ?}</li>
@@ -297,19 +300,18 @@ public final class ParsedSql {
     /**
      * Character offsets, in {@link #originalSql()}, of exactly the positional {@code '?'} markers counted by
      * {@link #parameterCount()} (ascending), or {@code null} if the token stream could not be aligned back onto
-     * the original text. Empty when no positional marker was counted. For simple positional SQL,
-     * {@link #ALL_QUESTION_MARKS} defers the array until a caller needs to rewrite the bindings.
+     * the original text. Empty when no positional marker was counted. When every question mark is a
+     * binding, {@link #ALL_QUESTION_MARKS} defers the array until a caller needs to rewrite the bindings.
      * Published arrays are never modified or exposed to a caller.
      */
     private volatile int[] positionalParameterOffsets;
 
     /**
-     * Parses a non-null SQL string. {@link #parse(String)} only rejects {@code null}, so this constructor is where empty
-     * and blank SQL is rejected.
+     * Parses a non-null SQL string after trimming it. The blank check also covers nonbreaking spaces
+     * and other {@linkplain QueryUtil#isBlankOrControlOrSpaceOnly(String) control and space characters} left by {@link String#trim()}.
      *
      * @param inputSql the SQL string (not {@code null})
-     * @throws IllegalArgumentException if {@code inputSql} is empty or blank after {@link String#trim()} (including SQL
-     *         made up only of control characters); or if a recognized data-operation
+     * @throws IllegalArgumentException if {@code inputSql} is empty or blank, or if a recognized data-operation
      *         statement mixes parameter styles, contains an ambiguous {@code #} or {@code --} line,
      *         contains an iBatis/MyBatis marker without a closing brace or with an empty property name
      *         ({@code #{:id}}), an invisible identifier-ignorable character inside a parameter name (see
@@ -319,8 +321,7 @@ public final class ParsedSql {
      */
     private ParsedSql(final String inputSql) {
         this.sql = inputSql.trim();
-        // String.trim() also strips control characters (U+0000..U+001F) that Strings.isBlank does not treat as blank.
-        N.checkArgument(Strings.isNotBlank(this.sql), "sql must not be null, empty, or blank");
+        N.checkArgument(!QueryUtil.isBlankOrControlOrSpaceOnly(this.sql), "sql must not be null, empty, or blank");
 
         final int operationEnd = leadingOperationEnd(this.sql);
         if (operationEnd < 0) {
@@ -979,15 +980,14 @@ public final class ParsedSql {
             namedParameters = compactNamedParameters(namedParameterList);
             if ((type & QUESTION_MARK_TYPE) == 0) {
                 positionalParameterOffsets = N.EMPTY_INT_ARRAY;
+            } else if (Strings.countMatches(this.sql, '?') == paramCount) {
+                // Each classified marker occupies a distinct source '?'. If all of them bind, even in
+                // subscripts, no token alignment or stored offset array is needed just to parse the SQL.
+                positionalParameterOffsets = ALL_QUESTION_MARKS;
             } else {
-                // A quoted or operator '?' can invalidate the direct scan at its last character.
-                // Reuse its full-sized buffer for token alignment. Brackets already supply their
-                // inner offsets and always go directly to alignment.
-                final int[] offsets = new int[paramCount];
-                positionalParameterOffsets = subscriptParameterOffsets == null && fillQuestionMarkOffsets(this.sql, offsets) ? offsets
-                        : resolvePositionalParameterOffsets(this.sql, words,
-                                positionalTokenCount == 0 ? null : IntList.of(positionalTokenIndexes, positionalTokenCount), null, subscriptParameterOffsets,
-                                offsets);
+                positionalParameterOffsets = resolvePositionalParameterOffsets(this.sql, words,
+                        positionalTokenCount == 0 ? null : IntList.of(positionalTokenIndexes, positionalTokenCount), null, subscriptParameterOffsets,
+                        new int[paramCount]);
             }
         } finally {
             QueryUtil.recycleSqlBuffer(sb);
@@ -1205,7 +1205,7 @@ public final class ParsedSql {
      *   <li>Named parameters starting with {@code ':'} (e.g., {@code :userId})</li>
      *   <li>iBatis/MyBatis style parameters enclosed in {@code #{}} (e.g., {@code #{userName}};
      *       whitespace inside the braces is tolerated, e.g. {@code #{ userName }}; the name ends at the
-     *       first comma or colon, and the MyBatis {@code :jdbcType} shorthand and attributes after it are
+     *       first unquoted comma or colon, and the MyBatis {@code :jdbcType} shorthand and attributes after it are
      *       discarded, so {@code #{ id, jdbcType=BIGINT }} and {@code #{id:BIGINT}} bind {@code id})</li>
      *   <li>Standard JDBC placeholders ({@code ?})</li>
      * </ul>
@@ -1236,8 +1236,9 @@ public final class ParsedSql {
      * @param sql the SQL string to parse (must not be {@code null}, empty, or blank)
      * @return a {@code ParsedSql} instance for the given SQL (typically a cached instance, unless the SQL is longer
      *         than {@code 4096} characters or the JVM is shutting down, which closes the cache)
-     * @throws IllegalArgumentException if {@code sql} is {@code null}, empty, or blank (including SQL made up only of
-     *         characters that {@link String#trim()} removes, such as control characters); or if parameter detection
+     * @throws IllegalArgumentException if {@code sql} is {@code null}, empty, or consists only of
+     *         {@linkplain QueryUtil#isBlankOrControlOrSpaceOnly(String) control characters and spaces}, including
+     *         nonbreaking spaces, or if parameter detection
      *         in a recognized data-operation statement finds an ambiguous {@code #} or {@code --} line (see class documentation),
      *         mixed styles ({@code ?}, {@code :propName},
      *         {@code #{propName}}), an iBatis/MyBatis parameter missing its closing brace or with an empty property
@@ -1549,9 +1550,12 @@ public final class ParsedSql {
         }
 
         if (offsets == ALL_QUESTION_MARKS) {
-            // The simple scan counted every '?' in the trimmed source, so no token alignment is needed.
+            // Every '?' in the trimmed source is a positional marker.
             offsets = new int[parameterCount];
-            fillQuestionMarkOffsets(sql, offsets);
+            if (!fillQuestionMarkOffsets(sql, offsets)) {
+                throw new IllegalStateException("Inconsistent count of positional '?' placeholders in: " + sql);
+            }
+
             if (sql.length() > MAX_CACHEABLE_SQL_LENGTH) {
                 return offsets;
             }
@@ -1564,8 +1568,7 @@ public final class ParsedSql {
 
     /**
      * Fills the destination directly when classification counted every question mark in the source.
-     * Returns {@code false} when the counts disagree, leaving the caller to overwrite the
-     * destination by aligning tokens with the original SQL.
+     * Returns {@code false} if the destination length differs from the number of question marks.
      */
     private static boolean fillQuestionMarkOffsets(final String sql, final int[] offsets) {
         final int count = offsets.length;
@@ -1904,18 +1907,6 @@ public final class ParsedSql {
     private static int[] sourceOffsetsForGaps(final String sql, final List<String> words, final boolean mayHoldDoubleSlashBlockOpener) {
         final int[] aligned = mayHoldDoubleSlashBlockOpener || containsLineBreak(sql, 0, sql.length()) ? alignTokenSourceOffsets(sql, words) : null;
         return aligned == null ? N.EMPTY_INT_ARRAY : aligned;
-    }
-
-    private static boolean containsLineBreak(final String text, final int fromIndex, final int toIndex) {
-        for (int i = fromIndex; i < toIndex; i++) {
-            final char ch = text.charAt(i);
-
-            if (ch == '\n' || ch == '\r') {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     /**
@@ -5423,7 +5414,7 @@ public final class ParsedSql {
                 return isBlankRange(nextWord, 0, braceIndex);
             }
 
-            if (braceIndex == MALFORMED_IBATIS_MARKER || !Strings.isBlank(nextWord)) {
+            if (braceIndex == MALFORMED_IBATIS_MARKER || !isBlankRange(nextWord, 0, nextWord.length())) {
                 return false;
             }
         }
@@ -5433,7 +5424,7 @@ public final class ParsedSql {
 
     private static boolean isBlankRange(final String text, final int fromIndex, final int toIndex) {
         for (int i = fromIndex; i < toIndex; i++) {
-            if (!Character.isWhitespace(text.charAt(i))) {
+            if (!isWhitespaceOrSpaceChar(text.charAt(i))) {
                 return false;
             }
         }
@@ -5467,6 +5458,13 @@ public final class ParsedSql {
     /**
      * Checks whether a token can be the right operand of a JSON question-mark operator
      * after a value. Callers must distinguish a pagination marker such as {@code OFFSET ? ROWS}.
+     *
+     * <p><b>Usage examples</b></p>
+     * <pre>{@code
+     * ParsedSql.canFollowJsonQuestionOperator("lower"); // true for doc ? lower(:key)
+     * ParsedSql.canFollowJsonQuestionOperator("FROM");  // false for SELECT ? FROM t
+     * ParsedSql.canFollowJsonQuestionOperator("ROWS");  // true when ROWS names a column
+     * }</pre>
      *
      * @param word the first token after the question mark
      * @return whether the token can start the key expression
@@ -5692,7 +5690,7 @@ public final class ParsedSql {
 
     /**
      * Extracts the property name of a MyBatis inline parameter, {@code propertyName [':' jdbcType] [',' attributes]}:
-     * like MyBatis's own parser, the name ends at the first comma or colon, so {@code #{id:BIGINT}} and
+     * the name ends at the first unquoted comma or colon, so {@code #{id:BIGINT}} and
      * {@code #{name:VARCHAR,javaType=String}} bind {@code id} and {@code name}. Reads the content range directly
      * so name extraction creates no additional String containing the discarded metadata. The caller may
      * already have materialized the complete marker when joining multiple tokens.
@@ -5703,31 +5701,42 @@ public final class ParsedSql {
      *         identifier-ignorable character (see {@link #checkVisibleNameCodePoint})
      */
     private static String extractIbatisNamedParameter(final String token, int start, int end) {
-        // Match Strings.stripToEmpty around the complete body, including Unicode whitespace.
-        while (start < end && Character.isWhitespace(token.charAt(start))) {
+        // Strip ASCII and Unicode spaces (including NBSP/U+2007/U+202F) without discarding control
+        // characters such as U+0000, which checkVisibleNameCodePoint must still reject.
+        while (start < end && isWhitespaceOrSpaceChar(token.charAt(start))) {
             start++;
-        }
-        while (end > start && Character.isWhitespace(token.charAt(end - 1))) {
-            end--;
         }
 
         if (start == end) {
             return null;
         }
 
+        SqlParser.QuoteScanMemo quotes = null;
         for (int index = start; index < end; index++) {
             final char ch = token.charAt(index);
 
-            if (ch == SK._COMMA || ch == _PREFIX_OF_NAMED_PARAMETER) {
-                end = index;
-                // Strip whitespace consistently with the outer body instead of String.trim()'s <= ' ' rule,
-                // so invisible control characters such as '\u0000' are rejected by checkVisibleNameCodePoint
-                // and Unicode whitespace before ',' or ':' is stripped cleanly.
-                while (end > start && Character.isWhitespace(token.charAt(end - 1))) {
-                    end--;
+            if (isQuoteChar(ch)) {
+                // A quoted map key can contain either metadata delimiter. Use the same quote
+                // boundaries as the closing-brace scan, then validate the complete property below.
+                quotes = SqlParser.quoteMemoAt(token, index, quotes);
+                index = skipQuotedRegion(token, index, true, quotes);
+            } else if (ch == '/' && index + 1 < end && token.charAt(index + 1) == '*') {
+                // Mirror findIbatisClosingBraceIndex so quotes or metadata delimiters inside SQL comments
+                // (e.g. #{/* ' */id:VARCHAR} or #{/* : */id:VARCHAR}) cannot distort the parameter name.
+                final int commentEnd = QueryUtil.nestedBlockCommentEnd(token, index + 2);
+                index = commentEnd < 0 || commentEnd + 1 >= end ? end : commentEnd + 1;
+            } else if (ch == '-' && index + 1 < end && token.charAt(index + 1) == '-') {
+                while (index + 1 < end && token.charAt(index + 1) != '\n' && token.charAt(index + 1) != '\r') {
+                    index++;
                 }
+            } else if (ch == SK._COMMA || ch == _PREFIX_OF_NAMED_PARAMETER) {
+                end = index;
                 break;
             }
+        }
+
+        while (end > start && isWhitespaceOrSpaceChar(token.charAt(end - 1))) {
+            end--;
         }
 
         for (int index = start; index < end;) {

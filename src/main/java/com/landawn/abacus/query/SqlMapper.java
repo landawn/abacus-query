@@ -97,7 +97,8 @@ import com.landawn.abacus.util.XmlUtil;
  * element of the root, any non-whitespace text (or CDATA) placed directly under the root outside every {@code <sql>}, or
  * any element nested inside a {@code <sql>}, is rejected with a {@link ParsingException}, as is a DOCTYPE declaration;
  * whitespace, comments, and processing instructions between the {@code <sql>} elements are ignored. Each SQL body is
- * parsed with {@link ParsedSql#parse(String)}, which trims it using {@link String#trim()}. Because the {@code saveTo}
+ * parsed with {@link ParsedSql#parse(String)}, which trims it using {@link String#trim()} and rejects blank bodies,
+ * including those consisting solely of nonbreaking spaces. Because the {@code saveTo}
  * methods write XML 1.0, a document declaring another XML version (such as 1.1) must not use attribute names or
  * characters (for example {@code &#1;}) that XML 1.0 cannot represent; such a definition is rejected with an
  * {@link IllegalArgumentException} when it is loaded.</p>
