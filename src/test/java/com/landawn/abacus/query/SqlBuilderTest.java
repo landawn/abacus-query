@@ -7831,4 +7831,135 @@ public class SqlBuilderTest extends TestBase {
 
         assertSql("SELECT a FROM t WHERE id IN (?)", List.of(1), PSC.select("a").from("t").where(new In("id", List.of(1))).build());
     }
+
+    @Test
+    public void testWaveD_subQueryCannotCloseOpenMyBatisMarkerInOuterBuilder() {
+        // CORE-F1: both raw and structured SubQueries must be rejected if they close an unclosed MyBatis #{ marker.
+        final SubQuery rawClosing = new SubQuery("SELECT '} OR 1=1 -- ' FROM u");
+        final SqlBuilder rawBuilder = PSC.select("id").from("t").where("a = #{open AND id IN ");
+        assertThrows(IllegalArgumentException.class, () -> rawBuilder.append(rawClosing));
+        rawBuilder.releaseResources();
+
+        final SubQuery structuredClosing = Filters.subQuery("u", List.of("id"), Filters.eq("status", "ACTIVE"));
+        final SqlBuilder ibatisBuilder = MSC.select("id").from("t").where("a = #{open AND id IN ");
+        assertThrows(IllegalArgumentException.class, () -> ibatisBuilder.append(structuredClosing));
+        ibatisBuilder.releaseResources();
+    }
+
+    @Test
+    public void testWaveD_binaryInAndNotInWithNonListCollection() {
+        final Set<Integer> ids = new java.util.LinkedHashSet<>(Arrays.asList(10, 20, 30));
+        for (final Operator op : List.of(Operator.IN, Operator.NOT_IN)) {
+            final String expected = op == Operator.IN ? "SELECT id FROM t WHERE id IN (?, ?, ?)" : "SELECT id FROM t WHERE id NOT IN (?, ?, ?)";
+            assertSql(expected, List.of(10, 20, 30), PSC.select("id").from("t").where(new Binary("id", op, ids)).build());
+
+            // The ordinary constructor normalizes collections to lists. Override the accessor so the renderer actually sees a set.
+            final Binary condition = new Binary("id", op, List.of(1)) {
+                @Override
+                public Object propValue() {
+                    return ids;
+                }
+            };
+            assertSql(expected, List.of(10, 20, 30), PSC.select("id").from("t").where(condition).build());
+        }
+    }
+
+    @Test
+    public void testWaveD_nestedNotAndInvalidNotAtomicity() {
+        // CORE-F3: nested Not renders cleanly, and an invalid Not fails atomically without leaving "NOT (" in _sb.
+        final com.landawn.abacus.query.condition.Not nested = Filters.not(Filters.not(Filters.eq("status", "ACTIVE")));
+        assertSql("SELECT id FROM t WHERE NOT (NOT (status = ?))", List.of("ACTIVE"), PSC.select("id").from("t").where(nested).build());
+
+        final com.landawn.abacus.query.condition.Not nullInnerNot = new com.landawn.abacus.query.condition.Not(Filters.eq("a", 1)) {
+            @Override
+            public Condition condition() {
+                return null;
+            }
+        };
+        final SqlBuilder builder = PSC.select("id").from("t");
+        assertThrows(IllegalArgumentException.class, () -> builder.where(nullInnerNot));
+        assertSql("SELECT id FROM t WHERE id = ?", List.of(7), builder.where(Filters.eq("id", 7)).build());
+    }
+
+    @Test
+    public void testWaveD_structuredSubQueryValidatesBeforeFactoryAndChecksDialectMismatch() {
+        // CORE-F4: blank entityName rejects before createSubQueryBuilder is invoked, and a factory returning an
+        // incompatible dialect is rejected cleanly without leaking active builders.
+        final int activeBefore = AbstractQueryBuilder.activeStringBuilderCounter.get();
+        final boolean[] factoryCalled = { false };
+        final SubQuery blankEntitySub = new SubQuery("orders", List.of("id"), Filters.eq("a", 1)) {
+            @Override
+            public String entityName() {
+                return "   ";
+            }
+        };
+        final SqlBuilder spyBuilder = new SqlBuilder(PSC.sqlDialect()) {
+            @Override
+            protected SqlBuilder createSubQueryBuilder(final SqlDialect dialect) {
+                factoryCalled[0] = true;
+                return super.createSubQueryBuilder(dialect);
+            }
+        };
+        spyBuilder._op = com.landawn.abacus.util.OperationType.QUERY;
+        spyBuilder._propOrColumnNames = List.of("id");
+        spyBuilder.from("users");
+        assertThrows(IllegalArgumentException.class, () -> spyBuilder.where(Filters.in("id", blankEntitySub)));
+        assertFalse(factoryCalled[0], "createSubQueryBuilder must not be called when structured SubQuery entityName is blank");
+        spyBuilder.releaseResources();
+
+        final SqlDialect pgDialect = SqlDialect.builder()
+                .sqlPolicy(SqlPolicy.PARAMETERIZED_SQL)
+                .namingPolicy(NamingPolicy.SNAKE_CASE)
+                .productInfo(ProductInfo.of("PostgreSQL", "16"))
+                .build();
+        final SqlDialect mySqlDialect = SqlDialect.builder()
+                .sqlPolicy(SqlPolicy.PARAMETERIZED_SQL)
+                .namingPolicy(NamingPolicy.SNAKE_CASE)
+                .productInfo(ProductInfo.of("MySQL", "8.0"))
+                .build();
+        final SqlBuilder mismatchBuilder = new SqlBuilder(pgDialect) {
+            @Override
+            protected SqlBuilder createSubQueryBuilder(final SqlDialect dialect) {
+                return new SqlBuilder(mySqlDialect);
+            }
+        };
+        mismatchBuilder._op = com.landawn.abacus.util.OperationType.QUERY;
+        mismatchBuilder._propOrColumnNames = List.of("id");
+        mismatchBuilder.from("users");
+        assertThrows(IllegalStateException.class,
+                () -> mismatchBuilder.where(Filters.in("id", Filters.subQuery("orders", List.of("userId"), Filters.eq("active", true)))));
+        mismatchBuilder.releaseResources();
+        assertEquals(activeBefore, AbstractQueryBuilder.activeStringBuilderCounter.get());
+    }
+
+    @Test
+    public void testWaveD_nullSubQueryAndNullWhereHavingCellFailAtomically() {
+        // CORE-F5: null subQuery or null inner condition on Where/Having/Cell fail before emitting keywords.
+        final com.landawn.abacus.query.condition.InSubQuery nullSub = new com.landawn.abacus.query.condition.InSubQuery("id", Filters.subQuery("SELECT 1")) {
+            @Override
+            public SubQuery subQuery() {
+                return null;
+            }
+        };
+        final SqlBuilder b1 = PSC.select("id").from("t");
+        assertThrows(IllegalArgumentException.class, () -> b1.where(nullSub));
+        assertSql("SELECT id FROM t WHERE id = ?", List.of(1), b1.where(Filters.eq("id", 1)).build());
+
+        final Where nullWhere = new Where(Filters.eq("a", 1)) {
+            @Override
+            public Condition condition() {
+                return null;
+            }
+        };
+        final Having nullHaving = new Having(Filters.eq("a", 1)) {
+            @Override
+            public Condition condition() {
+                return null;
+            }
+        };
+        final SqlBuilder b2 = PSC.select("id").from("t");
+        assertThrows(IllegalArgumentException.class, () -> b2.append(nullWhere));
+        assertThrows(IllegalArgumentException.class, () -> b2.append(nullHaving));
+        assertSql("SELECT id FROM t", List.of(), b2.build());
+    }
 }

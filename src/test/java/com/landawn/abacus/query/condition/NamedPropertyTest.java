@@ -1520,4 +1520,58 @@ public class NamedPropertyTest extends TestBase {
         values[1] = 2;
         assertEquals(List.of(2), x.equalsAny((Object) values).parameters());
     }
+
+    @Test
+    void testDeepReviewNamedPropertyParityPerformanceAndValidationOrder() {
+        final NamedProperty age = NamedProperty.of("age");
+        final NamedProperty flag = NamedProperty.of("active");
+
+        // NC-F9 & FIL-F7: binary(...) and all 20 parameterless QME overloads + isNotTrue/isNotFalse match Filters.*.
+        assertEquals(Filters.binary("age", Operator.NOT_EQUAL_ANSI, 0), age.binary(Operator.NOT_EQUAL_ANSI, 0));
+        assertEquals(Filters.binary("age", Operator.GREATER_THAN), age.binary(Operator.GREATER_THAN));
+        assertEquals(Filters.equal("age"), age.equal());
+        assertEquals(Filters.eq("age"), age.eq());
+        assertEquals(Filters.notEqual("age"), age.notEqual());
+        assertEquals(Filters.ne("age"), age.ne());
+        assertEquals(Filters.greaterThan("age"), age.greaterThan());
+        assertEquals(Filters.gt("age"), age.gt());
+        assertEquals(Filters.greaterThanOrEqual("age"), age.greaterThanOrEqual());
+        assertEquals(Filters.ge("age"), age.ge());
+        assertEquals(Filters.lessThan("age"), age.lessThan());
+        assertEquals(Filters.lt("age"), age.lt());
+        assertEquals(Filters.lessThanOrEqual("age"), age.lessThanOrEqual());
+        assertEquals(Filters.le("age"), age.le());
+        assertEquals(Filters.between("age"), age.between());
+        assertEquals(Filters.notBetween("age"), age.notBetween());
+        assertEquals(Filters.gtAndLt("age"), age.gtAndLt());
+        assertEquals(Filters.geAndLt("age"), age.geAndLt());
+        assertEquals(Filters.geAndLe("age"), age.geAndLe());
+        assertEquals(Filters.gtAndLe("age"), age.gtAndLe());
+        assertEquals(Filters.like("age"), age.like());
+        assertEquals(Filters.notLike("age"), age.notLike());
+        assertEquals(Filters.isNotTrue("active"), flag.isNotTrue());
+        assertEquals(Filters.isNotFalse("active"), flag.isNotFalse());
+        assertEquals("active IS NOT TRUE", flag.isNotTrue().toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("active IS NOT FALSE", flag.isNotFalse().toSql(NamingPolicy.NO_CHANGE));
+
+        // Uninitialized NamedProperty rejects the new overloads and reports propName before empty values on equalsAny (NC-F11).
+        final NamedProperty uninit = new NamedProperty();
+        assertThrows(IllegalArgumentException.class, () -> uninit.equal());
+        assertThrows(IllegalArgumentException.class, () -> uninit.binary(Operator.EQUAL));
+        assertThrows(IllegalArgumentException.class, () -> uninit.isNotTrue());
+        final String expectedPropMsg = assertThrows(IllegalArgumentException.class, () -> uninit.in(new int[0])).getMessage();
+        assertEquals(expectedPropMsg, assertThrows(IllegalArgumentException.class, () -> uninit.equalsAny()).getMessage());
+        assertEquals(expectedPropMsg, assertThrows(IllegalArgumentException.class, () -> uninit.equalsAny(new int[0])).getMessage());
+        assertEquals(expectedPropMsg, assertThrows(IllegalArgumentException.class, () -> uninit.equalsAny(List.of())).getMessage());
+
+        // NC-F10: equalsAny produces validated Or without redundant passes and snapshots mutable values properly.
+        final java.util.Date d = new java.util.Date(1000L);
+        final Or singleMutable = age.equalsAny(d);
+        d.setTime(9999L);
+        assertTrue(singleMutable.hasValidatedOperands());
+        assertEquals(1000L, ((java.util.Date) singleMutable.parameters().get(0)).getTime());
+        assertTrue(age.equalsAny(new int[] { 1, 2, 3 }).hasValidatedOperands());
+        assertTrue(age.equalsAny(new long[] { 1L, 2L }).hasValidatedOperands());
+        assertTrue(age.equalsAny(List.of(1, 2)).hasValidatedOperands());
+    }
 }

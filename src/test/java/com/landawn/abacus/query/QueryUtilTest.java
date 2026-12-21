@@ -1740,13 +1740,20 @@ public class QueryUtilTest extends TestBase {
 
         @Test
         void testNonAsciiWhitespaceSplitSkipsBracedMarkersAndSubscripts() throws Exception {
-            final var scan = QueryUtil.class.getDeclaredMethod("indexOfSplittableWhitespace", String.class, int.class);
+            final var scan = QueryUtil.class.getDeclaredMethod("indexOfSplittableWhitespace", String.class, int.class, boolean.class, boolean.class,
+                    String[].class, int[].class);
             scan.setAccessible(true);
             final String subscript = "data[lo\u3000:hi]\u3000AS";
             final String marker = "name#{id,\u3000jdbcType=VARCHAR}\u3000AS";
-            assertEquals(subscript.lastIndexOf('\u3000'), scan.invoke(null, subscript, 0));
-            assertEquals(marker.lastIndexOf('\u3000'), scan.invoke(null, marker, 0));
-            assertEquals(-1, scan.invoke(null, "name#{unclosed\u3000AS", 0));
+            final String unclosed = "name#{unclosed\u3000AS";
+            assertEquals(subscript.lastIndexOf('\u3000'), scan.invoke(null, subscript, 0, true, false, new String[1], new int[1]));
+            assertEquals(marker.lastIndexOf('\u3000'), scan.invoke(null, marker, 0, true, false, new String[1], new int[1]));
+            // Unclosed "#{" reports openDelimiter and does not mask whitespace outside a complete marker (handled by splitAtNonSeparatorWhitespace).
+            final String[] open = new String[1];
+            final int[] openEnd = new int[1];
+            assertEquals(-1, scan.invoke(null, unclosed, 0, true, false, open, openEnd));
+            assertEquals("}", open[0]);
+            assertEquals(unclosed.indexOf("#{") + 2, openEnd[0]);
         }
 
         @Test
@@ -4887,5 +4894,134 @@ public class QueryUtilTest extends TestBase {
         // Linear.
         final String many = "a = 1 /*! b */".repeat(100_000) + " /*! 'x */";
         assertTimeoutPreemptively(Duration.ofSeconds(5), () -> assertTrue(QueryUtil.hasExecutableCommentHidingDelimiter(many)));
+    }
+
+    @Test
+    public void testDeepReviewQueryUtilRegressions() throws Exception {
+        // QU-F1: adjacent dollar-quoted strings preserve dollar boundary so trailing unclosed /* is detected.
+        assertTrue(QueryUtil.hasUnterminatedBlockComment("$$a$$$$'$$ /* note '"));
+        assertFalse(QueryUtil.hasUnterminatedBlockComment("$$a$$$$'$$ /* note */"));
+
+        // QU-F2: strict OGNL quoted-key grammar inside [...] rejects Oracle q-quotes, unquoted stray quotes, and triple quotes.
+        assertTrue(QueryUtil.hasAmbiguousMyBatisMarker("a = #{map[q'(']} AND b = 1"));
+        assertTrue(QueryUtil.hasAmbiguousMyBatisMarker("a = #{map['a')'b']} AND b = 1"));
+        assertTrue(QueryUtil.hasAmbiguousMyBatisMarker("a = #{map['''k''']} AND b = 1"));
+        assertFalse(QueryUtil.hasAmbiguousMyBatisMarker("a = #{map['k']} AND b = #{map['']} AND c = #{map['it''s']}"));
+
+        // QU-F3: adjacent and unterminated dollar quotes inside subscripts.
+        final int[] verbatimFrom = new int[1];
+        assertEquals("my_tags[$$a$$$$'$$]", renderRaw("myTags[$$a$$$$'$$]", false, verbatimFrom));
+        assertEquals("my_tags[$$a$$$$#b$$]", renderRaw("myTags[$$a$$$$#b$$]", false, verbatimFrom));
+        assertEquals("my_tags[$$unclosed]", renderRaw("myTags[$$unclosed]", false, verbatimFrom));
+        final var containsCommentOrHash = QueryUtil.class.getDeclaredMethod("containsUnquotedCommentOrHash", String.class, boolean.class);
+        containsCommentOrHash.setAccessible(true);
+        assertEquals(false, containsCommentOrHash.invoke(null, "myTags[$$a$$$$#b$$]", false));
+
+        // QU-F4: multi-token braced markers glued to non-identifier prefixes or after closed brackets preserve MyBatis metadata.
+        assertEquals("1:#{b, jdbcType=VARCHAR}", renderRaw("1:#{b, jdbcType=VARCHAR}", false, verbatimFrom));
+        assertEquals(":#{b, jdbcType=VARCHAR}", renderRaw(":#{b, jdbcType=VARCHAR}", false, verbatimFrom));
+        assertEquals("arr[0]#{b, jdbcType=VARCHAR}", renderRaw("arr[0]#{b, jdbcType=VARCHAR}", false, verbatimFrom));
+        assertEquals("arr[0] #{b, jdbcType=VARCHAR}", renderRaw("arr[0] #{b, jdbcType=VARCHAR}", false, verbatimFrom));
+
+        // QU-F6: isDigitLedColumnName accepts bare "0x"/"0b", rejects "1.5col"/"1e+2col", and validates null/bounds.
+        assertTrue(QueryUtil.isDigitLedColumnName("0x", 0));
+        assertTrue(QueryUtil.isDigitLedColumnName("0b", 0));
+        assertFalse(QueryUtil.isDigitLedColumnName("1.5col", 0));
+        assertFalse(QueryUtil.isDigitLedColumnName("1e+2col", 0));
+        assertThrows(IllegalArgumentException.class, () -> QueryUtil.isDigitLedColumnName(null, 0));
+        assertThrows(IndexOutOfBoundsException.class, () -> QueryUtil.isDigitLedColumnName("0x", -1));
+        assertThrows(IndexOutOfBoundsException.class, () -> QueryUtil.isDigitLedColumnName("0x", 3));
+
+        // QU-F7: unmatched #{ / ${ / $tag$ does not abort non-ASCII whitespace splitting for the remainder of the token.
+        final var splitWs = QueryUtil.class.getDeclaredMethod("splitAtNonSeparatorWhitespace", List.class, boolean.class);
+        splitWs.setAccessible(true);
+        assertEquals(List.of("$unclosed$firstName", " ", "lastName"), splitWs.invoke(null, List.of("$unclosed$firstName\u3000lastName"), true));
+        assertEquals(List.of("#{unclosed", " ", "firstName", " ", "lastName"), splitWs.invoke(null, List.of("#{unclosed\u3000firstName\u3000lastName"), true));
+
+        // QU-F8: sort-list emptiness handles E'...' escapes alongside standard-SQL backslash literals.
+        assertTrue(QueryUtil.hasEmptySortListItem("E'a\\'', , id"));
+        assertTrue(QueryUtil.hasEmptySortListItem("'a\\', , 'b'"));
+        assertFalse(QueryUtil.hasEmptySortListItem("E'a\\', b', id"));
+
+        // QU-F9: U&"..." UESCAPE rejects doubled '' after the escape character.
+        final var unqualified = QueryUtil.class.getDeclaredMethod("isUnqualifiedColumnName", String.class);
+        unqualified.setAccessible(true);
+        assertEquals(false, unqualified.invoke(null, "U&\"foo\" UESCAPE '!''bar'"));
+
+        // QU-F10: ### (3+ leading '#') is not a SQL Server temporary table name.
+        final var containsTemp = QueryUtil.class.getDeclaredMethod("containsTemporaryTableName", String.class);
+        containsTemp.setAccessible(true);
+        assertFalse(QueryUtil.startsWithTemporaryTableName("###tmp"));
+        assertEquals(false, containsTemp.invoke(null, "SELECT * FROM ###tmp"));
+        assertTrue(QueryUtil.startsWithTemporaryTableName("##tmp"));
+        assertTrue(QueryUtil.startsWithTemporaryTableName("#tmp"));
+
+        // QU-F13 & QU-F14: Unicode digits are not MySQL executable comment version digits; sql is checked before test.
+        assertThrows(IllegalArgumentException.class, () -> QueryUtil.matchesExecutableComment(null, null));
+        final var exposeUnconditional = QueryUtil.class.getDeclaredMethod("exposeUnconditionalMySqlComments", String.class);
+        exposeUnconditional.setAccessible(true);
+        assertEquals("a = 1    \u06650000 AND b = 1   ", exposeUnconditional.invoke(null, "a = 1 /*!\u06650000 AND b = 1 */"));
+        assertEquals(null, exposeUnconditional.invoke(null, "a = 1 /*!50000 AND b = 1 */"));
+
+        // AQB4-F4: retained lone-CR "-- ...\r...\n" comment preserves qualifier context in appendRawExpression.
+        final StringBuilder rawOut = new StringBuilder();
+        QueryUtil.appendRawExpression(rawOut, "t. -- c\rfoo\nfirstName", List.of("t", ".", " ", "-- c\rfoo\n", "firstName"), SqlParser.tokenizer(), true,
+                w -> "UNQUALIFIED_" + w, w -> "first_name");
+        assertEquals("UNQUALIFIED_t. -- c\rfoo\nfirst_name", rawOut.toString());
+
+        // Diff-audit regressions: chained-subscript tail rescan preserves dollar quotes, CAST types, no trailing space before stripped
+        // comments, and qualified-part routing for ".subField"; backtick backslash escapes in sort lists; ensureParameterCapacity bounds.
+        assertEquals("(ARRAY[first_name])['] /* c */'] || $$lastName$$", renderRaw("(ARRAY[firstName])['] /* c */'] || $$lastName$$", false, verbatimFrom));
+        assertEquals("CAST((ARRAY[first_name])['] /* c */'] AS myType)", renderRaw("CAST((ARRAY[firstName])['] /* c */'] AS myType)", false, verbatimFrom));
+        assertEquals("(ARRAY[first_name])['] /* c */']", renderRaw("(ARRAY[firstName])['] /* c */'] -- comment", false, verbatimFrom));
+
+        final StringBuilder subFieldOut = new StringBuilder();
+        final String subFieldExpr = "(ARRAY[firstName])['] /* c */'].subField";
+        QueryUtil.appendRawExpression(subFieldOut, subFieldExpr, SqlParser.tokenizer().tokenize(subFieldExpr), SqlParser.tokenizer(), false,
+                w -> "ARRAY".equals(w) ? w : "WORD_" + w, w -> "QUAL_" + w);
+        assertEquals("(ARRAY[WORD_firstName])['] /* c */'].QUAL_subField", subFieldOut.toString());
+
+        assertTrue(QueryUtil.hasEmptySortListItem("`a\\`, "));
+
+        assertThrows(IllegalArgumentException.class, () -> QueryUtil.ensureParameterCapacity(null, 1));
+        final ArrayList<Object> params = new ArrayList<>();
+        params.add("x");
+        assertDoesNotThrow(() -> QueryUtil.ensureParameterCapacity(params, -1));
+        assertDoesNotThrow(() -> QueryUtil.ensureParameterCapacity(params, Integer.MAX_VALUE));
+    }
+
+    @Test
+    void testParenthesizedSubscriptPreservesDialectAndCommentTokens() {
+        final Dsl postgres = Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of("PostgreSQL")).build());
+        final Dsl mysql = Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of("MySQL")).build());
+        final String item = "(ARRAY[firstValue])[length(']')]";
+        final String prefix = "SELECT id FROM t WHERE (ARRAY[first_value])[length(']')]";
+        assertEquals(prefix + " # mask_value = 0 AND active = true",
+                postgres.select("id").from("t").where(item + " # maskValue = 0 AND active = true").build().query());
+        assertEquals(prefix + " # 1 = ? AND active = ?", postgres.select("id").from("t").where(item + " # 1 = ? AND active = ?").build().query());
+        assertEquals("SELECT id FROM t WHERE CAST((ARRAY[first_value])[length(']')] AS myType) # mask_value = 0",
+                postgres.select("id").from("t").where("CAST(" + item + " AS myType) # maskValue = 0").build().query());
+        for (final String comment : List.of("/* outer /* nested */ end */", "/*+ HINT */", "/*!50000 + 1 */")) {
+            assertEquals(prefix + " " + comment + " + other_value = 0",
+                    postgres.select("id").from("t").where(item + " " + comment + " + otherValue = 0").build().query());
+        }
+        assertEquals(prefix + " + other_value # note\n = 0", mysql.select("id").from("t").where(item + " + otherValue # note\n = 0").build().query());
+    }
+
+    @Test
+    void testIndependentSubscriptsDoNotConsumeNestingDepth() {
+        final String item = "(ARRAY[firstValue])[length(']')] + ";
+        final String rendered = "(ARRAY[first_value])[length(']')] + ";
+        // The ninth sibling used to exhaust the depth budget. A full suffix scan per sibling is also prohibitive.
+        assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+            for (final int count : List.of(8, 9, 10_000)) {
+                assertEquals(rendered.repeat(count) + "other_value", renderRaw(item.repeat(count) + "otherValue", false, new int[1]));
+            }
+        });
+        assertEquals("(ARRAY[first_value])[length(']')][length(']')] + last_value",
+                renderRaw("(ARRAY[firstValue])[length(']')][length(']')] + lastValue", false, new int[1]));
+        assertEquals("SUM(first_value)[Bob's total] + last_value", renderRaw("SUM(firstValue)[Bob's total] + lastValue", false, new int[1]));
+        assertEquals("SUM(ARRAY[first_value])[Bob's total] + last_value", renderRaw("SUM(ARRAY[firstValue])[Bob's total] + lastValue", false, new int[1]));
+        assertEquals("((first_value::text[]))[length(']')] + last_value", renderRaw("((firstValue::text[]))[length(']')] + lastValue", false, new int[1]));
     }
 }

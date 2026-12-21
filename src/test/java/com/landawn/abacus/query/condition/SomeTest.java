@@ -148,8 +148,9 @@ public class SomeTest extends TestBase {
     void testInheritance() {
         SubQuery subQuery = Filters.subQuery("SELECT value FROM table1");
         Some condition = new Some(subQuery);
-        assertTrue(condition instanceof ComposableCell);
-        assertTrue(condition instanceof ComposableCondition);
+        assertTrue(condition instanceof AbstractQuantifiedSubQuery);
+        assertTrue(condition instanceof Cell);
+        assertFalse(ComposableCondition.class.isInstance(condition));
         assertTrue(condition instanceof AbstractCondition);
         assertTrue(condition instanceof Condition);
     }
@@ -262,7 +263,8 @@ public class SomeTest extends TestBase {
         Some condition = new Some(Filters.subQuery("SELECT score FROM tests"));
 
         assertThrows(IllegalArgumentException.class, () -> new Where(condition));
-        assertThrows(IllegalArgumentException.class, () -> condition.and(Filters.eq("active", true)));
+        assertThrows(IllegalArgumentException.class, () -> Filters.eq("active", true).and(condition));
+        assertFalse(ComposableCondition.class.isInstance(condition));
     }
 
     @Test

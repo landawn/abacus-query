@@ -101,9 +101,10 @@ package com.landawn.abacus.query.condition;
  * @see Except
  * @see Minus
  * @see SubQuery
+ * @see AbstractSetOperation
  * @see Clause
  */
-public class Union extends Clause {
+public class Union extends AbstractSetOperation {
 
     /**
      * Default constructor for serialization frameworks like Kryo.
@@ -157,30 +158,6 @@ public class Union extends Clause {
      * @see Minus
      */
     public Union(final SubQuery subQuery) {
-        super(Operator.UNION, checkSubQuery(subQuery), true);
-    }
-
-    /**
-     * Returns the subquery used by this UNION clause.
-     *
-     * <p><b>Usage Examples:</b></p>
-     * <pre>{@code
-     * // Retrieve the wrapped subquery
-     * SubQuery subQuery = Filters.subQuery("SELECT id, name FROM customers WHERE region = 'East'");
-     * Union union = new Union(subQuery);
-     * SubQuery retrieved = union.subQuery();
-     * // returns the subquery passed to the constructor
-     *
-     * // The wrapped subquery is also what condition() returns
-     * boolean sameAsCondition = union.subQuery() == union.condition();
-     * // returns true
-     * }</pre>
-     *
-     * @return the {@link SubQuery} supplied at construction time, or {@code null} for an uninitialized
-     *         serialization-framework instance
-     * @throws IllegalArgumentException if an overridden {@link #condition()} returns a non-subquery operand
-     */
-    public SubQuery subQuery() {
-        return asSubQuery(condition(), operator);
+        super(Operator.UNION, subQuery);
     }
 }

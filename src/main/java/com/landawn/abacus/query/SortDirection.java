@@ -129,26 +129,11 @@ public enum SortDirection {
             return null;
         }
 
-        final int len = name.length();
-
-        if (len < 3 || len > 4) {
-            return null;
-        }
-
-        // equalsIgnoreCase also folds some non-ASCII letters onto ASCII ones (U+017F LATIN SMALL LETTER LONG S
-        // upper-cases to 'S', so "a" + U+017F + "c" would match "ASC"), but the sort keywords are pure ASCII.
-        for (int i = 0; i < len; i++) {
-            if (name.charAt(i) >= 0x80) {
-                return null;
-            }
-        }
-
-        if ("ASC".equalsIgnoreCase(name)) {
-            return SortDirection.ASC;
-        } else if ("DESC".equalsIgnoreCase(name)) {
-            return SortDirection.DESC;
-        }
-
-        return null;
+        // Match pure ASCII keywords only; equalsIgnoreCase would fold non-ASCII characters such as U+017F ('ſ') to 'S'.
+        return switch (name.length()) {
+            case 3 -> SqlParser.matchesAsciiKeyword(name, 0, 3, "ASC") ? SortDirection.ASC : null;
+            case 4 -> SqlParser.matchesAsciiKeyword(name, 0, 4, "DESC") ? SortDirection.DESC : null;
+            default -> null;
+        };
     }
 }

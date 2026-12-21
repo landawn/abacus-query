@@ -686,9 +686,10 @@ public class SqlMapperTest extends TestBase {
         @Test
         void testFileOpenFailureRetainsPathAndIOException() throws Exception {
             final File missing = new File(tempDir, "missing.xml");
-            final var load = SqlMapper.class.getDeclaredMethod("loadFile", SqlMapper.class, File.class);
+            final var load = SqlMapper.class.getDeclaredMethod("loadFile", SqlMapper.class, File.class, javax.xml.parsers.DocumentBuilder[].class);
             load.setAccessible(true);
-            final var invocation = assertThrows(java.lang.reflect.InvocationTargetException.class, () -> load.invoke(null, new SqlMapper(), missing));
+            final var invocation = assertThrows(java.lang.reflect.InvocationTargetException.class,
+                    () -> load.invoke(null, new SqlMapper(), missing, new javax.xml.parsers.DocumentBuilder[1]));
             final Throwable failure = invocation.getCause();
             assertTrue(failure instanceof com.landawn.abacus.exception.UncheckedIOException);
             assertTrue(failure.getCause() instanceof java.io.FileNotFoundException);
@@ -2157,7 +2158,7 @@ public class SqlMapperTest extends TestBase {
             final String prefixedChild = "<sqlMapper xmlns:x=\"urn:other\"><x:sql id=\"q\">SELECT 1</x:sql></sqlMapper>";
             final com.landawn.abacus.exception.ParsingException prefixedChildErr = assertThrows(com.landawn.abacus.exception.ParsingException.class,
                     () -> SqlMapper.loadFrom(new ByteArrayInputStream(prefixedChild.getBytes(StandardCharsets.UTF_8))));
-            assertEquals("Unexpected child element '<x:sql>' under '<sqlMapper>' in: input stream", prefixedChildErr.getMessage());
+            assertEquals("Unexpected attribute 'xmlns:x' on root element '<sqlMapper>' in: input stream", prefixedChildErr.getMessage());
 
             final String localPrefixedChild = "<sqlMapper><x:sql xmlns:x=\"urn:other\" id=\"q\">SELECT 1</x:sql></sqlMapper>";
             final com.landawn.abacus.exception.ParsingException localPrefixedChildErr = assertThrows(com.landawn.abacus.exception.ParsingException.class,
@@ -2207,6 +2208,48 @@ public class SqlMapperTest extends TestBase {
             final SqlMapper loadedSemicolon = SqlMapper.loadFrom("\u00A0;" + validFile.getAbsolutePath() + ";\u2007;\u3000");
             assertEquals(1, loadedSemicolon.size());
             assertEquals("SELECT 1", loadedSemicolon.get("q1").originalSql());
+        }
+
+        @Test
+        void testRootAttributesNonXmlWhitespaceDoctypeAndMultiFileBuilderReuse() throws IOException {
+            // Root <sqlMapper> attributes (including empty xmlns or arbitrary attributes) are rejected.
+            for (final String xml : java.util.List.of("<sqlMapper timeout=\"30\"><sql id=\"q\">SELECT 1</sql></sqlMapper>",
+                    "<sqlMapper xmlns=\"\"><sql id=\"q\">SELECT 1</sql></sqlMapper>")) {
+                assertThrows(com.landawn.abacus.exception.ParsingException.class,
+                        () -> SqlMapper.loadFrom(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8))), xml);
+            }
+
+            // Non-XML whitespace directly under <sqlMapper> is rejected (XML 1.0 whitespace is only SP, TAB, LF, CR).
+            for (final String nonXmlWs : java.util.List.of("\u3000", "\u2028", "\u00A0")) {
+                final String xml = "<sqlMapper>" + nonXmlWs + "<sql id=\"q\">SELECT 1</sql></sqlMapper>";
+                assertThrows(com.landawn.abacus.exception.ParsingException.class,
+                        () -> SqlMapper.loadFrom(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8))), nonXmlWs);
+            }
+
+            // DOCTYPE / XXE declarations are rejected.
+            final String doctypeXml = "<!DOCTYPE sqlMapper [<!ENTITY xxe \"boom\">]><sqlMapper><sql id=\"q\">SELECT 1</sql></sqlMapper>";
+            assertThrows(com.landawn.abacus.exception.ParsingException.class,
+                    () -> SqlMapper.loadFrom(new ByteArrayInputStream(doctypeXml.getBytes(StandardCharsets.UTF_8))));
+
+            // Multi-file loadFrom reuses a DocumentBuilder cleanly and preserves single-attribute save/copy/hashCode fidelity.
+            final SqlMapper m1 = new SqlMapper();
+            m1.add("q1", "SELECT 1", java.util.Map.of("timeout", "5"));
+            final File f1 = new File(tempDir, "reuse-1.xml");
+            m1.saveTo(f1.getAbsolutePath());
+
+            final SqlMapper m2 = new SqlMapper();
+            m2.add("q2", "SELECT 2", java.util.Map.of("batchSize", "100", "timeout", "10"));
+            final File f2 = new File(tempDir, "reuse-2.xml");
+            m2.saveTo(f2.getAbsolutePath());
+
+            final SqlMapper combined = SqlMapper.loadFrom(f1.getAbsolutePath() + "," + f2.getAbsolutePath());
+            assertEquals(2, combined.size());
+            assertEquals(java.util.Map.of("timeout", "5"), combined.attributes("q1"));
+            assertEquals(java.util.Map.of("batchSize", "100", "timeout", "10"), combined.attributes("q2"));
+
+            final SqlMapper copied = combined.copy();
+            assertEquals(combined, copied);
+            assertEquals(combined.hashCode(), copied.hashCode());
         }
     }
 }

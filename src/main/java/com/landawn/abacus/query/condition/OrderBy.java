@@ -105,8 +105,9 @@ public class OrderBy extends Clause {
      *             is or contains a {@link Criteria}, a standalone {@link SubQuery}, or another clause, contains an
      *             {@code ON}/{@code USING} condition or an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery
      *             operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), or is or contains a {@link SqlExpression}
-     *             whose text begins with a recognized clause (such as {@code WHERE}) or with {@code ON}/{@code USING}, or one with no SQL tokens
-     *             or an unterminated block comment — none of which can be nested inside a clause.
+     *             whose text begins with a recognized clause (such as {@code WHERE}) or with {@code ON}/{@code USING}, or one with no SQL tokens,
+     *             an unterminated block comment, a MySQL executable comment hiding a delimiter, or an ambiguous MyBatis {@code #{...}} marker
+     *             (or escaped <code>\#{</code>) — none of which can be nested inside a clause.
      *             An empty {@link Junction} is accepted and renders its Boolean identity (for example {@code ORDER BY 1 = 0})
      * @see Filters#expr(String)
      */
@@ -133,8 +134,10 @@ public class OrderBy extends Clause {
      * }</pre>
      *
      * @param propNames variable number of property names to sort by. Must not be {@code null} or empty and must not contain {@code null}, empty, or blank elements.
-     * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements, an element that ends inside an
-     *                                  unterminated block comment or contains an empty comma-separated item, or repeats a property name after stripping surrounding whitespace and control padding
+     * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or contains {@code null}, empty, blank, or comment-only elements,
+     *                                  an element that contains an unterminated block comment, a MySQL executable comment hiding a delimiter, an ambiguous MyBatis
+     *                                  {@code #{...}} marker (or escaped <code>\#{</code>), a leading multi-token clause or join connector, or an empty comma-separated item,
+     *                                  or repeats a property name after stripping surrounding whitespace and control padding
      */
     public OrderBy(final String... propNames) {
         super(Operator.ORDER_BY, SqlExpression.of(AbstractCondition.createSortSpec(propNames)), true);
@@ -164,8 +167,10 @@ public class OrderBy extends Clause {
      *
      * @param propNames the collection of property names to sort by, in iteration order. Must not be {@code null} or empty and must not contain {@code null},
      *                  empty, or blank elements.
-     * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, yields no elements when iterated, or contains {@code null}, empty, blank, or comment-only elements, an element that ends inside an
-     *                                  unterminated block comment or contains an empty comma-separated item, or repeats a property name after stripping surrounding whitespace and control padding
+     * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, yields no elements when iterated, or contains {@code null}, empty, blank, or comment-only elements,
+     *                                  an element that contains an unterminated block comment, a MySQL executable comment hiding a delimiter, an ambiguous MyBatis
+     *                                  {@code #{...}} marker (or escaped <code>\#{</code>), a leading multi-token clause or join connector, or an empty comma-separated item,
+     *                                  or repeats a property name after stripping surrounding whitespace and control padding
      */
     public OrderBy(final Collection<String> propNames) {
         super(Operator.ORDER_BY, SqlExpression.of(AbstractCondition.createSortSpec(propNames)), true);
@@ -188,8 +193,10 @@ public class OrderBy extends Clause {
      *
      * @param propOrColumnName the property or column name to sort by. Must not be {@code null}, empty, or blank.
      * @param direction the sort direction (ASC or DESC). Must not be {@code null}.
-     * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, or comment-only, ends inside an unterminated
-     *                                  block comment, contains an empty comma-separated item, or if {@code direction} is {@code null}
+     * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, or comment-only, contains an unterminated
+     *                                  block comment, a MySQL executable comment hiding a delimiter, an ambiguous MyBatis {@code #{...}} marker
+     *                                  (or escaped <code>\#{</code>), a leading multi-token clause or join connector, or an empty comma-separated item,
+     *                                  or if {@code direction} is {@code null}
      */
     public OrderBy(final String propOrColumnName, final SortDirection direction) {
         super(Operator.ORDER_BY, SqlExpression.of(AbstractCondition.createSortSpec(propOrColumnName, direction)), true);
@@ -218,8 +225,10 @@ public class OrderBy extends Clause {
      * @param propNames collection of property names to sort by. Must not be {@code null} or empty and must not contain {@code null}, empty, or blank elements.
      * @param direction the sort direction to apply to all properties. Must not be {@code null}.
      * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, yields no elements when iterated, or contains
-     *                                  {@code null}, empty, blank, or comment-only elements, an element that ends inside an
-     *                                  unterminated block comment or contains an empty comma-separated item, or repeats a property name after stripping surrounding whitespace and control padding,
+     *                                  {@code null}, empty, blank, or comment-only elements, an element that contains an unterminated
+     *                                  block comment, a MySQL executable comment hiding a delimiter, an ambiguous MyBatis {@code #{...}} marker
+     *                                  (or escaped <code>\#{</code>), a leading multi-token clause or join connector, or an empty comma-separated item,
+     *                                  or repeats a property name after stripping surrounding whitespace and control padding,
      *                                  or if {@code direction} is {@code null}
      */
     public OrderBy(final Collection<String> propNames, final SortDirection direction) {
@@ -249,8 +258,10 @@ public class OrderBy extends Clause {
      *               matches insertion order. Must not be {@code null} or empty; keys must not be {@code null}, empty, or blank and values must not be
      *               {@code null}.
      * @throws IllegalArgumentException if {@code orders} is {@code null}, empty, yields no entries when iterated, contains a {@code null} entry,
-     *                                  or contains {@code null}, empty, blank, or comment-only keys, keys that end inside an
-     *                                  unterminated block comment or contain an empty comma-separated item, {@code null} values, or two distinct keys that are equal once
+     *                                  or contains {@code null}, empty, blank, or comment-only keys, keys that contain an unterminated
+     *                                  block comment, a MySQL executable comment hiding a delimiter, an ambiguous MyBatis {@code #{...}} marker
+     *                                  (or escaped <code>\#{</code>), a leading multi-token clause or join connector, or an empty comma-separated item,
+     *                                  {@code null} values, or two distinct keys that are equal once
      *                                  surrounding whitespace and control padding is ignored (such as {@code "a"} and {@code " a"})
      */
     public OrderBy(final Map<String, SortDirection> orders) {

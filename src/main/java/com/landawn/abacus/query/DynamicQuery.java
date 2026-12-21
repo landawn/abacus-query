@@ -163,7 +163,7 @@ public final class DynamicQuery {
             }
         }
 
-        final String elementName = "Element in " + argName;
+        final String elementName = "columns".equals(argName) ? "Element in columns" : "tables".equals(argName) ? "Element in tables" : "Element in " + argName;
         for (final String value : copy) {
             checkNoUnterminatedBlockComment(value, elementName);
         }
@@ -172,8 +172,8 @@ public final class DynamicQuery {
     }
 
     /**
-     * Snapshots {@code values} into an alternating {@code [key0, val0, key1, val1, ...]} array and validates
-     * each key and value. A null or empty map contributes no pairs.
+     * Snapshots {@code values} into an alternating {@code [key0, val0, key1, val1, ...]} array (optionally padded with
+     * trailing {@code null}s past the last pair) and validates each key and value. A null or empty snapshot contributes no pairs.
      */
     private static String[] copyAndCheckColumnAliases(final Map<String, String> values) {
         final String argName = "columnAliases";
@@ -195,21 +195,22 @@ public final class DynamicQuery {
             N.checkArgument(key == null || key instanceof String, "Key in columnAliases must be a string");
             N.checkArgument(value == null || value instanceof String, "Value in columnAliases must be a string");
 
+            if (count > Integer.MAX_VALUE - 2) {
+                throw new IllegalArgumentException("Too many entries in " + argName);
+            }
             if (count + 2 > pairs.length) {
-                pairs = Arrays.copyOf(pairs, Math.max(2, pairs.length * 2));
+                final int newLength = pairs.length == 0 ? 2 : (pairs.length > Integer.MAX_VALUE / 2 ? Integer.MAX_VALUE : pairs.length * 2);
+                pairs = Arrays.copyOf(pairs, newLength);
             }
 
             pairs[count++] = (String) key;
             pairs[count++] = (String) value;
         }
 
+        // Match copyAndCheckSqlFragments: only the captured snapshot determines whether anything is appended, so a
+        // concurrent map cleared between size() and iteration is a no-op rather than throwing a spurious error.
         if (count == 0) {
-            // Only consult values.isEmpty() when iteration yielded nothing and entries.size() was 0,
-            // rejecting a map whose size() or isEmpty() claimed non-empty while entrySet() yielded no entries.
-            if (expectedSize == 0 && values.isEmpty()) {
-                return N.EMPTY_STRING_ARRAY;
-            }
-            throw new IllegalArgumentException("'" + argName + "' cannot be null or empty");
+            return N.EMPTY_STRING_ARRAY;
         }
 
         for (int i = 0; i < count; i += 2) {
@@ -221,7 +222,8 @@ public final class DynamicQuery {
             checkNoUnterminatedBlockComment(pairs[i + 1], "Value in columnAliases");
         }
 
-        return count == pairs.length ? pairs : Arrays.copyOf(pairs, count);
+        // Trailing slots past count remain null; appendFragmentPairs stops at the first null key to avoid a second copy.
+        return pairs;
     }
 
     /**
@@ -273,24 +275,34 @@ public final class DynamicQuery {
         // that character plus the fragment. Whether they join is unknown: the '/' may close an earlier "*/" (then
         // "/* note */" + "* -- c" is no "/*" opener and the "--" starts a comment), so both readings are checked.
         final char before = fragmentStart > 0 ? sb.charAt(fragmentStart - 1) : 0;
-        if (!state.mayEndInsideOpenRegion && !hasRegionDelimiter(fragment, before)) {
+        final int flags = scanFragmentFlags(fragment, before);
+        if (!state.mayHaveOpenMyBatisMarker && (flags & FLAG_MYBATIS_UNCLOSED) != 0) {
+            state.mayHaveOpenMyBatisMarker = true;
+        }
+        if (!state.mayHaveMyBatisMarker && (flags & FLAG_MYBATIS_OPEN) != 0) {
+            state.mayHaveMyBatisMarker = true;
+        }
+        if (!state.mayEndInsideOpenRegion && (flags & FLAG_REGION_DELIMITER) == 0) {
             state.previousQuotedMarker = 0;
             return sb;
         }
         // A balanced, independent block cannot cover a later marker, even if the quote
         // state changes at merge time. Keep rescanning only for ambiguous delimiters.
         if (!state.mayHaveOpenBlock) {
-            state.mayHaveOpenBlock = before == '/' && fragment.startsWith("*") || !QueryUtil.hasIndependentBlockClosers(fragment, fragment.indexOf("/*"));
+            state.mayHaveOpenBlock = before == '/' && fragment.startsWith("*")
+                    || (flags & FLAG_BLOCK_OPEN) != 0 && !QueryUtil.hasIndependentBlockClosers(fragment, fragment.indexOf("/*"));
         }
         final String joined = (before == '-' && fragment.startsWith("-")) || (before == '/' && (fragment.startsWith("*") || fragment.startsWith("/")))
                 ? before + fragment
                 : null;
 
-        final boolean canOpenComment = mayOpenLineComment(fragment);
+        final boolean canOpenComment = (flags & (FLAG_DOUBLE_DASH | FLAG_DOUBLE_SLASH)) != 0
+                || (flags & FLAG_HASH) != 0 && AbstractQueryBuilder.mayOpenHashComment(fragment);
+        final boolean hasTerminator = (flags & FLAG_REGION_TERMINATOR_MASK) != 0;
         boolean endsInLineComment = canOpenComment && AbstractQueryBuilder.endsInsideLineCommentUnderAnyReading(fragment)
                 || joined != null && mayEndInsideLineComment(joined);
         // A fragment can expose a comment hidden by an earlier opener only if it can also close the region.
-        final boolean mayExposeComment = !endsInLineComment && canOpenComment && holdsRegionTerminator(fragment);
+        final boolean mayExposeComment = !endsInLineComment && canOpenComment && hasTerminator;
         final byte quotedMarker = state.mayEndInsideOpenRegion && mayExposeComment && before == ' ' ? quotedCommentMarker(fragment, 0, fragment.length()) : 0;
 
         if (state.mayEndInsideOpenRegion) {
@@ -312,20 +324,21 @@ public final class DynamicQuery {
             // a quote open), so the rescan waits until the buffer has doubled since the last one: the state may then stay
             // open longer than needed, which only costs checks, and the rescans stay linear in total instead of
             // re-reading the whole buffer for every quoted fragment.
-            if (holdsRegionTerminator(fragment) && sb.length() >= state.nextOpenRegionRescan) {
+            if (hasTerminator && sb.length() >= state.nextOpenRegionRescan) {
                 final String prefix = text != null ? text : sb.toString();
                 // A single fragment containing ]] is ambiguous. On a full rescan we can establish
                 // whether SQL Server and SQLite are both outside the identifier, e.g. after [a]]b].
-                if (prefix.contains("]]")) {
-                    state.mayEndInsideOpenRegion = !closedUnderAllReadings(prefix);
+                final int prefixFlags = scanFragmentFlags(prefix, (char) 0);
+                if ((prefixFlags & FLAG_DOUBLE_RBRACKET) != 0) {
+                    state.mayEndInsideOpenRegion = !closedUnderAllReadings(prefix, prefixFlags);
                     state.recheckAtMerge = true;
                 } else {
-                    state.mayEndInsideOpenRegion = mayEndInsideOpenRegion(prefix);
+                    state.mayEndInsideOpenRegion = mayEndInsideOpenRegion(prefix, prefixFlags, false);
                 }
                 state.nextOpenRegionRescan = sb.length() > Integer.MAX_VALUE / 2 ? Integer.MAX_VALUE : 2 * sb.length();
             }
         } else {
-            state.mayEndInsideOpenRegion = mayEndInsideOpenRegion(fragment) || (joined != null && mayEndInsideOpenRegion(joined));
+            state.mayEndInsideOpenRegion = mayEndInsideOpenRegion(fragment, flags, false) || (joined != null && mayEndInsideOpenRegion(joined));
             state.nextOpenRegionRescan = 0;
             // Reaching a closed state already took a whole-buffer rescan, so a new open state may start with an exact check.
             state.commentScanShift = 0;
@@ -342,7 +355,7 @@ public final class DynamicQuery {
                     endsInLineComment = mayEndInsideLineComment(text);
                 }
 
-                if (!state.mayEndInsideOpenRegion && holdsRegionTerminator(fragment)) {
+                if (!state.mayEndInsideOpenRegion && hasTerminator) {
                     state.mayEndInsideOpenRegion = mayEndInsideOpenRegion(text != null ? text : sb.toString());
                 }
             }
@@ -453,21 +466,120 @@ public final class DynamicQuery {
         return text.contains("--") || text.contains("//") || AbstractQueryBuilder.mayOpenHashComment(text);
     }
 
-    // One pass for ordinary column names, comparisons and placeholder frames. Include possible
-    // openers spanning the append boundary, such as a slash followed by an asterisk.
-    private static boolean hasRegionDelimiter(final String text, final char before) {
-        if (before == '/' && text.startsWith("*")) {
-            return true;
-        }
-        for (int i = 0, length = text.length(); i < length; i++) {
-            switch (text.charAt(i)) {
-                case '\'', '"', '`', '[', ']', '$', '#', '/', '-':
-                    return true;
-                default:
-                    break;
+    private static final int FLAG_SINGLE_QUOTE = 1;
+    private static final int FLAG_DOUBLE_QUOTE = 1 << 1;
+    private static final int FLAG_BACKTICK = 1 << 2;
+    private static final int FLAG_LBRACKET = 1 << 3;
+    private static final int FLAG_RBRACKET = 1 << 4;
+    private static final int FLAG_DOLLAR = 1 << 5;
+    private static final int FLAG_HASH = 1 << 6;
+    private static final int FLAG_BACKSLASH = 1 << 7;
+    private static final int FLAG_DOUBLE_DASH = 1 << 8;
+    private static final int FLAG_DOUBLE_SLASH = 1 << 9;
+    private static final int FLAG_BLOCK_OPEN = 1 << 10;
+    private static final int FLAG_BLOCK_CLOSE = 1 << 11;
+    private static final int FLAG_DOUBLE_RBRACKET = 1 << 12;
+    private static final int FLAG_DIALECT_QUOTE = 1 << 13;
+    private static final int FLAG_REGION_DELIMITER = 1 << 14;
+    private static final int FLAG_MYBATIS_UNCLOSED = 1 << 15;
+    private static final int FLAG_MYBATIS_OPEN = 1 << 16;
+    private static final int FLAG_REGION_TERMINATOR_MASK = FLAG_SINGLE_QUOTE | FLAG_DOUBLE_QUOTE | FLAG_BACKTICK | FLAG_RBRACKET | FLAG_DOLLAR
+            | FLAG_BLOCK_CLOSE;
+
+    // Single-pass lexical pre-scan over one fragment: replaces ~20 separate indexOf/contains checks in
+    // appendFragment and mayEndInsideOpenRegion with O(1) bit tests while tracking MyBatis #{ openers.
+    private static int scanFragmentFlags(final String text, final char before) {
+        final int len = text.length();
+        int flags = 0;
+        boolean openMyBatis = false;
+        if (len > 0) {
+            final char first = text.charAt(0);
+            if (before == '/' && first == '*') {
+                flags |= FLAG_REGION_DELIMITER;
+            } else if (before == '#' && first == '{') {
+                flags |= FLAG_REGION_DELIMITER | FLAG_MYBATIS_OPEN;
+                openMyBatis = true;
             }
         }
-        return false;
+        char prev = 0;
+        int quoteRun = 0;
+        for (int i = 0; i < len; i++) {
+            final char ch = text.charAt(i);
+            if (ch == '\'' || ch == '"') {
+                quoteRun = ch == prev ? quoteRun + 1 : 1;
+                if (quoteRun >= 3) {
+                    flags |= FLAG_DIALECT_QUOTE;
+                }
+                if (ch == '\'') {
+                    flags |= FLAG_SINGLE_QUOTE | FLAG_REGION_DELIMITER;
+                    if (prev == 'q' || prev == 'Q' || prev == 'b' || prev == 'B' || prev == 'e' || prev == 'E' || prev == '\\') {
+                        flags |= FLAG_DIALECT_QUOTE;
+                    }
+                } else {
+                    flags |= FLAG_DOUBLE_QUOTE | FLAG_REGION_DELIMITER;
+                }
+            } else {
+                quoteRun = 0;
+                switch (ch) {
+                    case '`':
+                        flags |= FLAG_BACKTICK | FLAG_REGION_DELIMITER;
+                        break;
+                    case '[':
+                        flags |= FLAG_LBRACKET | FLAG_REGION_DELIMITER;
+                        break;
+                    case ']':
+                        flags |= FLAG_RBRACKET | FLAG_REGION_DELIMITER;
+                        if (prev == ']') {
+                            flags |= FLAG_DOUBLE_RBRACKET;
+                        }
+                        break;
+                    case '$':
+                        flags |= FLAG_DOLLAR | FLAG_REGION_DELIMITER;
+                        break;
+                    case '#':
+                        flags |= FLAG_HASH | FLAG_REGION_DELIMITER;
+                        break;
+                    case '\\':
+                        flags |= FLAG_BACKSLASH;
+                        break;
+                    case '-':
+                        flags |= FLAG_REGION_DELIMITER;
+                        if (prev == '-') {
+                            flags |= FLAG_DOUBLE_DASH;
+                        }
+                        break;
+                    case '/':
+                        flags |= FLAG_REGION_DELIMITER;
+                        if (prev == '/') {
+                            flags |= FLAG_DOUBLE_SLASH;
+                        } else if (prev == '*') {
+                            flags |= FLAG_BLOCK_CLOSE;
+                        }
+                        break;
+                    case '*':
+                        if (prev == '/') {
+                            flags |= FLAG_BLOCK_OPEN;
+                        }
+                        break;
+                    case '{':
+                        if (prev == '#') {
+                            flags |= FLAG_MYBATIS_OPEN;
+                            openMyBatis = true;
+                        }
+                        break;
+                    case '}':
+                        openMyBatis = false;
+                        break;
+                    default:
+                        break;
+                }
+            }
+            prev = ch;
+        }
+        if (openMyBatis) {
+            flags |= FLAG_MYBATIS_UNCLOSED;
+        }
+        return flags;
     }
 
     private static boolean mayEndInsideLineComment(final String text) {
@@ -626,7 +738,11 @@ public final class DynamicQuery {
 
     /** Only a complete buffer can establish that all dialects start the next fragment outside a quote or comment. */
     private static boolean closedUnderAllReadings(final String text) {
-        return !mayEndInsideOpenRegion(text, true) && QueryUtil.isClosedUnderDialectReadings(text);
+        return closedUnderAllReadings(text, scanFragmentFlags(text, (char) 0));
+    }
+
+    private static boolean closedUnderAllReadings(final String text, final int flags) {
+        return !mayEndInsideOpenRegion(text, flags, true) && QueryUtil.isClosedUnderDialectReadings(text);
     }
 
     /** Whether {@code text} holds a character that can end a quoted region ({@code ' " `}, {@code ]}, {@code $}) or a {@code *}{@code /}. */
@@ -656,44 +772,50 @@ public final class DynamicQuery {
      * {@link #appendFragment(StringBuilder, FragmentState, String)} appends.
      */
     static boolean mayEndInsideOpenRegion(final String text) {
-        return mayEndInsideOpenRegion(text, false);
+        return mayEndInsideOpenRegion(text, scanFragmentFlags(text, (char) 0), false);
     }
 
-    private static boolean mayEndInsideOpenRegion(final String text, final boolean checkEscapedBrackets) {
+    private static boolean mayEndInsideOpenRegion(final String text, final int flags, final boolean checkEscapedBrackets) {
         // H2 sees only the untagged form. A tagged span can hide an open H2 dollar string.
-        final boolean hasDollar = text.indexOf('$') >= 0;
+        final boolean hasDollar = (flags & FLAG_DOLLAR) != 0;
         if (hasDollar && (SqlParser.containsDollarQuoteOpener(text, false) && mayEndInsideDollarQuote(text, false)
                 || SqlParser.containsDollarQuoteOpener(text, true) && mayEndInsideDollarQuote(text, true))) {
             return true;
         }
 
-        final boolean hasBracket = text.indexOf('[') >= 0;
-        if (hasBracket && (!checkEscapedBrackets && text.contains("]]") || mayEndInsideBracket(text))) {
+        final boolean hasBracket = (flags & FLAG_LBRACKET) != 0;
+        if (hasBracket && (!checkEscapedBrackets && (flags & FLAG_DOUBLE_RBRACKET) != 0 || mayEndInsideBracket(text))) {
             return true;
         }
 
-        final boolean hasBlock = text.contains("/*");
+        final boolean hasBlock = (flags & FLAG_BLOCK_OPEN) != 0;
         if (hasBlock && QueryUtil.hasUnterminatedBlockComment(text)) {
             return true;
         }
 
-        if (text.indexOf('\'') >= 0 || text.indexOf('"') >= 0) {
+        if ((flags & (FLAG_SINGLE_QUOTE | FLAG_DOUBLE_QUOTE)) != 0) {
             // A lone apostrophe cannot close an Oracle alternative quote or a triple-quoted literal.
-            if (QueryUtil.endsInDialectQuote(text)) {
+            if ((flags & FLAG_DIALECT_QUOTE) != 0 && QueryUtil.endsInDialectQuote(text)) {
                 return true;
             }
 
             // After the special literals above, ordinary single and double quotes follow the
             // same rules in every remaining reading here. Avoid copying the fragment for probes.
-            if (!hasDollar && !hasBracket && !hasBlock && text.indexOf('\\') < 0 && text.indexOf('`') < 0 && !mayOpenLineComment(text)) {
+            final boolean hasLineCommentOpener = (flags & (FLAG_DOUBLE_DASH | FLAG_DOUBLE_SLASH)) != 0
+                    || (flags & FLAG_HASH) != 0 && AbstractQueryBuilder.mayOpenHashComment(text);
+            if (!hasDollar && !hasBracket && !hasBlock && (flags & (FLAG_BACKSLASH | FLAG_BACKTICK)) == 0 && !hasLineCommentOpener) {
                 return QueryUtil.endsInPostgresQuote(text);
             }
         }
 
-        for (final char quote : QUOTE_CHARS) {
-            if (text.indexOf(quote) >= 0 && AbstractQueryBuilder.endsInsideLineCommentUnderAnyReading(text + '\n' + quote + " --")) {
-                return true;
-            }
+        if ((flags & FLAG_SINGLE_QUOTE) != 0 && AbstractQueryBuilder.endsInsideLineCommentUnderAnyReading(text + "\n' --")) {
+            return true;
+        }
+        if ((flags & FLAG_DOUBLE_QUOTE) != 0 && AbstractQueryBuilder.endsInsideLineCommentUnderAnyReading(text + "\n\" --")) {
+            return true;
+        }
+        if ((flags & FLAG_BACKTICK) != 0 && AbstractQueryBuilder.endsInsideLineCommentUnderAnyReading(text + "\n` --")) {
+            return true;
         }
 
         return false;
@@ -928,8 +1050,6 @@ public final class DynamicQuery {
         return -1;
     }
 
-    private static final char[] QUOTE_CHARS = { '\'', '"', '`' };
-
     /**
      * Lexical state of one fragment buffer: whether an earlier fragment may have left a quoted region or block comment
      * open, which a later fragment could close (see {@link #appendFragment(StringBuilder, FragmentState, String)}).
@@ -946,6 +1066,8 @@ public final class DynamicQuery {
 
         private boolean trackBoundaries;
         private boolean mayHaveOpenBlock;
+        private boolean mayHaveOpenMyBatisMarker;
+        private boolean mayHaveMyBatisMarker;
         private boolean spansFragments;
         private byte previousQuotedMarker;
         // The next whole-buffer line-comment check of an open state waits for a buffer of 1 << commentScanShift
@@ -994,7 +1116,8 @@ public final class DynamicQuery {
         /** Captures the mutable lexical flags into a primitive bit-packed snapshot for zero-allocation rollback. */
         long snapshot() {
             final int flags = (mayEndInsideOpenRegion ? 1 : 0) | (mayHaveOpenBlock ? 2 : 0) | (spansFragments ? 4 : 0) | (recheckAtMerge ? 8 : 0)
-                    | (previousQuotedMarker << 4) | (commentScanShift << 8);
+                    | (previousQuotedMarker << 4) | (commentScanShift << 8) | (mayHaveOpenMyBatisMarker ? (1 << 13) : 0)
+                    | (mayHaveMyBatisMarker ? (1 << 14) : 0);
             return (((long) flags) << 32) | (nextOpenRegionRescan & 0xFFFFFFFFL);
         }
 
@@ -1006,6 +1129,8 @@ public final class DynamicQuery {
             recheckAtMerge = (flags & 8) != 0;
             previousQuotedMarker = (byte) ((flags >>> 4) & 0xF);
             commentScanShift = (byte) ((flags >>> 8) & 0x1F);
+            mayHaveOpenMyBatisMarker = (flags & (1 << 13)) != 0;
+            mayHaveMyBatisMarker = (flags & (1 << 14)) != 0;
             nextOpenRegionRescan = (int) snapshot;
             while (boundaryCount > 0 && (boundaries[boundaryCount - 1] < 0 ? ~boundaries[boundaryCount - 1] : boundaries[boundaryCount - 1]) > mark) {
                 boundaryCount--;
@@ -1018,6 +1143,16 @@ public final class DynamicQuery {
      * {@link #appendFragment(StringBuilder, FragmentState, String)}.
      */
     private static void appendFragments(final StringBuilder sb, final FragmentState state, final String[] fragments) {
+        if (fragments.length > 1) {
+            long required = sb.length() + (fragments.length - 1) * 2L;
+            for (final String fragment : fragments) {
+                required += fragment.length();
+            }
+            if (required > sb.capacity() && required <= Integer.MAX_VALUE) {
+                sb.ensureCapacity((int) required);
+            }
+        }
+
         for (int i = 0; i < fragments.length; i++) {
             if (i > 0) {
                 sb.append(", ");
@@ -1030,9 +1165,24 @@ public final class DynamicQuery {
     /**
      * Appends each alternating {@code [key, value]} pair as {@code key + separator + value}, entries separated
      * by {@code ", "}, each fragment through {@link #appendFragment(StringBuilder, FragmentState, String)}.
+     * Stops at the first {@code null} key so oversized snapshot arrays need not be trimmed.
      */
     private static void appendFragmentPairs(final StringBuilder sb, final FragmentState state, final String[] fragmentPairs, final String separator) {
-        for (int i = 0; i < fragmentPairs.length; i += 2) {
+        final int sepLen = separator.length();
+        long required = sb.length();
+        int pairCount = 0;
+        for (int i = 0; i < fragmentPairs.length && fragmentPairs[i] != null; i += 2) {
+            if (pairCount > 0) {
+                required += 2L;
+            }
+            required += (long) fragmentPairs[i].length() + sepLen + fragmentPairs[i + 1].length();
+            pairCount++;
+        }
+        if (pairCount > 1 && required > sb.capacity() && required <= Integer.MAX_VALUE) {
+            sb.ensureCapacity((int) required);
+        }
+
+        for (int i = 0; i < fragmentPairs.length && fragmentPairs[i] != null; i += 2) {
             if (i > 0) {
                 sb.append(", ");
             }
@@ -1054,13 +1204,16 @@ public final class DynamicQuery {
      * syntax or require a complete SELECT statement; for example, a builder with only a WHERE
      * clause produces a WHERE fragment.</p>
      */
-    public static class Builder {
+    public static final class Builder {
 
-        // SELECT receives the complete statement and WHERE can grow with the number of bindings.
-        // Reuse buffers for those two clauses and keep the other short fragments local.
+        // SELECT receives the complete statement when present and WHERE can grow with the number of bindings.
+        // Allocate clause buffers lazily so abandoned builders or non-SELECT builders do not evict pooled buffers.
 
-        /** The {@link SelectClause} for this builder. */
-        private SelectClause selectClause = new SelectClause(QueryUtil.borrowSqlBuffer());
+        /** Whether {@link #build()} has been invoked and permanently closed this builder. */
+        private boolean built;
+
+        /** The {@link SelectClause} for this builder, created lazily on first {@link #select()} call. */
+        private SelectClause selectClause;
 
         /** The {@link FromClause} for this builder. */
         private FromClause fromClause;
@@ -1136,6 +1289,10 @@ public final class DynamicQuery {
          */
         public SelectClause select() {
             checkNotBuilt();
+
+            if (selectClause == null) {
+                selectClause = new SelectClause(QueryUtil.borrowSqlBuffer());
+            }
 
             return selectClause;
         }
@@ -1616,7 +1773,7 @@ public final class DynamicQuery {
          * Appends a raw, database-specific SQL clause or fragment verbatim to the end of the query.
          * The supplied text is emitted unchanged (preceded by a separating space when needed, see below, and
          * followed by a line feed if it ends inside a detected {@code --}, {@code #} or H2 {@code //} line comment).
-         * Validation rejects blank text, unterminated block comments and ambiguous MyBatis <code>#{...}</code> markers (a marker whose body holds a quote, comment or escape character, see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)}). Use this method for
+         * Validation rejects blank text, unterminated block comments and ambiguous MyBatis <code>#{...}</code> markers (a marker whose body holds a quote, comment or escape character; see the class documentation). Use this method for
          * any trailing clause that has no typed builder method, such
          * as locking hints (for example {@code "FOR UPDATE"}) or other vendor-specific suffixes, or
          * for raw pagination/row-limiting syntax when the typed methods do not fit the dialect.
@@ -1745,6 +1902,8 @@ public final class DynamicQuery {
         /**
          * Rejects duplicate typed pagination components before any pagination value is recorded.
          *
+         * @param currentValue the currently recorded pagination value ({@code -1} when unset)
+         * @param partName the pagination component name used in the error message
          * @throws IllegalStateException if {@code currentValue} is non-negative (unset components hold {@code -1}), that is,
          *         the pagination component named by {@code partName} was already specified
          */
@@ -1793,6 +1952,9 @@ public final class DynamicQuery {
          * An earlier clause can leave a quote open that this one closes, exposing a line comment
          * that would swallow later clauses or pagination. In that case a line feed ends the comment.
          *
+         * @param merged the destination buffer accumulating the assembled statement
+         * @param mayBeOpen whether {@code merged} may currently end inside an open quote or comment
+         * @param clause the clause to append, or {@code null} if never accessed
          * @return whether the merged statement may now end inside an open region
          */
         private static boolean mergeClause(final StringBuilder merged, final boolean mayBeOpen, final ClauseBuilder clause) {
@@ -1832,7 +1994,11 @@ public final class DynamicQuery {
                     continue;
                 }
 
-                final byte quotedMarker = start == 0 || clause.sb.charAt(start) == ' ' ? quotedCommentMarker(clause.sb, start, end) : 0;
+                // Comma-separated clauses (FROM, GROUP BY, ORDER BY) separate fragments with ", ", so boundaries
+                // after the first begin at ',' followed by ' ' rather than directly at ' '.
+                final int markerStart = start == 0 || clause.sb.charAt(start) == ' ' ? start
+                        : clause.sb.charAt(start) == ',' && start + 1 < end && clause.sb.charAt(start + 1) == ' ' ? start + 1 : -1;
+                final byte quotedMarker = markerStart >= 0 ? quotedCommentMarker(clause.sb, markerStart, end) : 0;
                 final boolean skipCommentScan = quotedMarker != 0 && quotedMarker == previousQuotedMarker;
                 previousQuotedMarker = quotedMarker;
                 // The whole-statement checks are spaced as in appendFragment (see EXACT_COMMENT_SCAN_LENGTH): a previous
@@ -1966,14 +2132,13 @@ public final class DynamicQuery {
 
         /**
          * Verifies this builder is still open, throwing if {@link #build()} has already run.
-         * {@code build()} nulls out {@code selectClause} in its {@code finally} block, so a {@code null}
-         * {@code selectClause} is the closed marker; without this guard, post-build calls would either
-         * NPE or silently write into fresh buffers that are never rendered.
+         * {@code build()} sets {@link #built} before assembling and releases all clause buffers in its
+         * {@code finally} block, so post-build calls always fail cleanly.
          *
          * @throws IllegalStateException if this builder has already been closed by a prior call to {@code build()}
          */
         private void checkNotBuilt() {
-            if (selectClause == null) {
+            if (built) {
                 throw new IllegalStateException("This Builder has already been closed after build() was called");
             }
         }
@@ -1982,8 +2147,8 @@ public final class DynamicQuery {
          * Reserves a conservative final size for merges needing more than one ordinary buffer growth.
          * Separator slack is bounded; the long sum avoids overflow without temporary pagination text.
          */
-        private void reserveBuildCapacity() {
-            long length = selectClause.sb.length();
+        private void reserveBuildCapacity(final StringBuilder target) {
+            long length = target.length();
             length += mergedClauseLength(fromClause);
             length += mergedClauseLength(whereClause);
             length += mergedClauseLength(groupByClause);
@@ -2007,8 +2172,8 @@ public final class DynamicQuery {
 
             // A single ordinary growth is already sufficient for small merges. Leave it to append,
             // avoiding a premature growth when a separator in the upper bound is not actually needed.
-            if (length > 2L * selectClause.sb.capacity() + 2 && length <= Integer.MAX_VALUE) {
-                selectClause.sb.ensureCapacity((int) length);
+            if (length > 2L * target.capacity() + 2 && length <= Integer.MAX_VALUE) {
+                target.ensureCapacity((int) length);
             }
         }
 
@@ -2022,6 +2187,41 @@ public final class DynamicQuery {
 
         private static long mergedClauseLength(final ClauseBuilder clause) {
             return clause == null || clause.sb.isEmpty() ? 0 : (long) clause.sb.length() + 1;
+        }
+
+        private ClauseBuilder soleNonEmptyClauseWithoutSelect() {
+            if (setOperations != null || moreParts != null || paginationSyntax != PaginationSyntax.NONE) {
+                return null;
+            }
+            ClauseBuilder sole = null;
+            if (fromClause != null && !fromClause.sb.isEmpty()) {
+                sole = fromClause;
+            }
+            if (whereClause != null && !whereClause.sb.isEmpty()) {
+                if (sole != null) {
+                    return null;
+                }
+                sole = whereClause;
+            }
+            if (groupByClause != null && !groupByClause.sb.isEmpty()) {
+                if (sole != null) {
+                    return null;
+                }
+                sole = groupByClause;
+            }
+            if (havingClause != null && !havingClause.sb.isEmpty()) {
+                if (sole != null) {
+                    return null;
+                }
+                sole = havingClause;
+            }
+            if (orderByClause != null && !orderByClause.sb.isEmpty()) {
+                if (sole != null) {
+                    return null;
+                }
+                sole = orderByClause;
+            }
+            return sole;
         }
 
         /**
@@ -2056,40 +2256,67 @@ public final class DynamicQuery {
          *         marker whose body holds a quote, comment or escape character (see the class documentation)
          */
         public String build() {
+            StringBuilder borrowedMergeBuffer = null;
             try {
                 checkNotBuilt();
-                reserveBuildCapacity();
+                built = true;
 
-                // A quote or block comment may span clauses, including an intervening set operation.
-                boolean open = selectClause.fragmentState.mayContinueIntoNextClause();
-                open = mergeClause(selectClause.sb, open, fromClause);
-                open = mergeClause(selectClause.sb, open, whereClause);
-                open = mergeClause(selectClause.sb, open, groupByClause);
-                open = mergeClause(selectClause.sb, open, havingClause);
+                final String sql;
+                if (selectClause == null && setOperations == null && moreParts == null && paginationSyntax == PaginationSyntax.NONE
+                        && isAllEmpty(fromClause, whereClause, groupByClause, havingClause, orderByClause)) {
+                    sql = "";
+                } else {
+                    final ClauseBuilder soleClause = selectClause == null ? soleNonEmptyClauseWithoutSelect() : null;
+                    if (soleClause != null) {
+                        // Single non-SELECT clause with nothing else to merge: avoid borrowing and copying into a second buffer.
+                        sql = soleClause.sb.toString();
+                    } else {
+                        final StringBuilder target;
+                        boolean open;
+                        if (selectClause != null) {
+                            target = selectClause.sb;
+                            open = selectClause.fragmentState.mayContinueIntoNextClause();
+                        } else {
+                            borrowedMergeBuffer = QueryUtil.borrowSqlBuffer();
+                            target = borrowedMergeBuffer;
+                            open = false;
+                        }
 
-                if (setOperations != null) {
-                    open = mergeSetOperations(selectClause.sb, open);
+                        reserveBuildCapacity(target);
+
+                        // A quote or block comment may span clauses, including an intervening set operation.
+                        open = mergeClause(target, open, fromClause);
+                        open = mergeClause(target, open, whereClause);
+                        open = mergeClause(target, open, groupByClause);
+                        open = mergeClause(target, open, havingClause);
+
+                        if (setOperations != null) {
+                            open = mergeSetOperations(target, open);
+                        }
+
+                        open = mergeClause(target, open, orderByClause);
+
+                        // Typed pagination holds no quote or comment delimiter, so the state carries over to the raw parts.
+                        appendPagination(target);
+
+                        if (moreParts != null) {
+                            mergeRawParts(target, open);
+                        }
+
+                        sql = target.toString();
+                    }
                 }
-
-                open = mergeClause(selectClause.sb, open, orderByClause);
-
-                // Typed pagination holds no quote or comment delimiter, so the state carries over to the raw parts.
-                appendPagination(selectClause.sb);
-
-                if (moreParts != null) {
-                    mergeRawParts(selectClause.sb, open);
-                }
-
-                final String sql = selectClause.sb.toString();
 
                 // A quote in one clause can close a quote in another, exposing a previously quoted "/*".
                 // Reuse the final String for the final check spanning all clauses and set operations.
                 // A marker can also form across fragments ("a = #{b,x=" then "'} AND c = 1 -- '").
-                if (QueryUtil.hasAmbiguousMyBatisMarker(sql)) {
-                    throw new IllegalArgumentException(QueryUtil.ambiguousMyBatisMarkerMessage("The assembled SQL", sql));
-                }
-                if (QueryUtil.hasUnterminatedBlockCommentAfterMarkerCheck(sql, true)) {
-                    throw new IllegalArgumentException("The assembled SQL contains an unterminated block comment");
+                if (!sql.isEmpty()) {
+                    if (QueryUtil.hasAmbiguousMyBatisMarker(sql)) {
+                        throw new IllegalArgumentException(QueryUtil.ambiguousMyBatisMarkerMessage("The assembled SQL", sql));
+                    }
+                    if (QueryUtil.hasUnterminatedBlockCommentAfterMarkerCheck(sql, true)) {
+                        throw new IllegalArgumentException("The assembled SQL contains an unterminated block comment");
+                    }
                 }
 
                 if (logger.isDebugEnabled()) {
@@ -2134,7 +2361,17 @@ public final class DynamicQuery {
                     selectClause = null;
                     QueryUtil.recycleSqlBuffer(buffer);
                 }
+
+                if (borrowedMergeBuffer != null) {
+                    QueryUtil.recycleSqlBuffer(borrowedMergeBuffer);
+                }
             }
+        }
+
+        private static boolean isAllEmpty(final ClauseBuilder c1, final ClauseBuilder c2, final ClauseBuilder c3, final ClauseBuilder c4,
+                final ClauseBuilder c5) {
+            return (c1 == null || c1.sb.isEmpty()) && (c2 == null || c2.sb.isEmpty()) && (c3 == null || c3.sb.isEmpty()) && (c4 == null || c4.sb.isEmpty())
+                    && (c5 == null || c5.sb.isEmpty());
         }
 
     }
@@ -2181,10 +2418,44 @@ public final class DynamicQuery {
             return snapshot;
         }
 
+        final void appendSimple(final String keyword, final String separator, final String value, final String argName) {
+            assertNotClosed();
+            checkSqlFragment(value, argName);
+            startClauseFragment(sb, keyword, separator);
+            appendFragment(sb, fragmentState, value);
+        }
+
+        final void appendConditional(final String keyword, final String separator, final boolean b, final String textToAppend, final String argName) {
+            assertNotClosed();
+            if (b) {
+                checkSqlFragment(textToAppend, argName);
+                startClauseFragment(sb, keyword, separator);
+                appendFragment(sb, fragmentState, textToAppend);
+            }
+        }
+
+        final void appendConditionalOrElse(final String keyword, final String separator, final boolean b, final String whenTrue, final String trueArgName,
+                final String whenFalse, final String falseArgName) {
+            assertNotClosed();
+            checkSqlFragments(whenTrue, trueArgName, whenFalse, falseArgName);
+            startClauseFragment(sb, keyword, separator);
+            appendFragment(sb, fragmentState, b ? whenTrue : whenFalse);
+        }
+
+        final void appendCollection(final String keyword, final String separator, final Collection<String> values, final String argName) {
+            final String[] snapshot = snapshotFragments(values, argName);
+            if (snapshot.length == 0) {
+                return;
+            }
+            startClauseFragment(sb, keyword, separator);
+            appendFragments(sb, fragmentState, snapshot);
+        }
+
         final void appendPlaceholderSequence(final String clauseName, final int placeholderCount) {
             checkPlaceholderRequest(clauseName, placeholderCount);
             if (placeholderCount > 0) {
-                if (fragmentState.mayEndInsideOpenRegion && fragmentState.mayHaveOpenBlock) {
+                if (fragmentState.mayEndInsideOpenRegion && fragmentState.mayHaveOpenBlock || fragmentState.mayHaveOpenMyBatisMarker
+                        || (fragmentState.spansFragments || fragmentState.mayEndInsideOpenRegion) && fragmentState.mayHaveMyBatisMarker) {
                     checkNoUnterminatedBlockComment(sb.toString(), "SQL before placeholders");
                 }
                 sb.ensureCapacity(QueryUtil.checkPlaceholderLength(placeholderCount, sb.length()));
@@ -2212,7 +2483,12 @@ public final class DynamicQuery {
                         || hasAnyBlockOpener && (before == '-' && prefix.startsWith("-") || before == '/' && prefix.startsWith("/"));
                 final boolean exposedOpener = fragmentState.mayEndInsideOpenRegion && hasAnyBlockOpener
                         || prefixHasBlockOpener && mayContinuePrecedingToken(sb, sb.length(), prefix);
-                if (joinedOpener || exposedOpener) {
+                // Also detect cross-fragment MyBatis #{...} markers (including markers completed in earlier fragments,
+                // context-dependent markers after an open bracket/dollar quote, or escaped '\#{' / split '#{' across prefix).
+                final boolean completesMyBatisMarker = fragmentState.mayHaveOpenMyBatisMarker || before == '\\' && prefix.startsWith("#{")
+                        || before == '#' && prefix.startsWith("{") || (fragmentState.spansFragments || fragmentState.mayEndInsideOpenRegion)
+                                && (fragmentState.mayHaveMyBatisMarker || prefix.contains("#{"));
+                if (joinedOpener || exposedOpener || completesMyBatisMarker) {
                     final String joined = sb.toString() + prefix;
 
                     if (QueryUtil.hasUnterminatedBlockComment(joined)) {
@@ -2290,7 +2566,7 @@ public final class DynamicQuery {
      * <p>Once the owning {@link Builder#build()} completes, this clause is closed: its internal buffer is
      * released and any subsequent operation on it throws {@link IllegalStateException}.</p>
      */
-    public static class SelectClause extends ClauseBuilder {
+    public static final class SelectClause extends ClauseBuilder {
 
         /**
          * Creates a new {@code SelectClause} wrapping the given buffer.
@@ -2318,12 +2594,7 @@ public final class DynamicQuery {
          * @throws IllegalArgumentException if {@code column} is {@code null}, empty, blank, or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public SelectClause append(final String column) {
-            assertNotClosed();
-            checkSqlFragment(column, "column");
-
-            startClauseFragment(sb, "SELECT ", ", ");
-
-            appendFragment(sb, fragmentState, column);
+            appendSimple("SELECT ", ", ", column, "column");
 
             return this;
         }
@@ -2376,14 +2647,7 @@ public final class DynamicQuery {
          *                                  or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public SelectClause append(final Collection<String> columns) {
-            final String[] columnsSnapshot = snapshotFragments(columns, "columns");
-            if (columnsSnapshot.length == 0) {
-                return this;
-            }
-
-            startClauseFragment(sb, "SELECT ", ", ");
-
-            appendFragments(sb, fragmentState, columnsSnapshot);
+            appendCollection("SELECT ", ", ", columns, "columns");
 
             return this;
         }
@@ -2393,7 +2657,7 @@ public final class DynamicQuery {
          * Each entry in the map represents a column-alias pair. If the map is empty, this method does nothing.
          * Columns are emitted in the map's iteration order, so use a {@link java.util.LinkedHashMap}
          * if a stable column order matters.
-         * A non-empty map is snapshotted before validation and rendering.
+         * Validation and rendering use a single snapshot; an empty snapshot adds no columns, even if the map reports a nonzero size or grows later.
          *
          * <p><b>Usage Examples:</b></p>
          * <pre>{@code
@@ -2408,7 +2672,7 @@ public final class DynamicQuery {
          *        individual keys and values must not be {@code null}, empty, or blank)
          * @return this {@link SelectClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
-         * @throws IllegalArgumentException if a non-empty input yields an empty snapshot, or any
+         * @throws IllegalArgumentException if {@code entrySet()} yields a {@code null} entry, or any
          *                                  snapshotted key or value is not a string (a raw {@code Map}), is {@code null}, empty, blank, or
          *                                  contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
@@ -2445,15 +2709,7 @@ public final class DynamicQuery {
          *         or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public SelectClause appendIf(final boolean b, final String textToAppend) {
-            assertNotClosed();
-
-            if (b) {
-                checkSqlFragment(textToAppend, "textToAppend");
-
-                startClauseFragment(sb, "SELECT ", ", ");
-
-                appendFragment(sb, fragmentState, textToAppend);
-            }
+            appendConditional("SELECT ", ", ", b, textToAppend, "textToAppend");
 
             return this;
         }
@@ -2478,12 +2734,7 @@ public final class DynamicQuery {
          *         or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public SelectClause appendIfOrElse(final boolean b, final String textToAppendWhenTrue, final String textToAppendWhenFalse) {
-            assertNotClosed();
-            checkSqlFragments(textToAppendWhenTrue, "textToAppendWhenTrue", textToAppendWhenFalse, "textToAppendWhenFalse");
-
-            startClauseFragment(sb, "SELECT ", ", ");
-
-            appendFragment(sb, fragmentState, b ? textToAppendWhenTrue : textToAppendWhenFalse);
+            appendConditionalOrElse("SELECT ", ", ", b, textToAppendWhenTrue, "textToAppendWhenTrue", textToAppendWhenFalse, "textToAppendWhenFalse");
 
             return this;
         }
@@ -2512,7 +2763,7 @@ public final class DynamicQuery {
      * <p>Once the owning {@link Builder#build()} completes, this clause is closed: its internal buffer is
      * released and any subsequent operation on it throws {@link IllegalStateException}.</p>
      */
-    public static class FromClause extends ClauseBuilder {
+    public static final class FromClause extends ClauseBuilder {
 
         /**
          * Creates a new {@code FromClause} wrapping the given buffer.
@@ -2537,8 +2788,8 @@ public final class DynamicQuery {
          * @param table the table name to add (must not be {@code null}, empty, or blank)
          * @return this {@link FromClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
-         * @throws IllegalArgumentException if {@code table} is {@code null}, empty, or blank, or contains an unterminated
-         *         block comment
+         * @throws IllegalArgumentException if {@code table} is {@code null}, empty, or blank, or contains (or forms with
+         *         earlier {@code FROM} fragments) an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public FromClause append(final String table) {
             assertNotClosed();
@@ -2557,7 +2808,8 @@ public final class DynamicQuery {
          * Appends a table with an alias to the {@code FROM} clause.
          * The alias can be used to reference the table in other clauses. The table must stand on its own
          * before the alias is appended. A comment-only table or a dangling qualifier can otherwise make
-         * the alias name the table. For a database-specific name such as a SQL Server {@code #temp} table,
+        * the alias name the table. Mixed digit-led aliases such as MySQL's {@code 1st_team} are accepted,
+        * but numeric literals are rejected. For a database-specific name such as a SQL Server {@code #temp} table,
          * pass the complete table reference and alias together to {@link #append(String)}.
          *
          * <p><b>Usage Examples:</b></p>
@@ -2926,7 +3178,12 @@ public final class DynamicQuery {
          * opener that neither fragment left unclosed on its own.
          */
         private void checkComposedNoUnterminatedBlockComment(final int mark, final long stateSnapshot) {
-            if (fragmentState.mayHaveOpenBlock && fragmentState.mayEndInsideOpenRegion) {
+            final boolean checkBlock = fragmentState.mayHaveOpenBlock && fragmentState.mayEndInsideOpenRegion;
+            // Also re-check when an unclosed MyBatis #{ marker is paired with a '}' in the newly appended text,
+            // or when an open region (such as '[' or '$tag$') precedes a newly appended #{...} marker.
+            final boolean checkMyBatis = fragmentState.mayHaveOpenMyBatisMarker && sb.indexOf("}", mark) >= 0
+                    || (fragmentState.spansFragments || fragmentState.mayEndInsideOpenRegion) && sb.indexOf("#{", mark) >= 0;
+            if (checkBlock || checkMyBatis) {
                 final String composed = sb.toString();
 
                 if (QueryUtil.hasUnterminatedBlockComment(composed)) {
@@ -3040,7 +3297,7 @@ public final class DynamicQuery {
      * <p>Once the owning {@link Builder#build()} completes, this clause is closed: its internal buffer is
      * released and any subsequent operation on it throws {@link IllegalStateException}.</p>
      */
-    public static class WhereClause extends ClauseBuilder {
+    public static final class WhereClause extends ClauseBuilder {
 
         /**
          * Creates a new {@code WhereClause} wrapping the given buffer.
@@ -3071,12 +3328,7 @@ public final class DynamicQuery {
          * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public WhereClause append(final String expr) {
-            assertNotClosed();
-            checkSqlFragment(expr, "expr");
-
-            startClauseFragment(sb, "WHERE ", " ");
-
-            appendFragment(sb, fragmentState, expr);
+            appendSimple("WHERE ", " ", expr, "expr");
 
             return this;
         }
@@ -3107,8 +3359,8 @@ public final class DynamicQuery {
          *         {@code WHERE} clause has not been initialized by a prior call that actually appended a condition
          *         (e.g. {@code append(...)}, {@code and(...)}, or {@code or(...)})
          * @throws IllegalArgumentException if {@code placeholderCount} is negative, if a nonzero count follows an
-         *         unterminated block comment opened by earlier fragments in this clause, or if the resulting clause would
-         *         exceed the conservative limit of {@code Integer.MAX_VALUE - 8} characters
+         *         unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker opened by earlier fragments in this clause,
+         *         or if the resulting clause would exceed the conservative limit of {@code Integer.MAX_VALUE - 8} characters
          */
         public WhereClause appendPlaceholders(final int placeholderCount) {
             appendPlaceholderSequence("WHERE", placeholderCount);
@@ -3136,7 +3388,8 @@ public final class DynamicQuery {
          *         {@code WHERE} clause has not been initialized by a prior call that actually appended a condition
          *         (e.g. {@code append(...)}, {@code and(...)}, or {@code or(...)})
          * @throws IllegalArgumentException if {@code placeholderCount} is negative, either surrounding fragment is
-         *         {@code null}, a nonzero count follows or opens an unterminated block comment,
+         *         {@code null}, a nonzero count follows or opens (in {@code prefix}, {@code postfix}, or combined with earlier fragments)
+         *         an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker,
          *         or the clause including space for possible line breaks would exceed
          *         {@code Integer.MAX_VALUE - 8} characters
          */
@@ -3163,12 +3416,56 @@ public final class DynamicQuery {
          * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public WhereClause and(final String expr) {
-            assertNotClosed();
-            checkSqlFragment(expr, "expr");
+            appendSimple("WHERE ", " AND ", expr, "expr");
 
-            startClauseFragment(sb, "WHERE ", " AND ");
+            return this;
+        }
 
-            appendFragment(sb, fragmentState, expr);
+        /**
+         * Conditionally adds an {@code AND} condition to the {@code WHERE} clause.
+         * When {@code b} is {@code true}, behaves identically to {@link #and(String)}: emits {@code WHERE expr} if no
+         * condition has been appended yet, or {@code AND expr} otherwise. When {@code b} is {@code false}, nothing is
+         * appended and {@code expr} is not inspected.
+         *
+         * <p><b>Usage Examples:</b></p>
+         * <pre>{@code
+         * where.andIf(filterByStatus, "status = ?")
+         *      .andIf(filterByDate, "created_date > ?");
+         * }</pre>
+         *
+         * @param b the condition to check
+         * @param expr the SQL expression to add with {@code AND} when {@code b} is {@code true} (must not be {@code null}, empty, or blank when {@code b} is {@code true})
+         * @return this {@link WhereClause} instance for method chaining
+         * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
+         * @throws IllegalArgumentException if {@code b} is {@code true} and {@code expr} is {@code null}, empty, blank,
+         *         or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
+         */
+        public WhereClause andIf(final boolean b, final String expr) {
+            appendConditional("WHERE ", " AND ", b, expr, "expr");
+
+            return this;
+        }
+
+        /**
+         * Adds one of two {@code AND} conditions to the {@code WHERE} clause based on a boolean condition.
+         * Emits {@code WHERE ...} if no condition has been appended yet, or {@code AND ...} otherwise.
+         *
+         * <p><b>Usage Examples:</b></p>
+         * <pre>{@code
+         * where.and("tenant_id = ?")
+         *      .andIfOrElse(includeArchived, "status IN ('active', 'archived')", "status = 'active'");
+         * }</pre>
+         *
+         * @param b the condition to check
+         * @param exprWhenTrue the SQL expression to add if {@code b} is {@code true} (must not be {@code null}, empty, or blank)
+         * @param exprWhenFalse the SQL expression to add if {@code b} is {@code false} (must not be {@code null}, empty, or blank)
+         * @return this {@link WhereClause} instance for method chaining
+         * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
+         * @throws IllegalArgumentException if {@code exprWhenTrue} or {@code exprWhenFalse} is {@code null}, empty, or blank,
+         *         or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
+         */
+        public WhereClause andIfOrElse(final boolean b, final String exprWhenTrue, final String exprWhenFalse) {
+            appendConditionalOrElse("WHERE ", " AND ", b, exprWhenTrue, "exprWhenTrue", exprWhenFalse, "exprWhenFalse");
 
             return this;
         }
@@ -3190,19 +3487,67 @@ public final class DynamicQuery {
          * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public WhereClause or(final String expr) {
-            assertNotClosed();
-            checkSqlFragment(expr, "expr");
-
-            startClauseFragment(sb, "WHERE ", " OR ");
-
-            appendFragment(sb, fragmentState, expr);
+            appendSimple("WHERE ", " OR ", expr, "expr");
 
             return this;
         }
 
         /**
-         * Conditionally appends a string to the {@code WHERE} clause based on a boolean condition.
+         * Conditionally adds an {@code OR} condition to the {@code WHERE} clause.
+         * When {@code b} is {@code true}, behaves identically to {@link #or(String)}: emits {@code WHERE expr} if no
+         * condition has been appended yet, or {@code OR expr} otherwise. When {@code b} is {@code false}, nothing is
+         * appended and {@code expr} is not inspected.
+         *
+         * <p><b>Usage Examples:</b></p>
+         * <pre>{@code
+         * where.andIf(includeAdmin, "role = 'admin'")
+         *      .orIf(includeMod, "role = 'moderator'");
+         * }</pre>
+         *
+         * @param b the condition to check
+         * @param expr the SQL expression to add with {@code OR} when {@code b} is {@code true} (must not be {@code null}, empty, or blank when {@code b} is {@code true})
+         * @return this {@link WhereClause} instance for method chaining
+         * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
+         * @throws IllegalArgumentException if {@code b} is {@code true} and {@code expr} is {@code null}, empty, blank,
+         *         or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
+         */
+        public WhereClause orIf(final boolean b, final String expr) {
+            appendConditional("WHERE ", " OR ", b, expr, "expr");
+
+            return this;
+        }
+
+        /**
+         * Adds one of two {@code OR} conditions to the {@code WHERE} clause based on a boolean condition.
+         * Emits {@code WHERE ...} if no condition has been appended yet, or {@code OR ...} otherwise.
+         *
+         * <p><b>Usage Examples:</b></p>
+         * <pre>{@code
+         * where.and("role = 'admin'")
+         *      .orIfOrElse(allowGuest, "role = 'guest'", "role = 'member'");
+         * }</pre>
+         *
+         * @param b the condition to check
+         * @param exprWhenTrue the SQL expression to add if {@code b} is {@code true} (must not be {@code null}, empty, or blank)
+         * @param exprWhenFalse the SQL expression to add if {@code b} is {@code false} (must not be {@code null}, empty, or blank)
+         * @return this {@link WhereClause} instance for method chaining
+         * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
+         * @throws IllegalArgumentException if {@code exprWhenTrue} or {@code exprWhenFalse} is {@code null}, empty, or blank,
+         *         or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
+         */
+        public WhereClause orIfOrElse(final boolean b, final String exprWhenTrue, final String exprWhenFalse) {
+            appendConditionalOrElse("WHERE ", " OR ", b, exprWhenTrue, "exprWhenTrue", exprWhenFalse, "exprWhenFalse");
+
+            return this;
+        }
+
+        /**
+         * Conditionally appends a raw fragment to the {@code WHERE} clause based on a boolean condition.
          * The string is only appended if the condition is true.
+         *
+         * <p>Unlike {@link #andIf(boolean, String)}/{@link #orIf(boolean, String)}, this method separates subsequent
+         * fragments with a single space rather than {@code AND}/{@code OR}; prefer {@code andIf}/{@code orIf} for
+         * optional predicates so the first predicate does not acquire a stray leading operator.</p>
          *
          * <p><b>Usage Examples:</b></p>
          * <pre>{@code
@@ -3218,22 +3563,17 @@ public final class DynamicQuery {
          *         or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public WhereClause appendIf(final boolean b, final String textToAppend) {
-            assertNotClosed();
-
-            if (b) {
-                checkSqlFragment(textToAppend, "textToAppend");
-
-                startClauseFragment(sb, "WHERE ", " ");
-
-                appendFragment(sb, fragmentState, textToAppend);
-            }
+            appendConditional("WHERE ", " ", b, textToAppend, "textToAppend");
 
             return this;
         }
 
         /**
-         * Appends one of two strings to the {@code WHERE} clause based on a boolean condition.
+         * Appends one of two raw fragments to the {@code WHERE} clause based on a boolean condition.
          * Always appends something, choosing between two options based on the condition.
+         *
+         * <p>Unlike {@link #andIfOrElse(boolean, String, String)}/{@link #orIfOrElse(boolean, String, String)}, this
+         * method separates subsequent fragments with a single space rather than {@code AND}/{@code OR}.</p>
          *
          * <p><b>Usage Examples:</b></p>
          * <pre>{@code
@@ -3251,12 +3591,7 @@ public final class DynamicQuery {
          *         or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public WhereClause appendIfOrElse(final boolean b, final String textToAppendWhenTrue, final String textToAppendWhenFalse) {
-            assertNotClosed();
-            checkSqlFragments(textToAppendWhenTrue, "textToAppendWhenTrue", textToAppendWhenFalse, "textToAppendWhenFalse");
-
-            startClauseFragment(sb, "WHERE ", " ");
-
-            appendFragment(sb, fragmentState, b ? textToAppendWhenTrue : textToAppendWhenFalse);
+            appendConditionalOrElse("WHERE ", " ", b, textToAppendWhenTrue, "textToAppendWhenTrue", textToAppendWhenFalse, "textToAppendWhenFalse");
 
             return this;
         }
@@ -3281,7 +3616,7 @@ public final class DynamicQuery {
      * <p>Once the owning {@link Builder#build()} completes, this clause is closed: its internal buffer is
      * released and any subsequent operation on it throws {@link IllegalStateException}.</p>
      */
-    public static class GroupByClause extends ClauseBuilder {
+    public static final class GroupByClause extends ClauseBuilder {
 
         /**
          * Creates a new {@code GroupByClause} wrapping the given buffer.
@@ -3303,18 +3638,13 @@ public final class DynamicQuery {
          * // Generates: GROUP BY category, subcategory
          * }</pre>
          *
-         * @param propOrColumnName the property or column name to group by (must not be {@code null}, empty, or blank)
+         * @param column the column name or grouping expression to group by (must not be {@code null}, empty, or blank)
          * @return this {@link GroupByClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
-         * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
+         * @throws IllegalArgumentException if {@code column} is {@code null}, empty, blank, or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
-        public GroupByClause append(final String propOrColumnName) {
-            assertNotClosed();
-            checkSqlFragment(propOrColumnName, "propOrColumnName");
-
-            startClauseFragment(sb, "GROUP BY ", ", ");
-
-            appendFragment(sb, fragmentState, propOrColumnName);
+        public GroupByClause append(final String column) {
+            appendSimple("GROUP BY ", ", ", column, "column");
 
             return this;
         }
@@ -3338,14 +3668,7 @@ public final class DynamicQuery {
          *                                  or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public GroupByClause append(final Collection<String> columns) {
-            final String[] columnsSnapshot = snapshotFragments(columns, "columns");
-            if (columnsSnapshot.length == 0) {
-                return this;
-            }
-
-            startClauseFragment(sb, "GROUP BY ", ", ");
-
-            appendFragments(sb, fragmentState, columnsSnapshot);
+            appendCollection("GROUP BY ", ", ", columns, "columns");
 
             return this;
         }
@@ -3368,15 +3691,7 @@ public final class DynamicQuery {
          *         or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public GroupByClause appendIf(final boolean b, final String textToAppend) {
-            assertNotClosed();
-
-            if (b) {
-                checkSqlFragment(textToAppend, "textToAppend");
-
-                startClauseFragment(sb, "GROUP BY ", ", ");
-
-                appendFragment(sb, fragmentState, textToAppend);
-            }
+            appendConditional("GROUP BY ", ", ", b, textToAppend, "textToAppend");
 
             return this;
         }
@@ -3401,12 +3716,7 @@ public final class DynamicQuery {
          *         or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public GroupByClause appendIfOrElse(final boolean b, final String textToAppendWhenTrue, final String textToAppendWhenFalse) {
-            assertNotClosed();
-            checkSqlFragments(textToAppendWhenTrue, "textToAppendWhenTrue", textToAppendWhenFalse, "textToAppendWhenFalse");
-
-            startClauseFragment(sb, "GROUP BY ", ", ");
-
-            appendFragment(sb, fragmentState, b ? textToAppendWhenTrue : textToAppendWhenFalse);
+            appendConditionalOrElse("GROUP BY ", ", ", b, textToAppendWhenTrue, "textToAppendWhenTrue", textToAppendWhenFalse, "textToAppendWhenFalse");
 
             return this;
         }
@@ -3434,7 +3744,7 @@ public final class DynamicQuery {
      * <p>Once the owning {@link Builder#build()} completes, this clause is closed: its internal buffer is
      * released and any subsequent operation on it throws {@link IllegalStateException}.</p>
      */
-    public static class HavingClause extends ClauseBuilder {
+    public static final class HavingClause extends ClauseBuilder {
 
         /**
          * Creates a new {@code HavingClause} wrapping the given buffer.
@@ -3465,12 +3775,7 @@ public final class DynamicQuery {
          * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public HavingClause append(final String expr) {
-            assertNotClosed();
-            checkSqlFragment(expr, "expr");
-
-            startClauseFragment(sb, "HAVING ", " ");
-
-            appendFragment(sb, fragmentState, expr);
+            appendSimple("HAVING ", " ", expr, "expr");
 
             return this;
         }
@@ -3501,8 +3806,8 @@ public final class DynamicQuery {
          *         {@code HAVING} clause has not been initialized by a prior call that actually appended a condition
          *         (e.g. {@code append(...)}, {@code and(...)}, or {@code or(...)})
          * @throws IllegalArgumentException if {@code placeholderCount} is negative, if a nonzero count follows an
-         *         unterminated block comment opened by earlier fragments in this clause, or if the resulting clause would
-         *         exceed the conservative limit of {@code Integer.MAX_VALUE - 8} characters
+         *         unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker opened by earlier fragments in this clause,
+         *         or if the resulting clause would exceed the conservative limit of {@code Integer.MAX_VALUE - 8} characters
          */
         public HavingClause appendPlaceholders(final int placeholderCount) {
             appendPlaceholderSequence("HAVING", placeholderCount);
@@ -3530,7 +3835,8 @@ public final class DynamicQuery {
          *         {@code HAVING} clause has not been initialized by a prior call that actually appended a condition
          *         (e.g. {@code append(...)}, {@code and(...)}, or {@code or(...)})
          * @throws IllegalArgumentException if {@code placeholderCount} is negative, either surrounding fragment is
-         *         {@code null}, a nonzero count follows or opens an unterminated block comment,
+         *         {@code null}, a nonzero count follows or opens (in {@code prefix}, {@code postfix}, or combined with earlier fragments)
+         *         an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker,
          *         or the clause including space for possible line breaks would exceed
          *         {@code Integer.MAX_VALUE - 8} characters
          */
@@ -3557,12 +3863,56 @@ public final class DynamicQuery {
          * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public HavingClause and(final String expr) {
-            assertNotClosed();
-            checkSqlFragment(expr, "expr");
+            appendSimple("HAVING ", " AND ", expr, "expr");
 
-            startClauseFragment(sb, "HAVING ", " AND ");
+            return this;
+        }
 
-            appendFragment(sb, fragmentState, expr);
+        /**
+         * Conditionally adds an {@code AND} condition to the {@code HAVING} clause.
+         * When {@code b} is {@code true}, behaves identically to {@link #and(String)}: emits {@code HAVING expr} if no
+         * condition has been appended yet, or {@code AND expr} otherwise. When {@code b} is {@code false}, nothing is
+         * appended and {@code expr} is not inspected.
+         *
+         * <p><b>Usage Examples:</b></p>
+         * <pre>{@code
+         * having.andIf(checkCount, "COUNT(*) > 0")
+         *       .andIf(checkRevenue, "SUM(revenue) > ?");
+         * }</pre>
+         *
+         * @param b the condition to check
+         * @param expr the SQL expression to add with {@code AND} when {@code b} is {@code true} (must not be {@code null}, empty, or blank when {@code b} is {@code true})
+         * @return this {@link HavingClause} instance for method chaining
+         * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
+         * @throws IllegalArgumentException if {@code b} is {@code true} and {@code expr} is {@code null}, empty, blank,
+         *         or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
+         */
+        public HavingClause andIf(final boolean b, final String expr) {
+            appendConditional("HAVING ", " AND ", b, expr, "expr");
+
+            return this;
+        }
+
+        /**
+         * Adds one of two {@code AND} conditions to the {@code HAVING} clause based on a boolean condition.
+         * Emits {@code HAVING ...} if no condition has been appended yet, or {@code AND ...} otherwise.
+         *
+         * <p><b>Usage Examples:</b></p>
+         * <pre>{@code
+         * having.and("COUNT(*) > 0")
+         *       .andIfOrElse(strictFilter, "SUM(revenue) > 1000", "SUM(revenue) > 100");
+         * }</pre>
+         *
+         * @param b the condition to check
+         * @param exprWhenTrue the SQL expression to add if {@code b} is {@code true} (must not be {@code null}, empty, or blank)
+         * @param exprWhenFalse the SQL expression to add if {@code b} is {@code false} (must not be {@code null}, empty, or blank)
+         * @return this {@link HavingClause} instance for method chaining
+         * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
+         * @throws IllegalArgumentException if {@code exprWhenTrue} or {@code exprWhenFalse} is {@code null}, empty, or blank,
+         *         or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
+         */
+        public HavingClause andIfOrElse(final boolean b, final String exprWhenTrue, final String exprWhenFalse) {
+            appendConditionalOrElse("HAVING ", " AND ", b, exprWhenTrue, "exprWhenTrue", exprWhenFalse, "exprWhenFalse");
 
             return this;
         }
@@ -3584,19 +3934,67 @@ public final class DynamicQuery {
          * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public HavingClause or(final String expr) {
-            assertNotClosed();
-            checkSqlFragment(expr, "expr");
-
-            startClauseFragment(sb, "HAVING ", " OR ");
-
-            appendFragment(sb, fragmentState, expr);
+            appendSimple("HAVING ", " OR ", expr, "expr");
 
             return this;
         }
 
         /**
-         * Conditionally appends a string to the {@code HAVING} clause based on a boolean condition.
+         * Conditionally adds an {@code OR} condition to the {@code HAVING} clause.
+         * When {@code b} is {@code true}, behaves identically to {@link #or(String)}: emits {@code HAVING expr} if no
+         * condition has been appended yet, or {@code OR expr} otherwise. When {@code b} is {@code false}, nothing is
+         * appended and {@code expr} is not inspected.
+         *
+         * <p><b>Usage Examples:</b></p>
+         * <pre>{@code
+         * having.andIf(checkMin, "MIN(score) > 80")
+         *       .orIf(checkAvg, "AVG(score) > 90");
+         * }</pre>
+         *
+         * @param b the condition to check
+         * @param expr the SQL expression to add with {@code OR} when {@code b} is {@code true} (must not be {@code null}, empty, or blank when {@code b} is {@code true})
+         * @return this {@link HavingClause} instance for method chaining
+         * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
+         * @throws IllegalArgumentException if {@code b} is {@code true} and {@code expr} is {@code null}, empty, blank,
+         *         or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
+         */
+        public HavingClause orIf(final boolean b, final String expr) {
+            appendConditional("HAVING ", " OR ", b, expr, "expr");
+
+            return this;
+        }
+
+        /**
+         * Adds one of two {@code OR} conditions to the {@code HAVING} clause based on a boolean condition.
+         * Emits {@code HAVING ...} if no condition has been appended yet, or {@code OR ...} otherwise.
+         *
+         * <p><b>Usage Examples:</b></p>
+         * <pre>{@code
+         * having.and("MIN(score) > 80")
+         *       .orIfOrElse(lenient, "AVG(score) > 70", "AVG(score) > 90");
+         * }</pre>
+         *
+         * @param b the condition to check
+         * @param exprWhenTrue the SQL expression to add if {@code b} is {@code true} (must not be {@code null}, empty, or blank)
+         * @param exprWhenFalse the SQL expression to add if {@code b} is {@code false} (must not be {@code null}, empty, or blank)
+         * @return this {@link HavingClause} instance for method chaining
+         * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
+         * @throws IllegalArgumentException if {@code exprWhenTrue} or {@code exprWhenFalse} is {@code null}, empty, or blank,
+         *         or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
+         */
+        public HavingClause orIfOrElse(final boolean b, final String exprWhenTrue, final String exprWhenFalse) {
+            appendConditionalOrElse("HAVING ", " OR ", b, exprWhenTrue, "exprWhenTrue", exprWhenFalse, "exprWhenFalse");
+
+            return this;
+        }
+
+        /**
+         * Conditionally appends a raw fragment to the {@code HAVING} clause based on a boolean condition.
          * The string is only appended if the condition is true.
+         *
+         * <p>Unlike {@link #andIf(boolean, String)}/{@link #orIf(boolean, String)}, this method separates subsequent
+         * fragments with a single space rather than {@code AND}/{@code OR}; prefer {@code andIf}/{@code orIf} for
+         * optional predicates so the first predicate does not acquire a stray leading operator.</p>
          *
          * <p><b>Usage Examples:</b></p>
          * <pre>{@code
@@ -3612,22 +4010,17 @@ public final class DynamicQuery {
          *         or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public HavingClause appendIf(final boolean b, final String textToAppend) {
-            assertNotClosed();
-
-            if (b) {
-                checkSqlFragment(textToAppend, "textToAppend");
-
-                startClauseFragment(sb, "HAVING ", " ");
-
-                appendFragment(sb, fragmentState, textToAppend);
-            }
+            appendConditional("HAVING ", " ", b, textToAppend, "textToAppend");
 
             return this;
         }
 
         /**
-         * Appends one of two strings to the {@code HAVING} clause based on a boolean condition.
+         * Appends one of two raw fragments to the {@code HAVING} clause based on a boolean condition.
          * Always appends something, choosing between two options based on the condition.
+         *
+         * <p>Unlike {@link #andIfOrElse(boolean, String, String)}/{@link #orIfOrElse(boolean, String, String)}, this
+         * method separates subsequent fragments with a single space rather than {@code AND}/{@code OR}.</p>
          *
          * <p><b>Usage Examples:</b></p>
          * <pre>{@code
@@ -3645,12 +4038,7 @@ public final class DynamicQuery {
          *         or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public HavingClause appendIfOrElse(final boolean b, final String textToAppendWhenTrue, final String textToAppendWhenFalse) {
-            assertNotClosed();
-            checkSqlFragments(textToAppendWhenTrue, "textToAppendWhenTrue", textToAppendWhenFalse, "textToAppendWhenFalse");
-
-            startClauseFragment(sb, "HAVING ", " ");
-
-            appendFragment(sb, fragmentState, b ? textToAppendWhenTrue : textToAppendWhenFalse);
+            appendConditionalOrElse("HAVING ", " ", b, textToAppendWhenTrue, "textToAppendWhenTrue", textToAppendWhenFalse, "textToAppendWhenFalse");
 
             return this;
         }
@@ -3675,7 +4063,7 @@ public final class DynamicQuery {
      * <p>Once the owning {@link Builder#build()} completes, this clause is closed: its internal buffer is
      * released and any subsequent operation on it throws {@link IllegalStateException}.</p>
      */
-    public static class OrderByClause extends ClauseBuilder {
+    public static final class OrderByClause extends ClauseBuilder {
 
         /**
          * Creates a new {@code OrderByClause} wrapping the given buffer.
@@ -3697,18 +4085,13 @@ public final class DynamicQuery {
          * // Generates: ORDER BY created_date DESC, name ASC
          * }</pre>
          *
-         * @param propOrColumnName the property or column name with optional {@code ASC}/{@code DESC} (must not be {@code null}, empty, or blank)
+         * @param column the column name or sort expression with optional {@code ASC}/{@code DESC} (must not be {@code null}, empty, or blank)
          * @return this {@link OrderByClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
-         * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
+         * @throws IllegalArgumentException if {@code column} is {@code null}, empty, blank, or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
-        public OrderByClause append(final String propOrColumnName) {
-            assertNotClosed();
-            checkSqlFragment(propOrColumnName, "propOrColumnName");
-
-            startClauseFragment(sb, "ORDER BY ", ", ");
-
-            appendFragment(sb, fragmentState, propOrColumnName);
+        public OrderByClause append(final String column) {
+            appendSimple("ORDER BY ", ", ", column, "column");
 
             return this;
         }
@@ -3733,14 +4116,7 @@ public final class DynamicQuery {
          *                                  or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public OrderByClause append(final Collection<String> columns) {
-            final String[] columnsSnapshot = snapshotFragments(columns, "columns");
-            if (columnsSnapshot.length == 0) {
-                return this;
-            }
-
-            startClauseFragment(sb, "ORDER BY ", ", ");
-
-            appendFragments(sb, fragmentState, columnsSnapshot);
+            appendCollection("ORDER BY ", ", ", columns, "columns");
 
             return this;
         }
@@ -3763,15 +4139,7 @@ public final class DynamicQuery {
          *         or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public OrderByClause appendIf(final boolean b, final String textToAppend) {
-            assertNotClosed();
-
-            if (b) {
-                checkSqlFragment(textToAppend, "textToAppend");
-
-                startClauseFragment(sb, "ORDER BY ", ", ");
-
-                appendFragment(sb, fragmentState, textToAppend);
-            }
+            appendConditional("ORDER BY ", ", ", b, textToAppend, "textToAppend");
 
             return this;
         }
@@ -3796,12 +4164,7 @@ public final class DynamicQuery {
          *         or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public OrderByClause appendIfOrElse(final boolean b, final String textToAppendWhenTrue, final String textToAppendWhenFalse) {
-            assertNotClosed();
-            checkSqlFragments(textToAppendWhenTrue, "textToAppendWhenTrue", textToAppendWhenFalse, "textToAppendWhenFalse");
-
-            startClauseFragment(sb, "ORDER BY ", ", ");
-
-            appendFragment(sb, fragmentState, b ? textToAppendWhenTrue : textToAppendWhenFalse);
+            appendConditionalOrElse("ORDER BY ", ", ", b, textToAppendWhenTrue, "textToAppendWhenTrue", textToAppendWhenFalse, "textToAppendWhenFalse");
 
             return this;
         }

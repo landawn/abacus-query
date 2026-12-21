@@ -30,6 +30,7 @@ import org.junit.jupiter.api.Test;
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.annotation.Column;
 import com.landawn.abacus.annotation.Table;
+import com.landawn.abacus.util.NamingPolicy;
 import com.landawn.abacus.query.condition.And;
 import com.landawn.abacus.query.condition.Between;
 import com.landawn.abacus.query.condition.Binary;
@@ -4483,5 +4484,74 @@ public class FiltersTest extends TestBase {
         final String nameMessage = assertThrows(IllegalArgumentException.class, () -> Filters.like(" ", "a%")).getMessage();
         assertEquals(nameMessage, assertThrows(IllegalArgumentException.class, () -> Filters.contains(" ", null)).getMessage());
         assertEquals(nameMessage, assertThrows(IllegalArgumentException.class, () -> Filters.notEndsWith(" ", null)).getMessage());
+    }
+
+    @Test
+    public void testDeepReviewFiltersFixes() {
+        // FIL-F1: deferred map / EntityId entries validate propName in encounter order before later entries or callbacks.
+        final Map<String, Object> badKeyThenCommentKey = new LinkedHashMap<>();
+        badKeyThenCommentKey.put(" ", Filters.expr("1"));
+        badKeyThenCommentKey.put("/* c */", 1);
+        final IllegalArgumentException blankFirst = assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(badKeyThenCommentKey));
+        assertTrue(blankFirst.getMessage().contains("null, empty, or blank"), blankFirst.getMessage());
+
+        final int[] cloneCalls = { 0 };
+        final java.util.GregorianCalendar countingCal = new java.util.GregorianCalendar() {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            public Object clone() {
+                cloneCalls[0]++;
+                return super.clone();
+            }
+        };
+        final Map<String, Object> badKeyThenCal = new LinkedHashMap<>();
+        badKeyThenCal.put(" ", Filters.expr("1"));
+        badKeyThenCal.put("b", countingCal);
+        assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual(badKeyThenCal));
+        assertEquals(0, cloneCalls[0], "later Calendar callback must not execute after an earlier invalid key");
+
+        final IllegalArgumentException mixedRow0Bad = assertThrows(IllegalArgumentException.class,
+                () -> Filters.anyOfAllEqual(List.of(Map.of(" ", Filters.expr("1")), new Account())));
+        assertTrue(mixedRow0Bad.getMessage().contains("null, empty, or blank"), mixedRow0Bad.getMessage());
+
+        final IllegalArgumentException entityIdRow0Bad = assertThrows(IllegalArgumentException.class,
+                () -> Filters.idToCond(Arrays.asList(EntityId.of(" ", Filters.expr("1")), null)));
+        assertTrue(entityIdRow0Bad.getMessage().contains("null, empty, or blank"), entityIdRow0Bad.getMessage());
+
+        // FIL-F2: binary(propName, operator) checks propName first on ALL rejected operators including WHERE, AND, and null.
+        final String propMsg = assertThrows(IllegalArgumentException.class, () -> Filters.binary(" ", Operator.EQUAL)).getMessage();
+        assertEquals(propMsg, assertThrows(IllegalArgumentException.class, () -> Filters.binary(" ", Operator.WHERE)).getMessage());
+        assertEquals(propMsg, assertThrows(IllegalArgumentException.class, () -> Filters.binary(null, Operator.AND)).getMessage());
+        assertEquals(propMsg, assertThrows(IllegalArgumentException.class, () -> Filters.binary(" ", null)).getMessage());
+
+        // FIL-F3: anyOfAllEqual(Collection) validates rows[0] bean metadata first and rejects mixed entity + Map rows before calling getters.
+        final IllegalArgumentException nonBeanErr = assertThrows(IllegalArgumentException.class,
+                () -> Filters.anyOfAllEqual(List.of("notABean", Map.of("id", 1))));
+        assertTrue(nonBeanErr.getMessage().contains("Not a bean class"), nonBeanErr.getMessage());
+        final IllegalArgumentException mixedErr = assertThrows(IllegalArgumentException.class,
+                () -> Filters.anyOfAllEqual(List.of(new Account(), Map.of("id", 1))));
+        assertTrue(mixedErr.getMessage().contains("mixed"), mixedErr.getMessage());
+
+        // FIL-F4 & FIL-F5: two-condition factories produce validated junctions; single-element varargs sort fast path.
+        assertEquals(Filters.and(Filters.gt("age", 18), Filters.lt("age", 65)), Filters.gtAndLt("age", 18, 65));
+        assertEquals(Filters.or(Filters.isNull("note"), Filters.eq("note", "")), Filters.isNullOrEmpty("note"));
+        assertEquals(Filters.and(Filters.isNotNull("qty"), Filters.ne("qty", 0)), Filters.isNotNullAndNotZero("qty"));
+        assertEquals(Filters.orderByAsc("a"), Filters.orderByAsc(new String[] { "a" }));
+        assertEquals(Filters.orderByDesc("a"), Filters.orderByDesc(new String[] { "a" }));
+        assertEquals(Filters.groupByAsc("a"), Filters.groupByAsc(new String[] { "a" }));
+        assertEquals(Filters.groupByDesc("a"), Filters.groupByDesc(new String[] { "a" }));
+
+        // FIL-F6: single like/notLike(String, Object) accepts uncast null and rejects cleanly.
+        assertThrows(IllegalArgumentException.class, () -> Filters.like("email", null));
+        assertThrows(IllegalArgumentException.class, () -> Filters.notLike("email", null));
+
+        // FIL-F7: isNotTrue / isNotFalse match isNot(..., Boolean.TRUE/FALSE) with empty parameters.
+        assertEquals(Filters.isNot("active", Boolean.TRUE), Filters.isNotTrue("active"));
+        assertEquals(Filters.isNot("deleted", Boolean.FALSE), Filters.isNotFalse("deleted"));
+        assertEquals("active IS NOT TRUE", Filters.isNotTrue("active").toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("deleted IS NOT FALSE", Filters.isNotFalse("deleted").toSql(NamingPolicy.NO_CHANGE));
+        assertTrue(Filters.isNotTrue("active").parameters().isEmpty());
+        assertTrue(Filters.isNotFalse("deleted").parameters().isEmpty());
     }
 }

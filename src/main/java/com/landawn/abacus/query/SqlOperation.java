@@ -236,22 +236,20 @@ public enum SqlOperation {
             return value;
         }
 
-        // SQL operation names are pure ASCII; reject non-ASCII characters (such as U+212A KELVIN SIGN) and
-        // skip allocating a lower-cased copy when the input is already all-uppercase or all-lowercase.
+        // SQL operation names are pure ASCII letters plus space/underscore; reject any other character
+        // up front and skip allocating a lower-cased copy unless mixed case is present.
         boolean hasUpper = false;
         boolean hasLower = false;
 
         for (int i = 0; i < len; i++) {
             final char ch = name.charAt(i);
 
-            if (ch >= 0x80) {
-                return null;
-            }
-
             if (ch >= 'A' && ch <= 'Z') {
                 hasUpper = true;
             } else if (ch >= 'a' && ch <= 'z') {
                 hasLower = true;
+            } else if (ch != ' ' && ch != '_') {
+                return null;
             }
         }
 
@@ -268,12 +266,12 @@ public enum SqlOperation {
      * SqlOperation.fromOrUnknown(null);       // UNKNOWN
      * }</pre>
      *
-     * @param token the SQL operation token or enum constant name; may be {@code null}
+     * @param name the SQL operation token or enum constant name; may be {@code null}
      * @return the resolved operation, or {@link #UNKNOWN} when no operation matches
      * @see #of(String)
      */
-    public static SqlOperation fromOrUnknown(final String token) {
-        final SqlOperation operation = of(token);
+    public static SqlOperation fromOrUnknown(final String name) {
+        final SqlOperation operation = of(name);
         return operation == null ? UNKNOWN : operation;
     }
 

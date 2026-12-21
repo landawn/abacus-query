@@ -17,6 +17,7 @@ package com.landawn.abacus.query;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 import com.landawn.abacus.query.SqlDialect.SqlPolicy;
@@ -68,11 +69,11 @@ final class SubQuerySnapshot extends SubQuery {
 
     /**
      * The dialect under which the builder read gate last accepted {@link #rawSql()} unchanged, or {@code null}.
-     * A parent builder with the identical dialect instance skips re-checking the same text. This is a benign racy
-     * memo (a stale read only re-runs the gate) and is not part of {@code equals}/{@code hashCode}.
+     * A parent builder with the identical dialect instance skips re-checking the same text. This is a volatile
+     * memo (not part of {@code equals}/{@code hashCode}).
      * A parent with a custom parameter handler skips memoization to avoid retaining the callback and its owner.
      */
-    transient SqlDialect validatedDialect;
+    transient volatile SqlDialect validatedDialect;
 
     // Kryo restores the captured SQL, bindings and naming state after constructing this shell.
     @SuppressWarnings("unused")
@@ -132,12 +133,12 @@ final class SubQuerySnapshot extends SubQuery {
     @Override
     public int hashCode() {
         int result = super.hashCode();
-        result = 31 * result + sqlPolicy.hashCode();
+        result = 31 * result + Objects.hashCode(sqlPolicy);
         result = 31 * result + Boolean.hashCode(hasGeneratedParameterPlaceholder);
         result = 31 * result + Boolean.hashCode(requiresSetOperationIsolation);
-        result = 31 * result + namedParameterNameOccurrences.hashCode();
-        result = 31 * result + generatedNamedParameterNames.hashCode();
-        result = 31 * result + renderedNamedParameterTokens.hashCode();
+        result = 31 * result + Objects.hashCode(namedParameterNameOccurrences);
+        result = 31 * result + Objects.hashCode(generatedNamedParameterNames);
+        result = 31 * result + Objects.hashCode(renderedNamedParameterTokens);
         return result;
     }
 

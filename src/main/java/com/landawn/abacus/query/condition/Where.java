@@ -98,8 +98,9 @@ public class Where extends Clause {
      *             {@code ON}/{@code USING} condition, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery
      *             operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted),
      *             a {@link SqlExpression} whose text begins with a recognized clause (such as {@code WHERE}) or with {@code ON}/{@code USING},
-     *             or a {@link SqlExpression} with no SQL tokens, an unterminated block comment, or a MyBatis {@code #{...}} marker whose
-     *             body holds a quote, comment or escape character (or an escaped <code>\#{</code>) — none of which can be nested inside a clause.
+     *             or a {@link SqlExpression} with no SQL tokens, an unterminated block comment, a MySQL executable comment hiding a
+     *             delimiter, or a MyBatis {@code #{...}} marker whose body holds a quote, comment or escape character (or an escaped
+     *             <code>\#{</code>) — none of which can be nested inside a clause.
      *             An empty {@link Junction} is accepted and renders its Boolean identity (for example {@code WHERE 1 = 1})
      */
     public Where(final Condition condition) {
@@ -108,7 +109,7 @@ public class Where extends Clause {
 
     /**
      * Trusted package-private constructor used by internal callers ({@link Criteria}, {@link SubQuery})
-     * after validating {@code condition}, avoiding a second recursive predicate-tree traversal.
+     * after validating {@code validatedCondition}, avoiding a second recursive predicate-tree traversal.
      */
     Where(final Condition validatedCondition, final boolean trusted) {
         super(Operator.WHERE, validatedCondition, trusted);

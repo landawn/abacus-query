@@ -1,3 +1,9 @@
+## Unreleased
+* Recompile clients that use `Selection.includedPropNames()` or `excludedPropNames()`. They now return `ImmutableList` and `ImmutableSet`.
+* The `like` and `notLike` methods on `Filters` and `NamedProperty` now take string values through the `Object` overload. Recompile existing callers and update overrides of the removed `String` overloads.
+* `All`, `Any` and `Some` now extend `AbstractQuantifiedSubQuery`. Use them as comparison operands. They no longer extend `ComposableCell`.
+* The nested builder and concrete clause classes in `DynamicQuery` are now final.
+
 ## 4.10.0
 * Improvements and bug fixes
 

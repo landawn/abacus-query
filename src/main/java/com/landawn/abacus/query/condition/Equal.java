@@ -119,9 +119,9 @@ public class Equal extends Binary {
         super(validatedPropName, Operator.EQUAL, validatedScalarOrExpr, false, false, false);
     }
 
-    private Equal(final String validatedPropName, final Condition validatedOperand, final boolean rebuildParametersPerCall,
+    private Equal(final String validatedPropName, final Object validatedValue, final boolean copyValuesOnRead, final boolean rebuildParametersPerCall,
             @SuppressWarnings("unused") final boolean trusted) {
-        super(validatedPropName, Operator.EQUAL, validatedOperand, false, false, rebuildParametersPerCall);
+        super(validatedPropName, Operator.EQUAL, validatedValue, copyValuesOnRead, false, rebuildParametersPerCall);
     }
 
     /**
@@ -132,6 +132,15 @@ public class Equal extends Binary {
      */
     static Equal ofValidatedOperand(final String validatedPropName, final Condition validatedOperand) {
         // Same per-call parameter policy as Binary's public constructor: only a SqlExpression operand is not rebuilt per call.
-        return new Equal(validatedPropName, validatedOperand, !(validatedOperand instanceof SqlExpression), true);
+        return new Equal(validatedPropName, validatedOperand, false, !(validatedOperand instanceof SqlExpression), true);
+    }
+
+    /**
+     * Creates an Equal for an already-validated property name and a snapshot-mutable value (array, {@code Date}, or
+     * {@code Calendar}), defensively copying the value (and rejecting cyclic object arrays) without re-validating
+     * {@code validatedPropName} (used by {@link NamedProperty#equalsAny}).
+     */
+    static Equal ofMutableValue(final String validatedPropName, final Object mutableValue) {
+        return new Equal(validatedPropName, snapshotMutableValue(mutableValue), true, true, true);
     }
 }

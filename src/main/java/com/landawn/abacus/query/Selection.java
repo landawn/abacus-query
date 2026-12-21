@@ -143,21 +143,30 @@ public final class Selection {
         }
 
         final String first = checkedExcludedName(elements.next());
-        final Set<String> copy;
         if (names instanceof final SortedSet<String> sorted) {
-            copy = new TreeSet<>(sorted.comparator());
-        } else if (!elements.hasNext()) {
-            return ImmutableSet.wrap(Collections.singleton(first));
-        } else {
-            copy = new LinkedHashSet<>();
+            final TreeSet<String> sortedCopy = new TreeSet<>(sorted.comparator());
+            try {
+                sortedCopy.add(first);
+                while (elements.hasNext()) {
+                    sortedCopy.add(checkedExcludedName(elements.next()));
+                }
+            } catch (final NullPointerException | ClassCastException e) {
+                throw new IllegalArgumentException("Elements in excludedPropNames must be compatible with the SortedSet comparator", e);
+            }
+            return ImmutableSortedSet.wrap(sortedCopy);
         }
 
+        if (!elements.hasNext()) {
+            return ImmutableSet.wrap(Collections.singleton(first));
+        }
+
+        final Set<String> copy = new LinkedHashSet<>();
         copy.add(first);
         while (elements.hasNext()) {
             copy.add(checkedExcludedName(elements.next()));
         }
 
-        return copy instanceof final SortedSet<String> sorted ? ImmutableSortedSet.wrap(sorted) : ImmutableSet.wrap(copy);
+        return ImmutableSet.wrap(copy);
     }
 
     private static String checkedExcludedName(final Object name) {
@@ -207,10 +216,10 @@ public final class Selection {
      * Returns the property names to include in this selection.
      * When present, they take precedence over {@link #excludedPropNames()}.
      *
-     * @return the immutable, non-empty included property names, or {@code null} (also for an empty collection supplied
-     *         to the builder) if the projection is derived from the entity class
+     * @return the immutable, non-empty list of included property names, or {@code null} (also for an empty collection
+     *         supplied to the builder) if the projection is derived from the entity class
      */
-    public Collection<String> includedPropNames() {
+    public ImmutableList<String> includedPropNames() {
         return includedPropNames;
     }
 
@@ -248,7 +257,7 @@ public final class Selection {
      * @return the immutable, non-empty excluded property names (a {@link SortedSet} supplied to the builder keeps its
      *         comparator), or {@code null} (also for an empty set supplied to the builder) if no properties are excluded
      */
-    public Set<String> excludedPropNames() {
+    public ImmutableSet<String> excludedPropNames() {
         return excludedPropNames;
     }
 
@@ -303,15 +312,22 @@ public final class Selection {
      */
     @Override
     public int hashCode() {
-        return Objects.hash(entityClass, tableAlias, classAlias, includedPropNames, includeSubEntityProperties, excludedPropNames);
+        int result = Objects.hashCode(entityClass);
+        result = 31 * result + Objects.hashCode(tableAlias);
+        result = 31 * result + Objects.hashCode(classAlias);
+        result = 31 * result + Objects.hashCode(includedPropNames);
+        result = 31 * result + Boolean.hashCode(includeSubEntityProperties);
+        result = 31 * result + Objects.hashCode(excludedPropNames);
+        return result;
     }
 
     /**
      * Compares this selection with another object for equality.
      * Two selections are equal only when every attribute is equal: the entity class, table alias,
-     * class alias, included property names, the sub-entity-properties flag, and excluded
-     * property names. An empty table or class alias string ({@code ""}) and an empty included or excluded
-     * collection supplied to the builder are stored as {@code null}, so they equal unset ones. Excluded names kept in a sorted set with a comparator (such as a case-insensitive
+     * class alias, included property names (compared in list order, including duplicates), the
+     * sub-entity-properties flag, and excluded property names. An empty table or class alias string ({@code ""})
+     * and an empty included or excluded collection supplied to the builder are stored as {@code null}, so they equal
+     * unset ones. Excluded names kept in a sorted set with a comparator (such as a case-insensitive
      * {@code TreeSet}) equal only names kept with an equal comparator, in the same order.
      *
      * @param obj the object to compare with
@@ -521,7 +537,8 @@ public final class Selection {
          * supplied collections do not affect the built selection.
          *
          * @return the new selection
-         * @throws IllegalArgumentException if either collection contains a non-null element other than a {@link String}
+         * @throws IllegalArgumentException if either collection contains a non-null element other than a {@link String},
+         *         or if a {@link SortedSet} of excluded property names yields an element incompatible with its comparator
          */
         public Selection build() {
             return new Selection(this);

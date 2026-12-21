@@ -80,7 +80,7 @@ public abstract class AbstractIn extends ComposableCondition {
     // Keep only owned JDK lists in serialized state. Kryo's collection serializer cannot
     // construct ImmutableList, so recreate the public read-only views lazily after a round trip.
     private final List<String> propNames;
-    private transient ImmutableList<String> cachedPropNames;
+    private transient volatile ImmutableList<String> cachedPropNames;
 
     private final boolean rowValueConstructor;
 
@@ -89,7 +89,7 @@ public abstract class AbstractIn extends ComposableCondition {
      * an uninitialized instance created by a serialization framework like Kryo.
      */
     private final List<Object> values;
-    private transient ImmutableList<Object> cachedValues;
+    private transient volatile ImmutableList<Object> cachedValues;
 
     /** Whether exposing the membership values requires defensive copies of array, Date or Calendar elements. */
     private final boolean copyValuesOnRead;
@@ -104,7 +104,7 @@ public abstract class AbstractIn extends ComposableCondition {
     private final boolean rebuildPerCall;
 
     /** Lazily memoized parameters (performance only; unused when {@link #rebuildPerCall} is {@code true}). */
-    private transient ImmutableList<Object> cachedParameters;
+    private transient volatile ImmutableList<Object> cachedParameters;
 
     /**
      * Default constructor for serialization frameworks like Kryo.
@@ -232,8 +232,11 @@ public abstract class AbstractIn extends ComposableCondition {
         // Snapshot the outer rows before reading any of them: reading a row runs caller code (a Collection row's iterator,
         // a bean getter) that may modify valueRows, and an ArrayList whose last element is removed while its iterator sits
         // on the element before ends the loop early without a ConcurrentModificationException, silently dropping rows.
-        final Object[] rows = valueRows.toArray();
-        N.checkArgNotEmpty(rows, cs.valueRows);
+        final Object[] rawRows = valueRows.toArray();
+        N.checkArgNotEmpty(rawRows, cs.valueRows);
+        // Collection.toArray() may return a narrower array subtype (e.g. Map[], int[][], Account[]); widen before
+        // storing immutable List tuples to prevent ArrayStoreException (JDK-6260652).
+        final Object[] rows = rawRows.getClass() == Object[].class ? rawRows : new Object[rawRows.length];
         final Object[] tuple = new Object[arity];
         BeanRowReader cachedBeanReader = null;
         Map<Class<?>, BeanRowReader> beanReadersByClass = null;
@@ -241,8 +244,8 @@ public abstract class AbstractIn extends ComposableCondition {
         boolean hasDynamicCondition = false;
         boolean hasPlainExpression = false;
 
-        for (int rowIndex = 0; rowIndex < rows.length; rowIndex++) {
-            final Object row = rows[rowIndex];
+        for (int rowIndex = 0; rowIndex < rawRows.length; rowIndex++) {
+            final Object row = rawRows[rowIndex];
             if (row == null) {
                 throw new IllegalArgumentException("valueRows[" + rowIndex + "] must not be null");
             }
@@ -575,7 +578,7 @@ public abstract class AbstractIn extends ComposableCondition {
      * Collection<String> p2 = multi.propNames();   // ["first_name", "last_name"]
      * }</pre>
      *
-     * @return non-null immutable collection of property names
+     * @return an immutable list of property names (never {@code null}; empty for an uninitialized instance)
      */
     public ImmutableList<String> propNames() {
         ImmutableList<String> view = cachedPropNames;
@@ -747,9 +750,21 @@ public abstract class AbstractIn extends ComposableCondition {
             return;
         }
 
+        if (!rebuildPerCall) {
+            final ImmutableList<Object> cached = cachedParameters;
+            if (cached != null) {
+                QueryUtil.appendBindings(out, cached);
+                return;
+            }
+        }
+
         if (hasPlainScalarValues()) {
             QueryUtil.appendBindings(out, values);
             return;
+        }
+
+        if (rowValueConstructor && hasPlainValues()) {
+            QueryUtil.ensureParameterCapacity(out, (long) values.size() * propNames.size());
         }
 
         appendValuesParameters(out);
@@ -789,15 +804,15 @@ public abstract class AbstractIn extends ComposableCondition {
             appendMembershipParameters(parameters, values);
         } else if (hasPlainValues()) {
             // Rows are compact immutable lists. Indexed reads avoid an iterator or an addAll array for every tuple.
-            for (final Object tuple : values) {
-                final List<?> row = (List<?>) tuple;
+            for (int r = 0, rowCount = values.size(); r < rowCount; r++) {
+                final List<?> row = (List<?>) values.get(r);
                 for (int i = 0, size = row.size(); i < size; i++) {
                     parameters.add(row.get(i));
                 }
             }
         } else {
-            for (final Object tuple : values) {
-                appendMembershipParameters(parameters, (Collection<?>) tuple);
+            for (int r = 0, rowCount = values.size(); r < rowCount; r++) {
+                appendMembershipParameters(parameters, (Collection<?>) values.get(r));
             }
         }
     }
@@ -871,12 +886,12 @@ public abstract class AbstractIn extends ComposableCondition {
                         sb.append(SK.COMMA_SPACE);
                     }
                     sb.append(SK._PARENTHESIS_L);
-                    int c = 0;
-                    for (final Object value : (Collection<?>) values.get(i)) {
-                        if (c++ > 0) {
+                    final List<?> row = (List<?>) values.get(i);
+                    for (int c = 0, arity = row.size(); c < arity; c++) {
+                        if (c > 0) {
                             sb.append(SK.COMMA_SPACE);
                         }
-                        sb.append(formatParameter(value, effectiveNamingPolicy));
+                        sb.append(formatParameter(row.get(c), effectiveNamingPolicy));
                     }
                     sb.append(SK._PARENTHESIS_R);
                 }

@@ -2669,4 +2669,112 @@ public class SubQueryTest extends TestBase {
         assertEquals("Raw subquery text must not contain an unterminated block comment: SELECT a FROM t WHERE x = 1 /* open",
                 assertThrows(IllegalArgumentException.class, () -> new SubQuery("SELECT a FROM t WHERE x = 1 /* open")).getMessage());
     }
+
+    @Table(name = "users", alias = "u")
+    public static class MappedEmailEntity {
+        @com.landawn.abacus.annotation.Column("email_col")
+        private String emailAddress;
+
+        public String getEmailAddress() {
+            return emailAddress;
+        }
+
+        public void setEmailAddress(final String emailAddress) {
+            this.emailAddress = emailAddress;
+        }
+    }
+
+    @Test
+    void testDeepReviewSubQueryFixes() {
+        // ES-F5: normalizeCondition snapshots custom SqlExpression (no TOCTOU), rejects delimiter-hiding executable
+        // comments in raw clauses, rejects spoofed clause-operator non-Clause conditions, and validates Clause operands.
+        final String[] lit = { "WHERE a = 1" };
+        final SqlExpression mutableExpr = new SqlExpression(lit[0]) {
+            @Override
+            public String literal() {
+                return lit[0];
+            }
+        };
+        final SubQuery snapSq = new SubQuery("t", List.of("id"), mutableExpr);
+        lit[0] = "/* open";
+        assertEquals("SELECT id FROM t WHERE a = 1", snapSq.toSql(NamingPolicy.NO_CHANGE));
+
+        assertThrows(IllegalArgumentException.class, () -> new SubQuery("t", List.of("id"), SqlExpression.of("WHERE a = 1 /*! -- */")));
+        assertThrows(IllegalArgumentException.class, () -> new SubQuery("t", List.of("id"), new Binary("a", Operator.EQUAL, 1) {
+            @Override
+            public Operator operator() {
+                return Operator.WHERE;
+            }
+        }));
+        assertThrows(IllegalArgumentException.class, () -> new SubQuery("t", List.of("id"), new Where(Filters.eq("a", 1)) {
+            @Override
+            public Condition condition() {
+                return SqlExpression.of("/* open");
+            }
+        }));
+
+        // ES-F6: spaced qualified paths ("a. firstName", "a .firstName") convert column identifiers rather than treating
+        // "firstName" as an implicit bare alias.
+        assertEquals("SELECT a. first_name FROM u", new SubQuery("u", List.of("a. firstName"), null).toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("SELECT a .first_name FROM u", new SubQuery("u", List.of("a .firstName"), null).toSql(NamingPolicy.SNAKE_CASE));
+
+        // ES-F7: parenthesized array subscripts track arrayGroups so ")[...]" does not split on inner "as" or hide comments.
+        assertEquals("SELECT (ARRAY[a])['] as x'] FROM u", new SubQuery("u", List.of("(ARRAY[a])['] as x']"), null).toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("SELECT (ARRAY[first_name])['] as x'] FROM u",
+                new SubQuery("u", List.of("(ARRAY[firstName])['] as x']"), null).toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("SELECT (ARRAY[first_name])['] /* c */'] || last_name FROM u",
+                new SubQuery("u", List.of("(ARRAY[firstName])['] /* c */'] || lastName"), null).toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("SELECT CARDINALITY(ARRAY[first_name])[ResultAlias] FROM u",
+                new SubQuery("u", List.of("CARDINALITY(ARRAY[firstName])[ResultAlias]"), null).toSql(NamingPolicy.SNAKE_CASE));
+
+        // ES-F8: placeholderPositionsDependOnCommentNesting handles lone '\r' line comments and '#' inside nested block comments.
+        assertThrows(IllegalArgumentException.class, () -> new SubQuery("SELECT /* /* inner */ -- ?\r */ FROM t", List.of(1)));
+        assertThrows(IllegalArgumentException.class, () -> new SubQuery("SELECT /* /* inner */ # ?\n */ FROM t", List.of(1)));
+
+        // ES-F9: renderExpression/renderSelectItem honors entity @Column/@Table(alias) for spaced paths and commented items.
+        assertEquals("SELECT u.email_col FROM users u",
+                new SubQuery(MappedEmailEntity.class, List.of("u . emailAddress"), null).toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("SELECT email_col AS em FROM users u",
+                new SubQuery(MappedEmailEntity.class, List.of("emailAddress /* note */ AS em"), null).toSql(NamingPolicy.SNAKE_CASE));
+
+        // ES-F10: leading space before AS does not emit a double space.
+        assertEquals("SELECT AS foo FROM u", new SubQuery("u", List.of(" AS foo"), null).toSql(NamingPolicy.NO_CHANGE));
+
+        // Diff-audit regressions: spoofed SqlExpression/Clause operators, unterminated comment error text, and stopAtResultAlias after subscript tail.
+        assertThrows(IllegalArgumentException.class, () -> new SubQuery("t", List.of("id"), new SqlExpression("a = 1") {
+            @Override
+            public Operator operator() {
+                return Operator.WHERE;
+            }
+        }));
+        assertThrows(IllegalArgumentException.class, () -> new SubQuery("t", List.of("id"), new Limit(10) {
+            @Override
+            public Operator operator() {
+                return Operator.WHERE;
+            }
+        }));
+        final IllegalArgumentException commentErr = assertThrows(IllegalArgumentException.class, () -> new SubQuery("/* unclosed", List.of("id"), null));
+        assertTrue(commentErr.getMessage().toLowerCase().contains("unterminated block comment"), commentErr.getMessage());
+        assertEquals("SELECT (ARRAY[first_name])['] /* c */'] AS userName FROM u",
+                new SubQuery("u", List.of("(ARRAY[firstName])['] /* c */'] AS userName"), null).toSql(NamingPolicy.SNAKE_CASE));
+    }
+
+    @Test
+    void testCommentedProjectionKeepsExplicitMapping() {
+        for (final String comment : List.of("/* note */", "/* strategy #1 */", "/* #temp */")) {
+            final SubQuery query = new SubQuery(MappedEmailEntity.class, List.of("u.emailAddress " + comment + " AS em"), null);
+            assertEquals("SELECT u.email_col " + comment + " AS em FROM users u", query.toSql(NamingPolicy.NO_CHANGE));
+            assertEquals("SELECT u.email_col AS em FROM users u", query.toSql(NamingPolicy.SNAKE_CASE));
+        }
+        final SubQuery line = new SubQuery(MappedEmailEntity.class, List.of("emailAddress -- #1\nAS em"), null);
+        assertEquals("SELECT email_col -- #1\n AS em FROM users u", line.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("SELECT email_col AS em FROM users u", line.toSql(NamingPolicy.SNAKE_CASE));
+        final SubQuery literal = new SubQuery(MappedEmailEntity.class, List.of("concat(emailAddress, '#') /* note */ AS em"), null);
+        assertEquals("SELECT concat(email_col, '#') AS em FROM users u", literal.toSql(NamingPolicy.SNAKE_CASE));
+        final SubQuery alias = new SubQuery(MappedEmailEntity.class, List.of("SUM(emailAddress)[Bob's total] /* note */"), null);
+        assertEquals("SELECT SUM(email_col)[Bob's total] /* note */ FROM users u", alias.toSql(NamingPolicy.NO_CHANGE));
+        final SubQuery qualified = new SubQuery(MappedEmailEntity.class, List.of("u. /* mapping */ emailAddress AS em"), null);
+        assertEquals("SELECT u. /* mapping */ email_col AS em FROM users u", qualified.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("SELECT u.email_col AS em FROM users u", qualified.toSql(NamingPolicy.SNAKE_CASE));
+    }
 }

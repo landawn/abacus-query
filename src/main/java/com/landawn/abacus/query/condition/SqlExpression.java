@@ -98,8 +98,11 @@ import com.landawn.abacus.util.Strings;
  * A plain Java string is a quoted value in these helpers, so wrap SQL fragments with {@link #of(String)}.</p>
  *
  * <p>When used as a predicate or a value in another condition, an expression must contain a SQL token
- * and no unterminated block comment. Leading clauses and join connectors such as {@code WHERE} or
- * {@code ON} are rejected in these positions and for {@code SqlExpression} operands in static helpers.
+ * and no unterminated block comment. The unterminated block-comment guard also rejects ambiguous MyBatis
+ * {@code #{...}} markers (whose body holds a quote, comment, or escape character, or an escaped <code>\#{</code>),
+ * and scalar {@code SqlExpression} operands additionally reject MySQL executable comments hiding a delimiter
+ * ({@link QueryUtil#hasExecutableCommentHidingDelimiter(String)}). Leading clauses and join connectors such as
+ * {@code WHERE} or {@code ON} are rejected in these positions and for {@code SqlExpression} operands in static helpers.
  * Raw SQL strings such as the column argument of {@link #equal(String, Object)} receive only blank
  * and comment checks. Supply trusted SQL fragments in those positions.</p>
  *
@@ -145,34 +148,38 @@ public class SqlExpression extends ComposableCondition {
     /** SQL token for the bitwise right-shift operator used by {@link #rightShift(Object...)}. */
     private static final String RIGHT_SHIFT = ">>";
 
-    /** Recognized SQL keywords (canonical upper-case forms) that {@link #toSql(NamingPolicy)} must not rewrite as identifiers. */
-    private static final Set<String> SQL_KEY_WORDS;
+    /**
+     * Lazy holder for SQL keyword lookup and naming-policy converters so loading {@code SqlExpression}
+     * (e.g. for {@code Filters.QME} or {@code Binary.SQL_TRUE}) does not eagerly trigger {@link QueryUtil#sqlKeywords()}'s
+     * reflective scan on pure parameterized paths.
+     */
+    private static final class NamingSupport {
+        static final Set<String> SQL_KEY_WORDS;
+        static final UnaryOperator<String>[] CONVERTERS_BY_POLICY;
 
-    /** Precomputed identifier converters indexed by {@link NamingPolicy#ordinal()}, avoiding per-call lambda allocation in {@link #toSql(NamingPolicy)}. */
-    private static final UnaryOperator<String>[] CONVERTERS_BY_POLICY;
-
-    static {
-        // The shared registry also contains punctuation and compound tokens such as COUNT(*).
-        // Only identifier tokens reach this converter. Build their lookup once off the hot path.
-        final Set<String> keywords = N.newHashSet(QueryUtil.sqlKeywords().size());
-        for (final String token : QueryUtil.sqlKeywords()) {
-            if (!token.isEmpty() && isIdentifierStart(token.charAt(0)) && isSimpleIdentifier(token)) {
-                keywords.add(token);
+        static {
+            // The shared registry also contains punctuation and compound tokens such as COUNT(*).
+            // Only identifier tokens reach this converter. Build their lookup once off the hot path.
+            final Set<String> keywords = N.newHashSet(QueryUtil.sqlKeywords().size());
+            for (final String token : QueryUtil.sqlKeywords()) {
+                if (!token.isEmpty() && isIdentifierStart(token.charAt(0)) && isSimpleIdentifier(token)) {
+                    keywords.add(token);
+                }
             }
+            keywords.add("UESCAPE"); // Retain the expression renderer's spelling for Unicode literal escapes.
+            SQL_KEY_WORDS = Set.copyOf(keywords);
+
+            final NamingPolicy[] policies = NamingPolicy.values();
+            @SuppressWarnings("unchecked")
+            final UnaryOperator<String>[] converters = (UnaryOperator<String>[]) new UnaryOperator<?>[policies.length];
+
+            for (final NamingPolicy policy : policies) {
+                converters[policy.ordinal()] = policy == NamingPolicy.NO_CHANGE ? UnaryOperator.identity()
+                        : word -> isSqlKeyword(word) ? word : QueryUtil.convertIdentifier(word, policy);
+            }
+
+            CONVERTERS_BY_POLICY = converters;
         }
-        keywords.add("UESCAPE"); // Retain the expression renderer's spelling for Unicode literal escapes.
-        SQL_KEY_WORDS = Set.copyOf(keywords);
-
-        final NamingPolicy[] policies = NamingPolicy.values();
-        @SuppressWarnings("unchecked")
-        final UnaryOperator<String>[] converters = (UnaryOperator<String>[]) new UnaryOperator<?>[policies.length];
-
-        for (final NamingPolicy policy : policies) {
-            converters[policy.ordinal()] = policy == NamingPolicy.NO_CHANGE ? UnaryOperator.identity()
-                    : word -> isSqlKeyword(word) ? word : QueryUtil.convertIdentifier(word, policy);
-        }
-
-        CONVERTERS_BY_POLICY = converters;
     }
 
     /**
@@ -1302,7 +1309,7 @@ public class SqlExpression extends ComposableCondition {
             try {
                 final Class<?> owner = type.getMethod("toSql", NamingPolicy.class).getDeclaringClass();
                 return owner == Binary.class || owner == AbstractBetween.class || owner == AbstractIn.class || owner == AbstractInSubQuery.class
-                        || owner == ComposableCell.class || owner == Not.class || owner == Junction.class;
+                        || owner == Cell.class || owner == ComposableCell.class || owner == Not.class || owner == Junction.class;
             } catch (final NoSuchMethodException | SecurityException | LinkageError e) {
                 return false;
             }
@@ -1332,7 +1339,7 @@ public class SqlExpression extends ComposableCondition {
         if (operand instanceof final SubQuery subQuery) {
             validateSubQuerySelectArity(1, subQuery);
         } else if (operand instanceof final Condition cond) {
-            final boolean standardRenderer = cond instanceof ComposableCondition
+            final boolean standardRenderer = (cond instanceof ComposableCondition || cond instanceof Cell)
                     && (hasStablePredicateShape(cond) || STANDARD_OPERAND_RENDERER.get(cond.getClass()));
             if (standardRenderer && (cond instanceof Junction || cond instanceof Not)) {
                 // Snapshot nested predicates as a unit, including the root operator.
@@ -1343,7 +1350,7 @@ public class SqlExpression extends ComposableCondition {
                 throw new IllegalArgumentException(argumentName + " must not be an uninitialized Condition with a null operator: " + describeForMessage(cond));
             }
 
-            if (cond instanceof All || cond instanceof Any || cond instanceof Some || isQuantifiedSubQueryOperator(op)) {
+            if (cond instanceof AbstractQuantifiedSubQuery || isQuantifiedSubQueryOperator(op)) {
                 if (!allowQuantified) {
                     throw new IllegalArgumentException(
                             argumentName + " must not be a quantified subquery operand in this expression: " + describeForMessage(cond));
@@ -1354,6 +1361,13 @@ public class SqlExpression extends ComposableCondition {
             } else if (cond instanceof Clause || cond instanceof Join || cond instanceof On || cond instanceof Using || cond instanceof Criteria || isClause(op)
                     || isOnOrUsing(op)) {
                 throw new IllegalArgumentException(argumentName + " must not be a SQL clause, Criteria, or join connector: " + describeForMessage(cond));
+            } else if (cond instanceof Junction || cond instanceof ComposableCell || cond instanceof Cell) {
+                // Validate and snapshot custom Junctions (e.g. overriding toSql), Exists/NotExists, and
+                // Cell/ComposableCell wrappers using the already-captured root operator so nested clauses,
+                // non-SubQuery operands, invalid expressions, or cycles are rejected without re-reading cond.operator().
+                final Condition checked = snapshotPredicate(cond, op, argumentName, null);
+                final String rendered = standardRenderer ? renderValue(checked) : renderValue(cond);
+                return SK.PARENTHESIS_L + QueryUtil.terminateLineComment(String.valueOf(rendered)) + SK.PARENTHESIS_R;
             } else {
                 // A Boolean predicate is a legal scalar in some dialects. Group it to preserve
                 // precedence and avoid producing a chained comparison such as "x = y = 1". This
@@ -1469,7 +1483,7 @@ public class SqlExpression extends ComposableCondition {
         }
 
         final String opToken = literals.length > 1 ? N.checkArgNotNull(operator, cs.operator).sqlToken() : null;
-        int capacity = literals.length * 3 + (opToken == null ? 0 : (literals.length - 1) * (opToken.length() + 2));
+        long capacity = (long) literals.length * 3 + (opToken == null ? 0 : (long) (literals.length - 1) * (opToken.length() + 2));
 
         for (int i = 0; i < literals.length; i++) {
             final String elem = literals[i];
@@ -1487,7 +1501,7 @@ public class SqlExpression extends ComposableCondition {
             capacity += elem.length();
         }
 
-        final StringBuilder sb = new StringBuilder(capacity);
+        final StringBuilder sb = new StringBuilder(capacity > Integer.MAX_VALUE - 8 ? 64 : (int) capacity);
 
         for (int i = 0; i < literals.length; i++) {
             if (i > 0) {
@@ -1540,7 +1554,8 @@ public class SqlExpression extends ComposableCondition {
             return renderOperand(objects[0], "operands[0]", false);
         }
 
-        final StringBuilder sb = new StringBuilder(objects.length * (16 + linkedSymbol.length()));
+        final long estimatedCapacity = objects.length * (16L + linkedSymbol.length());
+        final StringBuilder sb = new StringBuilder(estimatedCapacity > Integer.MAX_VALUE - 8 ? 64 : (int) estimatedCapacity);
 
         for (int i = 0; i < objects.length; i++) {
             if (i > 0) {
@@ -2392,7 +2407,7 @@ public class SqlExpression extends ComposableCondition {
      */
     static boolean isSqlKeyword(final String word) {
         // Set.copyOf sets throw NullPointerException from contains(null).
-        return word != null && (SQL_KEY_WORDS.contains(word) || QueryUtil.isSqlLiteralKeyword(word));
+        return word != null && (NamingSupport.SQL_KEY_WORDS.contains(word) || QueryUtil.isSqlLiteralKeyword(word));
     }
 
     /**
@@ -2402,7 +2417,7 @@ public class SqlExpression extends ComposableCondition {
      * @return the precomputed identifier converter
      */
     static UnaryOperator<String> converter(final NamingPolicy namingPolicy) {
-        return CONVERTERS_BY_POLICY[(namingPolicy == null ? NamingPolicy.NO_CHANGE : namingPolicy).ordinal()];
+        return NamingSupport.CONVERTERS_BY_POLICY[(namingPolicy == null ? NamingPolicy.NO_CHANGE : namingPolicy).ordinal()];
     }
 
     /**
@@ -2425,7 +2440,11 @@ public class SqlExpression extends ComposableCondition {
      * @return {@code true} if every character is in {@code [A-Za-z0-9_]}
      */
     static boolean isSimpleIdentifier(final String literal) {
-        for (int i = 0, len = literal.length(); i < len; i++) {
+        final int len = literal.length();
+        if (len == 0) {
+            return false;
+        }
+        for (int i = 0; i < len; i++) {
             final char ch = literal.charAt(i);
 
             if (!(isIdentifierStart(ch) || (ch >= '0' && ch <= '9'))) {
@@ -2521,49 +2540,53 @@ public class SqlExpression extends ComposableCondition {
     @Override
     public String toSql(final NamingPolicy namingPolicy) {
         final NamingPolicy effectiveNamingPolicy = namingPolicy == null ? NamingPolicy.NO_CHANGE : namingPolicy;
+        // Dispatch through literal() for subclasses so overridden literals match validation and renderValue(),
+        // and bypass cachedParsedLiteral because a subclass override may be dynamic.
+        final boolean exact = getClass() == SqlExpression.class;
+        final String currentLiteral = exact ? literal : literal();
 
-        if (literal == null) {
+        if (currentLiteral == null) {
             return NULL_STRING;
-        } else if (literal.isEmpty()) {
+        } else if (currentLiteral.isEmpty()) {
             return Strings.EMPTY;
         }
 
         // The length cutoff only bounds the isSimpleIdentifier scan; it is not a correctness guard, since the
         // tokenizer path below renders a lone [A-Za-z0-9_]+ token identically for every length and policy.
         // AbstractQueryBuilder.appendStringExpr/isSimpleColumnName mirror this fast path.
-        if (literal.length() < 64 && isSimpleIdentifier(literal)) {
+        if (currentLiteral.length() < 64 && isSimpleIdentifier(currentLiteral)) {
             // Mirror the parse path below: identifiers starting with an ASCII letter or underscore are
             // naming-policy converted (leading/trailing underscore runs preserved by QueryUtil.convertIdentifier);
             // a digit-leading token (e.g. "2faCode") passes through unchanged.
             // Hyphen-containing literals (e.g. "price-tax", SQL subtraction) are rejected by isSimpleIdentifier:
             // CAMEL_CASE/SNAKE_CASE conversion would swallow the '-', so they take the parser path below,
             // which converts each operand independently.
-            if (effectiveNamingPolicy == NamingPolicy.NO_CHANGE || !isIdentifierStart(literal.charAt(0)) || isSqlKeyword(literal)) {
-                return literal;
+            if (effectiveNamingPolicy == NamingPolicy.NO_CHANGE || !isIdentifierStart(currentLiteral.charAt(0)) || isSqlKeyword(currentLiteral)) {
+                return currentLiteral;
             }
 
-            return QueryUtil.convertIdentifier(literal, effectiveNamingPolicy);
+            return QueryUtil.convertIdentifier(currentLiteral, effectiveNamingPolicy);
         }
 
-        List<String> words = cachedParsedLiteral;
+        List<String> words = exact ? cachedParsedLiteral : null;
 
         if (words == null) {
-            words = QueryUtil.tokenizeExpression(literal);
+            words = QueryUtil.tokenizeExpression(currentLiteral);
 
-            // Only short literals keep their tokens: the token list costs several times the literal's size (an 80K-char
-            // IN list retains ~650 KB per instance), and the builders re-tokenize the literal anyway.
-            if (literal.length() <= MAX_CACHED_LITERAL_LENGTH) {
+            // Only short literals on exact SqlExpression instances keep their tokens: the token list costs
+            // several times the literal's size (an 80K-char IN list retains ~650 KB per instance).
+            if (exact && currentLiteral.length() <= MAX_CACHED_LITERAL_LENGTH) {
                 cachedParsedLiteral = words;
             }
         }
 
-        final StringBuilder sb = new StringBuilder(literal.length() + 16);
+        final StringBuilder sb = new StringBuilder(currentLiteral.length() + 16);
         // The token loop is shared with the query builders (QueryUtil.appendRawExpression), so both rendering
         // paths treat markers, literals, glued subscripts/casts and escape-dependent quotes identically. This
         // dialect-neutral rendering cannot know whether a backslash escapes a quote, so it checks both readings.
-        final UnaryOperator<String> converter = CONVERTERS_BY_POLICY[effectiveNamingPolicy.ordinal()];
+        final UnaryOperator<String> converter = NamingSupport.CONVERTERS_BY_POLICY[effectiveNamingPolicy.ordinal()];
 
-        QueryUtil.appendRawExpression(sb, literal, words, SqlParser.tokenizer(), false, converter, converter);
+        QueryUtil.appendRawExpression(sb, currentLiteral, words, SqlParser.tokenizer(), false, converter, converter);
 
         return sb.toString();
     }
@@ -2583,7 +2606,8 @@ public class SqlExpression extends ComposableCondition {
      */
     @Override
     public int hashCode() {
-        return (literal == null) ? 0 : literal.hashCode();
+        final String currentLiteral = getClass() == SqlExpression.class ? literal : literal();
+        return (currentLiteral == null) ? 0 : currentLiteral.hashCode();
     }
 
     /**
@@ -2611,6 +2635,9 @@ public class SqlExpression extends ComposableCondition {
             return false;
         }
 
-        return N.equals(literal, ((SqlExpression) obj).literal);
+        final SqlExpression other = (SqlExpression) obj;
+        final String currentLiteral = getClass() == SqlExpression.class ? literal : literal();
+        final String otherLiteral = other.getClass() == SqlExpression.class ? other.literal : other.literal();
+        return N.equals(currentLiteral, otherLiteral);
     }
 }

@@ -20,6 +20,7 @@ import static com.landawn.abacus.util.SK.SPACE;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Calendar;
 import java.util.Collection;
 import java.util.Date;
@@ -339,9 +340,10 @@ public abstract class AbstractCondition implements Condition {
 
         if (oneWordClause) {
             // WHERE, HAVING, UNION and JOIN are reserved everywhere, so they always start a clause without
-            // needing to scan a second token (also keeps "WHERE ~ flags & 4 = 0" from looking like a binary regex op).
+            // needing to scan a second token (also keeps "WHERE ~ flags & 4 = 0" from looking like a binary regex op),
+            // except when used as a bare keyword-named sort/grouping column (e.g. "ORDER BY where DESC", "GROUP BY where").
             if (isReservedEverywhere(firstToken)) {
-                return true;
+                return !(position == ExpressionPosition.SORT_KEY && isBareSortKey(literal, rawFirstToken, firstToken, normalizedNonAsciiSpaces));
             }
 
             // A non-reserved one-word keyword directly followed by a subscript ("minus[1] + 2 > 0", "offset[1]::int > 5")
@@ -401,9 +403,7 @@ public abstract class AbstractCondition implements Condition {
                 }
                 // A direction or list separator identifies an unreserved column name. Keep
                 // OFFSET 5, OFFSET ? ROWS and other actual clauses out of the sort-key slot.
-                if (position == ExpressionPosition.SORT_KEY && (rawSecondToken.isEmpty() || ",".equals(rawSecondToken)
-                        || equalsAsciiIgnoreCase("ASC", rawSecondToken) || equalsAsciiIgnoreCase("DESC", rawSecondToken)
-                        || equalsAsciiIgnoreCase("NULLS", rawSecondToken) || equalsAsciiIgnoreCase("COLLATE", rawSecondToken))) {
+                if (position == ExpressionPosition.SORT_KEY && isSortKeyFollower(rawSecondToken)) {
                     return false;
                 }
             }
@@ -470,6 +470,25 @@ public abstract class AbstractCondition implements Condition {
         }
 
         return false;
+    }
+
+    // In GROUP BY / ORDER BY, a bare keyword-named column ("where", "on", "having", "union", "join", "using")
+    // followed only by EOF, a comma, or a sort modifier is accepted across all dialects, whereas multi-token
+    // clause prefixes ("WHERE x = 1", "ON a = b", "UNION SELECT 1") stay rejected.
+    private static boolean isBareSortKey(final String tokenSource, final String rawFirstToken, final String firstToken,
+            final boolean normalizedNonAsciiSpaces) {
+        if (rawFirstToken.length() != firstToken.length()) {
+            return false;
+        }
+        final String src = !normalizedNonAsciiSpaces && containsNonAsciiSpace(tokenSource) ? normalizeSpacesForTokenChecks(tokenSource) : tokenSource;
+        final int secondTokenStart = SqlParser.nextTokenEndIndex(src, 0);
+        return isSortKeyFollower(SqlParser.nextToken(src, secondTokenStart));
+    }
+
+    private static boolean isSortKeyFollower(final String rawSecondToken) {
+        return rawSecondToken.isEmpty() || ",".equals(rawSecondToken) || equalsAsciiIgnoreCase("ASC", rawSecondToken)
+                || equalsAsciiIgnoreCase("DESC", rawSecondToken) || equalsAsciiIgnoreCase("NULLS", rawSecondToken)
+                || equalsAsciiIgnoreCase("COLLATE", rawSecondToken);
     }
 
     /**
@@ -575,7 +594,11 @@ public abstract class AbstractCondition implements Condition {
             if ("(".equals(word)) {
                 depth++;
             } else if (")".equals(word)) {
-                afterValue = --depth == 0;
+                // Clamp depth at 0 so an unmatched ')' cannot drop depth negative and hide trailing pagination clauses.
+                if (depth > 0) {
+                    depth--;
+                }
+                afterValue = depth == 0;
             } else if (depth == 0) {
                 // LIMIT match, 10 is always a count pair. Once a sort expression has
                 // continued past the name, a comma starts another independent sort item.
@@ -586,8 +609,8 @@ public abstract class AbstractCondition implements Condition {
                     return true;
                 }
                 // An operator can introduce a column named "rows" or "offset". Look at the end
-                // so that a variable such as @count can still supply the row count.
-                afterValue = ".+-*/%^&|~!=<>#@".indexOf(word.charAt(word.length() - 1)) < 0 && !expectsOperandAfter(word);
+                // so that a variable such as @count can still supply the row count; ':' covers "::" casts and ":=".
+                afterValue = ".+-*/%^&|~!=<>#@:".indexOf(word.charAt(word.length() - 1)) < 0 && !expectsOperandAfter(word);
             }
             bareName = false;
         }
@@ -943,7 +966,12 @@ public abstract class AbstractCondition implements Condition {
      */
     @Internal
     public static Condition snapshotPredicate(final Condition condition, final String clauseName, final UnaryOperator<String> prepare) {
-        final Condition checked = checkPredicate(N.checkArgNotNull(condition, cs.condition), PredicateCheck.CAPTURE, prepare);
+        return snapshotPredicate(condition, null, clauseName, prepare);
+    }
+
+    static Condition snapshotPredicate(final Condition condition, final Operator capturedRootOperator, final String clauseName,
+            final UnaryOperator<String> prepare) {
+        final Condition checked = checkPredicate(N.checkArgNotNull(condition, cs.condition), PredicateCheck.CAPTURE, prepare, capturedRootOperator);
         if (checked == null) {
             throw invalidPredicate(condition, clauseName);
         }
@@ -981,10 +1009,15 @@ public abstract class AbstractCondition implements Condition {
                 + " is not allowed: use a predicate without clause, quantified, ON, or USING operators (a blank expression is not a predicate)");
     }
 
+    private static Condition checkPredicate(final Condition root, final PredicateCheck check, final UnaryOperator<String> prepare) {
+        return checkPredicate(root, check, prepare, null);
+    }
+
     // Validate in postorder. A shared subtree needs only one check per traversal, even when
     // checking dialect-specific syntax. A later traversal must still see custom accessor changes.
     // Return null for a rejected component, otherwise the original tree or its rendering snapshot.
-    private static Condition checkPredicate(final Condition root, final PredicateCheck check, final UnaryOperator<String> prepare) {
+    private static Condition checkPredicate(final Condition root, final PredicateCheck check, final UnaryOperator<String> prepare,
+            final Operator capturedRootOperator) {
         final boolean capture = check == PredicateCheck.CAPTURE;
         Condition current = root;
         PredicateFrame pending = null;
@@ -1000,7 +1033,9 @@ public abstract class AbstractCondition implements Condition {
             }
             if (checked == null) {
                 checked = current;
-                final Operator operator = predicateOperator(current);
+                final Operator operator = pending == null && capturedRootOperator != null && current == root
+                        ? validatePredicateOperator(current, capturedRootOperator)
+                        : predicateOperator(current);
                 if (operator == null) {
                     return null;
                 }
@@ -1008,6 +1043,23 @@ public abstract class AbstractCondition implements Condition {
                     checked = checkedExpression(expr, capture, prepare, ExpressionPosition.PREDICATE);
                     if (checked == null) {
                         return null;
+                    }
+                } else if (current instanceof Exists || current instanceof NotExists) {
+                    // Validate Exists/NotExists explicitly because needsOperandCheck skips unwrapping their SubQuery;
+                    // reject cycles, mismatched/null operators, uninitialized/non-SubQuery operands, and snapshot custom subclasses.
+                    final Operator expectedOp = current instanceof Exists ? Operator.EXISTS : Operator.NOT_EXISTS;
+                    if (operator != expectedOp) {
+                        return null;
+                    }
+                    final Condition sub = ((ComposableCell) current).condition();
+                    if (sub == current || sub == root || (visited != null && visited.get(sub) == root)) {
+                        throw new IllegalArgumentException("Cyclic condition tree");
+                    }
+                    if (!(sub instanceof final SubQuery subQuery) || subQuery.operator() == null) {
+                        return null;
+                    }
+                    if (capture && current.getClass() != Exists.class && current.getClass() != NotExists.class) {
+                        checked = current instanceof Exists ? new Exists(subQuery) : new NotExists(subQuery);
                     }
                 }
 
@@ -1177,6 +1229,11 @@ public abstract class AbstractCondition implements Condition {
         return classifySqlLiteral(expr.literal(), sortKey ? ExpressionPosition.SORT_KEY : ExpressionPosition.PREDICATE);
     }
 
+    static int classifySqlLiteral(final String literal, final Operator enclosingClause) {
+        final boolean sortKey = enclosingClause == Operator.GROUP_BY || enclosingClause == Operator.ORDER_BY;
+        return classifySqlLiteral(literal, sortKey ? ExpressionPosition.SORT_KEY : ExpressionPosition.PREDICATE);
+    }
+
     // Subqueries decide whether to insert WHERE using the same literal they checked for blank text.
     static int classifyPredicateLiteral(final String literal) {
         return classifySqlLiteral(literal, ExpressionPosition.PREDICATE);
@@ -1217,11 +1274,18 @@ public abstract class AbstractCondition implements Condition {
             normalized = false;
         }
 
-        if (isOnOrUsing(keywordPart(firstToken))) {
+        final String firstKeyword = keywordPart(firstToken);
+        if (isOnOrUsing(firstKeyword) && !(position == ExpressionPosition.SORT_KEY && isBareSortKey(tokenSource, firstToken, firstKeyword, normalized))) {
             return SQL_EXPR_ON_OR_USING;
         }
 
         if (isEmptyLiteral(literal, rawFirstToken)) {
+            // An unclosed block comment ("/* x"), ambiguous MyBatis marker, or executable comment hiding a delimiter
+            // yields no SQL tokens; classify it specifically instead of reporting blank/comment-only.
+            if (!(prepare instanceof DialectExpressionPreparer)
+                    && (QueryUtil.hasUnterminatedBlockComment(literal) || QueryUtil.hasExecutableCommentHidingDelimiter(literal))) {
+                return SQL_EXPR_UNTERMINATED_BLOCK_COMMENT;
+            }
             return SQL_EXPR_EMPTY;
         }
 
@@ -1248,15 +1312,28 @@ public abstract class AbstractCondition implements Condition {
     }
 
     private static Operator predicateOperator(final Condition cond) {
+        if (cond == null) {
+            return null;
+        }
+        return validatePredicateOperator(cond, cond.operator());
+    }
+
+    private static Operator validatePredicateOperator(final Condition cond, final Operator op) {
         // A subclass can report a predicate operator even though it still represents a clause,
         // connector or standalone subquery operand. Validate the role as well as the operator.
         if (cond == null || cond instanceof Criteria || cond instanceof SubQuery || cond instanceof Join || cond instanceof Clause || cond instanceof On
-                || cond instanceof Using || cond instanceof All || cond instanceof Any || cond instanceof Some) {
+                || cond instanceof Using || cond instanceof AbstractQuantifiedSubQuery) {
             return null;
         }
 
-        final Operator op = cond.operator();
-        return op == null || isClause(op) || isOnOrUsing(op) || isQuantifiedSubQueryOperator(op) ? null : op;
+        if (op == null || isClause(op) || isOnOrUsing(op) || isQuantifiedSubQueryOperator(op)) {
+            return null;
+        }
+        // A Junction subclass overriding operator() to a non-AND/OR operator cannot render or rebuild validly.
+        if (cond instanceof Junction && op != Operator.AND && op != Operator.OR) {
+            return null;
+        }
+        return op;
     }
 
     private static SqlExpression checkedExpression(final SqlExpression expr, final boolean capture, final UnaryOperator<String> prepare,
@@ -1306,38 +1383,42 @@ public abstract class AbstractCondition implements Condition {
      */
     @Internal
     public static String validateScalarExpression(final SqlExpression expr, final String argumentName, final UnaryOperator<String> prepare) {
-        N.checkArgNotNull(expr, argumentName == null ? cs.expr : argumentName);
+        final String name = argumentName == null ? cs.expr : argumentName;
+        N.checkArgNotNull(expr, name);
         final Operator op = expr.operator();
         if (op == null) {
-            throw new IllegalArgumentException(argumentName + " must not be an uninitialized Condition with a null operator: " + describeForMessage(expr));
+            throw new IllegalArgumentException(name + " must not be an uninitialized Condition with a null operator: " + describeForMessage(expr));
         }
         if (isClause(op) || isOnOrUsing(op) || isQuantifiedSubQueryOperator(op)) {
-            throw new IllegalArgumentException(argumentName + " requires a scalar expression, but got operator " + op);
+            throw new IllegalArgumentException(name + " requires a scalar expression, but got operator " + op);
         }
 
         final String literal = expr.literal();
         if (isBlankOrControlOrSpace(literal)) {
-            throw new IllegalArgumentException(argumentName + " must not be a blank SqlExpression");
+            throw new IllegalArgumentException(name + " must not be a blank SqlExpression");
         }
 
-        // Common column names and keyword literals (TRUE, NULL, CURRENT_DATE) need no tokenization.
-        if (literal.length() < 64 && SqlExpression.isSimpleIdentifier(literal) && !isReservedEverywhere(literal) && !isOnOrUsing(literal)) {
+        // Common column names and keyword literals (TRUE, NULL, CURRENT_DATE) need no tokenization;
+        // custom non-dialect preparers must still run on simple identifiers.
+        if ((prepare == null || prepare instanceof DialectExpressionPreparer) && literal.length() < 64 && SqlExpression.isSimpleIdentifier(literal)
+                && !isReservedEverywhere(literal) && !isOnOrUsing(literal)) {
             return literal;
         }
 
         return switch (classifySqlLiteral(literal, ExpressionPosition.SCALAR, prepare)) {
             case SQL_EXPR_VALID -> literal;
-            case SQL_EXPR_EMPTY -> throw new IllegalArgumentException(argumentName + " must not be a comment-only SqlExpression");
+            case SQL_EXPR_EMPTY -> throw new IllegalArgumentException(name + " must not be a comment-only SqlExpression");
             case SQL_EXPR_UNTERMINATED_BLOCK_COMMENT -> throw new IllegalArgumentException(
-                    argumentName + " must not contain " + unterminatedBlockCommentDefect(literal) + ": " + literal);
-            default -> throw new IllegalArgumentException(argumentName + " must not be a SQL clause or join connector: " + literal);
+                    name + " must not contain " + unterminatedBlockCommentDefect(literal) + ": " + literal);
+            default -> throw new IllegalArgumentException(name + " must not be a SQL clause or join connector: " + literal);
         };
     }
 
     // The operator and subquery must be the ones rendered by the caller. Each accessor
     // can be overridden independently of the values supplied to the constructor.
     static SubQuery validateQuantifiedOperand(final Condition operand, final Operator op, final String argumentName) {
-        if (!(operand instanceof final ComposableCell cell) || !matchesQuantifier(operand, op) || !(cell.condition() instanceof final SubQuery subQuery)) {
+        if (!(operand instanceof final AbstractQuantifiedSubQuery quantified) || !matchesQuantifier(operand, op)
+                || !(quantified.condition() instanceof final SubQuery subQuery)) {
             throw new IllegalArgumentException(argumentName + " must wrap an initialized scalar SubQuery: " + describeForMessage(operand));
         }
 
@@ -2199,6 +2280,17 @@ public abstract class AbstractCondition implements Condition {
             return QueryUtil.terminateLineComment(propNames[0]);
         }
 
+        if (propNames.length == 2) {
+            final String first = propNames[0];
+            final String second = propNames[1];
+            checkSortPropName(first);
+            checkSortPropName(second);
+            if (sameSortKey(first, second)) {
+                throw new IllegalArgumentException("Duplicate property name: " + second);
+            }
+            return QueryUtil.terminateLineComment(first) + COMMA_SPACE + QueryUtil.terminateLineComment(second);
+        }
+
         final StringBuilder sb = new StringBuilder(safeCapacity(propNames.length, 16, 64));
         final Set<String> seen = N.newHashSet(propNames.length);
 
@@ -2244,7 +2336,8 @@ public abstract class AbstractCondition implements Condition {
         }
 
         final StringBuilder sb = new StringBuilder(safeCapacity(Math.max(propNames.size(), 2), 16, 64));
-        final Set<String> seen = N.newHashSet(Math.max(propNames.size(), 2));
+        // Clamp HashSet hint so a custom collection reporting an inflated size() cannot trigger OOM.
+        final Set<String> seen = N.newHashSet(Math.min(Math.max(propNames.size(), 2), 4096));
         seen.add(sortKey(first));
         sb.append(QueryUtil.terminateLineComment(first));
 
@@ -2310,24 +2403,20 @@ public abstract class AbstractCondition implements Condition {
                 first = propName;
             } else {
                 if (seen == null) {
-                    seen = N.newHashSet(Math.max(propNames.size(), 2));
+                    // Clamp HashSet hint so a custom collection reporting an inflated size() cannot trigger OOM.
+                    seen = N.newHashSet(Math.min(Math.max(propNames.size(), 2), 4096));
                     seen.add(sortKey(first));
                 }
                 checkDistinctPropName(seen, propName);
-            }
 
-            // A null direction is reported only after every property name has been validated (the historical order),
-            // so keep validating the remaining names without rendering anything.
-            if (direction != null) {
-                if (count == 0) {
-                    sb = new StringBuilder(safeCapacity(Math.max(propNames.size(), 1), 24, 64));
-                } else {
-                    sb.append(COMMA_SPACE);
+                // Defer StringBuilder allocation until a second element arrives so 1-element collections avoid it.
+                if (direction != null) {
+                    if (sb == null) {
+                        sb = new StringBuilder(safeCapacity(Math.max(propNames.size(), 2), 24, 64));
+                        sb.append(QueryUtil.terminateLineComment(first)).append(SPACE).append(direction);
+                    }
+                    sb.append(COMMA_SPACE).append(QueryUtil.terminateLineComment(propName)).append(SPACE).append(direction);
                 }
-
-                sb.append(QueryUtil.terminateLineComment(propName));
-                sb.append(SPACE);
-                sb.append(direction);
             }
 
             count++;
@@ -2341,7 +2430,7 @@ public abstract class AbstractCondition implements Condition {
             throw new IllegalArgumentException("direction must not be null");
         }
 
-        return sb.toString();
+        return sb == null ? QueryUtil.terminateLineComment(first) + SPACE + direction : sb.toString();
     }
 
     /**
@@ -2504,7 +2593,7 @@ public abstract class AbstractCondition implements Condition {
         }
 
         if (isEmptyLiteral(fragment)) {
-            return COMMENT_ONLY_SQL_FRAGMENT;
+            return QueryUtil.hasUnterminatedBlockComment(fragment) ? UNTERMINATED_COMMENT_SQL_FRAGMENT : COMMENT_ONLY_SQL_FRAGMENT;
         }
 
         return QueryUtil.hasUnterminatedBlockComment(fragment) ? UNTERMINATED_COMMENT_SQL_FRAGMENT : 0;
@@ -2593,6 +2682,9 @@ public abstract class AbstractCondition implements Condition {
         }
 
         if (isEmptyLiteral(propName)) {
+            if (QueryUtil.hasUnterminatedBlockComment(propName)) {
+                throw new IllegalArgumentException("Property name must not contain " + unterminatedBlockCommentDefect(propName) + ": \"" + propName + "\"");
+            }
             throw new IllegalArgumentException("Property name must not consist only of SQL comments: \"" + propName + "\"");
         }
 
@@ -2657,8 +2749,10 @@ public abstract class AbstractCondition implements Condition {
 
     // Callers supply a private array (toArray() or clone()). Validation can invoke user code
     // that modifies the original list or array. Only the owned snapshot is checked and stored.
-    final NormalizedMembership normalizeMembershipValues(final Object[] snapshot, final Operator op, final String argumentName) {
-        N.checkArgNotEmpty(snapshot, argumentName);
+    final NormalizedMembership normalizeMembershipValues(final Object[] rawSnapshot, final Operator op, final String argumentName) {
+        N.checkArgNotEmpty(rawSnapshot, argumentName);
+        // Widen covariant arrays returned by Collection.toArray() so storing a base-class Date/Calendar clone cannot throw ArrayStoreException.
+        final Object[] snapshot = rawSnapshot.getClass() == Object[].class ? rawSnapshot : Arrays.copyOf(rawSnapshot, rawSnapshot.length, Object[].class);
         boolean hasMutable = false;
         boolean hasPlainExpression = false;
         boolean hasDynamicCondition = false;
@@ -2721,6 +2815,17 @@ public abstract class AbstractCondition implements Condition {
 
         if (propName.indexOf(',') >= 0 && QueryUtil.hasEmptySortListItem(propName)) {
             throw new IllegalArgumentException("Missing column in sort or grouping expression: " + propName);
+        }
+
+        // Align string/collection/map sort constructors with OrderBy(Condition)/GroupBy(Condition) and all
+        // dialect builders: reject multi-token clause prefixes ("ORDER BY id", "WHERE x = 1", "LIMIT 10")
+        // and MySQL executable comments hiding delimiters, while keeping bare keyword-named columns ("where", "offset").
+        final int classification = classifySqlLiteral(propName, ExpressionPosition.SORT_KEY, null);
+        if (classification == SQL_EXPR_UNTERMINATED_BLOCK_COMMENT) {
+            throw new IllegalArgumentException("Property name must not contain " + unterminatedBlockCommentDefect(propName) + ": \"" + propName + "\"");
+        }
+        if (classification != SQL_EXPR_VALID) {
+            throw new IllegalArgumentException("Sort or grouping property name must not be a SQL clause or join connector: \"" + propName + "\"");
         }
     }
 
@@ -2787,7 +2892,7 @@ public abstract class AbstractCondition implements Condition {
         checkSortEntry(propName2, direction2);
 
         if (sameSortKey(propName1, propName2)) {
-            throw new IllegalArgumentException("Duplicate property name: " + propName1);
+            throw new IllegalArgumentException("Duplicate property name: " + propName2);
         }
 
         return QueryUtil.terminateLineComment(propName1) + SPACE + direction1 + COMMA_SPACE + QueryUtil.terminateLineComment(propName2) + SPACE + direction2;
@@ -2811,14 +2916,15 @@ public abstract class AbstractCondition implements Condition {
             final String propName3, final SortDirection direction3) {
         checkSortEntry(propName1, direction1);
         checkSortEntry(propName2, direction2);
-        checkSortEntry(propName3, direction3);
 
-        if (sameSortKey(propName1, propName2) || sameSortKey(propName1, propName3)) {
-            throw new IllegalArgumentException("Duplicate property name: " + propName1);
+        if (sameSortKey(propName1, propName2)) {
+            throw new IllegalArgumentException("Duplicate property name: " + propName2);
         }
 
-        if (sameSortKey(propName2, propName3)) {
-            throw new IllegalArgumentException("Duplicate property name: " + propName2);
+        checkSortEntry(propName3, direction3);
+
+        if (sameSortKey(propName1, propName3) || sameSortKey(propName2, propName3)) {
+            throw new IllegalArgumentException("Duplicate property name: " + propName3);
         }
 
         return QueryUtil.terminateLineComment(propName1) + SPACE + direction1 + COMMA_SPACE + QueryUtil.terminateLineComment(propName2) + SPACE + direction2

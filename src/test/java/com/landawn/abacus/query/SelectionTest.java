@@ -657,4 +657,36 @@ public class SelectionTest extends TestBase {
         assertTrue(fromChangingSortedSet.excludedPropNames().contains("status"), "SortedSet comparator must be preserved");
         assertFalse(fromChangingSortedSet.excludedPropNames().contains("email"));
     }
+
+    @Test
+    void testIncludedPropNamesIsImmutableListAndSortedSetComparatorFailuresWrapAsIllegalArgument() {
+        final Selection selection = Selection.builder(Account.class).includedPropNames(List.of("id", "firstName")).build();
+        final ImmutableList<String> included = selection.includedPropNames();
+        assertEquals(List.of("id", "firstName"), included);
+        assertEquals(selection.hashCode(), Selection.builder(Account.class).includedPropNames(List.of("id", "firstName")).build().hashCode());
+
+        // Custom SortedSet whose comparator throws NullPointerException or ClassCastException during snapshot
+        final java.util.SortedSet<String> npeSortedSet = new TreeSet<>((a, b) -> {
+            if (a == null || b == null) {
+                throw new NullPointerException("null not allowed");
+            }
+            return a.compareTo(b);
+        }) {
+            @Override
+            public Iterator<String> iterator() {
+                return Arrays.asList("id", null).iterator();
+            }
+        };
+        assertThrows(IllegalArgumentException.class, () -> Selection.builder(Account.class).excludedPropNames(npeSortedSet).build());
+
+        final java.util.SortedSet<String> cceSortedSet = new TreeSet<>((a, b) -> {
+            throw new ClassCastException("incompatible");
+        }) {
+            @Override
+            public Iterator<String> iterator() {
+                return List.of("id", "status").iterator();
+            }
+        };
+        assertThrows(IllegalArgumentException.class, () -> Selection.builder(Account.class).excludedPropNames(cceSortedSet).build());
+    }
 }

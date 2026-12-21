@@ -219,8 +219,9 @@ public class On extends Cell {
      *            ({@code new On("a.id", "#temp.id").toString()} returns {@code "ON a.id = "}), and the other
      *            query builders reject it. On the left side, {@code toString()} keeps the reference as written.
      * @throws IllegalArgumentException if {@code leftPropName} or {@code rightPropName} is {@code null}, empty, or blank,
-     *                                  consists only of SQL comments, or contains an unterminated block comment,
-     *                                  or if {@code rightPropName} starts with a recognized clause (such as {@code WHERE}) or {@code ON}/{@code USING}
+     *                                  consists only of SQL comments, contains an unterminated block comment, an ambiguous MyBatis
+     *                                  {@code #{...}} marker, or a MySQL executable comment hiding a delimiter, or starts with a
+     *                                  recognized clause (such as {@code WHERE}) or {@code ON}/{@code USING}
      */
     public On(final String leftPropName, final String rightPropName) {
         this(createOnCondition(leftPropName, rightPropName), true);
@@ -264,8 +265,10 @@ public class On extends Cell {
      *            table. The entries are validated and snapshotted in one iteration. Order is preserved if a
      *            {@code LinkedHashMap} is used.
      * @throws IllegalArgumentException if {@code propNamePairs} is {@code null}, empty, or contains a null entry,
-     *                                  {@code null}, empty, or blank keys or values, or a key or value consisting only of SQL comments or containing an unterminated block comment,
-     *                                  or if a value starts with a recognized clause (such as {@code WHERE}) or {@code ON}/{@code USING}
+     *                                  {@code null}, empty, or blank keys or values, or a key or value consisting only of SQL comments,
+     *                                  containing an unterminated block comment, an ambiguous MyBatis {@code #{...}} marker, or a MySQL
+     *                                  executable comment hiding a delimiter, or starting with a recognized clause (such as {@code WHERE})
+     *                                  or {@code ON}/{@code USING}
      */
     public On(final Map<String, String> propNamePairs) {
         this(createOnCondition(propNamePairs), true);
@@ -288,18 +291,61 @@ public class On extends Cell {
      *            column reference rather than a quoted literal)
      * @return an {@link Equal} condition comparing the two columns
      * @throws IllegalArgumentException if {@code leftPropName} or {@code rightPropName} is {@code null}, empty, or blank,
-     *                                  consists only of SQL comments, or contains an unterminated block comment,
-     *                                  or if {@code rightPropName} starts with a recognized clause (such as {@code WHERE}) or {@code ON}/{@code USING}
+     *                                  consists only of SQL comments, contains an unterminated block comment, an ambiguous MyBatis
+     *                                  {@code #{...}} marker, or a MySQL executable comment hiding a delimiter, or starts with a
+     *                                  recognized clause (such as {@code WHERE}) or {@code ON}/{@code USING}
      */
     static Condition createOnCondition(final String leftPropName, final String rightPropName) {
-        Join.checkJoinFragment(leftPropName, "leftPropName");
-        Join.checkJoinFragment(rightPropName, "rightPropName");
+        final boolean leftFast = isSimpleQualifiedIdentifier(leftPropName);
+        if (!leftFast) {
+            Join.checkJoinFragment(leftPropName, "leftPropName");
+        }
+        final boolean rightFast = isSimpleQualifiedIdentifier(rightPropName);
+        if (!rightFast) {
+            Join.checkJoinFragment(rightPropName, "rightPropName");
+        }
 
-        // The trusted Equal constructor skips scalar checks. Apply the same rules here as for
-        // an explicit Equal(leftPropName, SqlExpression.of(rightPropName)) and the query builder.
+        // Validate both sides symmetrically as scalar column expressions so neither side can smuggle a leading
+        // SQL clause or ON/USING connector (e.g. "ON ON a.id = b.id"), while skipping tokenization for common
+        // ASCII qualified identifiers like "orders.customer_id".
+        if (!leftFast) {
+            validateScalarExpression(SqlExpression.of(leftPropName), "leftPropName");
+        }
         final SqlExpression right = SqlExpression.of(rightPropName);
-        validateScalarExpression(right, "rightPropName");
+        if (!rightFast) {
+            validateScalarExpression(right, "rightPropName");
+        }
         return new Equal(leftPropName, right, true);
+    }
+
+    private static boolean isSimpleQualifiedIdentifier(final String text) {
+        if (text == null) {
+            return false;
+        }
+        final int len = text.length();
+        if (len == 0 || len >= 64) {
+            return false;
+        }
+        boolean sawDot = false;
+        boolean segmentStart = true;
+        for (int i = 0; i < len; i++) {
+            final char ch = text.charAt(i);
+            if (ch == '.') {
+                if (segmentStart) {
+                    return false;
+                }
+                sawDot = true;
+                segmentStart = true;
+            } else if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_') {
+                segmentStart = false;
+            } else {
+                return false;
+            }
+        }
+        if (segmentStart) {
+            return false;
+        }
+        return sawDot || !isOnOrUsing(text) && !isClause(text);
     }
 
     /**
@@ -323,8 +369,10 @@ public class On extends Cell {
      *            iteration, so the returned condition is internally consistent even for a live map
      * @return a single Equal condition or an And condition combining multiple equalities
      * @throws IllegalArgumentException if {@code propNamePairs} is {@code null}, empty, or contains a null entry,
-     *                                  {@code null}, empty, or blank keys or values, or a key or value consisting only of SQL comments or containing an unterminated block comment,
-     *                                  or if a value starts with a recognized clause (such as {@code WHERE}) or {@code ON}/{@code USING}
+     *                                  {@code null}, empty, or blank keys or values, or a key or value consisting only of SQL comments,
+     *                                  containing an unterminated block comment, an ambiguous MyBatis {@code #{...}} marker, or a MySQL
+     *                                  executable comment hiding a delimiter, or starting with a recognized clause (such as {@code WHERE})
+     *                                  or {@code ON}/{@code USING}
      */
     static Condition createOnCondition(final Map<String, String> propNamePairs) {
         if (propNamePairs == null) {

@@ -243,6 +243,21 @@ public class ClauseTest extends TestBase {
         assertThrows(IllegalArgumentException.class, () -> new Minus(uninitialized));
     }
 
+    @Test
+    void testTrustedFlagFalseAndDeserializedClauseValidation() {
+        // CC-F2: package-private Clause(op, cond, false) honors trusted=false and rejects invalid operands.
+        assertThrows(IllegalArgumentException.class, () -> new Clause(Operator.WHERE, Filters.where(Filters.eq("a", 1)), false) {
+        });
+        assertThrows(IllegalArgumentException.class, () -> new Clause(Operator.WHERE, SqlExpression.of("/* open"), false) {
+        });
+
+        // Deserialized/uninitialized Clause (operator == null) still validates its operand on validateCurrentOperand.
+        final Clause uninit = new Clause() {
+        };
+        assertThrows(IllegalArgumentException.class, () -> uninit.validateCurrentOperand(Operator.WHERE, SqlExpression.of("ORDER BY x")));
+        assertEquals(Filters.eq("a", 1), uninit.validateCurrentOperand(Operator.WHERE, Filters.eq("a", 1)));
+    }
+
     private static class TestClause extends Clause {
         public TestClause(Operator operator, Condition condition) {
             super(operator, condition);

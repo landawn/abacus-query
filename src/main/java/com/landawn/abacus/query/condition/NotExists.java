@@ -113,6 +113,6 @@ public class NotExists extends ComposableCell {
      * @throws IllegalArgumentException if an overridden {@link #condition()} returns a non-subquery operand
      */
     public SubQuery subQuery() {
-        return asSubQuery(condition(), operator);
+        return asSubQuery(condition(), operator());
     }
 }

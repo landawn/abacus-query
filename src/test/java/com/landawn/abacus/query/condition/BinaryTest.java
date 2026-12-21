@@ -1905,4 +1905,96 @@ public class BinaryTest extends TestBase {
         assertEquals(List.of(10, 20), in.propValueAs(List.class));
         assertEquals(List.of(10, 20), PSC.select("id").from("users").where(in).build().parameters());
     }
+
+    @Test
+    void testDeepReviewBinaryAndConditionValuesFixes() {
+        // CC-F9: empty primitive array boxing fast-fails, nested array snapshots, and fast-fail sameArrays.
+        assertThrows(IllegalArgumentException.class, () -> ConditionValues.boxPrimitiveArray(new int[0], "values"));
+        assertThrows(IllegalArgumentException.class, () -> ConditionValues.boxPrimitiveArray(new boolean[0], "values"));
+        assertNotEquals(new Equal("arr", new Object[] { 1, 2 }), new Equal("arr", new Object[] { 1 }));
+        assertNotEquals(new Equal("arr", new Object[] { 1 }), new Equal("arr", new String[] { "1" }));
+        final String[] nested = { "a", "b" };
+        final Equal arrayEq = new Equal("arr", new Object[] { nested, new java.util.Date(1000L) });
+        nested[0] = "mutated";
+        assertEquals("a", ((String[]) ((Object[]) arrayEq.propValue())[0])[0]);
+
+        // JBP-F2: uninitialized Binary subclass overriding operator() omits null binding cleanly.
+        final Binary uninitEqual = new Equal() {
+            @Override
+            public Operator operator() {
+                return Operator.EQUAL;
+            }
+        };
+        assertSame(ImmutableList.empty(), uninitEqual.parameters());
+        final List<Object> out = new ArrayList<>();
+        uninitEqual.appendParametersTo(out);
+        assertTrue(out.isEmpty());
+
+        final Binary uninitGt = new GreaterThan() {
+            @Override
+            public Operator operator() {
+                return Operator.GREATER_THAN;
+            }
+        };
+        assertSame(ImmutableList.empty(), uninitGt.parameters());
+
+        // JBP-F3: covariant Collection<DateSubclass>.toArray() must not throw ArrayStoreException when snapshotting.
+        final class EventDate extends java.util.Date {
+            private static final long serialVersionUID = 1L;
+
+            EventDate(final long time) {
+                super(time);
+            }
+
+            @Override
+            public Object clone() {
+                // Date.clone() normally preserves the subtype, which would hide a store into EventDate[].
+                return new java.util.Date(getTime());
+            }
+        }
+        final java.util.Collection<EventDate> covariantDates = new AbstractCollection<>() {
+            private final EventDate[] items = { new EventDate(1000L), new EventDate(2000L) };
+
+            @Override
+            public Iterator<EventDate> iterator() {
+                return Arrays.asList(items).iterator();
+            }
+
+            @Override
+            public int size() {
+                return items.length;
+            }
+
+            @Override
+            public Object[] toArray() {
+                return items.clone(); // returns EventDate[], not Object[]
+            }
+        };
+        final Binary covIn = new Binary("createdAt", Operator.IN, covariantDates);
+        assertEquals(2, covIn.parameters().size());
+        assertEquals(java.util.Date.class, covIn.parameters().get(0).getClass());
+        assertEquals(1000L, ((java.util.Date) covIn.parameters().get(0)).getTime());
+
+        // JBP-F9: Binary subclass overriding propName() is honored by toSql, hashCode, and equals.
+        final class DynamicPropEqual extends Equal {
+            private final String dynamicProp;
+
+            DynamicPropEqual(final String dynamicProp) {
+                super("placeholder", 5);
+                this.dynamicProp = dynamicProp;
+            }
+
+            @Override
+            public String propName() {
+                return dynamicProp;
+            }
+        }
+        final DynamicPropEqual p1 = new DynamicPropEqual("firstName");
+        final DynamicPropEqual p2 = new DynamicPropEqual("firstName");
+        final DynamicPropEqual p3 = new DynamicPropEqual("lastName");
+        assertEquals("first_name = 5", p1.toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals(p1, p2);
+        assertEquals(p1.hashCode(), p2.hashCode());
+        assertNotEquals(p1, p3);
+    }
 }

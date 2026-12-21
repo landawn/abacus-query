@@ -15,7 +15,6 @@
 package com.landawn.abacus.query.condition;
 
 import com.landawn.abacus.annotation.Internal;
-import com.landawn.abacus.query.QueryUtil;
 import com.landawn.abacus.query.cs;
 import com.landawn.abacus.util.N;
 
@@ -81,12 +80,16 @@ import com.landawn.abacus.util.N;
  */
 public abstract class Clause extends Cell {
 
+    /** True only when this instance was constructed through a validated constructor (resets to false on deserialization). */
+    private transient final boolean validatedOperand;
+
     /**
      * Default constructor for serialization frameworks like Kryo.
      * This constructor creates an uninitialized Clause instance and should not be used
      * directly in application code. It exists solely for serialization/deserialization purposes.
      */
     Clause() {
+        validatedOperand = false;
     }
 
     /**
@@ -120,14 +123,16 @@ public abstract class Clause extends Cell {
      */
     protected Clause(final Operator operator, final Condition condition) {
         super(operator, validateClauseOperand(operator, condition));
+        validatedOperand = true;
     }
 
     /**
-     * Trusted package-private constructor for subclasses that already validated {@code operator} and {@code condition}.
+     * Package-private constructor that skips re-validation only when {@code trusted} is {@code true}
+     * (for subclasses that already validated {@code operator} and {@code validatedCondition}).
      */
-    @SuppressWarnings("unused")
     Clause(final Operator operator, final Condition validatedCondition, final boolean trusted) {
-        super(operator, validatedCondition);
+        super(operator, trusted ? validatedCondition : validateClauseOperand(operator, validatedCondition));
+        validatedOperand = true;
     }
 
     /**
@@ -169,14 +174,8 @@ public abstract class Clause extends Cell {
                 case SQL_EXPR_VALID -> {
                     return cond;
                 }
-                case SQL_EXPR_EMPTY -> {
-                    // The token scan classifies "/* x" as tokenless before it checks comment termination; name the missing "*/".
-                    if (QueryUtil.hasUnterminatedBlockComment(expr.literal())) {
-                        throw unterminatedBlockCommentOperand(cond);
-                    }
-                    throw new IllegalArgumentException(
-                            "Condition " + describeForMessage(cond) + " has no SQL tokens (blank or comment-only) and cannot be wrapped in a clause");
-                }
+                case SQL_EXPR_EMPTY -> throw new IllegalArgumentException(
+                        "Condition " + describeForMessage(cond) + " has no SQL tokens (blank or comment-only) and cannot be wrapped in a clause");
                 case SQL_EXPR_UNTERMINATED_BLOCK_COMMENT -> throw unterminatedBlockCommentOperand(cond);
                 default -> throw new IllegalArgumentException("Condition " + describeForMessage(cond) + " cannot be nested inside a clause");
             }
@@ -196,11 +195,16 @@ public abstract class Clause extends Cell {
      * {@link QueryUtil#hasUnterminatedBlockComment(String)} the same way.
      */
     static IllegalArgumentException unterminatedBlockCommentOperand(final Condition cond) {
+        return unterminatedBlockCommentOperand(cond, cond instanceof final SqlExpression expr ? expr.literal() : null);
+    }
+
+    static IllegalArgumentException unterminatedBlockCommentOperand(final Condition cond, final String literal) {
         // That check also rejects an ambiguous MyBatis marker ("a = #{b,jdbcTypeName='} AND c = 1 -- '"); name it.
-        final String defect = unterminatedBlockCommentDefect(cond instanceof final SqlExpression expr ? expr.literal() : null);
+        final String defect = unterminatedBlockCommentDefect(literal);
+        final String description = cond instanceof SqlExpression ? typeName(cond) + " \"" + literal + "\"" : describeForMessage(cond);
         // The marker message ends in "\#{", so a comma keeps the clause suffix readable.
         return new IllegalArgumentException(
-                "Condition " + describeForMessage(cond) + " contains " + defect + (defect.endsWith("{") ? ", and" : " and") + " cannot be wrapped in a clause");
+                "Condition " + description + " contains " + defect + (defect.endsWith("{") ? ", and" : " and") + " cannot be wrapped in a clause");
     }
 
     /**
@@ -218,7 +222,8 @@ public abstract class Clause extends Cell {
      */
     @Internal
     public final Condition validateCurrentOperand(final Operator operator, final Condition current) {
-        if (current != null && operator == this.operator && current == super.condition() && hasStablePredicateShape(current)) {
+        if (validatedOperand && operator != null && current != null && operator == this.operator && current == super.condition()
+                && hasStablePredicateShape(current)) {
             return current;
         }
         return validateClauseOperand(operator, current);

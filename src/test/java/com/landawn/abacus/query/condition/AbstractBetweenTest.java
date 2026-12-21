@@ -595,4 +595,54 @@ public class AbstractBetweenTest extends TestBase {
         assertEquals(List.of(1), between.parameters());
         assertSame(between.parameters(), between.parameters());
     }
+
+    @Test
+    void testDeepReviewBetweenFixes() {
+        // JBP-F1: operator() toggling between BETWEEN and null must not serve stale cached parameters.
+        final Operator[] currentOp = { Operator.BETWEEN };
+        final Between toggling = new Between("age", 10, 20) {
+            @Override
+            public Operator operator() {
+                return currentOp[0];
+            }
+        };
+        assertEquals(List.of(10, 20), toggling.parameters());
+        currentOp[0] = null;
+        assertSame(ImmutableList.empty(), toggling.parameters());
+        currentOp[0] = Operator.BETWEEN;
+        assertEquals(List.of(10, 20), toggling.parameters());
+
+        // JBP-F7: SqlExpression bounds fast-path avoids unnecessary ArrayList allocations.
+        final Between qmeBetween = Filters.between("price");
+        assertSame(ImmutableList.empty(), qmeBetween.parameters());
+        assertSame(ImmutableList.empty(), new Between("price", Filters.expr("min_p"), Filters.expr("max_p")).parameters());
+        final Between leftExpr = new Between("price", Filters.expr("min_p"), 99);
+        assertEquals(List.of(99), leftExpr.parameters());
+        assertSame(leftExpr.parameters(), leftExpr.parameters());
+        final Between rightExpr = new Between("price", 10, Filters.expr("max_p"));
+        assertEquals(List.of(10), rightExpr.parameters());
+        assertSame(rightExpr.parameters(), rightExpr.parameters());
+
+        // JBP-F9: subclass overriding propName() is honored by toSql, hashCode, and equals.
+        final class DynamicPropBetween extends Between {
+            private final String dynamicProp;
+
+            DynamicPropBetween(final String dynamicProp) {
+                super("placeholder", 1, 5);
+                this.dynamicProp = dynamicProp;
+            }
+
+            @Override
+            public String propName() {
+                return dynamicProp;
+            }
+        }
+        final DynamicPropBetween b1 = new DynamicPropBetween("orderTotal");
+        final DynamicPropBetween b2 = new DynamicPropBetween("orderTotal");
+        final DynamicPropBetween b3 = new DynamicPropBetween("taxTotal");
+        assertEquals("order_total BETWEEN 1 AND 5", b1.toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals(b1, b2);
+        assertEquals(b1.hashCode(), b2.hashCode());
+        assertNotEquals(b1, b3);
+    }
 }

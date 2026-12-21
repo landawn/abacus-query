@@ -48,12 +48,17 @@ import com.landawn.abacus.util.Strings;
  * <p>Key features:</p>
  * <ul>
  *   <li>Fluent API for creating various SQL conditions</li>
- *   <li>Support for comparison operators (equal, notEqual, greaterThan, greaterThanOrEqual, lessThan, lessThanOrEqual, is, isNot)</li>
- *   <li>Support for pattern matching (like, notLike, startsWith, notStartsWith, endsWith, notEndsWith, contains, notContains)</li>
- *   <li>Support for null, empty, zero, boolean, NaN, and infinity checks (isNull, isNotNull, isNullOrEmpty, isNotNullAndNotEmpty, isNullOrZero, isNotNullAndNotZero, isTrue, isFalse, isNaN, isNotNaN, isInfinite, isNotInfinite)</li>
- *   <li>Support for range operations (between, notBetween, gtAndLt, geAndLt, geAndLe, gtAndLe) and set operations (in, notIn), with set operations offering overloads for {@code Object[]}, all eight primitive array types ({@code boolean[]}, {@code char[]}, {@code byte[]}, {@code short[]}, {@code int[]}, {@code long[]}, {@code float[]}, {@code double[]}), {@link Collection}, and {@link SubQuery}</li>
- *   <li>Convenience methods for OR combinations (equalsAny) with overloads for {@code Object[]}, all eight primitive array types ({@code boolean[]}, {@code char[]}, {@code byte[]}, {@code short[]}, {@code int[]}, {@code long[]}, {@code float[]}, {@code double[]}), and {@link Collection}</li>
+ *   <li>Support for generic binary comparisons ({@code binary}) and comparison operators ({@code equal/eq}, {@code notEqual/ne}, {@code greaterThan/gt}, {@code greaterThanOrEqual/ge}, {@code lessThan/lt}, {@code lessThanOrEqual/le}, {@code is}, {@code isNot}), including parameterless {@code ?} placeholder overloads</li>
+ *   <li>Support for pattern matching ({@code like}, {@code notLike}, {@code startsWith}, {@code notStartsWith}, {@code endsWith}, {@code notEndsWith}, {@code contains}, {@code notContains})</li>
+ *   <li>Support for null, empty, zero, boolean, NaN, and infinity checks ({@code isNull}, {@code isNotNull}, {@code isNullOrEmpty}, {@code isNotNullAndNotEmpty}, {@code isNullOrZero}, {@code isNotNullAndNotZero}, {@code isTrue}, {@code isFalse}, {@code isNotTrue}, {@code isNotFalse}, {@code isNaN}, {@code isNotNaN}, {@code isInfinite}, {@code isNotInfinite})</li>
+ *   <li>Support for range operations ({@code between}, {@code notBetween}, {@code gtAndLt}, {@code geAndLt}, {@code geAndLe}, {@code gtAndLe}) and set operations ({@code in}, {@code notIn}), with set operations offering overloads for {@code Object[]}, all eight primitive array types ({@code boolean[]}, {@code char[]}, {@code byte[]}, {@code short[]}, {@code int[]}, {@code long[]}, {@code float[]}, {@code double[]}), {@link Collection}, and {@link SubQuery}</li>
+ *   <li>Convenience methods for OR combinations ({@code equalsAny}) with overloads for {@code Object[]}, all eight primitive array types ({@code boolean[]}, {@code char[]}, {@code byte[]}, {@code short[]}, {@code int[]}, {@code long[]}, {@code float[]}, {@code double[]}), and {@link Collection}</li>
  * </ul>
+ *
+ * <p>Wherever a method documents rejecting text that contains an unterminated block comment, the same check also
+ * rejects an ambiguous MyBatis {@code #{...}} marker (whose body holds a quote, comment or escape character) or an
+ * escaped <code>\#{</code>, and scalar {@link SqlExpression} operands additionally reject expressions starting with a
+ * SQL clause keyword or {@code ON}/{@code USING} connector.</p>
  *
  * <p><b>Usage Examples:</b></p>
  * <pre>{@code
@@ -118,8 +123,8 @@ public class NamedProperty {
      * NamedProperty age = new NamedProperty("age");
      * }</pre>
      *
-     * @param propName the property name; must not be {@code null}, empty, blank, comment-only, or contain an unterminated block comment
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
+     * @param propName the property name; must not be {@code null}, empty, blank, comment-only, or contain an unterminated block comment or ambiguous MyBatis {@code #{...}} marker
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment or ambiguous MyBatis {@code #{...}} marker
      */
     public NamedProperty(final String propName) {
         AbstractCondition.checkPropName(propName);
@@ -145,9 +150,9 @@ public class NamedProperty {
      * }
      * }</pre>
      *
-     * @param propName the property name (must not be {@code null}, empty, blank, comment-only, or contain an unterminated block comment)
+     * @param propName the property name (must not be {@code null}, empty, blank, comment-only, or contain an unterminated block comment or ambiguous MyBatis {@code #{...}} marker)
      * @return a new NamedProperty instance
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
+     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment or ambiguous MyBatis {@code #{...}} marker
      */
     public static NamedProperty of(final String propName) {
         return new NamedProperty(propName);
@@ -169,6 +174,48 @@ public class NamedProperty {
     }
 
     /**
+     * Creates a binary comparison condition for this property with the specified operator and value.
+     * Supports any binary comparison operator including ANSI inequality ({@link Operator#NOT_EQUAL_ANSI}).
+     *
+     * <p><b>Usage Examples:</b></p>
+     * <pre>{@code
+     * NamedProperty.of("status").binary(Operator.NOT_EQUAL_ANSI, "deleted");   // status <> 'deleted'
+     * NamedProperty.of("price").binary(Operator.GREATER_THAN, 100);            // price > 100
+     * }</pre>
+     *
+     * @param operator the binary comparison operator (must not be {@code null})
+     * @param value the value to compare against
+     * @return a {@link Binary} condition for this property
+     * @throws IllegalArgumentException if {@code operator} is {@code null} or not a valid comparison operator,
+     *                                  or if {@code value} is not a valid operand for {@code operator}
+     * @see Binary
+     * @see Filters#binary(String, Operator, Object)
+     */
+    public Binary binary(final Operator operator, final Object value) {
+        return Filters.binary(propName, operator, value);
+    }
+
+    /**
+     * Creates a parameterized binary comparison condition ({@code ?} placeholder) for this property with the specified operator.
+     *
+     * <p><b>Usage Examples:</b></p>
+     * <pre>{@code
+     * NamedProperty.of("price").binary(Operator.GREATER_THAN);   // price > ?
+     * }</pre>
+     *
+     * @param operator the binary comparison operator (must not be {@code null}; membership, {@code IS}/{@code IS NOT},
+     *                 and structural operators are rejected)
+     * @return a parameterized {@link Binary} condition for this property
+     * @throws IllegalArgumentException if {@code operator} is {@code null}, {@code IN}, {@code NOT_IN}, {@code IS},
+     *                                  {@code IS_NOT}, or not a valid comparison operator
+     * @see Binary
+     * @see Filters#binary(String, Operator)
+     */
+    public Binary binary(final Operator operator) {
+        return Filters.binary(propName, operator);
+    }
+
+    /**
      * Creates an EQUAL condition for this property.
      * This is a convenience method that generates an equality comparison condition
      * using the property name already stored in this NamedProperty instance.
@@ -182,7 +229,8 @@ public class NamedProperty {
      * @param value the value to compare against. Can be of any type compatible with the property;
      *              {@code null} renders as {@code IS NULL}.
      * @return an Equal condition for this property
-     * @throws IllegalArgumentException if {@code value} is a {@link SqlExpression} with no SQL tokens or an unterminated block comment, a {@link Condition} (other than an
+     * @throws IllegalArgumentException if {@code value} is an invalid {@link SqlExpression} (no SQL tokens, leading clause or {@code ON}/{@code USING} connector,
+     *                                  unterminated block comment, or ambiguous MyBatis {@code #{...}} marker), a {@link Condition} (other than an
      *                                  {@link SqlExpression}, a scalar {@link SubQuery} or a direct {@link All}/{@link Any}/{@link Some}
      *                                  operand), a structured {@link SubQuery} whose known, non-wildcard projection does not
      *                                  contain exactly one column, a cyclic object array, or a {@link NamedProperty}
@@ -191,6 +239,21 @@ public class NamedProperty {
      */
     public Equal equal(final Object value) {
         return Filters.equal(propName, value);
+    }
+
+    /**
+     * Creates a parameterized EQUAL condition ({@code propName = ?}) for prepared statements.
+     *
+     * <p><b>Usage Examples:</b></p>
+     * <pre>{@code
+     * NamedProperty.of("user_id").equal();   // user_id = ?
+     * }</pre>
+     *
+     * @return an Equal condition with a {@code ?} placeholder
+     * @see Filters#equal(String)
+     */
+    public Equal equal() {
+        return Filters.equal(propName);
     }
 
     /**
@@ -205,7 +268,8 @@ public class NamedProperty {
      *
      * @param value the value to compare against; {@code null} renders as {@code IS NULL}
      * @return an Equal condition for this property
-     * @throws IllegalArgumentException if {@code value} is a {@link SqlExpression} with no SQL tokens or an unterminated block comment, a {@link Condition} (other than an
+     * @throws IllegalArgumentException if {@code value} is an invalid {@link SqlExpression} (no SQL tokens, leading clause or {@code ON}/{@code USING} connector,
+     *                                  unterminated block comment, or ambiguous MyBatis {@code #{...}} marker), a {@link Condition} (other than an
      *                                  {@link SqlExpression}, a scalar {@link SubQuery} or a direct {@link All}/{@link Any}/{@link Some}
      *                                  operand), a structured {@link SubQuery} whose known, non-wildcard projection does not
      *                                  contain exactly one column, a cyclic object array, or a {@link NamedProperty}
@@ -213,6 +277,22 @@ public class NamedProperty {
      */
     public Equal eq(final Object value) {
         return equal(value);
+    }
+
+    /**
+     * Creates a parameterized EQUAL condition ({@code propName = ?}) for prepared statements.
+     * Shorthand alias for {@link #equal()}.
+     *
+     * <p><b>Usage Examples:</b></p>
+     * <pre>{@code
+     * NamedProperty.of("email").eq();   // email = ?
+     * }</pre>
+     *
+     * @return an Equal condition with a {@code ?} placeholder
+     * @see Filters#eq(String)
+     */
+    public Equal eq() {
+        return Filters.eq(propName);
     }
 
     /**
@@ -242,7 +322,9 @@ public class NamedProperty {
      *               {@code byte[]} compares a single binary value. Calling {@link #equalsAny(byte[])}
      *               directly compares the individual bytes.
      * @return an Or condition containing multiple Equal conditions
-     * @throws IllegalArgumentException if {@code values} is {@code null} or empty, or if an element is a {@link SqlExpression} with no SQL tokens or an unterminated block comment,
+     * @throws IllegalArgumentException if {@code values} is {@code null} or empty, or a lone {@link Collection} yields no elements when iterated,
+     *                                  or if an element is an invalid {@link SqlExpression} (no SQL tokens, leading clause or {@code ON}/{@code USING} connector,
+     *                                  unterminated block comment, or ambiguous MyBatis {@code #{...}} marker),
      *                                  a {@link Condition} (other than an {@link SqlExpression}, a scalar {@link SubQuery} or a direct
      *                                  {@link All}/{@link Any}/{@link Some} operand), a structured {@link SubQuery} whose known,
      *                                  non-wildcard projection does not contain exactly one column, a cyclic object array, or a {@link NamedProperty}
@@ -251,6 +333,7 @@ public class NamedProperty {
      * @see com.landawn.abacus.query.Filters#anyEqual(java.util.Map)
      */
     public Or equalsAny(final Object... values) {
+        AbstractCondition.checkPropName(propName);
         N.checkArgNotEmpty(values, cs.values);
 
         // A collection or array statically typed Object (e.g. read from a Map<String, Object> of filters) selects this
@@ -268,19 +351,19 @@ public class NamedProperty {
                 case final long[] a -> equalsAny(a);
                 case final float[] a -> equalsAny(a);
                 case final double[] a -> equalsAny(a);
-                case final Object[] a -> equalsAnyArray(a.clone());
+                case final Object[] a -> equalsAnyArray(a.length <= 1 ? a : a.clone());
                 default -> throw new AssertionError("Unexpected array type: " + values[0].getClass().getName());
             };
         }
 
-        return equalsAnyArray(values.clone());
+        // A 1-element array has no later slot that custom operand validation could mutate.
+        return equalsAnyArray(values.length == 1 ? values : values.clone());
     }
 
-    // Callers pass a private snapshot: validating an element can run custom code (e.g. an overridden
-    // SqlExpression.literal()) that could otherwise rewrite a later slot of the caller's array.
+    // Callers already checked propName and pass a private snapshot (or 1-element array): validating an element can run
+    // custom code (e.g. an overridden SqlExpression.literal()) that could otherwise rewrite a later slot of the array.
     private Or equalsAnyArray(final Object[] values) {
         N.checkArgNotEmpty(values, cs.values);
-        AbstractCondition.checkPropName(propName);
 
         final List<Condition> conditions = new ArrayList<>(values.length);
 
@@ -293,14 +376,14 @@ public class NamedProperty {
                 AbstractCondition.validateValueOperand(propValue, cs.values + "[" + i + "]");
                 conditions.add(Equal.ofValidatedOperand(propName, (Condition) propValue));
             } else if (AbstractCondition.isSnapshotMutableValue(propValue)) {
-                // Arrays, dates and calendars need the public constructor's defensive copy and per-call parameter policy.
-                conditions.add(new Equal(propName, propValue));
+                // Arrays, dates and calendars need defensive copies and per-call parameter policy, without re-checking propName.
+                conditions.add(Equal.ofMutableValue(propName, propValue));
             } else {
                 conditions.add(new Equal(propName, propValue, true));
             }
         }
 
-        return Or.ofValidated(conditions);
+        return Or.ofTrustedStableBuiltins(conditions);
     }
 
     /**
@@ -320,8 +403,8 @@ public class NamedProperty {
      * @see Equal
      */
     public Or equalsAny(final boolean[] values) {
-        N.checkArgNotEmpty(values, cs.values);
         AbstractCondition.checkPropName(propName);
+        N.checkArgNotEmpty(values, cs.values);
 
         final List<Condition> conditions = new ArrayList<>(values.length);
 
@@ -329,7 +412,7 @@ public class NamedProperty {
             conditions.add(new Equal(propName, propValue, true));
         }
 
-        return Or.ofValidated(conditions);
+        return Or.ofTrustedStableBuiltins(conditions);
     }
 
     /**
@@ -349,8 +432,8 @@ public class NamedProperty {
      * @see Equal
      */
     public Or equalsAny(final char[] values) {
-        N.checkArgNotEmpty(values, cs.values);
         AbstractCondition.checkPropName(propName);
+        N.checkArgNotEmpty(values, cs.values);
 
         final List<Condition> conditions = new ArrayList<>(values.length);
 
@@ -358,7 +441,7 @@ public class NamedProperty {
             conditions.add(new Equal(propName, propValue, true));
         }
 
-        return Or.ofValidated(conditions);
+        return Or.ofTrustedStableBuiltins(conditions);
     }
 
     /**
@@ -378,8 +461,8 @@ public class NamedProperty {
      * @see Equal
      */
     public Or equalsAny(final byte[] values) {
-        N.checkArgNotEmpty(values, cs.values);
         AbstractCondition.checkPropName(propName);
+        N.checkArgNotEmpty(values, cs.values);
 
         final List<Condition> conditions = new ArrayList<>(values.length);
 
@@ -387,7 +470,7 @@ public class NamedProperty {
             conditions.add(new Equal(propName, propValue, true));
         }
 
-        return Or.ofValidated(conditions);
+        return Or.ofTrustedStableBuiltins(conditions);
     }
 
     /**
@@ -407,8 +490,8 @@ public class NamedProperty {
      * @see Equal
      */
     public Or equalsAny(final short[] values) {
-        N.checkArgNotEmpty(values, cs.values);
         AbstractCondition.checkPropName(propName);
+        N.checkArgNotEmpty(values, cs.values);
 
         final List<Condition> conditions = new ArrayList<>(values.length);
 
@@ -416,7 +499,7 @@ public class NamedProperty {
             conditions.add(new Equal(propName, propValue, true));
         }
 
-        return Or.ofValidated(conditions);
+        return Or.ofTrustedStableBuiltins(conditions);
     }
 
     /**
@@ -436,8 +519,8 @@ public class NamedProperty {
      * @see Equal
      */
     public Or equalsAny(final int[] values) {
-        N.checkArgNotEmpty(values, cs.values);
         AbstractCondition.checkPropName(propName);
+        N.checkArgNotEmpty(values, cs.values);
 
         final List<Condition> conditions = new ArrayList<>(values.length);
 
@@ -445,7 +528,7 @@ public class NamedProperty {
             conditions.add(new Equal(propName, propValue, true));
         }
 
-        return Or.ofValidated(conditions);
+        return Or.ofTrustedStableBuiltins(conditions);
     }
 
     /**
@@ -465,8 +548,8 @@ public class NamedProperty {
      * @see Equal
      */
     public Or equalsAny(final long[] values) {
-        N.checkArgNotEmpty(values, cs.values);
         AbstractCondition.checkPropName(propName);
+        N.checkArgNotEmpty(values, cs.values);
 
         final List<Condition> conditions = new ArrayList<>(values.length);
 
@@ -474,7 +557,7 @@ public class NamedProperty {
             conditions.add(new Equal(propName, propValue, true));
         }
 
-        return Or.ofValidated(conditions);
+        return Or.ofTrustedStableBuiltins(conditions);
     }
 
     /**
@@ -494,8 +577,8 @@ public class NamedProperty {
      * @see Equal
      */
     public Or equalsAny(final float[] values) {
-        N.checkArgNotEmpty(values, cs.values);
         AbstractCondition.checkPropName(propName);
+        N.checkArgNotEmpty(values, cs.values);
 
         final List<Condition> conditions = new ArrayList<>(values.length);
 
@@ -503,7 +586,7 @@ public class NamedProperty {
             conditions.add(new Equal(propName, propValue, true));
         }
 
-        return Or.ofValidated(conditions);
+        return Or.ofTrustedStableBuiltins(conditions);
     }
 
     /**
@@ -523,8 +606,8 @@ public class NamedProperty {
      * @see Equal
      */
     public Or equalsAny(final double[] values) {
-        N.checkArgNotEmpty(values, cs.values);
         AbstractCondition.checkPropName(propName);
+        N.checkArgNotEmpty(values, cs.values);
 
         final List<Condition> conditions = new ArrayList<>(values.length);
 
@@ -532,7 +615,7 @@ public class NamedProperty {
             conditions.add(new Equal(propName, propValue, true));
         }
 
-        return Or.ofValidated(conditions);
+        return Or.ofTrustedStableBuiltins(conditions);
     }
 
     /**
@@ -555,7 +638,8 @@ public class NamedProperty {
      *               Must not be {@code null} or empty, and must still yield at least one element when iterated.
      * @return an Or condition containing multiple Equal conditions
      * @throws IllegalArgumentException if {@code values} is {@code null} or empty, or yields no elements when iterated, or if an
-     *                                  element is a {@link SqlExpression} with no SQL tokens or an unterminated block comment, a {@link Condition} (other than an {@link SqlExpression},
+     *                                  element is an invalid {@link SqlExpression} (no SQL tokens, leading clause or {@code ON}/{@code USING} connector,
+     *                                  unterminated block comment, or ambiguous MyBatis {@code #{...}} marker), a {@link Condition} (other than an {@link SqlExpression},
      *                                  a scalar {@link SubQuery} or a direct {@link All}/{@link Any}/{@link Some} operand), a
      *                                  structured {@link SubQuery} whose known, non-wildcard projection does not contain exactly one column,
      *                                  a cyclic object array, or a {@link NamedProperty}
@@ -563,6 +647,7 @@ public class NamedProperty {
      * @see Equal
      */
     public Or equalsAny(final Collection<?> values) {
+        AbstractCondition.checkPropName(propName);
         N.checkArgNotEmpty(values, cs.values);
 
         // Read the whole list before an Equal constructor can invoke a custom value's accessors.
@@ -593,6 +678,21 @@ public class NamedProperty {
     }
 
     /**
+     * Creates a parameterized NOT EQUAL condition ({@code propName != ?}) for prepared statements.
+     *
+     * <p><b>Usage Examples:</b></p>
+     * <pre>{@code
+     * NamedProperty.of("status").notEqual();   // status != ?
+     * }</pre>
+     *
+     * @return a NotEqual condition with a {@code ?} placeholder
+     * @see Filters#notEqual(String)
+     */
+    public NotEqual notEqual() {
+        return Filters.notEqual(propName);
+    }
+
+    /**
      * Creates a NOT EQUAL condition for this property.
      * This is a shorthand alias for {@link #notEqual(Object)}.
      *
@@ -612,6 +712,22 @@ public class NamedProperty {
      */
     public NotEqual ne(final Object value) {
         return notEqual(value);
+    }
+
+    /**
+     * Creates a parameterized NOT EQUAL condition ({@code propName != ?}) for prepared statements.
+     * Shorthand alias for {@link #notEqual()}.
+     *
+     * <p><b>Usage Examples:</b></p>
+     * <pre>{@code
+     * NamedProperty.of("status").ne();   // status != ?
+     * }</pre>
+     *
+     * @return a NotEqual condition with a {@code ?} placeholder
+     * @see Filters#ne(String)
+     */
+    public NotEqual ne() {
+        return Filters.ne(propName);
     }
 
     /**
@@ -639,6 +755,21 @@ public class NamedProperty {
     }
 
     /**
+     * Creates a parameterized GREATER THAN condition ({@code propName > ?}) for prepared statements.
+     *
+     * <p><b>Usage Examples:</b></p>
+     * <pre>{@code
+     * NamedProperty.of("age").greaterThan();   // age > ?
+     * }</pre>
+     *
+     * @return a GreaterThan condition with a {@code ?} placeholder
+     * @see Filters#greaterThan(String)
+     */
+    public GreaterThan greaterThan() {
+        return Filters.greaterThan(propName);
+    }
+
+    /**
      * Creates a GREATER THAN condition for this property.
      * This is a shorthand alias for {@link #greaterThan(Object)}.
      *
@@ -659,6 +790,22 @@ public class NamedProperty {
      */
     public GreaterThan gt(final Object value) {
         return greaterThan(value);
+    }
+
+    /**
+     * Creates a parameterized GREATER THAN condition ({@code propName > ?}) for prepared statements.
+     * Shorthand alias for {@link #greaterThan()}.
+     *
+     * <p><b>Usage Examples:</b></p>
+     * <pre>{@code
+     * NamedProperty.of("age").gt();   // age > ?
+     * }</pre>
+     *
+     * @return a GreaterThan condition with a {@code ?} placeholder
+     * @see Filters#gt(String)
+     */
+    public GreaterThan gt() {
+        return Filters.gt(propName);
     }
 
     /**
@@ -686,6 +833,21 @@ public class NamedProperty {
     }
 
     /**
+     * Creates a parameterized GREATER THAN OR EQUAL condition ({@code propName >= ?}) for prepared statements.
+     *
+     * <p><b>Usage Examples:</b></p>
+     * <pre>{@code
+     * NamedProperty.of("score").greaterThanOrEqual();   // score >= ?
+     * }</pre>
+     *
+     * @return a GreaterThanOrEqual condition with a {@code ?} placeholder
+     * @see Filters#greaterThanOrEqual(String)
+     */
+    public GreaterThanOrEqual greaterThanOrEqual() {
+        return Filters.greaterThanOrEqual(propName);
+    }
+
+    /**
      * Creates a GREATER THAN OR EQUAL condition for this property.
      * This is a shorthand alias for {@link #greaterThanOrEqual(Object)}.
      *
@@ -706,6 +868,22 @@ public class NamedProperty {
      */
     public GreaterThanOrEqual ge(final Object value) {
         return greaterThanOrEqual(value);
+    }
+
+    /**
+     * Creates a parameterized GREATER THAN OR EQUAL condition ({@code propName >= ?}) for prepared statements.
+     * Shorthand alias for {@link #greaterThanOrEqual()}.
+     *
+     * <p><b>Usage Examples:</b></p>
+     * <pre>{@code
+     * NamedProperty.of("score").ge();   // score >= ?
+     * }</pre>
+     *
+     * @return a GreaterThanOrEqual condition with a {@code ?} placeholder
+     * @see Filters#ge(String)
+     */
+    public GreaterThanOrEqual ge() {
+        return Filters.ge(propName);
     }
 
     /**
@@ -733,6 +911,21 @@ public class NamedProperty {
     }
 
     /**
+     * Creates a parameterized LESS THAN condition ({@code propName < ?}) for prepared statements.
+     *
+     * <p><b>Usage Examples:</b></p>
+     * <pre>{@code
+     * NamedProperty.of("price").lessThan();   // price < ?
+     * }</pre>
+     *
+     * @return a LessThan condition with a {@code ?} placeholder
+     * @see Filters#lessThan(String)
+     */
+    public LessThan lessThan() {
+        return Filters.lessThan(propName);
+    }
+
+    /**
      * Creates a LESS THAN condition for this property.
      * This is a shorthand alias for {@link #lessThan(Object)}.
      *
@@ -753,6 +946,22 @@ public class NamedProperty {
      */
     public LessThan lt(final Object value) {
         return lessThan(value);
+    }
+
+    /**
+     * Creates a parameterized LESS THAN condition ({@code propName < ?}) for prepared statements.
+     * Shorthand alias for {@link #lessThan()}.
+     *
+     * <p><b>Usage Examples:</b></p>
+     * <pre>{@code
+     * NamedProperty.of("price").lt();   // price < ?
+     * }</pre>
+     *
+     * @return a LessThan condition with a {@code ?} placeholder
+     * @see Filters#lt(String)
+     */
+    public LessThan lt() {
+        return Filters.lt(propName);
     }
 
     /**
@@ -780,6 +989,21 @@ public class NamedProperty {
     }
 
     /**
+     * Creates a parameterized LESS THAN OR EQUAL condition ({@code propName <= ?}) for prepared statements.
+     *
+     * <p><b>Usage Examples:</b></p>
+     * <pre>{@code
+     * NamedProperty.of("quantity").lessThanOrEqual();   // quantity <= ?
+     * }</pre>
+     *
+     * @return a LessThanOrEqual condition with a {@code ?} placeholder
+     * @see Filters#lessThanOrEqual(String)
+     */
+    public LessThanOrEqual lessThanOrEqual() {
+        return Filters.lessThanOrEqual(propName);
+    }
+
+    /**
      * Creates a LESS THAN OR EQUAL condition for this property.
      * This is a shorthand alias for {@link #lessThanOrEqual(Object)}.
      *
@@ -800,6 +1024,22 @@ public class NamedProperty {
      */
     public LessThanOrEqual le(final Object value) {
         return lessThanOrEqual(value);
+    }
+
+    /**
+     * Creates a parameterized LESS THAN OR EQUAL condition ({@code propName <= ?}) for prepared statements.
+     * Shorthand alias for {@link #lessThanOrEqual()}.
+     *
+     * <p><b>Usage Examples:</b></p>
+     * <pre>{@code
+     * NamedProperty.of("quantity").le();   // quantity <= ?
+     * }</pre>
+     *
+     * @return a LessThanOrEqual condition with a {@code ?} placeholder
+     * @see Filters#le(String)
+     */
+    public LessThanOrEqual le() {
+        return Filters.le(propName);
     }
 
     /**
@@ -868,6 +1108,38 @@ public class NamedProperty {
      */
     public Is isFalse() {
         return Filters.isFalse(propName);
+    }
+
+    /**
+     * Creates an {@code IS NOT TRUE} condition for this property.
+     * Under SQL three-valued logic, {@code col IS NOT TRUE} matches both {@code FALSE} and {@code NULL}.
+     *
+     * <p><b>Usage Examples:</b></p>
+     * <pre>{@code
+     * NamedProperty.of("active").isNotTrue();   // active IS NOT TRUE
+     * }</pre>
+     *
+     * @return an IsNot condition testing {@code IS NOT TRUE}
+     * @see Filters#isNotTrue(String)
+     */
+    public IsNot isNotTrue() {
+        return Filters.isNotTrue(propName);
+    }
+
+    /**
+     * Creates an {@code IS NOT FALSE} condition for this property.
+     * Under SQL three-valued logic, {@code col IS NOT FALSE} matches both {@code TRUE} and {@code NULL}.
+     *
+     * <p><b>Usage Examples:</b></p>
+     * <pre>{@code
+     * NamedProperty.of("deleted").isNotFalse();   // deleted IS NOT FALSE
+     * }</pre>
+     *
+     * @return an IsNot condition testing {@code IS NOT FALSE}
+     * @see Filters#isNotFalse(String)
+     */
+    public IsNot isNotFalse() {
+        return Filters.isNotFalse(propName);
     }
 
     /**
@@ -1073,6 +1345,21 @@ public class NamedProperty {
     }
 
     /**
+     * Creates a parameterized BETWEEN condition ({@code propName BETWEEN ? AND ?}) for prepared statements.
+     *
+     * <p><b>Usage Examples:</b></p>
+     * <pre>{@code
+     * NamedProperty.of("age").between();   // age BETWEEN ? AND ?
+     * }</pre>
+     *
+     * @return a Between condition with {@code ?} placeholders
+     * @see Filters#between(String)
+     */
+    public Between between() {
+        return Filters.between(propName);
+    }
+
+    /**
      * Creates a NOT BETWEEN condition for this property.
      * This generates a condition that checks if the property value is outside the specified range.
      *
@@ -1099,6 +1386,21 @@ public class NamedProperty {
     }
 
     /**
+     * Creates a parameterized NOT BETWEEN condition ({@code propName NOT BETWEEN ? AND ?}) for prepared statements.
+     *
+     * <p><b>Usage Examples:</b></p>
+     * <pre>{@code
+     * NamedProperty.of("age").notBetween();   // age NOT BETWEEN ? AND ?
+     * }</pre>
+     *
+     * @return a NotBetween condition with {@code ?} placeholders
+     * @see Filters#notBetween(String)
+     */
+    public NotBetween notBetween() {
+        return Filters.notBetween(propName);
+    }
+
+    /**
      * Creates an open-interval range condition ({@code prop > minValue AND prop < maxValue}).
      *
      * <p><b>Usage Examples:</b></p>
@@ -1114,6 +1416,21 @@ public class NamedProperty {
      */
     public And gtAndLt(final Object minValue, final Object maxValue) {
         return Filters.gtAndLt(propName, minValue, maxValue);
+    }
+
+    /**
+     * Creates a parameterized open-interval range condition ({@code prop > ? AND prop < ?}) for prepared statements.
+     *
+     * <p><b>Usage Examples:</b></p>
+     * <pre>{@code
+     * NamedProperty.of("age").gtAndLt();   // ((age > ?) AND (age < ?))
+     * }</pre>
+     *
+     * @return an And condition with {@code ?} placeholders
+     * @see Filters#gtAndLt(String)
+     */
+    public And gtAndLt() {
+        return Filters.gtAndLt(propName);
     }
 
     /**
@@ -1135,6 +1452,21 @@ public class NamedProperty {
     }
 
     /**
+     * Creates a parameterized half-open range condition ({@code prop >= ? AND prop < ?}) for prepared statements.
+     *
+     * <p><b>Usage Examples:</b></p>
+     * <pre>{@code
+     * NamedProperty.of("age").geAndLt();   // ((age >= ?) AND (age < ?))
+     * }</pre>
+     *
+     * @return an And condition with {@code ?} placeholders
+     * @see Filters#geAndLt(String)
+     */
+    public And geAndLt() {
+        return Filters.geAndLt(propName);
+    }
+
+    /**
      * Creates a closed-interval range condition ({@code prop >= minValue AND prop <= maxValue}).
      *
      * <p><b>Usage Examples:</b></p>
@@ -1150,6 +1482,21 @@ public class NamedProperty {
      */
     public And geAndLe(final Object minValue, final Object maxValue) {
         return Filters.geAndLe(propName, minValue, maxValue);
+    }
+
+    /**
+     * Creates a parameterized closed-interval range condition ({@code prop >= ? AND prop <= ?}) for prepared statements.
+     *
+     * <p><b>Usage Examples:</b></p>
+     * <pre>{@code
+     * NamedProperty.of("age").geAndLe();   // ((age >= ?) AND (age <= ?))
+     * }</pre>
+     *
+     * @return an And condition with {@code ?} placeholders
+     * @see Filters#geAndLe(String)
+     */
+    public And geAndLe() {
+        return Filters.geAndLe(propName);
     }
 
     /**
@@ -1171,37 +1518,31 @@ public class NamedProperty {
     }
 
     /**
-     * Creates a LIKE condition for this property.
-     * This generates a pattern matching condition using SQL LIKE syntax with wildcards.
+     * Creates a parameterized half-open range condition ({@code prop > ? AND prop <= ?}) for prepared statements.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
-     * NamedProperty.of("name").like("John%");            // name LIKE 'John%'
-     * NamedProperty.of("email").like("%@example.com");   // email LIKE '%@example.com'
+     * NamedProperty.of("age").gtAndLe();   // ((age > ?) AND (age <= ?))
      * }</pre>
      *
-     * @param value the pattern to match (can include % for any characters and _ for single character);
-     *              must not be {@code null}
-     * @return a Like condition for this property
-     * @throws IllegalArgumentException if {@code value} is {@code null}
-     * @see Like
-     * @see Filters#like(String, String)
+     * @return an And condition with {@code ?} placeholders
+     * @see Filters#gtAndLe(String)
      */
-    public Like like(final String value) {
-        return Filters.like(propName, value);
+    public And gtAndLe() {
+        return Filters.gtAndLe(propName);
     }
 
     /**
-     * Creates a LIKE condition for this property with a dynamic pattern operand such as a
-     * {@link SqlExpression} or scalar {@link SubQuery}.
+     * Creates a LIKE condition for this property with a pattern string (including SQL {@code %}/{@code _} wildcards)
+     * or dynamic operand such as a {@link SqlExpression} or scalar {@link SubQuery}.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
-     * NamedProperty.of("name").like(Filters.expr("CONCAT(prefix, '%')"));
-     * // SQL: name LIKE CONCAT(prefix, '%')
+     * NamedProperty.of("name").like("John%");                                // name LIKE 'John%'
+     * NamedProperty.of("name").like(Filters.expr("CONCAT(prefix, '%')"));    // name LIKE CONCAT(prefix, '%')
      * }</pre>
      *
-     * @param value the pattern operand (must not be {@code null})
+     * @param value the pattern string or dynamic operand (must not be {@code null})
      * @return a Like condition for this property
      * @throws IllegalArgumentException if {@code value} is {@code null} or an invalid pattern operand
      * @see Like
@@ -1212,37 +1553,31 @@ public class NamedProperty {
     }
 
     /**
-     * Creates a NOT LIKE condition for this property.
-     * This generates a pattern matching condition that excludes values matching the SQL LIKE pattern.
+     * Creates a parameterized LIKE condition ({@code propName LIKE ?}) for prepared statements.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
-     * NamedProperty.of("email").notLike("%@temp.com");   // email NOT LIKE '%@temp.com'
-     * NamedProperty.of("name").notLike("test%");         // name NOT LIKE 'test%'
+     * NamedProperty.of("name").like();   // name LIKE ?
      * }</pre>
      *
-     * @param value the pattern to exclude (can include % for any characters and _ for single character);
-     *              must not be {@code null}
-     * @return a NotLike condition for this property
-     * @throws IllegalArgumentException if {@code value} is {@code null}
-     * @see NotLike
-     * @see Filters#notLike(String, String)
+     * @return a Like condition with a {@code ?} placeholder
+     * @see Filters#like(String)
      */
-    public NotLike notLike(final String value) {
-        return Filters.notLike(propName, value);
+    public Like like() {
+        return Filters.like(propName);
     }
 
     /**
-     * Creates a NOT LIKE condition for this property with a dynamic pattern operand such as a
-     * {@link SqlExpression} or scalar {@link SubQuery}.
+     * Creates a NOT LIKE condition for this property with a pattern string (including SQL {@code %}/{@code _} wildcards)
+     * or dynamic operand such as a {@link SqlExpression} or scalar {@link SubQuery}.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
-     * NamedProperty.of("name").notLike(Filters.expr("CONCAT(prefix, '%')"));
-     * // SQL: name NOT LIKE CONCAT(prefix, '%')
+     * NamedProperty.of("email").notLike("%@temp.com");                          // email NOT LIKE '%@temp.com'
+     * NamedProperty.of("name").notLike(Filters.expr("CONCAT(prefix, '%')"));    // name NOT LIKE CONCAT(prefix, '%')
      * }</pre>
      *
-     * @param value the pattern operand to exclude (must not be {@code null})
+     * @param value the pattern string or dynamic operand to exclude (must not be {@code null})
      * @return a NotLike condition for this property
      * @throws IllegalArgumentException if {@code value} is {@code null} or an invalid pattern operand
      * @see NotLike
@@ -1250,6 +1585,21 @@ public class NamedProperty {
      */
     public NotLike notLike(final Object value) {
         return Filters.notLike(propName, value);
+    }
+
+    /**
+     * Creates a parameterized NOT LIKE condition ({@code propName NOT LIKE ?}) for prepared statements.
+     *
+     * <p><b>Usage Examples:</b></p>
+     * <pre>{@code
+     * NamedProperty.of("name").notLike();   // name NOT LIKE ?
+     * }</pre>
+     *
+     * @return a NotLike condition with a {@code ?} placeholder
+     * @see Filters#notLike(String)
+     */
+    public NotLike notLike() {
+        return Filters.notLike(propName);
     }
 
     /**
@@ -1394,7 +1744,7 @@ public class NamedProperty {
      *                                  a structured {@link SubQuery} whose known, non-wildcard projection does not contain exactly
      *                                  one column, a cyclic object array, or a {@link NamedProperty}
      * @see In
-     * @see Filters#in(String, Object[])
+     * @see Filters#in(String, Object...)
      */
     public In in(final Object... values) {
         return Filters.in(propName, values);
@@ -1596,8 +1946,8 @@ public class NamedProperty {
      * @param subQuery the subquery to check membership against (must not be {@code null}); if it has a
      *            known, non-wildcard structured projection, that projection must contain exactly one column
      * @return an InSubQuery condition for this property
-     * @throws IllegalArgumentException if {@code subQuery} is {@code null}, or has a known, non-wildcard
-     *             structured projection with a column count other than one
+     * @throws IllegalArgumentException if {@code subQuery} is {@code null}, is uninitialized (reports a {@code null} operator),
+     *             or has a known, non-wildcard structured projection with a column count other than one
      * @see InSubQuery
      * @see Filters#in(String, SubQuery)
      */
@@ -1627,7 +1977,7 @@ public class NamedProperty {
      *                                  a structured {@link SubQuery} whose known, non-wildcard projection does not contain exactly
      *                                  one column, a cyclic object array, or a {@link NamedProperty}
      * @see NotIn
-     * @see Filters#notIn(String, Object[])
+     * @see Filters#notIn(String, Object...)
      */
     public NotIn notIn(final Object... values) {
         return Filters.notIn(propName, values);
@@ -1829,8 +2179,8 @@ public class NamedProperty {
      * @param subQuery the subquery to check non-membership against (must not be {@code null}); if it has a
      *            known, non-wildcard structured projection, that projection must contain exactly one column
      * @return a NotInSubQuery condition for this property
-     * @throws IllegalArgumentException if {@code subQuery} is {@code null}, or has a known, non-wildcard
-     *             structured projection with a column count other than one
+     * @throws IllegalArgumentException if {@code subQuery} is {@code null}, is uninitialized (reports a {@code null} operator),
+     *             or has a known, non-wildcard structured projection with a column count other than one
      * @see NotInSubQuery
      * @see Filters#notIn(String, SubQuery)
      */

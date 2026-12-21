@@ -7948,7 +7948,7 @@ public class SqlParserTest extends TestBase {
             final var group = memoClass.getDeclaredMethod("groupOpenerAt", int.class, SqlParser.TokenizerConfig.class);
             final var backward = memoClass.getDeclaredMethod("rememberBackwardSkipResult", int.class, int.class);
             final var backwardResult = memoClass.getDeclaredMethod("backwardSkipResult", int.class);
-            final var block = memoClass.getDeclaredMethod("lastBlockCommentOpenerEnd", int.class);
+            final var block = memoClass.getDeclaredMethod("blockCommentOpenerEndOfCloser", int.class, SqlParser.TokenizerConfig.class);
             final var line = memoClass.getDeclaredMethod("lineCommentOpenerAt", String.class, int.class, SqlParser.TokenizerConfig.class);
             constructor.setAccessible(true);
             for (final var method : List.of(rememberHash, hash, subscript, group, backward, backwardResult, block, line)) {
@@ -7958,13 +7958,12 @@ public class SqlParserTest extends TestBase {
             final String prefix = "SELECT x[0] [1] FROM /*early*/ #temp WHERE f(1) -- first\n";
             final String sql = prefix + " ".repeat(512) + "/*late*/ FROM #later WHERE x[2] = g(2) -- last\n" + "x".repeat(65_536);
             final Object memo = constructor.newInstance(sql, true);
-            final List<String> tables = List.of("hashIdentifierStates", "lineCommentOpeners", "subscriptBrackets", "blockCommentOpenerEnds", "groupOpeners",
-                    "backwardSkipResults");
+            final List<String> tables = List.of("hashIdentifierStates", "lineCommentOpeners", "subscriptBrackets", "groupOpeners", "backwardSkipResults");
             rememberHash.invoke(memo, sql, sql.indexOf("#temp"), true);
             assertEquals(true, subscript.invoke(memo, sql.indexOf("[1]"), SqlParser.defaultTokenizerConfig()));
             assertEquals(sql.indexOf('('), group.invoke(memo, sql.indexOf(')'), SqlParser.defaultTokenizerConfig()));
             backward.invoke(memo, 4, -1);
-            assertEquals(sql.indexOf("/*early") + 1, block.invoke(memo, sql.indexOf("*/")));
+            assertEquals(sql.indexOf("/*early") + 1, block.invoke(memo, sql.indexOf("*/") + 1, SqlParser.defaultTokenizerConfig()));
             assertEquals(sql.indexOf("-- first"), line.invoke(memo, sql, sql.indexOf("first"), SqlParser.defaultTokenizerConfig()));
             for (final String name : tables) {
                 final var field = memoClass.getDeclaredField(name);
@@ -7977,7 +7976,7 @@ public class SqlParserTest extends TestBase {
             assertEquals(true, subscript.invoke(memo, sql.indexOf("[2]"), SqlParser.defaultTokenizerConfig()));
             assertEquals(sql.lastIndexOf('('), group.invoke(memo, sql.lastIndexOf(')'), SqlParser.defaultTokenizerConfig()));
             backward.invoke(memo, later, 4);
-            assertEquals(sql.indexOf("/*late") + 1, block.invoke(memo, later));
+            assertEquals(sql.indexOf("/*late") + 1, block.invoke(memo, sql.indexOf("*/", sql.indexOf("/*late")) + 1, SqlParser.defaultTokenizerConfig()));
             assertEquals(sql.indexOf("-- last"), line.invoke(memo, sql, sql.indexOf("last"), SqlParser.defaultTokenizerConfig()));
             assertEquals(1, hash.invoke(memo, sql, sql.indexOf("#temp")));
             assertEquals(1, hash.invoke(memo, sql, later));
@@ -8005,7 +8004,7 @@ public class SqlParserTest extends TestBase {
             final var subscript = memoClass.getDeclaredMethod("isSubscriptBracket", int.class, SqlParser.TokenizerConfig.class);
             final var group = memoClass.getDeclaredMethod("groupOpenerAt", int.class, SqlParser.TokenizerConfig.class);
             final var backward = memoClass.getDeclaredMethod("rememberBackwardSkipResult", int.class, int.class);
-            final var block = memoClass.getDeclaredMethod("lastBlockCommentOpenerEnd", int.class);
+            final var block = memoClass.getDeclaredMethod("blockCommentOpenerEndOfCloser", int.class, SqlParser.TokenizerConfig.class);
             final var line = memoClass.getDeclaredMethod("lineCommentOpenerAt", String.class, int.class, SqlParser.TokenizerConfig.class);
             constructor.setAccessible(true);
             for (final var method : List.of(rememberHash, subscript, group, backward, block, line)) {
@@ -8014,8 +8013,7 @@ public class SqlParserTest extends TestBase {
 
             final String sql = "SELECT x[0] [1] FROM /*x*/ #temp WHERE f(1) " + "x".repeat(4096);
             final Object memo = constructor.newInstance(sql, true);
-            final List<String> tables = List.of("hashIdentifierStates", "lineCommentOpeners", "subscriptBrackets", "blockCommentOpenerEnds", "groupOpeners",
-                    "backwardSkipResults");
+            final List<String> tables = List.of("hashIdentifierStates", "lineCommentOpeners", "subscriptBrackets", "groupOpeners", "backwardSkipResults");
             for (final String name : tables) {
                 final var field = memoClass.getDeclaredField(name);
                 field.setAccessible(true);
@@ -8026,12 +8024,12 @@ public class SqlParserTest extends TestBase {
             assertEquals(true, subscript.invoke(memo, sql.indexOf("[1]"), SqlParser.defaultTokenizerConfig()));
             assertEquals(sql.indexOf('('), group.invoke(memo, sql.indexOf(')'), SqlParser.defaultTokenizerConfig()));
             backward.invoke(memo, 4, -1);
-            assertEquals(sql.indexOf("/*") + 1, block.invoke(memo, sql.indexOf("*/")));
             assertEquals(-1, line.invoke(memo, sql, 5, SqlParser.defaultTokenizerConfig()));
             // No '#' or "--" precedes position 5, so it is answered without the lexical pass or its table.
             final var lineTable = memoClass.getDeclaredField("lineCommentOpeners");
             lineTable.setAccessible(true);
             assertNull(lineTable.get(memo), "a position before the first comment-opener candidate needs no line-comment table");
+            assertEquals(sql.indexOf("/*") + 1, block.invoke(memo, sql.indexOf("*/") + 1, SqlParser.defaultTokenizerConfig()));
             assertEquals(-1, line.invoke(memo, sql, sql.indexOf("WHERE"), SqlParser.defaultTokenizerConfig()));
             for (final String name : tables) {
                 final var field = memoClass.getDeclaredField(name);
@@ -8040,9 +8038,9 @@ public class SqlParserTest extends TestBase {
                 assertNotNull(values, name);
                 assertEquals(sql.length(), java.lang.reflect.Array.getLength(values), name + " should allocate its final size once");
             }
-            final var blockFrontier = memoClass.getDeclaredField("blockCommentPassEnd");
-            blockFrontier.setAccessible(true);
-            assertTrue(blockFrontier.getInt(memo) < 128, "Full-size storage must not force scanning an unused block-comment tail");
+            final var passFrontier = memoClass.getDeclaredField("passEnd");
+            passFrontier.setAccessible(true);
+            assertTrue(passFrontier.getInt(memo) < 128, "Full-size storage must not force scanning an unused tail");
         }
 
         @Test
@@ -8117,7 +8115,7 @@ public class SqlParserTest extends TestBase {
         void testMemoGrowthKeepsEarlierRawBlockAndLineCommentAnswers() throws Exception {
             final Class<?> memoClass = Class.forName(SqlParser.class.getName() + "$HashScanMemo");
             final var constructor = memoClass.getDeclaredConstructor(String.class);
-            final var block = memoClass.getDeclaredMethod("lastBlockCommentOpenerEnd", int.class);
+            final var block = memoClass.getDeclaredMethod("blockCommentOpenerEndOfCloser", int.class, SqlParser.TokenizerConfig.class);
             final var line = memoClass.getDeclaredMethod("lineCommentOpenerAt", String.class, int.class, SqlParser.TokenizerConfig.class);
             constructor.setAccessible(true);
             block.setAccessible(true);
@@ -8125,14 +8123,12 @@ public class SqlParserTest extends TestBase {
 
             final String raw = "*/ '/*' " + "x".repeat(61) + " /* outer /* inner */ " + "x".repeat(129) + "/*tail*/";
             final Object blockMemo = constructor.newInstance(raw);
-            for (int i = 0; i < raw.length(); i++) {
-                final int opener = raw.lastIndexOf("/*", i - 1);
-                assertEquals(opener < 0 ? -1 : opener + 1, block.invoke(blockMemo, i), "raw opener at " + i);
-            }
-            for (int i = raw.length() - 1; i >= 0; i--) {
-                final int opener = raw.lastIndexOf("/*", i - 1);
-                assertEquals(opener < 0 ? -1 : opener + 1, block.invoke(blockMemo, i), "cached raw opener at " + i);
-            }
+            final int firstCloserSlash = raw.indexOf("*/", raw.indexOf("/* outer")) + 1;
+            final int tailCloserSlash = raw.lastIndexOf("*/") + 1;
+            assertEquals(-1, block.invoke(blockMemo, 1, SqlParser.defaultTokenizerConfig()), "stray closer has no opener");
+            assertEquals(raw.indexOf("/* outer") + 1, block.invoke(blockMemo, firstCloserSlash, SqlParser.defaultTokenizerConfig()));
+            assertEquals(raw.indexOf("/*tail") + 1, block.invoke(blockMemo, tailCloserSlash, SqlParser.defaultTokenizerConfig()));
+            assertEquals(raw.indexOf("/* outer") + 1, block.invoke(blockMemo, firstCloserSlash, SqlParser.defaultTokenizerConfig()));
 
             final String sql = " ".repeat(63) + "-- first\n SELECT '#quoted' /* -- ignored */ " + " ".repeat(75) + "# tail\n";
             final Object lineMemo = constructor.newInstance(sql);
@@ -8238,8 +8234,7 @@ public class SqlParserTest extends TestBase {
                 final Object memo = context.get(cursor);
                 assertNotNull(memo);
                 int allocatedTables = 0;
-                for (final String name : List.of("hashIdentifierStates", "lineCommentOpeners", "subscriptBrackets", "blockCommentOpenerEnds", "groupOpeners",
-                        "backwardSkipResults")) {
+                for (final String name : List.of("hashIdentifierStates", "lineCommentOpeners", "subscriptBrackets", "groupOpeners", "backwardSkipResults")) {
                     final var field = memo.getClass().getDeclaredField(name);
                     field.setAccessible(true);
                     final Object values = field.get(memo);
@@ -8510,14 +8505,13 @@ public class SqlParserTest extends TestBase {
 
         @Test
         void testJsonEntryValueScannerDistinguishesOperandsFromStatementContinuations() throws Exception {
-            final Class<?> memoClass = Class.forName(SqlParser.class.getName() + "$HashScanMemo");
-            final var scan = SqlParser.class.getDeclaredMethod("isJsonEntryValue", String.class, int.class, SqlParser.TokenizerConfig.class, memoClass);
+            final var scan = SqlParser.class.getDeclaredMethod("isJsonEntryValue", String.class, int.class);
             scan.setAccessible(true);
             for (final String operand : List.of("NULL", "TRUE", "#{value}", "+.5", "-12", "!value", "@value")) {
-                assertEquals(true, scan.invoke(null, operand, 0, SqlParser.defaultTokenizerConfig(), null), operand);
+                assertEquals(true, scan.invoke(null, operand, 0), operand);
             }
             for (final String operand : List.of("", "#", "#comment", ".name", "(", "[", ")", ",", ";", "\u0301", "WITH", "OUTPUT", "FROM", "WHERE", "OPTION")) {
-                assertEquals(false, scan.invoke(null, operand, 0, SqlParser.defaultTokenizerConfig(), null), operand);
+                assertEquals(false, scan.invoke(null, operand, 0), operand);
             }
         }
 
@@ -8713,14 +8707,14 @@ public class SqlParserTest extends TestBase {
         }
 
         @Test
-        void testSeparatorLookupOnlyDereferencesNullForCaseInsensitiveComparison() {
+        void testSeparatorLookupReturnsFalseForNullRegardlessOfCaseSensitivity() {
             final SqlParser.TokenizerConfig punctuation = SqlParser.defaultTokenizerConfig();
             assertFalse(punctuation.isConfiguredSeparator(null, true));
             assertFalse(punctuation.isConfiguredSeparator(null, false));
 
             final SqlParser.TokenizerConfig words = punctuation.toBuilder().withSeparator("AND").build();
             assertFalse(words.isConfiguredSeparator(null, true));
-            assertThrows(NullPointerException.class, () -> words.isConfiguredSeparator(null, false));
+            assertFalse(words.isConfiguredSeparator(null, false));
         }
     }
 
@@ -9715,6 +9709,74 @@ public class SqlParserTest extends TestBase {
             assertFalse(SqlParser.isSyntacticallyReadQuery(sql), sql);
             assertFalse(SqlParser.isReadOrInsertQuery(sql), sql);
         }
+    }
+
+    @Test
+    public void testDeepReviewSqlParserRegressions() {
+        // SP1-F1: stray "*/" after a closed block comment must not jump back over FROM and misclassify #comment as #temp.
+        assertEquals(-1, SqlParser.indexOfToken("SELECT * FROM /* c */ t */ #comment", "#comment"));
+
+        // SP1-F2: multi-char operators like "@?" before "#" must not suppress "#" line comment via overlapping "?#".
+        final String atQuestionHash = "SELECT a @?# )\n FROM (SELECT 1) t, #t2";
+        assertEquals(atQuestionHash.indexOf("#t2"), SqlParser.indexOfToken(atQuestionHash, "#t2"));
+
+        // SP1-F3: T-SQL hash labels with vertical tab / horizontal Unicode whitespace / supplementary letters / combining marks.
+        final String supplementary = new String(Character.toChars(0x1D465));
+        for (final String sql : List.of("SELECT 1;\n#x\u000B: DELETE FROM t", "SELECT 1;\n#x\u00A0: DELETE FROM t",
+                "SELECT 1;\n#" + supplementary + ": DELETE FROM t", "SELECT 1;\n#a\u0301: DELETE FROM t")) {
+            assertFalse(SqlParser.isSyntacticallyReadQuery(sql), sql);
+            assertFalse(SqlParser.isReadOrInsertQuery(sql), sql);
+        }
+
+        // SP1-F6: CROSS APPLY / OUTER APPLY with alias column lists still recognize a trailing #temp table.
+        final String crossApplyTemp = "SELECT * FROM t CROSS APPLY (SELECT 1) AS x(a), #t2";
+        assertEquals(crossApplyTemp.indexOf("#t2"), SqlParser.indexOfToken(crossApplyTemp, "#t2"));
+        final String outerApplyTemp = "SELECT * FROM t OUTER APPLY fn(t.id) AS x(a), #t2";
+        assertEquals(outerApplyTemp.indexOf("#t2"), SqlParser.indexOfToken(outerApplyTemp, "#t2"));
+
+        // SP1-F7 & SP1-F10: unmatchable configured multi-char separators are ignored and null lookup returns false.
+        final SqlParser.TokenizerConfig unmatchableCfg = SqlParser.TokenizerConfig.builder().withSeparator("= '1'").build();
+        assertFalse(unmatchableCfg.isConfiguredSeparator("= '1'", true));
+        assertFalse(unmatchableCfg.isConfiguredSeparator("= '1'", false));
+        assertFalse(unmatchableCfg.isConfiguredSeparator(null, false));
+        assertFalse(unmatchableCfg.isConfiguredSeparator(null, true));
+
+        // SP1-F12: skipped block comment immediately before stripped line comment at EOF emits no spurious trailing space.
+        assertEquals(List.of("SELECT", " ", "1", "-"), SqlParser.tokenize("SELECT 1-/* c */-- tail"));
+
+        // SP2-F1: nested block comments hiding a different SQL verb under flat-comment dialects fail closed.
+        assertFalse(SqlParser.isSelectQuery("/* outer /* inner */ DELETE FROM users; -- */\nSELECT 1"));
+        assertFalse(SqlParser.isInsertQuery("/* outer /* inner */ DELETE FROM users; -- */\nINSERT INTO t VALUES (1)"));
+
+        // SP2-F2: LF-only line-comment readings catch lone CR before SELECT hiding a following DELETE.
+        assertFalse(SqlParser.isSelectQuery("-- note\rSELECT 1; --\nDELETE FROM t"));
+        assertFalse(SqlParser.isSelectQuery("# note\rSELECT 1\nDELETE FROM t"));
+        assertTrue(SqlParser.isSelectQuery("-- note\r\nSELECT 1"));
+
+        // SP2-F3: procedure invocation glued to numeric or '$' money literals in INSERT ... OUTPUT is rejected.
+        for (final String sql : List.of("INSERT INTO t OUTPUT 1EXEC('DELETE FROM users') VALUES (1)",
+                "INSERT INTO t OUTPUT 1.5EXEC('DELETE FROM users') VALUES (1)", "INSERT INTO t OUTPUT 1.EXEC('DELETE FROM users') VALUES (1)",
+                "INSERT INTO t OUTPUT 1eEXEC('DELETE FROM users') VALUES (1)", "INSERT INTO t OUTPUT $EXEC('DELETE FROM users') VALUES (1)",
+                "INSERT INTO t OUTPUT $1EXEC('DELETE FROM users') VALUES (1)")) {
+            assertFalse(SqlParser.isReadOrInsertQuery(sql), sql);
+        }
+
+        // SP2-F4: DML targeting a table named "value" with VALUES/SELECT/DEFAULT/TABLE/EXEC is rejected.
+        assertFalse(SqlParser.isSyntacticallyReadQuery("SELECT * FROM (REPLACE value VALUES (1))"));
+        assertFalse(SqlParser.isReadOrInsertQuery("SELECT * FROM (REPLACE value VALUES (1))"));
+        for (final String sql : List.of("SELECT * FROM FINAL TABLE (INSERT value VALUES (1))", "SELECT * FROM FINAL TABLE (INSERT value SELECT 1)",
+                "SELECT * FROM FINAL TABLE (INSERT value DEFAULT VALUES)")) {
+            assertFalse(SqlParser.isSyntacticallyReadQuery(sql), sql);
+        }
+
+        // SP2-F6: SELECT#{a\n} q'[x]' defers to dialect/hash readings rather than taking the plain-verb shortcut.
+        assertFalse(SqlParser.isSelectQuery("SELECT#{a\n} q'[x]'; DELETE FROM t -- '"));
+
+        // Diff-audit regressions: multi-keyword nested-comment disagreement (INSERT vs INSERT OR REPLACE) and valid $exec / 1exec target identifiers.
+        assertFalse(SqlParser.isInsertOrReplaceQuery("/* outer /* inner */ INSERT INTO t VALUES (1); -- */\nINSERT OR REPLACE INTO t VALUES (1)"));
+        assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO $exec VALUES (1)"));
+        assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO 1exec VALUES (1)"));
+        assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t AS $exec VALUES (1)"));
     }
 
 }

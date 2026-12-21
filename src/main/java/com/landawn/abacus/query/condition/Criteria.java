@@ -117,17 +117,23 @@ public class Criteria extends AbstractCondition {
      * @param selectModifier the SELECT modifier (e.g., {@code DISTINCT}); {@code null}, empty, or blank means none,
      *                       and any surrounding whitespace is stripped
      * @param conditions the list of conditions representing the query clauses; defensively copied
-     * @throws IllegalArgumentException if {@code selectModifier} contains an unterminated block comment, or if
-     *                                  {@code conditions} is {@code null}, contains {@code null}, contains a
-     *                                  condition whose operator is {@code null} or is not a clause-level operator,
-     *                                  contains a condition that is not an instance of the clause type its operator
-     *                                  requires, or contains more than one WHERE, GROUP BY, HAVING, ORDER BY, or LIMIT clause
+     * @throws IllegalArgumentException if {@code selectModifier} contains an unterminated block comment or an ambiguous
+     *                                  MyBatis {@code #{...}} marker, or if {@code conditions} is {@code null}, contains
+     *                                  {@code null}, contains a condition whose operator is {@code null} or is not a
+     *                                  clause-level operator, contains a condition that is not an instance of the clause
+     *                                  type its operator requires, contains a join or clause with an invalid operand/state
+     *                                  or invalid/inconsistent set-operation subquery, or contains more than one WHERE,
+     *                                  GROUP BY, HAVING, ORDER BY, or LIMIT clause
      */
-    Criteria(String selectModifier, List<Condition> conditions) {
+    Criteria(final String selectModifier, final List<Condition> conditions) {
+        this(selectModifier, conditions, false, null);
+    }
+
+    Criteria(final String selectModifier, final List<Condition> conditions, final boolean selectModifierNormalized, final Where prevalidatedWhere) {
         super(Operator.EMPTY);
         N.checkArgNotNull(conditions, cs.conditions);
 
-        this.selectModifier = normalizeSelectModifier(selectModifier);
+        this.selectModifier = selectModifierNormalized ? selectModifier : normalizeSelectModifier(selectModifier);
 
         final int size = conditions.size();
         final List<Condition> conditionsCopy = size == 0 ? Collections.emptyList()
@@ -138,12 +144,10 @@ public class Criteria extends AbstractCondition {
         boolean outOfSqlOrder = false;
 
         for (final Condition condition : conditionsCopy) {
-            final Operator op = validateCriteriaCondition(condition);
+            final Operator op = condition == prevalidatedWhere && prevalidatedWhere != null ? Operator.WHERE : validateCriteriaCondition(condition);
             final int bit = clauseCategoryBit(op);
             if (bit == MASK_JOIN) {
                 joins++;
-            } else if (condition instanceof final Clause clause && !isSetOperation(op)) {
-                clause.validateCurrentOperand(op, clause.condition());
             }
 
             if ((bit & SINGLETON_MASK & presentClauses) != 0) {
@@ -559,7 +563,8 @@ public class Criteria extends AbstractCondition {
         // Compute terminated modifier once so any appended '\n' is included in the initial StringBuilder capacity.
         final String modifierSql = Strings.isEmpty(this.selectModifier) ? null : QueryUtil.terminateLineComment(this.selectModifier);
         final int modifierCapacity = modifierSql == null ? 0 : 1 + modifierSql.length();
-        final StringBuilder sb = new StringBuilder(modifierCapacity + (size << 5));
+        final long estimatedCapacity = modifierCapacity + ((long) size << 5);
+        final StringBuilder sb = new StringBuilder(estimatedCapacity > Integer.MAX_VALUE - 8 ? 64 : (int) estimatedCapacity);
 
         if (modifierSql != null) {
             sb.append(SK._SPACE).append(modifierSql);
@@ -702,7 +707,11 @@ public class Criteria extends AbstractCondition {
         // the message names the public parameter ('condition' on Criteria.Builder.add/where/... and the Clause
         // validators), not this private one, so all null-clause reports read alike
         N.checkArgNotNull(cond, cs.condition);
-        final Operator operator = cond.operator();
+        return validateCriteriaCondition(cond, cond.operator());
+    }
+
+    static Operator validateCriteriaCondition(final Condition cond, final Operator operator) {
+        N.checkArgNotNull(cond, cs.condition);
 
         if (operator == null) {
             throw new IllegalArgumentException("Invalid condition for Criteria: operator must not be null");
@@ -725,15 +734,8 @@ public class Criteria extends AbstractCondition {
             // Builders render condition(), while set-operation subclasses can independently
             // override subQuery(). Check the wrapped value before any typed accessor casts it.
             final SubQuery query = checkSubQuery(asSubQuery(((Clause) cond).condition(), operator));
-            if (cond.getClass() != expectedType) {
-                final SubQuery exposed = switch (cond) {
-                    case Union union -> union.subQuery();
-                    case UnionAll unionAll -> unionAll.subQuery();
-                    case Intersect intersect -> intersect.subQuery();
-                    case Except except -> except.subQuery();
-                    case Minus minus -> minus.subQuery();
-                    default -> query;
-                };
+            if (cond.getClass() != expectedType && cond instanceof final AbstractSetOperation setOp) {
+                final SubQuery exposed = setOp.subQuery();
                 if (exposed != query) {
                     checkSubQuery(exposed);
                     // An independently created, equal query is fine. Conflicting SQL or bindings
@@ -742,6 +744,19 @@ public class Criteria extends AbstractCondition {
                         throw new IllegalArgumentException(operator + " must expose the same subquery from condition() and subQuery()");
                     }
                 }
+            }
+        } else if (cond instanceof final Join join) {
+            // Validate Join entities, condition policy, and custom/mutated predicates upfront so Builder.join/add,
+            // Criteria(...), and toBuilder() all reject malformed or mutated joins atomically.
+            join.validateCurrentState(operator);
+        } else if (cond instanceof final Clause clause) {
+            // Validate non-set-op Clause operands eagerly here too so Builder setters/add fail atomically without
+            // overwriting existing clauses or pending WHERE predicates, and toBuilder() catches mutated operands.
+            clause.validateCurrentOperand(operator, clause.condition());
+            // A subclass may expose a valid condition while the count used for pagination is missing.
+            // Reject it before replacing an existing LIMIT, including through add() and structured subqueries.
+            if (clause instanceof Limit limit && limit.countLiteral() == null) {
+                throw new IllegalArgumentException("Criteria limit must be an initialized Limit clause");
             }
         }
 
@@ -755,7 +770,7 @@ public class Criteria extends AbstractCondition {
      * @param operator the operator to map
      * @return the required condition type, or {@code null} if {@code operator} is not a clause-level operator
      */
-    private static Class<? extends Condition> expectedCriteriaConditionType(final Operator operator) {
+    static Class<? extends Condition> expectedCriteriaConditionType(final Operator operator) {
         return switch (operator) {
             case JOIN, LEFT_JOIN, RIGHT_JOIN, FULL_JOIN, CROSS_JOIN, INNER_JOIN, NATURAL_JOIN -> Join.class;
             case WHERE -> Where.class;
@@ -810,8 +825,9 @@ public class Criteria extends AbstractCondition {
      *
      * @return a new mutable Builder initialized from this criteria
      * @throws IllegalArgumentException if a stored condition reports a null or non-clause operator,
-     *         no longer matches the clause type required by its operator, or is a set-operation clause that exposes
-     *         an invalid subquery or a {@code subQuery()} that differs from its wrapped {@code condition()}
+     *         no longer matches the clause type required by its operator, has an invalid join or clause operand/state,
+     *         or is a set-operation clause that exposes an invalid subquery or a {@code subQuery()} that differs from
+     *         its wrapped {@code condition()}
      */
     public Builder toBuilder() {
         final Builder builder = new Builder();
@@ -877,7 +893,7 @@ public class Criteria extends AbstractCondition {
 
         // Keep successive add(predicate) calls linear. Only build() needs to snapshot this list.
         // An explicit WHERE replacement discards it.
-        private List<Condition> pendingWherePredicates;
+        private ArrayList<Condition> pendingWherePredicates;
 
         // A custom operand can change its role between add() calls. Recheck just those operands
         // so that one custom predicate doesn't require scanning all the accumulated stable ones.
@@ -939,7 +955,8 @@ public class Criteria extends AbstractCondition {
          * @param columnNames the expressions for {@code DISTINCT ON}; if {@code null}, empty, blank, Unicode-space-only,
          *                    control-character-only, or comment-only, plain {@code DISTINCT} is used
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code columnNames} contains an unterminated block comment
+         * @throws IllegalArgumentException if {@code columnNames} contains an unterminated block comment or an ambiguous
+         *         MyBatis {@code #{...}} marker (see {@link Builder})
          */
         public Builder distinctOn(final String columnNames) {
             // An unclosed "/*" would silently turn DISTINCT ON (...) into a plain DISTINCT (or swallow the select list), so reject it.
@@ -1001,11 +1018,30 @@ public class Criteria extends AbstractCondition {
          * @param selectModifier the custom SELECT modifier; {@code null}, empty, or blank means no modifier,
          *                       and any surrounding whitespace is stripped
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code selectModifier} contains an unterminated block comment, which
-         *         would swallow every clause rendered after it
+         * @throws IllegalArgumentException if {@code selectModifier} contains an unterminated block comment or an ambiguous
+         *         MyBatis {@code #{...}} marker (see {@link Builder}), which would swallow or corrupt every clause rendered after it
          */
         public Builder selectModifier(final String selectModifier) {
             this.selectModifier = normalizeSelectModifier(selectModifier);
+
+            return this;
+        }
+
+        /**
+         * Clears any previously configured SELECT modifier ({@code DISTINCT}, {@code DISTINCTROW},
+         * {@code DISTINCT ON (...)}, or custom modifier). Equivalent to {@code selectModifier(null)}.
+         *
+         * <p><b>Usage Examples:</b></p>
+         * <pre>{@code
+         * Criteria c = Criteria.builder().distinct().where(Filters.eq("active", true)).build()
+         *     .toBuilder().clearSelectModifier().build();
+         * c.selectModifier();   // returns null
+         * }</pre>
+         *
+         * @return this Builder instance for method chaining
+         */
+        public Builder clearSelectModifier() {
+            this.selectModifier = null;
 
             return this;
         }
@@ -1032,7 +1068,7 @@ public class Criteria extends AbstractCondition {
          * @param joins the JOIN clauses to add
          * @return this Builder instance for method chaining
          * @throws IllegalArgumentException if {@code joins} is {@code null}, contains {@code null}, or contains
-         *         a join whose operator is null or is not a JOIN operator
+         *         a join whose operator is null or is not a JOIN operator, or whose entities or join condition are invalid
          */
         public Builder join(final Join... joins) {
             N.checkArgNotNull(joins, cs.joins);
@@ -1080,7 +1116,7 @@ public class Criteria extends AbstractCondition {
          *              {@code List<LeftJoin>}, is accepted)
          * @return this Builder instance for method chaining
          * @throws IllegalArgumentException if {@code joins} is {@code null}, contains {@code null}, or contains
-         *         a join whose operator is null or is not a JOIN operator
+         *         a join whose operator is null or is not a JOIN operator, or whose entities or join condition are invalid
          */
         public Builder join(final Collection<? extends Join> joins) {
             N.checkArgNotNull(joins, cs.joins);
@@ -1566,10 +1602,11 @@ public class Criteria extends AbstractCondition {
         public Builder where(final Condition condition) {
             N.checkArgNotNull(condition, cs.condition);
 
-            validateClauseCondition(condition, Operator.WHERE, "where");
+            final Operator op = condition.operator();
+            validateClauseCondition(condition, op, Operator.WHERE, "where");
 
-            if (condition.operator() == Operator.WHERE) {
-                addValidatedCondition(condition);
+            if (op == Operator.WHERE) {
+                addValidatedCondition(condition, op);
             } else if (condition.getClass() == SqlExpression.class) {
                 // This exact SqlExpression instance already passed the clause validation above.
                 addCondition(new Where(condition, true));
@@ -1787,10 +1824,11 @@ public class Criteria extends AbstractCondition {
         public Builder groupBy(final Condition condition) {
             N.checkArgNotNull(condition, cs.condition);
 
-            validateClauseCondition(condition, Operator.GROUP_BY, "groupBy");
+            final Operator op = condition.operator();
+            validateClauseCondition(condition, op, Operator.GROUP_BY, "groupBy");
 
-            if (condition.operator() == Operator.GROUP_BY) {
-                addValidatedCondition(condition);
+            if (op == Operator.GROUP_BY) {
+                addValidatedCondition(condition, op);
             } else if (condition.getClass() == SqlExpression.class) {
                 addCondition(new GroupBy(condition, true));
             } else {
@@ -1860,19 +1898,20 @@ public class Criteria extends AbstractCondition {
          * // SQL: GROUP BY year DESC, month ASC
          * }</pre>
          *
-         * @param propName the first property name to group by
-         * @param direction the sort direction for the first property
+         * @param propName1 the first property name to group by
+         * @param direction1 the sort direction for the first property
          * @param propName2 the second property name to group by
          * @param direction2 the sort direction for the second property
          * @return this Builder instance for method chaining
          * @throws IllegalArgumentException if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
-         *                                  block comment or an empty comma-separated item at the top level,
+         *                                  block comment, an empty comma-separated item at the top level, a leading SQL clause or
+         *                                  join connector, or a MySQL executable comment hiding a delimiter,
          *                                  if a direction is {@code null}, or if names repeat after stripping surrounding whitespace
-         *                                  and control padding. Pairs are checked in signature order before comparing names
-         *                                  case-sensitively (for example, {@code "a"} and {@code " a"} match)
+         *                                  and control padding. Pairs are validated and checked for duplicates incrementally in
+         *                                  signature order using case-sensitive comparison (for example, {@code "a"} and {@code " a"} match)
          */
-        public Builder groupBy(final String propName, final SortDirection direction, final String propName2, final SortDirection direction2) {
-            addCondition(GroupBy.of(propName, direction, propName2, direction2));
+        public Builder groupBy(final String propName1, final SortDirection direction1, final String propName2, final SortDirection direction2) {
+            addCondition(GroupBy.of(propName1, direction1, propName2, direction2));
 
             return this;
         }
@@ -1888,22 +1927,23 @@ public class Criteria extends AbstractCondition {
          * // SQL: GROUP BY country ASC, state ASC, city DESC
          * }</pre>
          *
-         * @param propName the first property name to group by
-         * @param direction the sort direction for the first property
+         * @param propName1 the first property name to group by
+         * @param direction1 the sort direction for the first property
          * @param propName2 the second property name to group by
          * @param direction2 the sort direction for the second property
          * @param propName3 the third property name to group by
          * @param direction3 the sort direction for the third property
          * @return this Builder instance for method chaining
          * @throws IllegalArgumentException if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
-         *                                  block comment or an empty comma-separated item at the top level,
+         *                                  block comment, an empty comma-separated item at the top level, a leading SQL clause or
+         *                                  join connector, or a MySQL executable comment hiding a delimiter,
          *                                  if a direction is {@code null}, or if names repeat after stripping surrounding whitespace
-         *                                  and control padding. Pairs are checked in signature order before comparing names
-         *                                  case-sensitively (for example, {@code "a"} and {@code " a"} match)
+         *                                  and control padding. Pairs are validated and checked for duplicates incrementally in
+         *                                  signature order using case-sensitive comparison (for example, {@code "a"} and {@code " a"} match)
          */
-        public Builder groupBy(final String propName, final SortDirection direction, final String propName2, final SortDirection direction2,
+        public Builder groupBy(final String propName1, final SortDirection direction1, final String propName2, final SortDirection direction2,
                 final String propName3, final SortDirection direction3) {
-            addCondition(GroupBy.of(propName, direction, propName2, direction2, propName3, direction3));
+            addCondition(GroupBy.of(propName1, direction1, propName2, direction2, propName3, direction3));
 
             return this;
         }
@@ -2030,10 +2070,11 @@ public class Criteria extends AbstractCondition {
         public Builder having(final Condition condition) {
             N.checkArgNotNull(condition, cs.condition);
 
-            validateClauseCondition(condition, Operator.HAVING, "having");
+            final Operator op = condition.operator();
+            validateClauseCondition(condition, op, Operator.HAVING, "having");
 
-            if (condition.operator() == Operator.HAVING) {
-                addValidatedCondition(condition);
+            if (op == Operator.HAVING) {
+                addValidatedCondition(condition, op);
             } else if (condition.getClass() == SqlExpression.class) {
                 addCondition(new Having(condition, true));
             } else {
@@ -2252,10 +2293,11 @@ public class Criteria extends AbstractCondition {
         public Builder orderBy(final Condition condition) {
             N.checkArgNotNull(condition, cs.condition);
 
-            validateClauseCondition(condition, Operator.ORDER_BY, "orderBy");
+            final Operator op = condition.operator();
+            validateClauseCondition(condition, op, Operator.ORDER_BY, "orderBy");
 
-            if (condition.operator() == Operator.ORDER_BY) {
-                addValidatedCondition(condition);
+            if (op == Operator.ORDER_BY) {
+                addValidatedCondition(condition, op);
             } else if (condition.getClass() == SqlExpression.class) {
                 addCondition(new OrderBy(condition, true));
             } else {
@@ -2326,19 +2368,20 @@ public class Criteria extends AbstractCondition {
          * // SQL: ORDER BY priority DESC, createdDate ASC
          * }</pre>
          *
-         * @param propName the first property name to order by
-         * @param direction the sort direction for the first property
+         * @param propName1 the first property name to order by
+         * @param direction1 the sort direction for the first property
          * @param propName2 the second property name to order by
          * @param direction2 the sort direction for the second property
          * @return this Builder instance for method chaining
          * @throws IllegalArgumentException if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
-         *                                  block comment or an empty comma-separated item at the top level,
+         *                                  block comment, an empty comma-separated item at the top level, a leading SQL clause or
+         *                                  join connector, or a MySQL executable comment hiding a delimiter,
          *                                  if a direction is {@code null}, or if names repeat after stripping surrounding whitespace
-         *                                  and control padding. Pairs are checked in signature order before comparing names
-         *                                  case-sensitively (for example, {@code "a"} and {@code " a"} match)
+         *                                  and control padding. Pairs are validated and checked for duplicates incrementally in
+         *                                  signature order using case-sensitive comparison (for example, {@code "a"} and {@code " a"} match)
          */
-        public Builder orderBy(final String propName, final SortDirection direction, final String propName2, final SortDirection direction2) {
-            addCondition(OrderBy.of(propName, direction, propName2, direction2));
+        public Builder orderBy(final String propName1, final SortDirection direction1, final String propName2, final SortDirection direction2) {
+            addCondition(OrderBy.of(propName1, direction1, propName2, direction2));
 
             return this;
         }
@@ -2354,22 +2397,23 @@ public class Criteria extends AbstractCondition {
          * // SQL: ORDER BY category ASC, price DESC, name ASC
          * }</pre>
          *
-         * @param propName the first property name to order by
-         * @param direction the sort direction for the first property
+         * @param propName1 the first property name to order by
+         * @param direction1 the sort direction for the first property
          * @param propName2 the second property name to order by
          * @param direction2 the sort direction for the second property
          * @param propName3 the third property name to order by
          * @param direction3 the sort direction for the third property
          * @return this Builder instance for method chaining
          * @throws IllegalArgumentException if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
-         *                                  block comment or an empty comma-separated item at the top level,
+         *                                  block comment, an empty comma-separated item at the top level, a leading SQL clause or
+         *                                  join connector, or a MySQL executable comment hiding a delimiter,
          *                                  if a direction is {@code null}, or if names repeat after stripping surrounding whitespace
-         *                                  and control padding. Pairs are checked in signature order before comparing names
-         *                                  case-sensitively (for example, {@code "a"} and {@code " a"} match)
+         *                                  and control padding. Pairs are validated and checked for duplicates incrementally in
+         *                                  signature order using case-sensitive comparison (for example, {@code "a"} and {@code " a"} match)
          */
-        public Builder orderBy(final String propName, final SortDirection direction, final String propName2, final SortDirection direction2,
+        public Builder orderBy(final String propName1, final SortDirection direction1, final String propName2, final SortDirection direction2,
                 final String propName3, final SortDirection direction3) {
-            addCondition(OrderBy.of(propName, direction, propName2, direction2, propName3, direction3));
+            addCondition(OrderBy.of(propName1, direction1, propName2, direction2, propName3, direction3));
 
             return this;
         }
@@ -2479,7 +2523,8 @@ public class Criteria extends AbstractCondition {
          * @param limit the LIMIT condition (must not be {@code null}); its operator must be
          *             {@link Operator#LIMIT}, as supplied by the public {@link Limit} constructors
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code limit} is {@code null} or does not report the LIMIT operator
+         * @throws IllegalArgumentException if {@code limit} is {@code null}, does not report the LIMIT operator,
+        *         or has an invalid/uninitialized operand or a missing {@link Limit#countLiteral() count literal}
          */
         public Builder limit(final Limit limit) {
             N.checkArgNotNull(limit, cs.limit);
@@ -2771,14 +2816,142 @@ public class Criteria extends AbstractCondition {
 
             switch (conditionOperator) {
                 case LIMIT, ORDER_BY, GROUP_BY, HAVING, WHERE, UNION, UNION_ALL, INTERSECT, EXCEPT, MINUS, JOIN, LEFT_JOIN, RIGHT_JOIN, FULL_JOIN, CROSS_JOIN, INNER_JOIN, NATURAL_JOIN -> addValidatedCondition(
-                        requireConditionType(condition, expectedCriteriaConditionType(conditionOperator)));
+                        requireConditionType(condition, conditionOperator, expectedCriteriaConditionType(conditionOperator)), conditionOperator);
                 default -> {
-                    validateClauseCondition(condition, null, "add");
+                    validateClauseCondition(condition, conditionOperator, null, "add");
                     addPredicateToWhere(condition);
                 }
             }
 
             return this;
+        }
+
+        /**
+         * Removes all configured JOIN clauses from this builder.
+         *
+         * <p><b>Usage Examples:</b></p>
+         * <pre>{@code
+         * Criteria stripped = existing.toBuilder().clearJoins().build();
+         * }</pre>
+         *
+         * @return this Builder instance for method chaining
+         */
+        public Builder clearJoins() {
+            removeClausesByCategory(MASK_JOIN);
+
+            return this;
+        }
+
+        /**
+         * Removes any configured WHERE clause and any pending WHERE predicates accumulated via {@link #add(Condition)}.
+         *
+         * <p><b>Usage Examples:</b></p>
+         * <pre>{@code
+         * Criteria unfiltered = existing.toBuilder().clearWhere().build();
+         * }</pre>
+         *
+         * @return this Builder instance for method chaining
+         */
+        public Builder clearWhere() {
+            removeSingletonClause(MASK_WHERE);
+            pendingWherePredicates = null;
+            pendingPredicateChecks = null;
+
+            return this;
+        }
+
+        /**
+         * Removes any configured GROUP BY clause from this builder.
+         *
+         * <p><b>Usage Examples:</b></p>
+         * <pre>{@code
+         * Criteria ungrouped = existing.toBuilder().clearGroupBy().build();
+         * }</pre>
+         *
+         * @return this Builder instance for method chaining
+         */
+        public Builder clearGroupBy() {
+            removeSingletonClause(MASK_GROUP_BY);
+
+            return this;
+        }
+
+        /**
+         * Removes any configured HAVING clause from this builder.
+         *
+         * <p><b>Usage Examples:</b></p>
+         * <pre>{@code
+         * Criteria withoutHaving = existing.toBuilder().clearHaving().build();
+         * }</pre>
+         *
+         * @return this Builder instance for method chaining
+         */
+        public Builder clearHaving() {
+            removeSingletonClause(MASK_HAVING);
+
+            return this;
+        }
+
+        /**
+         * Removes all configured set-operation clauses ({@code UNION}, {@code UNION ALL}, {@code INTERSECT},
+         * {@code EXCEPT}, {@code MINUS}) from this builder.
+         *
+         * <p><b>Usage Examples:</b></p>
+         * <pre>{@code
+         * Criteria singleQuery = existing.toBuilder().clearSetOperations().build();
+         * }</pre>
+         *
+         * @return this Builder instance for method chaining
+         */
+        public Builder clearSetOperations() {
+            removeClausesByCategory(MASK_SET_OP);
+
+            return this;
+        }
+
+        /**
+         * Removes any configured ORDER BY clause from this builder. Useful with {@link Criteria#toBuilder()} when
+         * deriving a {@code COUNT(*)} criteria from a sorted query criteria.
+         *
+         * <p><b>Usage Examples:</b></p>
+         * <pre>{@code
+         * Criteria countCriteria = pagedCriteria.toBuilder().clearOrderBy().clearLimit().build();
+         * }</pre>
+         *
+         * @return this Builder instance for method chaining
+         */
+        public Builder clearOrderBy() {
+            removeSingletonClause(MASK_ORDER_BY);
+
+            return this;
+        }
+
+        /**
+         * Removes any configured LIMIT clause from this builder. Useful with {@link Criteria#toBuilder()} when
+         * deriving a {@code COUNT(*)} criteria from a paginated query criteria.
+         *
+         * <p><b>Usage Examples:</b></p>
+         * <pre>{@code
+         * Criteria countCriteria = pagedCriteria.toBuilder().clearOrderBy().clearLimit().build();
+         * }</pre>
+         *
+         * @return this Builder instance for method chaining
+         */
+        public Builder clearLimit() {
+            removeSingletonClause(MASK_LIMIT);
+
+            return this;
+        }
+
+        private void removeSingletonClause(final int category) {
+            final int index = indexOfClause(category);
+            if (index >= 0) {
+                conditions.remove(index);
+            }
+        }
+
+        private void removeClausesByCategory(final int category) {
+            conditions.removeIf(c -> validatedCategoryBit(c) == category);
         }
 
         /**
@@ -2873,14 +3046,15 @@ public class Criteria extends AbstractCondition {
          *
          * @param <T> the expected condition type
          * @param cond the condition to check
+         * @param operator the already-captured operator of {@code cond}, used in error messages
          * @param expectedType the condition type required for the condition's operator
          * @return {@code cond} cast to {@code expectedType}
          * @throws IllegalArgumentException if {@code cond} is not an instance of {@code expectedType}
          */
-        private static <T extends Condition> T requireConditionType(final Condition cond, final Class<T> expectedType) {
+        private static <T extends Condition> T requireConditionType(final Condition cond, final Operator operator, final Class<T> expectedType) {
             if (!expectedType.isInstance(cond)) {
                 throw new IllegalArgumentException(
-                        "Invalid condition for operator " + cond.operator() + ": expected " + expectedType.getSimpleName() + " but was " + typeName(cond));
+                        "Invalid condition for operator " + operator + ": expected " + expectedType.getSimpleName() + " but was " + typeName(cond));
             }
 
             return expectedType.cast(cond);
@@ -2895,31 +3069,40 @@ public class Criteria extends AbstractCondition {
          * {@code expectedOperator} and its type must be the clause implementation that operator requires.
          *
          * @param cond the condition to validate (must not be {@code null})
+         * @param condOp the captured operator of {@code cond}, read once by the caller
          * @param expectedOperator the operator of the target clause, or {@code null} when validating a non-routed predicate in {@code add()}
          * @param methodName the name of the calling builder method, used in error messages
          * @throws IllegalArgumentException if {@code cond} is a nested {@link Criteria}, uses an
          *         {@code ON}/{@code USING} operator, is an empty predicate, has an unterminated block comment,
          *         or is a clause condition whose operator or type does not match the target clause
          */
-        private void validateClauseCondition(final Condition cond, final Operator expectedOperator, final String methodName) {
+        private void validateClauseCondition(final Condition cond, final Operator condOp, final Operator expectedOperator, final String methodName) {
             if (cond instanceof Criteria) {
                 throw new IllegalArgumentException("Invalid condition for " + methodName + ": nested Criteria is not supported");
             }
 
             if (cond instanceof final SqlExpression expr) {
-                switch (classifySqlExpression(expr, expectedOperator)) {
+                if (isOnOrUsing(condOp)) {
+                    throw new IllegalArgumentException("Invalid condition for " + methodName + ": ON/USING conditions are not supported");
+                }
+                if (condOp == null || isClause(condOp) || isQuantifiedSubQueryOperator(condOp)) {
+                    final String actual = typeName(cond) + " with operator " + condOp;
+                    if (expectedOperator == null) {
+                        throw new IllegalArgumentException("Invalid condition for " + methodName + ": unsupported clause condition " + actual);
+                    }
+                    throw new IllegalArgumentException(
+                            "Invalid condition for " + methodName + ": expected " + expectedOperator + " or non-clause condition, but got " + actual);
+                }
+
+                // Read literal() once so a custom SqlExpression subclass cannot return different text to classification and diagnostics.
+                final String literal = expr.literal();
+                switch (classifySqlLiteral(literal, expectedOperator)) {
                     case SQL_EXPR_ON_OR_USING -> throw new IllegalArgumentException(
                             "Invalid condition for " + methodName + ": ON/USING conditions are not supported");
-                    case SQL_EXPR_EMPTY -> {
-                        // "/* x" is classified as tokenless before comment termination is checked; name the real defect.
-                        if (QueryUtil.hasUnterminatedBlockComment(expr.literal())) {
-                            throw Clause.unterminatedBlockCommentOperand(cond);
-                        }
-                        throw new IllegalArgumentException("Invalid condition for " + methodName + ": empty predicates are not supported");
-                    }
-                    case SQL_EXPR_UNTERMINATED_BLOCK_COMMENT -> throw Clause.unterminatedBlockCommentOperand(cond);
+                    case SQL_EXPR_EMPTY -> throw new IllegalArgumentException("Invalid condition for " + methodName + ": empty predicates are not supported");
+                    case SQL_EXPR_UNTERMINATED_BLOCK_COMMENT -> throw Clause.unterminatedBlockCommentOperand(cond, literal);
                     case SQL_EXPR_CLAUSE -> {
-                        final String actual = typeName(cond) + " \"" + expr.literal() + "\"";
+                        final String actual = typeName(cond) + " \"" + literal + "\"";
                         if (expectedOperator == null) {
                             throw new IllegalArgumentException("Invalid condition for " + methodName + ": unsupported clause condition " + actual
                                     + "; a raw expression must not begin with a clause keyword: pass only the clause body to the builder method for that clause");
@@ -2934,19 +3117,19 @@ public class Criteria extends AbstractCondition {
                 }
             }
 
-            if (isOnOrUsing(cond)) {
+            if (cond instanceof On || cond instanceof Using || isOnOrUsing(condOp)) {
                 throw new IllegalArgumentException("Invalid condition for " + methodName + ": ON/USING conditions are not supported");
             }
 
-            if (isClause(cond)) {
+            if (cond instanceof Clause || cond instanceof Join || isClause(condOp)) {
                 if (expectedOperator == null) {
                     throw new IllegalArgumentException(
-                            "Invalid condition for " + methodName + ": unsupported clause condition " + typeName(cond) + " with operator " + cond.operator());
+                            "Invalid condition for " + methodName + ": unsupported clause condition " + typeName(cond) + " with operator " + condOp);
                 }
 
-                if (cond.operator() != expectedOperator) {
+                if (condOp != expectedOperator) {
                     throw new IllegalArgumentException("Invalid condition for " + methodName + ": expected " + expectedOperator
-                            + " or non-clause condition, but got " + typeName(cond) + " with operator " + cond.operator());
+                            + " or non-clause condition, but got " + typeName(cond) + " with operator " + condOp);
                 }
 
                 if (!(cond instanceof Clause)) {
@@ -2987,10 +3170,10 @@ public class Criteria extends AbstractCondition {
                 conditions.add(cond);
             } else {
                 conditions.set(index, cond);
-                if (category == MASK_WHERE) {
-                    pendingWherePredicates = null;
-                    pendingPredicateChecks = null;
-                }
+            }
+            if (category == MASK_WHERE) {
+                pendingWherePredicates = null;
+                pendingPredicateChecks = null;
             }
         }
 
@@ -3004,6 +3187,11 @@ public class Criteria extends AbstractCondition {
          */
         private void addValidatedCondition(final Condition cond) {
             validateCriteriaCondition(cond);
+            addCondition(cond);
+        }
+
+        private void addValidatedCondition(final Condition cond, final Operator capturedOperator) {
+            validateCriteriaCondition(cond, capturedOperator);
             addCondition(cond);
         }
 
@@ -3022,9 +3210,11 @@ public class Criteria extends AbstractCondition {
          * @return a new Criteria instance
          * @throws IllegalArgumentException if a stored condition reports a null or non-clause operator,
          *         no longer matches the clause type required by its operator, duplicates a singleton clause, or
-         *         a clause operand has changed and no longer represents a valid predicate, expression or set-operation subquery
+         *         a join or clause operand has changed and no longer represents a valid predicate, expression,
+         *         join, or set-operation subquery
          */
         public Criteria build() {
+            Where materializedWhere = null;
             if (pendingWherePredicates != null) {
                 // Re-validate only custom/unstable predicates (stable built-ins were validated on add).
                 if (pendingPredicateChecks != null) {
@@ -3034,13 +3224,13 @@ public class Criteria extends AbstractCondition {
                 }
                 // Snapshot into a compact list and clear pending state via addCondition(Where), so a later
                 // add() cannot mutate an already published Criteria instance.
-                final And combined = new And(new ArrayList<>(pendingWherePredicates), true);
-                if (pendingPredicateChecks == null) {
-                    combined.markOperandsValidated();
-                }
-                addCondition(new Where(combined, true));
+                pendingWherePredicates.trimToSize();
+                final And combined = pendingPredicateChecks == null ? And.ofTrustedStableBuiltins(pendingWherePredicates)
+                        : new And(pendingWherePredicates, true);
+                materializedWhere = new Where(combined, true);
+                addCondition(materializedWhere);
             }
-            return new Criteria(this.selectModifier, conditions);
+            return new Criteria(this.selectModifier, conditions, true, materializedWhere);
         }
     }
 }

@@ -606,6 +606,20 @@ public class OnTest extends TestBase {
         assertEquals("ON a.id = b.id", singleOn.toSql(NamingPolicy.NO_CHANGE));
     }
 
+    @Test
+    void testDeepReviewSymmetricLeftPropNameValidationAndFastPath() {
+        // JOU-F2 & JOU-F6: leftPropName is validated symmetrically with rightPropName (rejecting leading clauses,
+        // ON/USING connectors, and executable comments hiding delimiters).
+        for (final String badLeft : List.of("ON a.id", "USING (id)", "WHERE a.id", "GROUP BY a.id", "ORDER BY a.id", "a.id /*! -- */", "a.id /*! ' */")) {
+            assertThrows(IllegalArgumentException.class, () -> new On(badLeft, "b.id"), badLeft);
+            assertThrows(IllegalArgumentException.class, () -> new On(Map.of(badLeft, "b.id")), badLeft);
+        }
+
+        // JOU-F9: valid simple qualified identifiers take the fast path; qualified keyword columns stay accepted.
+        assertEquals("ON orders.user_id = users.id", new On("orders.userId", "users.id").toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("ON t.where = u.on", new On("t.where", "u.on").toSql(NamingPolicy.NO_CHANGE));
+    }
+
     private static final class TestComposableWrapper extends ComposableCell {
         TestComposableWrapper(final Condition condition) {
             super(Operator.NOT, condition);

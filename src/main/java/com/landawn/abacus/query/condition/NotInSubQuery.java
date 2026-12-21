@@ -95,9 +95,11 @@ public class NotInSubQuery extends AbstractInSubQuery {
     }
 
     /**
-     * Creates a NOT IN subquery condition for multiple properties.
+     * Creates a NOT IN subquery condition for one or more properties.
      * Use this constructor for composite key checks or when multiple columns need to be
      * excluded by the subquery results. The subquery must return the same number of columns in the same order.
+     * A single-element {@code propNames} collection is accepted and is equivalent to
+     * {@link #NotInSubQuery(String, SubQuery)} (rendering {@code prop NOT IN (...)} without outer column parentheses).
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code

@@ -132,7 +132,8 @@ public class Not extends ComposableCell {
      *             {@link OrderBy}, or a {@link Join}), an {@code ON}/{@code USING} connector, a {@link SqlExpression} whose text begins with a
      *             SQL clause keyword or with {@code ON}/{@code USING}, an {@code ANY}/{@code ALL}/{@code SOME}
      *             quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted),
-     *             a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment.
+     *             a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment,
+     *             or if the condition tree contains a cycle.
      *             An empty {@link Junction} is accepted and negates its Boolean identity (for example {@code NOT (1 = 1)})
      */
     public Not(final Condition condition) {

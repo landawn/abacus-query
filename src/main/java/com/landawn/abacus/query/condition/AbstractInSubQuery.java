@@ -332,7 +332,9 @@ public abstract class AbstractInSubQuery extends ComposableCondition {
                         + subQueryString + SK.PARENTHESIS_R;
             }
 
-            final StringBuilder sb = new StringBuilder(16 + (size << 4) + subQueryString.length());
+            final long estimatedCapacity = 16L + ((long) size << 4) + subQueryString.length();
+            final int initialCapacity = estimatedCapacity > Integer.MAX_VALUE - 8 ? 16 : (int) estimatedCapacity;
+            final StringBuilder sb = new StringBuilder(initialCapacity);
             sb.append(SK._PARENTHESIS_L);
 
             int i = 0;

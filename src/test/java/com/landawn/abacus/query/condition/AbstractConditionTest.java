@@ -2510,4 +2510,133 @@ public class AbstractConditionTest extends TestBase {
         assertEquals(List.of(), AbstractCondition.snapshotPredicate(subclass, "WHERE", null).parameters());
         assertEquals(List.of(2), AbstractCondition.snapshotPredicate(and, "WHERE", null).parameters());
     }
+
+    @Test
+    void testDeepReviewConditionCoreFixes() {
+        // CC-F1: Exists/NotExists subclasses with cycles, non-SubQuery/uninitialized operands, or mismatched operators.
+        final SubQuery validSq = new SubQuery("SELECT 1");
+        final Exists cyclicExists = new Exists(validSq) {
+            @Override
+            public Condition condition() {
+                return this;
+            }
+        };
+        assertThrows(IllegalArgumentException.class, () -> AbstractCondition.containsNonPredicateComponent(cyclicExists));
+        assertThrows(IllegalArgumentException.class, () -> AbstractCondition.snapshotPredicate(cyclicExists, "WHERE", null));
+
+        final Exists badOperandExists = new Exists(validSq) {
+            @Override
+            public Condition condition() {
+                return new Equal("a", 1);
+            }
+        };
+        assertTrue(AbstractCondition.containsNonPredicateComponent(badOperandExists));
+        assertThrows(IllegalArgumentException.class, () -> AbstractCondition.snapshotPredicate(badOperandExists, "WHERE", null));
+
+        final NotExists uninitSqNotExists = new NotExists(validSq) {
+            @Override
+            public Condition condition() {
+                return new SubQuery();
+            }
+        };
+        assertTrue(AbstractCondition.containsNonPredicateComponent(uninitSqNotExists));
+        assertThrows(IllegalArgumentException.class, () -> AbstractCondition.snapshotPredicate(uninitSqNotExists, "WHERE", null));
+
+        final Exists wrongOpExists = new Exists(validSq) {
+            @Override
+            public Operator operator() {
+                return Operator.EQUAL;
+            }
+        };
+        assertTrue(AbstractCondition.containsNonPredicateComponent(wrongOpExists));
+        assertThrows(IllegalArgumentException.class, () -> AbstractCondition.snapshotPredicate(wrongOpExists, "WHERE", null));
+
+        final SubQuery[] swapped = { validSq };
+        final Exists dynamicExists = new Exists(validSq) {
+            @Override
+            public Condition condition() {
+                return swapped[0];
+            }
+        };
+        final Condition snapExists = AbstractCondition.snapshotPredicate(dynamicExists, "WHERE", null);
+        swapped[0] = new SubQuery("SELECT 2");
+        assertEquals("EXISTS (SELECT 1)", snapExists.toSql(NamingPolicy.NO_CHANGE));
+
+        // CC-F2 & MCS-F2: OrderBy/GroupBy reject multi-token leading clauses and delimiter-hiding executable comments
+        // while accepting bare keyword-named columns uniformly across explicit dialects.
+        for (final String badSort : List.of("ORDER BY id", "WHERE x = 1", "LIMIT 10", "ON a = b", "USING (id)", "a /*!50000 '*/")) {
+            assertThrows(IllegalArgumentException.class, () -> new OrderBy(badSort), badSort);
+            assertThrows(IllegalArgumentException.class, () -> new OrderBy(badSort, SortDirection.DESC), badSort);
+            assertThrows(IllegalArgumentException.class, () -> new OrderBy(List.of(badSort)), badSort);
+            assertThrows(IllegalArgumentException.class, () -> new OrderBy(Map.of(badSort, SortDirection.ASC)), badSort);
+            assertThrows(IllegalArgumentException.class, () -> new GroupBy(badSort), badSort);
+            assertThrows(IllegalArgumentException.class, () -> new GroupBy(badSort, SortDirection.ASC), badSort);
+        }
+        for (final String bareKeywordCol : List.of("where", "on", "offset", "limit")) {
+            final OrderBy ob = new OrderBy(bareKeywordCol, SortDirection.DESC);
+            assertEquals("ORDER BY " + bareKeywordCol + " DESC", ob.toSql(NamingPolicy.NO_CHANGE));
+            assertEquals("SELECT id FROM t ORDER BY " + bareKeywordCol + " DESC",
+                    com.landawn.abacus.query.Dsl.PSC.select("id").from("t").append(ob).build().query());
+            final com.landawn.abacus.query.Dsl pg = com.landawn.abacus.query.Dsl.forDialect(
+                    com.landawn.abacus.query.SqlDialect.builder().productInfo(com.landawn.abacus.query.SqlDialect.ProductInfo.of("PostgreSQL")).build());
+            assertEquals("SELECT id FROM t ORDER BY " + bareKeywordCol + " DESC", pg.select("id").from("t").append(ob).build().query());
+        }
+
+        // CC-F3: Junction subclass overriding operator() to non-AND/OR rejected.
+        final Junction badJunction = new Junction(Operator.AND, Filters.eq("a", 1)) {
+            @Override
+            public Operator operator() {
+                return Operator.EQUAL;
+            }
+        };
+        assertTrue(AbstractCondition.containsNonPredicateComponent(badJunction));
+        assertThrows(IllegalArgumentException.class, () -> AbstractCondition.snapshotPredicate(badJunction, "WHERE", null));
+
+        // CC-F4: hasClauseOperand depth clamp and ':' operator handling in scalar/sort-key positions.
+        assertThrows(IllegalArgumentException.class, () -> Filters.eq("x", SqlExpression.of("OFFSET +5) ROWS")));
+        assertThrows(IllegalArgumentException.class, () -> Filters.eq("x", SqlExpression.of("LIMIT (1)) OFFSET 10")));
+        assertEquals("x = offset + a :: rows", Filters.eq("x", SqlExpression.of("offset + a :: rows")).toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("ORDER BY offset + a :: rows", new OrderBy("offset + a :: rows").toSql(NamingPolicy.NO_CHANGE));
+
+        // CC-F5: validateScalarExpression with null argumentName and plain UnaryOperator preparer.
+        final IllegalArgumentException nullNameBad = assertThrows(IllegalArgumentException.class,
+                () -> AbstractCondition.validateScalarExpression(SqlExpression.of("WHERE x = 1"), null));
+        assertTrue(nullNameBad.getMessage().startsWith("expr"), nullNameBad.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> AbstractCondition.snapshotPredicate(SqlExpression.of("a /* open"), "WHERE", s -> s));
+
+        // CC-F6: "/* unclosed" reports unterminated block comment (not comment-only) everywhere.
+        final IllegalArgumentException propEx = assertThrows(IllegalArgumentException.class, () -> AbstractCondition.checkPropName("/* unclosed"));
+        assertTrue(propEx.getMessage().contains("unterminated block comment"), propEx.getMessage());
+        final IllegalArgumentException scalarEx = assertThrows(IllegalArgumentException.class,
+                () -> AbstractCondition.validateScalarExpression(SqlExpression.of("/* unclosed"), "value"));
+        assertTrue(scalarEx.getMessage().contains("unterminated block comment"), scalarEx.getMessage());
+        final IllegalArgumentException snapEx = assertThrows(IllegalArgumentException.class,
+                () -> AbstractCondition.snapshotPredicate(SqlExpression.of("/* unclosed"), "WHERE", null));
+        assertTrue(snapEx.getMessage().contains("unterminated block comment"), snapEx.getMessage());
+
+        // CC-F8 & CC-F10: 2/3-pair duplicate check reports propName2 after validating direction2; huge-size collection safely clamped.
+        final IllegalArgumentException nullDirBeforeDup = assertThrows(IllegalArgumentException.class,
+                () -> AbstractCondition.createSortSpec("a", SortDirection.ASC, " a", null));
+        assertTrue(nullDirBeforeDup.getMessage().contains("SortDirection"), nullDirBeforeDup.getMessage());
+        final IllegalArgumentException dupPadded = assertThrows(IllegalArgumentException.class,
+                () -> AbstractCondition.createSortSpec("a", SortDirection.ASC, " a", SortDirection.DESC));
+        assertEquals("Duplicate property name:  a", dupPadded.getMessage());
+
+        final java.util.AbstractCollection<String> hugeReportedSize = new java.util.AbstractCollection<>() {
+            private final List<String> backing = List.of("a", "b");
+
+            @Override
+            public java.util.Iterator<String> iterator() {
+                return backing.iterator();
+            }
+
+            @Override
+            public int size() {
+                return Integer.MAX_VALUE;
+            }
+        };
+        assertEquals("ORDER BY a, b", new OrderBy(hugeReportedSize).toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("a, b", AbstractCondition.createSortSpec("a", "b"));
+        assertEquals("a DESC", AbstractCondition.createSortSpec(List.of("a"), SortDirection.DESC));
+    }
 }

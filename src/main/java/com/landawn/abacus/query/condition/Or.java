@@ -18,6 +18,7 @@ import java.util.Collection;
 import java.util.List;
 
 import com.landawn.abacus.annotation.Internal;
+import com.landawn.abacus.query.cs;
 import com.landawn.abacus.util.N;
 
 /**
@@ -113,7 +114,7 @@ public class Or extends Junction {
      *             {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as
      *             {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery},
      *             a {@link SqlExpression} whose text begins with a recognized clause (such as {@code WHERE}) or with {@code ON}/{@code USING},
-     *             or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
+     *             or a {@link SqlExpression} with no SQL tokens or an unterminated block comment, or if the condition tree contains a cycle
      */
     public Or(final Condition... conditions) {
         super(Operator.OR, conditions);
@@ -153,7 +154,7 @@ public class Or extends Junction {
      *             {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as
      *             {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery},
      *             a {@link SqlExpression} whose text begins with a recognized clause (such as {@code WHERE}) or with {@code ON}/{@code USING},
-     *             or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
+     *             or a {@link SqlExpression} with no SQL tokens or an unterminated block comment, or if the condition tree contains a cycle
      */
     public Or(final Collection<? extends Condition> conditions) {
         super(Operator.OR, conditions);
@@ -185,10 +186,24 @@ public class Or extends Junction {
      */
     @Internal
     public static Or ofValidated(final List<? extends Condition> validatedConditions) {
-        N.checkArgNotNull(validatedConditions, "conditions");
-        checkTrustedOperands(validatedConditions);
+        N.checkArgNotNull(validatedConditions, cs.conditions);
+        final List<? extends Condition> list = ensureRandomAccess(validatedConditions);
+        final boolean allStable = checkTrustedOperands(list);
+        final Or result = new Or(list, true);
+        if (allStable) {
+            result.setOperandsValidated();
+        }
+        return result;
+    }
+
+    /**
+     * Package-private fast path for callers that already own a {@link java.util.RandomAccess} list containing
+     * exclusively freshly created exact built-in stable predicates (such as {@link NamedProperty#equalsAny}),
+     * avoiding redundant O(N) operand scans and {@code STABLE_PREDICATES} lookups.
+     */
+    static Or ofTrustedStableBuiltins(final List<? extends Condition> validatedConditions) {
         final Or result = new Or(validatedConditions, true);
-        result.markOperandsValidated();
+        result.setOperandsValidated();
         return result;
     }
 
@@ -240,7 +255,7 @@ public class Or extends Junction {
      *             {@link SqlExpression} whose text begins with a recognized clause (such as {@code WHERE}) or with {@code ON}/{@code USING}, an
      *             {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as
      *             {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens
-     *             or an unterminated block comment
+     *             or an unterminated block comment, or if the condition tree contains a cycle
      */
     @Override
     public Or or(final Condition condition) {

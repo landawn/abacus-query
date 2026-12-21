@@ -21,6 +21,7 @@ import static com.landawn.abacus.query.SqlParser.matchesAsciiKeyword;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -412,6 +413,7 @@ public final class ParsedSql {
         // Preserve a block comment immediately after '/', where H2 would begin a line comment.
         final boolean mayHoldDoubleSlashBlockOpener = mayHoldDoubleSlashComment && this.sql.indexOf("//*", firstDoubleSlash) >= 0;
         final boolean mayHoldHashOperator = firstHash >= 0;
+        final boolean mayHoldDashComment = this.sql.indexOf("--") >= 0;
         // A quote left open by the comment reading can close a literal in the XOR reading.
         // Check the final token once, even if many retained lines contain contractions.
         final boolean allowHashContractions = mayHoldHashOperator && !endsWithOpenString(words.getLast());
@@ -423,6 +425,8 @@ public final class ParsedSql {
         int[] tokenSourceOffsets = null;
         SqlParser.QuoteScanMemo hashQuotes = null;
         int lastBlockClose = -2;
+        int lastMarkerShape = -2;
+        BitSet incompletePostgresSuffixes = null;
         // The end of the source text emitted as written after such a '/', so the tail rule below never emits it twice.
         int sourceKeptThrough = 0;
         // Whether the previous non-comment, non-space token ended a string literal, so a line break
@@ -467,6 +471,39 @@ public final class ParsedSql {
                                     + " Move the quoted text or block comment off the '#' line in: " + this.sql);
                         }
                     }
+                    if (allowHashContractions && lastMarkerShape != -1 && i + 1 < size) {
+                        // Even when the MySQL reading ends cleanly (including when a later unclosed delimiter on the
+                        // same '#' line has no closer in the SQL, or a trailing "-- '" restores single-quote parity),
+                        // a prose contraction on a '#' line can still open a PostgreSQL multiline literal that swallows
+                        // or exposes later parameters.
+                        final int contractionOpen = openHashLineRegion(word, false);
+                        if (contractionOpen >= 0 && word.charAt(contractionOpen) == '\'') {
+                            // Locate the last potential binding only once. Without markers there is no
+                            // need to align the tokens or examine further contractions in this statement.
+                            if (lastMarkerShape == -2) {
+                                lastMarkerShape = lastParameterMarkerShape(this.sql);
+                            }
+                            if (lastMarkerShape >= 0 && tokenSourceOffsets == null) {
+                                tokenSourceOffsets = sourceOffsetsForGaps(this.sql, words, mayHoldDoubleSlashBlockOpener);
+                            }
+                            final int offset = tokenSourceOffsets == null || tokenSourceOffsets.length == 0 ? -1 : tokenSourceOffsets[i];
+                            final int close = offset >= 0 && offset + contractionOpen <= lastMarkerShape
+                                    ? SqlParser.quotedTokenEndIndex(this.sql, offset + contractionOpen + 1, '\'', false)
+                                    : this.sql.length();
+                            if (close < this.sql.length()) {
+                                if (incompletePostgresSuffixes == null) {
+                                    incompletePostgresSuffixes = new BitSet();
+                                }
+                                if (hashQuotes == null) {
+                                    hashQuotes = new SqlParser.QuoteScanMemo();
+                                }
+                                if (isPostgresLexicallyComplete(this.sql, close + 1, incompletePostgresSuffixes, hashQuotes)) {
+                                    throw new IllegalArgumentException("Ambiguous '#' line with a quote or block comment continuing onto the next line."
+                                            + " Move the quoted text or block comment off the '#' line in: " + this.sql);
+                                }
+                            }
+                        }
+                    }
 
                     if (hasTextAfterLoneCarriageReturn(word)) {
                         throw new IllegalArgumentException("Ambiguous '#' line ended by a lone carriage return: MySQL reads a '#' comment up to the next"
@@ -479,14 +516,14 @@ public final class ParsedSql {
                                 + " after SQL text as a line comment, PostgreSQL as the XOR operator, so the marker would be bound under one reading"
                                 + " only. Move the marker off the '#' line in: " + this.sql);
                     }
-                } else if (word.startsWith("--") && word.endsWith("\r") && word.indexOf('\r') == word.length() - 1) {
+                } else if (mayHoldDashComment && word.startsWith("--") && word.endsWith("\r") && word.indexOf('\r') == word.length() - 1) {
                     // A retained compact dash token ending at a lone CR has no later LF. SQLite still reads the
                     // entire suffix as a comment. Remember the first such boundary and let the regular scanners
                     // distinguish bindings from quoted text, casts and operators without rescanning the suffix.
                     if (countAtCompactDashCr < 0) {
                         countAtCompactDashCr = paramCount;
                     }
-                } else if (word.startsWith("--") && hasTextAfterLoneCarriageReturn(word)) {
+                } else if (mayHoldDashComment && word.startsWith("--") && hasTextAfterLoneCarriageReturn(word)) {
                     // The tokenizer keeps a "--" line ended by a lone CR with text after it through the next LF (see
                     // SqlParser.tokenizeForRebuild): dropping or keeping that text would each match only some databases.
                     throw new IllegalArgumentException("Ambiguous '--' line comment ended by a lone carriage return: MySQL, MariaDB, SQLite and"
@@ -925,7 +962,8 @@ public final class ParsedSql {
                     }
 
                     // A retained compact dash comment or '#' line owns its terminator, so no whitespace token resets the next line.
-                    if ((word.startsWith("--") || word.startsWith("#")) && (word.endsWith("\n") || word.endsWith("\r")) && isCommentOrSpaceToken(word)) {
+                    if ((mayHoldDashComment && word.startsWith("--") || mayHoldHashOperator && word.startsWith("#"))
+                            && (word.endsWith("\n") || word.endsWith("\r")) && isCommentOrSpaceToken(word)) {
                         lineHoldsDialectLineComment = false;
                     } else if (!opensDoubleSlashComment && !lineHoldsDialectLineComment) {
                         lineHoldsDialectLineComment = mayHoldDoubleSlashComment
@@ -1066,6 +1104,9 @@ public final class ParsedSql {
         }
 
         final int size = names.size();
+        if (size == 1) {
+            return ImmutableList.of(names.getFirst());
+        }
         if (size >= 32) {
             // One repeated binding needs only its name and the number of occurrences.
             final String first = names.getFirst();
@@ -1093,7 +1134,7 @@ public final class ParsedSql {
             }
         }
 
-        // The initial capacity is two; a singleton's one spare reference does not warrant another array.
+        // Avoid trimming a two-element list whose initial capacity is already 2.
         if (size > 2) {
             names.trimToSize();
         }
@@ -1567,7 +1608,7 @@ public final class ParsedSql {
             // array, then give each caller its own copy for any leading-whitespace adjustments.
             positionalParameterOffsets = offsets;
         }
-        return offsets.clone();
+        return offsets.length == 0 ? N.EMPTY_INT_ARRAY : offsets.clone();
     }
 
     /**
@@ -1640,7 +1681,7 @@ public final class ParsedSql {
                 continue;
             }
 
-            cursor = locateToken(sql, word, cursor);
+            cursor = locateToken(sql, word, i + 1 < size ? words.get(i + 1) : null, cursor);
 
             if (cursor < 0) {
                 return null; // NOSONAR - documented sentinel, checked by positionalParameterOffsets()
@@ -1669,7 +1710,7 @@ public final class ParsedSql {
      *
      * @return the token's offset in {@code sql}, or {@code -1} if it cannot be located
      */
-    private static int locateToken(final String sql, final String word, int cursor) {
+    private static int locateToken(final String sql, final String word, final String nextWord, int cursor) {
         final int len = sql.length();
 
         while (true) {
@@ -1683,9 +1724,16 @@ public final class ParsedSql {
             // tokenizer discarded: "/" and "-" are prefixes of the "/*" and "--" openers, so matching them
             // first would skip the comment skipping below and resolve the markers inside the comment. A
             // retained comment starts with an opener itself, so it still matches here. In "##{key}"
-            // and "#@temp" the first '#' is a separate token and must not match an earlier hash comment.
-            if ((sql.startsWith(word, cursor) || isUnterminatedHashLineAt(sql, word, cursor)) && (!startsWithCommentOpener(sql, cursor)
-                    || (startsWithCommentOpener(word, 0) && (!"#".equals(word) || sql.startsWith("##{", cursor) || sql.startsWith("#@", cursor))))) {
+            // and "#@temp" the first '#' is a separate token and must match only the same adjacent token,
+            // never an earlier discarded hash comment that happens to begin with "##{" or "#@".
+            if ((sql.startsWith(word, cursor) || isUnterminatedHashLineAt(sql, word, cursor))
+                    && (!startsWithCommentOpener(sql, cursor)
+                            || (startsWithCommentOpener(word, 0)
+                                    && (!"#".equals(word)
+                                            || nextWord != null
+                                                    && (nextWord.startsWith(LEFT_OF_IBATIS_NAMED_PARAMETER) && sql.startsWith("##{", cursor)
+                                                            || nextWord.startsWith("@") && sql.startsWith("#@", cursor))
+                                                    && sql.startsWith(nextWord, cursor + 1))))) {
                 return cursor;
             }
 
@@ -1847,6 +1895,69 @@ public final class ParsedSql {
     }
 
     /**
+     * Checks whether {@code sql} from {@code start} through the end has no unclosed PostgreSQL quote,
+     * dollar-quoted literal, or nested block comment.
+     */
+    private static boolean isPostgresLexicallyComplete(final String sql, final int start, final BitSet incompleteSuffixes,
+            final SqlParser.QuoteScanMemo quotes) {
+        int dollarBoundary = -1;
+
+        for (int i = start, len = sql.length(); i < len; i++) {
+            final char ch = sql.charAt(i);
+            // Every completed scan aborts the parse, so any earlier scan reaching this same SQL
+            // position failed. Only memoize outside quotes/comments. An adjacent dollar quote
+            // immediately after a closing tag has different opener rules at that position.
+            if (i != dollarBoundary || ch != '$') {
+                if (incompleteSuffixes.get(i)) {
+                    return false;
+                }
+                incompleteSuffixes.set(i);
+            }
+            if (ch == '\'' || ch == '"') {
+                final int close = SqlParser.quotedTokenEndIndex(sql, i + 1, ch, ch == '\'' && SqlParser.isSqlEscapeStringPrefix(sql, i));
+                if (close >= len) {
+                    return false;
+                }
+                i = close;
+            } else if (ch == '$') {
+                final int after = quotes.postgresDollarEnd(sql, i, i == dollarBoundary);
+                if (after < 0) {
+                    return false;
+                }
+                if (after > 0) {
+                    dollarBoundary = after;
+                    i = after - 1;
+                }
+            } else if (ch == '/' && i + 1 < len && sql.charAt(i + 1) == '*') {
+                final int after = quotes.nestedCommentEnd(sql, i);
+                if (after < 0) {
+                    return false;
+                }
+                i = after - 1;
+            } else if (ch == '-' && i + 1 < len && sql.charAt(i + 1) == '-') {
+                i += 2;
+                while (i < len && sql.charAt(i) != '\n' && sql.charAt(i) != '\r') {
+                    i++;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    /** Last potential {@code ?}, <code>#{</code> or {@code :name} marker, before interpreting quotes and comments. */
+    private static int lastParameterMarkerShape(final String sql) {
+        final int last = Math.max(sql.lastIndexOf('?'), sql.lastIndexOf(LEFT_OF_IBATIS_NAMED_PARAMETER));
+        for (int k = sql.lastIndexOf(_PREFIX_OF_NAMED_PARAMETER, sql.length() - 2); k > last; k = sql.lastIndexOf(_PREFIX_OF_NAMED_PARAMETER, k - 1)) {
+            if (isNamedParameterIdentifierStart(sql.codePointAt(k + 1)) && (k == 0 || isNamedParameterStartAfter(sql.codePointBefore(k)))) {
+                return k;
+            }
+        }
+
+        return last;
+    }
+
+    /**
      * Whether a kept {@code '#'} or {@code --} line holds a lone carriage return (one not followed by a line feed) with
      * anything but whitespace and comments every reading ends before the line feed after it (see
      * {@code SqlParser.holdsOnlyCommentsUpTo}): text MySQL (and, for {@code --}, SQLite and CockroachDB) reads as part
@@ -1893,7 +2004,7 @@ public final class ParsedSql {
                 continue;
             }
 
-            cursor = locateToken(sql, word, cursor);
+            cursor = locateToken(sql, word, i + 1 < size ? words.get(i + 1) : null, cursor);
 
             if (cursor < 0) {
                 return null; // NOSONAR - the caller then keeps the collapsed form
@@ -2103,6 +2214,12 @@ public final class ParsedSql {
 
                 while (start < len && sql.charAt(start) != '\n' && sql.charAt(start) != '\r') {
                     start++;
+                }
+
+                // A lone CR ends a '--' comment on some dialects while MySQL, SQLite, and CockroachDB continue
+                // through the next LF, so defer lone-CR leading comments to the tokenizer and ambiguity guard.
+                if (start < len && sql.charAt(start) == '\r' && (start + 1 >= len || sql.charAt(start + 1) != '\n')) {
+                    return 0;
                 }
             } else if (ch == '/' && start + 1 < len && sql.charAt(start + 1) == '*') {
                 final int close = sql.indexOf("*/", start + 2);
@@ -2334,7 +2451,7 @@ public final class ParsedSql {
         if (opWord.length() > 1) {
             // Glued form: the tokenizer emits "{call" / "{CALL", or a return slot glued to the brace
             // ("{:result", "{#{result,"), as one word.
-            if ("CALL".equalsIgnoreCase(keywordPart(opWord.substring(1)))) {
+            if (equalsAsciiIgnoreCase(keywordPart(opWord.substring(1)), "CALL")) {
                 return "CALL";
             }
 
@@ -2346,7 +2463,7 @@ public final class ParsedSql {
                 return null;
             }
 
-            if ("CALL".equalsIgnoreCase(keywordPart(words.get(idx)))) {
+            if (equalsAsciiIgnoreCase(keywordPart(words.get(idx)), "CALL")) {
                 return "CALL";
             }
 
@@ -2362,7 +2479,7 @@ public final class ParsedSql {
 
         idx = nextNonCommentWord(words, idx + 1);
 
-        return idx >= 0 && "CALL".equalsIgnoreCase(keywordPart(words.get(idx))) ? "CALL" : null;
+        return idx >= 0 && equalsAsciiIgnoreCase(keywordPart(words.get(idx)), "CALL") ? "CALL" : null;
     }
 
     /**
@@ -2540,17 +2657,46 @@ public final class ParsedSql {
         final IntList tokenIndexes = new IntList();
         final IntList tokenOffsets = new IntList();
 
-        for (int i = 0; i < words.size(); i++) {
+        for (int i = 0, size = words.size(); i < size; i++) {
             final String word = words.get(i);
 
             final byte kind = bracketKinds == null ? 0 : bracketKinds[i];
-            if (word.indexOf('[') < 0 || isCommentOrSpaceToken(word) || kind == QUALIFIED_BRACKET || kind != CHAINED_SUBSCRIPT && isQuotedToken(word)) {
+            if (isCommentOrSpaceToken(word) || kind == QUALIFIED_BRACKET || kind != CHAINED_SUBSCRIPT && isQuotedToken(word)) {
                 continue;
             }
 
-            for (final int opening : unambiguousSubscriptOpenings(word)) {
-                tokenIndexes.add(i);
-                tokenOffsets.add(opening);
+            if (word.indexOf('[') >= 0) {
+                for (final int opening : unambiguousSubscriptOpenings(word, 0)) {
+                    tokenIndexes.add(i);
+                    tokenOffsets.add(opening);
+                }
+            }
+
+            // A split MyBatis binding ("#{ a[0][1] }", "#{a[0][1]}") spans tokens whose interior brackets belong
+            // to the OGNL property path rather than SQL subscripts. Skip continuation tokens, inspecting only any
+            // SQL subscript suffix glued after a closing '}' (e.g. "#{ a[0] }[1]").
+            if (word.indexOf(LEFT_OF_IBATIS_NAMED_PARAMETER) >= 0 && endsInUnclosedIbatisMarker(word)) {
+                while (i + 1 < size) {
+                    final String next = words.get(++i);
+                    final int braceIndex = findIbatisContinuationClosingBraceIndex(next);
+
+                    if (braceIndex == MALFORMED_IBATIS_MARKER) {
+                        break;
+                    }
+
+                    if (braceIndex >= 0) {
+                        if (next.indexOf('[', braceIndex + 1) >= 0) {
+                            for (final int opening : unambiguousSubscriptOpenings(next, braceIndex + 1)) {
+                                tokenIndexes.add(i);
+                                tokenOffsets.add(opening);
+                            }
+                        }
+
+                        if (!endsInUnclosedIbatisMarker(next, braceIndex + 1)) {
+                            break;
+                        }
+                    }
+                }
             }
         }
 
@@ -2567,19 +2713,22 @@ public final class ParsedSql {
         return offsets;
     }
 
-    /** Collects bracket openers only when both supported quote readings agree throughout the token. */
-    private static int[] unambiguousSubscriptOpenings(final String token) {
+    /** Collects bracket openers from {@code fromIndex} only when both supported quote readings agree throughout the scanned suffix. */
+    private static int[] unambiguousSubscriptOpenings(final String token, final int fromIndex) {
         final IntList openings = new IntList();
         int bracketDepth = 0;
         final SqlParser.QuoteScanMemo quotes = SqlParser.quoteMemoFor(token);
-        final boolean mayEscapeQuote = token.contains("\\'");
+        final boolean mayEscapeQuote = token.indexOf("\\'", fromIndex) >= 0;
+        int dollarBoundary = -1;
 
-        for (int index = 0, len = token.length(); index < len; index++) {
+        for (int index = fromIndex, len = token.length(); index < len; index++) {
             final char ch = token.charAt(index);
 
             if (ch == '$') {
-                final int after = SqlParser.parameterDollarQuoteEnd(token, index, quotes);
+                final int after = index == dollarBoundary ? SqlParser.parameterDollarQuoteEndAtBoundary(token, index, quotes)
+                        : SqlParser.parameterDollarQuoteEnd(token, index, quotes);
                 if (after > 0) {
+                    dollarBoundary = after;
                     index = after - 1;
                 }
             } else if (isQuoteChar(ch)) {
@@ -2604,7 +2753,7 @@ public final class ParsedSql {
                 }
                 index = closing;
             } else if (ch == '[') {
-                if (bracketDepth == 0 && startsBracketQuotedIdentifierSuffix(token, index)) {
+                if (bracketDepth == 0 && (startsBracketQuotedIdentifierSuffix(token, index) || (index > 0 && !SqlParser.isGluedSubscript(token, index)))) {
                     break;
                 }
                 openings.add(index);
@@ -2663,6 +2812,23 @@ public final class ParsedSql {
                     kinds = new byte[size];
                 }
                 kinds[i] = chainIsOpen ? CHAINED_SUBSCRIPT : QUALIFIED_BRACKET;
+            } else if (token.indexOf(LEFT_OF_IBATIS_NAMED_PARAMETER) >= 0 && !isQuotedToken(token) && endsInUnclosedIbatisMarker(token)) {
+                // Skip continuation tokens inside a split MyBatis marker ("#{a[0][1]}", "#{ a[0] [1] }") so its
+                // OGNL brackets never open or continue a SQL subscript chain; inspect only a suffix glued after '}'.
+                chainIsOpen = false;
+                while (i + 1 < size) {
+                    final String next = words.get(++i);
+                    final int braceIndex = findIbatisContinuationClosingBraceIndex(next);
+
+                    if (braceIndex == MALFORMED_IBATIS_MARKER) {
+                        break;
+                    }
+
+                    if (braceIndex >= 0 && !endsInUnclosedIbatisMarker(next, braceIndex + 1)) {
+                        chainIsOpen = isIdentifierGluedSubscriptToken(next, braceIndex + 1);
+                        break;
+                    }
+                }
             } else {
                 chainIsOpen = isIdentifierGluedSubscriptToken(token);
             }
@@ -2678,14 +2844,22 @@ public final class ParsedSql {
 
     /**
      * Returns {@code true} if {@code token} ends with a subscript glued to an identifier ({@code "x[?]"},
-     * {@code "arr[:ids]"}), which is what opens a subscript chain. A bracket that follows a qualification
-     * dot ({@code "t.[a]"}) or colon/at-prefix ({@code ":[a]"}) or sits inside a quoted region ({@code "N'a[?]'"}) belongs to a quoted identifier or
-     * literal, and a token that starts with {@code '['} is a standalone group rather than a chain root.
+     * {@code "arr[:ids]"}) or closed MyBatis marker ({@code "#{a}[1]"}), which is what opens a subscript chain.
+     * A bracket that follows a qualification dot ({@code "t.[a]"}) or colon/at-prefix ({@code ":[a]"}) or sits
+     * inside a quoted region ({@code "N'a[?]'"}) or MyBatis marker ({@code "#{a[0]"}) belongs to a quoted
+     * identifier, literal, or OGNL path, and a token that starts with {@code '['} is a standalone group rather
+     * than a chain root.
      */
     private static boolean isIdentifierGluedSubscriptToken(final String token) {
-        final int bracketIndex = token.indexOf('[');
+        return isIdentifierGluedSubscriptToken(token, 0);
+    }
 
-        return SqlParser.isGluedSubscript(token, bracketIndex) && token.charAt(token.length() - 1) == ']' && firstQuoteIndex(token, bracketIndex) < 0;
+    private static boolean isIdentifierGluedSubscriptToken(final String token, final int fromIndex) {
+        if (fromIndex >= token.length() || token.charAt(token.length() - 1) != ']' || fromIndex == 0 && token.charAt(0) == '[') {
+            return false;
+        }
+
+        return findSubscriptBracketOutsideIbatis(token, fromIndex, false) >= 0;
     }
 
     /**
@@ -2817,6 +2991,7 @@ public final class ParsedSql {
 
         final int len = token.length();
         SqlParser.QuoteScanMemo quotes = null;
+        int dollarBoundary = -1;
 
         for (int i = fromIndex; i < len; i++) {
             final char ch = token.charAt(i);
@@ -2829,8 +3004,10 @@ public final class ParsedSql {
                 i = closing;
             } else if (ch == '$') {
                 quotes = SqlParser.quoteMemoAt(token, i, quotes);
-                final int after = SqlParser.parameterDollarQuoteEnd(token, i, quotes);
+                final int after = i == dollarBoundary ? SqlParser.parameterDollarQuoteEndAtBoundary(token, i, quotes)
+                        : SqlParser.parameterDollarQuoteEnd(token, i, quotes);
                 if (after > 0) {
+                    dollarBoundary = after;
                     i = after - 1;
                 }
             } else if (isQuoteChar(ch)) {
@@ -3513,7 +3690,7 @@ public final class ParsedSql {
 
             final String word = words.get(index);
 
-            if ("U".equalsIgnoreCase(word) && index + 2 < words.size() && words.get(index + 1).equals("&") && words.get(index + 2).startsWith("'")) {
+            if (equalsAsciiIgnoreCase(word, "U") && index + 2 < words.size() && words.get(index + 1).equals("&") && words.get(index + 2).startsWith("'")) {
                 return word + '&' + words.get(index + 2);
             }
 
@@ -3608,15 +3785,16 @@ public final class ParsedSql {
                     // are metadata, so parentheses or question marks there cannot change SQL operand state,
                     // but any SQL suffix glued after '}' (e.g. "}:" or "}.") governs the next token.
                     final String closingWord = words.get(bindingEnd);
+                    final boolean endsRowLimit = previousIsRowLimitKeyword && !equalsAsciiIgnoreCase(previousWord, "TOP") && closingWord.endsWith("}");
                     i = bindingEnd;
-                    previousIsOperand = !(closingWord.endsWith(":") || closingWord.endsWith("."));
+                    previousIsOperand = !endsRowLimit && !(closingWord.endsWith(":") || closingWord.endsWith("."));
                     previousOperandUnknown = false;
                     wordBeforePrevious = previousWord;
                     previousWord = closingWord;
                     beforePreviousClosesDistinctOn = previousClosesDistinctOn;
                     previousClosesDistinctOn = false;
                     previousIsRowLimitKeyword = false;
-                    previousEndsRowLimit = false;
+                    previousEndsRowLimit = endsRowLimit;
                     previousIsRowLimitWith = false;
                     previousIsSelectHead = false;
                     continue;
@@ -3633,7 +3811,7 @@ public final class ParsedSql {
                         rowLimitGroupDepth = depth;
                     }
 
-                    if (word.equals("(") && "ON".equalsIgnoreCase(previousWord) && "DISTINCT".equalsIgnoreCase(wordBeforePrevious)) {
+                    if (word.equals("(") && equalsAsciiIgnoreCase(previousWord, "ON") && equalsAsciiIgnoreCase(wordBeforePrevious, "DISTINCT")) {
                         // A subquery inside a DISTINCT ON expression can have its own DISTINCT ON clause.
                         if (distinctOnDepth > 0) {
                             if (enclosingDistinctOnDepths == null) {
@@ -3657,12 +3835,13 @@ public final class ParsedSql {
 
                         // A negative depth marks JSON_ARRAY's query form. FORMAT JSON in its SELECT
                         // list can be an operand and alias, while a nested constructor gets a new scope.
-                        final boolean query = "JSON_ARRAY".equalsIgnoreCase(previousWord) && startsJsonArrayQuery(i);
-                        jsonObjectScopes[jsonDepthCount] = "JSON_OBJECT".equalsIgnoreCase(previousWord) || "JSON_OBJECTAGG".equalsIgnoreCase(previousWord);
+                        final boolean query = equalsAsciiIgnoreCase(previousWord, "JSON_ARRAY") && startsJsonArrayQuery(i);
+                        jsonObjectScopes[jsonDepthCount] = equalsAsciiIgnoreCase(previousWord, "JSON_OBJECT")
+                                || equalsAsciiIgnoreCase(previousWord, "JSON_OBJECTAGG");
                         jsonDepths[jsonDepthCount++] = query ? -depth : depth;
                     }
                 } else if (word.equals(")") || word.equals("]")) {
-                    if (jsonDepthCount > 0 && Math.abs(jsonDepths[jsonDepthCount - 1]) == depth) {
+                    if (jsonDepthCount > 0 && Math.abs(jsonDepths[jsonDepthCount - 1]) == depth && word.equals(")")) {
                         jsonDepthCount--;
                     }
 
@@ -3716,14 +3895,14 @@ public final class ParsedSql {
                         // Likewise a JSON entry's KEY or VALUE keyword introduces an operand rather than being one, so XOR right
                         // after it names a column: "'k' VALUE xor ? 'key'".
                         final boolean startsOperand = beforePreviousClosesDistinctOn
-                                || (jsonObjectScope && "XOR".equalsIgnoreCase(previousWord) && followsJsonEntryKeyword(wordBeforePrevious, i, i));
+                                || (jsonObjectScope && equalsAsciiIgnoreCase(previousWord, "XOR") && followsJsonEntryKeyword(wordBeforePrevious, i, i));
                         // A row limit starts the select list, including compact bindings like "?-1".
                         // A parenthesized count can also be a function call returning a JSON operand.
                         previousIsOperand = !previousClosesDistinctOn
                                 && (!previousEndsRowLimit || previousWord.equals(")") && followsRowLimitFunction(word, next))
                                 && (previousWord.equals(")") || previousWord.equals("]")
                                         || SqlParser.defaultSeparatorLength(previousWord, 0) != previousWord.length())
-                                && (canPrecedeJsonQuestionOperator(previousWord) || "XOR".equalsIgnoreCase(previousWord)
+                                && (canPrecedeJsonQuestionOperator(previousWord) || equalsAsciiIgnoreCase(previousWord, "XOR")
                                         || isClauseNamedColumn(previousWord, word, next) && (startsOperand || wordBeforePrevious.equals("(")
                                                 || introducesColumnOperand(wordBeforePrevious, i, jsonObjectScope)))
                                 && !isContextualPlaceholderKeyword(startsOperand ? Strings.EMPTY : wordBeforePrevious, previousWord, word, operandWordAt(next),
@@ -3733,7 +3912,7 @@ public final class ParsedSql {
                         previousOperandUnknown = false;
                     }
                     final boolean jsonClause = jsonDepthCount > 0 && jsonDepths[jsonDepthCount - 1] == depth && startsSqlJsonClause(next);
-                    final boolean binaryOperator = previousIsOperand && next >= 0 && !jsonClause && canFollowJsonQuestionOperator(words.get(next))
+                    final boolean binaryOperator = previousIsOperand && next >= 0 && !jsonClause && canFollowJsonQuestionOperatorInternal(words.get(next))
                             && !startsLikeEscapeClause(next, wordBeforePrevious) && !startsJoinKeyword(next)
                             // Only a MySQL charset introducer ("_utf8mb4 ? REGEXP 'x'") makes a bare '?' a complete MySQL operand;
                             // after any other operand ("doc ? div x", alias x) the word names a PostgreSQL column, even when the
@@ -3761,21 +3940,22 @@ public final class ParsedSql {
 
                 // A unary NOT after DISTINCT ON (...) still introduces the first operand.
                 // In "DISTINCT ON (id) NOT glob ? 'key'" the ')' cannot be GLOB's left operand.
-                beforePreviousClosesDistinctOn = previousClosesDistinctOn || beforePreviousClosesDistinctOn && "NOT".equalsIgnoreCase(previousWord);
+                beforePreviousClosesDistinctOn = previousClosesDistinctOn || beforePreviousClosesDistinctOn && equalsAsciiIgnoreCase(previousWord, "NOT");
                 wordBeforePrevious = previousWord;
                 previousWord = word;
                 previousClosesDistinctOn = closesDistinctOn;
                 final boolean endsRowLimit = closesRowLimitGroup
-                        || previousIsRowLimitKeyword && (isUnsignedIntegerWord(word) || "TOP".equalsIgnoreCase(wordBeforePrevious) && isRowLimitNumber(word)
-                                || !"TOP".equalsIgnoreCase(wordBeforePrevious) && isRowLimitMarker(word))
-                        || previousEndsRowLimit && "PERCENT".equalsIgnoreCase(word) || previousIsRowLimitWith && "TIES".equalsIgnoreCase(word);
-                previousIsRowLimitWith = previousEndsRowLimit && "WITH".equalsIgnoreCase(word);
+                        || previousIsRowLimitKeyword
+                                && (isUnsignedIntegerWord(word) || equalsAsciiIgnoreCase(wordBeforePrevious, "TOP") && isRowLimitNumber(word)
+                                        || !equalsAsciiIgnoreCase(wordBeforePrevious, "TOP") && isRowLimitMarker(word))
+                        || previousEndsRowLimit && equalsAsciiIgnoreCase(word, "PERCENT") || previousIsRowLimitWith && equalsAsciiIgnoreCase(word, "TIES");
+                previousIsRowLimitWith = previousEndsRowLimit && equalsAsciiIgnoreCase(word, "WITH");
                 // FIRST n SKIP m and SKIP m FIRST n both end just before the first projection.
-                previousIsRowLimitKeyword = previousIsSelectHead && "TOP".equalsIgnoreCase(word)
-                        || (previousIsSelectHead || previousEndsRowLimit) && ("FIRST".equalsIgnoreCase(word) || "SKIP".equalsIgnoreCase(word));
+                previousIsRowLimitKeyword = previousIsSelectHead && equalsAsciiIgnoreCase(word, "TOP")
+                        || (previousIsSelectHead || previousEndsRowLimit) && (equalsAsciiIgnoreCase(word, "FIRST") || equalsAsciiIgnoreCase(word, "SKIP"));
                 previousEndsRowLimit = endsRowLimit;
-                previousIsSelectHead = "SELECT".equalsIgnoreCase(word)
-                        || previousIsSelectHead && ("DISTINCT".equalsIgnoreCase(word) || "ALL".equalsIgnoreCase(word));
+                previousIsSelectHead = equalsAsciiIgnoreCase(word, "SELECT")
+                        || previousIsSelectHead && (equalsAsciiIgnoreCase(word, "DISTINCT") || equalsAsciiIgnoreCase(word, "ALL"));
             }
 
             return indexes == null ? N.EMPTY_INT_ARRAY : indexes.toArray();
@@ -3784,11 +3964,11 @@ public final class ParsedSql {
         // These words still introduce clauses after a completed query. Only allow the
         // column reading where an operand is expected, as in WHERE (offset ? 'rows').
         private boolean isClauseNamedColumn(final String word, final String marker, final int next) {
-            if ("MINUS".equalsIgnoreCase(word)) {
+            if (equalsAsciiIgnoreCase(word, "MINUS")) {
                 return true;
             }
-            final boolean offset = "OFFSET".equalsIgnoreCase(word);
-            if (next < 0 || !offset && !"LIMIT".equalsIgnoreCase(word)) {
+            final boolean offset = equalsAsciiIgnoreCase(word, "OFFSET");
+            if (next < 0 || !offset && !equalsAsciiIgnoreCase(word, "LIMIT")) {
                 return false;
             }
             if (!marker.equals(SK.QUESTION_MARK)) {
@@ -3796,7 +3976,7 @@ public final class ParsedSql {
                 return marker.equals("?|") || marker.equals("?&");
             }
             final String key = words.get(next);
-            return !offset || !("ROW".equalsIgnoreCase(key) || "ROWS".equalsIgnoreCase(key));
+            return !offset || !(equalsAsciiIgnoreCase(key, "ROW") || equalsAsciiIgnoreCase(key, "ROWS"));
         }
 
         private static boolean isBareHashLine(final String word) {
@@ -3820,13 +4000,13 @@ public final class ParsedSql {
                 if (isCommentOrSpaceToken(token)) {
                     continue;
                 }
-                if (depth == 1 && !hasValue && "SELECT".equalsIgnoreCase(token)) {
+                if (depth == 1 && !hasValue && equalsAsciiIgnoreCase(token, "SELECT")) {
                     // Some dialects use the count parentheses themselves to delimit the subquery.
                     return closingParenthesis(open) > i;
                 }
                 if (token.equals("(")) {
                     final int first = nextNonCommentWord(words, i + 1);
-                    if (first >= 0 && "SELECT".equalsIgnoreCase(words.get(first))) {
+                    if (first >= 0 && equalsAsciiIgnoreCase(words.get(first), "SELECT")) {
                         // A scalar subquery can supply the count. Its columns belong to that subquery.
                         i = closingParenthesis(i);
                         if (i == 0) {
@@ -3840,7 +4020,7 @@ public final class ParsedSql {
                     if (--depth == 0) {
                         return hasValue;
                     }
-                } else if (token.equals("@") && i + 1 < words.size() && !isCommentOrSpaceToken(words.get(i + 1))) {
+                } else if ((token.equals("@") || token.equals("@@")) && i + 1 < words.size() && !isCommentOrSpaceToken(words.get(i + 1))) {
                     i++;
                     hasValue = true;
                 } else if (token.startsWith("#{") && mayHoldIbatis) {
@@ -3883,8 +4063,9 @@ public final class ParsedSql {
             if (!marker.equals(SK.QUESTION_MARK)) {
                 return false;
             }
-            if (isStringLiteralToken(rhs) || SqlParser.startsWithDollarQuoteOpener(rhs) || isRowLimitMarker(rhs) || rhs.equals("(")
-                    || rhs.indexOf('.') > 0 && !rhs.startsWith("\"") && !rhs.startsWith("[")) {
+            if (isStringLiteralToken(rhs) || SqlParser.startsWithDollarQuoteOpener(rhs) || isRowLimitMarker(rhs)
+                    || (mayHoldIbatis && splitIbatisBindingEnd(next) > next) || rhs.equals("(")
+                    || rhs.indexOf('.') > 0 && !rhs.startsWith("\"") && !rhs.startsWith("[") && !rhs.startsWith("`")) {
                 return true;
             }
             final int after = nextNonCommentWord(words, next + 1);
@@ -3907,7 +4088,7 @@ public final class ParsedSql {
         private boolean startsJoinKeyword(final int index) {
             final String word = words.get(index);
 
-            if (!("LEFT".equalsIgnoreCase(word) || "RIGHT".equalsIgnoreCase(word)) || !SqlParser.isAsciiWord(word, 0, word.length())) {
+            if (!(equalsAsciiIgnoreCase(word, "LEFT") || equalsAsciiIgnoreCase(word, "RIGHT"))) {
                 return false;
             }
 
@@ -3991,7 +4172,7 @@ public final class ParsedSql {
             }
 
             final char first = nextWord.isEmpty() ? '\0' : nextWord.charAt(0);
-            return canFollowJsonQuestionOperator(nextWord) || first == '-' || first == '+' || first == '~' || first == '!' || first == '@';
+            return canFollowJsonQuestionOperatorInternal(nextWord) || first == '-' || first == '+' || first == '~' || first == '!' || first == '@';
         }
 
         /** MySQL's character set names ({@code SHOW CHARACTER SET}), upper-case; {@code _name} is the charset introducer. */
@@ -4050,7 +4231,7 @@ public final class ParsedSql {
 
             // Only LIKE supplies the context that distinguishes ESCAPE (expr) from a call in "doc ? escape(expr)".
             if (valueWord.equals("(")) {
-                return "LIKE".equalsIgnoreCase(wordBeforePrevious) || "ILIKE".equalsIgnoreCase(wordBeforePrevious);
+                return equalsAsciiIgnoreCase(wordBeforePrevious, "LIKE") || equalsAsciiIgnoreCase(wordBeforePrevious, "ILIKE");
             }
 
             if (isStringLiteralToken(valueWord) || SqlParser.startsWithDollarQuoteOpener(valueWord) || valueWord.equals(SK.QUESTION_MARK)
@@ -4068,8 +4249,8 @@ public final class ParsedSql {
             // "ESCAPE CHAR(124)", or a MySQL charset introducer before a literal: "ESCAPE _utf8mb4 '|'". A keyword before a
             // parenthesis continues the statement after a column named escape instead ("doc ? escape AND (a = b)").
             return words.get(afterValue).equals("(") && startsWithSqlExpressionWord(valueWord) && !isSqlExpressionBoundaryWord(valueWord)
-                    && !isReservedClauseWord(valueWord) && !isPlaceholderLeadingKeyword(valueWord) && !"SIMILAR".equalsIgnoreCase(valueWord)
-                    && !"OVERLAPS".equalsIgnoreCase(valueWord) && !"OPERATOR".equalsIgnoreCase(valueWord)
+                    && !isReservedClauseWord(valueWord) && !isPlaceholderLeadingKeyword(valueWord) && !equalsAsciiIgnoreCase(valueWord, "SIMILAR")
+                    && !equalsAsciiIgnoreCase(valueWord, "OVERLAPS") && !equalsAsciiIgnoreCase(valueWord, "OPERATOR")
                     || valueWord.charAt(0) == '_' && isStringLiteralToken(operandWordAt(afterValue));
         }
 
@@ -4088,10 +4269,11 @@ public final class ParsedSql {
 
                 // A comma, arithmetic operator, or value-constructor option after the scalar subquery
                 // keeps the enclosing constructor in its value form. Set operations extend the query.
-                if (after < 0 || !(words.get(after).equals(")") || "UNION".equalsIgnoreCase(words.get(after)) || "INTERSECT".equalsIgnoreCase(words.get(after))
-                        || "EXCEPT".equalsIgnoreCase(words.get(after)) || "ORDER".equalsIgnoreCase(words.get(after))
-                        || "LIMIT".equalsIgnoreCase(words.get(after)) || "OFFSET".equalsIgnoreCase(words.get(after))
-                        || "FETCH".equalsIgnoreCase(words.get(after)) || "RETURNING".equalsIgnoreCase(words.get(after)))) {
+                if (after < 0 || !(words.get(after).equals(")") || equalsAsciiIgnoreCase(words.get(after), "UNION")
+                        || equalsAsciiIgnoreCase(words.get(after), "INTERSECT") || equalsAsciiIgnoreCase(words.get(after), "EXCEPT")
+                        || equalsAsciiIgnoreCase(words.get(after), "ORDER") || equalsAsciiIgnoreCase(words.get(after), "LIMIT")
+                        || equalsAsciiIgnoreCase(words.get(after), "OFFSET") || equalsAsciiIgnoreCase(words.get(after), "FETCH")
+                        || equalsAsciiIgnoreCase(words.get(after), "RETURNING"))) {
                     return false;
                 }
 
@@ -4100,8 +4282,8 @@ public final class ParsedSql {
                 } while (first >= 0 && words.get(first).equals("("));
             }
 
-            return first >= 0 && ("SELECT".equalsIgnoreCase(words.get(first)) || "WITH".equalsIgnoreCase(words.get(first))
-                    || "VALUES".equalsIgnoreCase(words.get(first)) || "TABLE".equalsIgnoreCase(words.get(first)));
+            return first >= 0 && (equalsAsciiIgnoreCase(words.get(first), "SELECT") || equalsAsciiIgnoreCase(words.get(first), "WITH")
+                    || equalsAsciiIgnoreCase(words.get(first), "VALUES") || equalsAsciiIgnoreCase(words.get(first), "TABLE"));
         }
 
         /** SQL/JSON phrases are clauses only in a constructor's value scope, never its query body or a global keyword ban. */
@@ -4114,20 +4296,20 @@ public final class ParsedSql {
 
             // The key of the standard KEY ? VALUE ... form is recognized from its KEY (see leadsMarkerAsKeyword), not from
             // the VALUE after it: "doc ? value" in a constructor tests a column named value.
-            if ("FORMAT".equalsIgnoreCase(word)) {
+            if (equalsAsciiIgnoreCase(word, "FORMAT")) {
                 final int next = nextNonCommentWord(words, start + 1);
-                return next >= 0 && "JSON".equalsIgnoreCase(words.get(next));
+                return next >= 0 && equalsAsciiIgnoreCase(words.get(next), "JSON");
             }
 
-            if ("NULL".equalsIgnoreCase(word) || "ABSENT".equalsIgnoreCase(word)) {
+            if (equalsAsciiIgnoreCase(word, "NULL") || equalsAsciiIgnoreCase(word, "ABSENT")) {
                 final int on = nextNonCommentWord(words, start + 1);
-                final int last = on >= 0 && "ON".equalsIgnoreCase(words.get(on)) ? nextNonCommentWord(words, on + 1) : -1;
-                return last >= 0 && "NULL".equalsIgnoreCase(words.get(last));
+                final int last = on >= 0 && equalsAsciiIgnoreCase(words.get(on), "ON") ? nextNonCommentWord(words, on + 1) : -1;
+                return last >= 0 && equalsAsciiIgnoreCase(words.get(last), "NULL");
             }
 
-            if ("WITH".equalsIgnoreCase(word) || "WITHOUT".equalsIgnoreCase(word)) {
+            if (equalsAsciiIgnoreCase(word, "WITH") || equalsAsciiIgnoreCase(word, "WITHOUT")) {
                 final int next = nextNonCommentWord(words, start + 1);
-                return next >= 0 && "UNIQUE".equalsIgnoreCase(words.get(next)); // KEYS is optional.
+                return next >= 0 && equalsAsciiIgnoreCase(words.get(next), "UNIQUE"); // KEYS is optional.
             }
 
             return false;
@@ -4175,12 +4357,12 @@ public final class ParsedSql {
          */
         private boolean leadsMarkerAsKeyword(final String wordBeforePrevious, final String previousWord, final String marker, final int markerIndex,
                 final int next, final boolean jsonObjectScope) {
-            if ("GLOB".equalsIgnoreCase(previousWord) || "MATCH".equalsIgnoreCase(previousWord)) {
+            if (equalsAsciiIgnoreCase(previousWord, "GLOB") || equalsAsciiIgnoreCase(previousWord, "MATCH")) {
                 // SQLite's [NOT] GLOB and [NOT] MATCH require a left operand. In "SELECT NOT glob ? 'key'",
                 // NOT is unary and glob names a column. Keep the JSON operator in that case.
                 int afterOperand = markerIndex;
                 String left = wordBeforePrevious;
-                if ("NOT".equalsIgnoreCase(left)) {
+                if (equalsAsciiIgnoreCase(left, "NOT")) {
                     afterOperand = previousNonCommentWord(words, markerIndex - 1);
                     final int not = previousNonCommentWord(words, afterOperand - 1);
                     final int operand = previousNonCommentWord(words, not - 1);
@@ -4193,23 +4375,23 @@ public final class ParsedSql {
                 // FIRST, LAST and ROW can name SQLite columns. An implicit alias after the
                 // pattern ("first GLOB ? hit") is then a result name, not a JSON key.
                 return canPrecedeJsonQuestionOperator(left)
-                        || (marker.equals("?||") || startsValuePostfixClause(next) || isRowKeyword(left) || "XOR".equalsIgnoreCase(left))
+                        || (marker.equals("?||") || startsValuePostfixClause(next) || isRowKeyword(left) || equalsAsciiIgnoreCase(left, "XOR"))
                                 && startsWithSqlExpressionWord(left) && !introducesColumnOperand(left, afterOperand, jsonObjectScope);
             }
 
-            if (wordBeforePrevious.equals("(")
-                    && ("BOTH".equalsIgnoreCase(previousWord) || "LEADING".equalsIgnoreCase(previousWord) || "TRAILING".equalsIgnoreCase(previousWord))) {
+            if (wordBeforePrevious.equals("(") && (equalsAsciiIgnoreCase(previousWord, "BOTH") || equalsAsciiIgnoreCase(previousWord, "LEADING")
+                    || equalsAsciiIgnoreCase(previousWord, "TRAILING"))) {
                 final int direction = previousNonCommentWord(words, markerIndex - 1);
                 final int opening = previousNonCommentWord(words, direction - 1);
                 final int function = previousNonCommentWord(words, opening - 1);
-                return function >= 0 && "TRIM".equalsIgnoreCase(words.get(function));
+                return function >= 0 && equalsAsciiIgnoreCase(words.get(function), "TRIM");
             }
 
-            if ("RANGE".equalsIgnoreCase(previousWord) || "GROUPS".equalsIgnoreCase(previousWord)) {
+            if (equalsAsciiIgnoreCase(previousWord, "RANGE") || equalsAsciiIgnoreCase(previousWord, "GROUPS")) {
                 return endsInFrameBoundDirection(next);
             }
 
-            if (matchesAsciiKeyword(previousWord, 0, previousWord.length(), "VALUES")) {
+            if (equalsAsciiIgnoreCase(previousWord, "VALUES")) {
                 // Longest-match tokenization glues the operator after a bare VALUES row value ("VALUES ?-1") to the '?'.
                 if (!marker.equals(SK.QUESTION_MARK) && !marker.equals("?|") && !marker.equals("?&")) {
                     return true;
@@ -4221,11 +4403,11 @@ public final class ParsedSql {
             }
 
             if (jsonObjectScope) {
-                if (matchesAsciiKeyword(previousWord, 0, previousWord.length(), "KEY")) {
+                if (equalsAsciiIgnoreCase(previousWord, "KEY")) {
                     return wordBeforePrevious.equals("(") || wordBeforePrevious.equals(",");
                 }
 
-                if ("VALUE".equalsIgnoreCase(previousWord)) {
+                if (equalsAsciiIgnoreCase(previousWord, "VALUE")) {
                     return isJsonValueSeparator(wordBeforePrevious, markerIndex, markerIndex);
                 }
             }
@@ -4251,7 +4433,7 @@ public final class ParsedSql {
                 open = previousNonCommentWord(words, open - 1);
             }
             final int keyword = previousNonCommentWord(words, open - 1);
-            return keyword >= 0 && words.get(open).equals("(") && "OPERATOR".equalsIgnoreCase(words.get(keyword));
+            return keyword >= 0 && words.get(open).equals("(") && equalsAsciiIgnoreCase(words.get(keyword), "OPERATOR");
         }
 
         /**
@@ -4261,8 +4443,8 @@ public final class ParsedSql {
          * {@code afterValue} points at the token after VALUE, including a possible unary NOT.
          */
         private boolean isJsonValueSeparator(final String beforeValue, final int afterValue, final int markerIndex) {
-            final boolean key = matchesAsciiKeyword(beforeValue, 0, beforeValue.length(), "KEY");
-            if (!key && !"VALUE".equalsIgnoreCase(beforeValue)) {
+            final boolean key = equalsAsciiIgnoreCase(beforeValue, "KEY");
+            if (!key && !equalsAsciiIgnoreCase(beforeValue, "VALUE")) {
                 return !beforeValue.equals("(") && !introducesColumnOperand(beforeValue, afterValue, true);
             }
 
@@ -4277,13 +4459,13 @@ public final class ParsedSql {
                 return !entryHasLaterSeparator(markerIndex);
             }
 
-            return entryStart || matchesAsciiKeyword(opener, 0, opener.length(), "KEY") || isQualificationDotToken(opener) || isOperatorWord(opener);
+            return entryStart || equalsAsciiIgnoreCase(opener, "KEY") || isQualificationDotToken(opener) || isOperatorWord(opener);
         }
 
         /** Whether KEY or VALUE introduces the operand before a JSON operator, as in "'k' VALUE NOT glob ? 'x'". */
         private boolean followsJsonEntryKeyword(final String keyword, final int afterOperand, final int markerIndex) {
-            final boolean key = matchesAsciiKeyword(keyword, 0, keyword.length(), "KEY");
-            if (!key && !"VALUE".equalsIgnoreCase(keyword)) {
+            final boolean key = equalsAsciiIgnoreCase(keyword, "KEY");
+            if (!key && !equalsAsciiIgnoreCase(keyword, "VALUE")) {
                 return false;
             }
 
@@ -4369,7 +4551,7 @@ public final class ParsedSql {
                         return false;
                     }
 
-                    final boolean valueKeyword = "VALUE".equalsIgnoreCase(word);
+                    final boolean valueKeyword = equalsAsciiIgnoreCase(word, "VALUE");
                     if (valueKeyword || word.indexOf(':') >= 0) {
                         final boolean followsOperand = canPrecedeJsonQuestionOperator(previous) && !isQualificationDotToken(previous)
                                 && !previous.endsWith("::");
@@ -4444,8 +4626,8 @@ public final class ParsedSql {
             }
 
             // In JSON_OBJECT/JSON_OBJECTAGG, ':' may be its own token ("'k': value") or glued to an unquoted key ("k: value").
-            if (jsonObjectScope && ((wordBeforeValues.endsWith(":") && !wordBeforeValues.endsWith("::")) || "VALUE".equalsIgnoreCase(wordBeforeValues)
-                    || matchesAsciiKeyword(wordBeforeValues, 0, wordBeforeValues.length(), "KEY"))) {
+            if (jsonObjectScope && ((wordBeforeValues.endsWith(":") && !wordBeforeValues.endsWith("::")) || equalsAsciiIgnoreCase(wordBeforeValues, "VALUE")
+                    || equalsAsciiIgnoreCase(wordBeforeValues, "KEY"))) {
                 return true;
             }
 
@@ -4455,28 +4637,28 @@ public final class ParsedSql {
                 return false;
             }
 
-            if ("DISTINCT".equalsIgnoreCase(wordBeforeValues) || "ALL".equalsIgnoreCase(wordBeforeValues) || "FROM".equalsIgnoreCase(wordBeforeValues)
-                    || "XOR".equalsIgnoreCase(wordBeforeValues)) {
+            if (equalsAsciiIgnoreCase(wordBeforeValues, "DISTINCT") || equalsAsciiIgnoreCase(wordBeforeValues, "ALL")
+                    || equalsAsciiIgnoreCase(wordBeforeValues, "FROM") || equalsAsciiIgnoreCase(wordBeforeValues, "XOR")) {
                 // SELECT DISTINCT values ? 'k' and count(ALL values ? 'k') test a column; UNION ALL VALUES ? does not.
                 final int values = previousNonCommentWord(words, markerIndex - 1);
                 final int preceding = values > 0 ? previousNonCommentWord(words, values - 1) : -1;
                 int before = preceding > 0 ? previousNonCommentWord(words, preceding - 1) : -1;
 
-                if ("XOR".equalsIgnoreCase(wordBeforeValues)) {
+                if (equalsAsciiIgnoreCase(wordBeforeValues, "XOR")) {
                     // XOR itself can name a key or column ("KEY xor VALUE ...", "SELECT xor GLOB ?").
                     final String left = before < 0 ? Strings.EMPTY : words.get(before);
                     // In "key XOR glob ? 'x'", key is a column unless this entry has a separator.
                     // Scan from the pattern operator so a bare '?' can complete the key before VALUE.
-                    if (jsonObjectScope && matchesAsciiKeyword(left, 0, left.length(), "KEY")
-                            && ("VALUE".equalsIgnoreCase(words.get(values)) || followsJsonEntryKeyword(left, values, values))) {
+                    if (jsonObjectScope && equalsAsciiIgnoreCase(left, "KEY")
+                            && (equalsAsciiIgnoreCase(words.get(values), "VALUE") || followsJsonEntryKeyword(left, values, values))) {
                         return false;
                     }
                     // In 'k' VALUE xor [NOT] GLOB ?, VALUE introduces the column xor.
                     // Limit the lookbehind to pattern operators so that deciding whether
                     // VALUE is itself a separator cannot recurse through a chain of XORs.
-                    if (jsonObjectScope && "VALUE".equalsIgnoreCase(left) && values >= 0) {
+                    if (jsonObjectScope && equalsAsciiIgnoreCase(left, "VALUE") && values >= 0) {
                         final String pattern = words.get(values);
-                        if (("NOT".equalsIgnoreCase(pattern) || "MATCH".equalsIgnoreCase(pattern) || "GLOB".equalsIgnoreCase(pattern))
+                        if ((equalsAsciiIgnoreCase(pattern, "NOT") || equalsAsciiIgnoreCase(pattern, "MATCH") || equalsAsciiIgnoreCase(pattern, "GLOB"))
                                 && followsJsonEntryKeyword(left, values, markerIndex)) {
                             return false;
                         }
@@ -4484,33 +4666,35 @@ public final class ParsedSql {
                     return isXorOperatorAfter(left);
                 }
 
-                if ("FROM".equalsIgnoreCase(wordBeforeValues)) {
+                if (equalsAsciiIgnoreCase(wordBeforeValues, "FROM")) {
                     // Only the predicate's FROM introduces an operand; FROM VALUES may introduce a row source.
-                    if (before < 0 || !"DISTINCT".equalsIgnoreCase(words.get(before))) {
+                    if (before < 0 || !equalsAsciiIgnoreCase(words.get(before), "DISTINCT")) {
                         return false;
                     }
 
                     before = previousNonCommentWord(words, before - 1);
 
-                    if (before >= 0 && "NOT".equalsIgnoreCase(words.get(before))) {
+                    if (before >= 0 && equalsAsciiIgnoreCase(words.get(before), "NOT")) {
                         before = previousNonCommentWord(words, before - 1);
                     }
 
-                    return before >= 0 && "IS".equalsIgnoreCase(words.get(before));
+                    return before >= 0 && equalsAsciiIgnoreCase(words.get(before), "IS");
                 }
 
-                return before >= 0 && ("SELECT".equalsIgnoreCase(words.get(before)) || words.get(before).equals("("));
+                return before >= 0 && (equalsAsciiIgnoreCase(words.get(before), "SELECT") || words.get(before).equals("("));
             }
 
             return switch (wordBeforeValues.length()) {
-                case 2 -> "OR".equalsIgnoreCase(wordBeforeValues) || "ON".equalsIgnoreCase(wordBeforeValues) || "BY".equalsIgnoreCase(wordBeforeValues);
-                case 3 -> "AND".equalsIgnoreCase(wordBeforeValues) || "NOT".equalsIgnoreCase(wordBeforeValues);
-                case 4 -> "WHEN".equalsIgnoreCase(wordBeforeValues) || "THEN".equalsIgnoreCase(wordBeforeValues) || "ELSE".equalsIgnoreCase(wordBeforeValues)
-                        || "CASE".equalsIgnoreCase(wordBeforeValues) || "LIKE".equalsIgnoreCase(wordBeforeValues);
-                case 5 -> "WHERE".equalsIgnoreCase(wordBeforeValues) || "ILIKE".equalsIgnoreCase(wordBeforeValues);
-                case 6 -> "SELECT".equalsIgnoreCase(wordBeforeValues) || "HAVING".equalsIgnoreCase(wordBeforeValues);
-                case 7 -> "BETWEEN".equalsIgnoreCase(wordBeforeValues);
-                case 9 -> "RETURNING".equalsIgnoreCase(wordBeforeValues);
+                case 2 -> equalsAsciiIgnoreCase(wordBeforeValues, "OR") || equalsAsciiIgnoreCase(wordBeforeValues, "ON")
+                        || equalsAsciiIgnoreCase(wordBeforeValues, "BY");
+                case 3 -> equalsAsciiIgnoreCase(wordBeforeValues, "AND") || equalsAsciiIgnoreCase(wordBeforeValues, "NOT");
+                case 4 -> equalsAsciiIgnoreCase(wordBeforeValues, "WHEN") || equalsAsciiIgnoreCase(wordBeforeValues, "THEN")
+                        || equalsAsciiIgnoreCase(wordBeforeValues, "ELSE") || equalsAsciiIgnoreCase(wordBeforeValues, "CASE")
+                        || equalsAsciiIgnoreCase(wordBeforeValues, "LIKE");
+                case 5 -> equalsAsciiIgnoreCase(wordBeforeValues, "WHERE") || equalsAsciiIgnoreCase(wordBeforeValues, "ILIKE");
+                case 6 -> equalsAsciiIgnoreCase(wordBeforeValues, "SELECT") || equalsAsciiIgnoreCase(wordBeforeValues, "HAVING");
+                case 7 -> equalsAsciiIgnoreCase(wordBeforeValues, "BETWEEN");
+                case 9 -> equalsAsciiIgnoreCase(wordBeforeValues, "RETURNING");
                 default -> false;
             };
         }
@@ -4542,14 +4726,14 @@ public final class ParsedSql {
 
             final String word = words.get(start);
 
-            if ("COLLATE".equalsIgnoreCase(word)) {
+            if (equalsAsciiIgnoreCase(word, "COLLATE")) {
                 return true;
             }
 
             final int next = nextNonCommentWord(words, start + 1);
 
-            return next >= 0 && ("FORMAT".equalsIgnoreCase(word) && "JSON".equalsIgnoreCase(words.get(next))
-                    || "AT".equalsIgnoreCase(word) && "TIME".equalsIgnoreCase(words.get(next)));
+            return next >= 0 && (equalsAsciiIgnoreCase(word, "FORMAT") && equalsAsciiIgnoreCase(words.get(next), "JSON")
+                    || equalsAsciiIgnoreCase(word, "AT") && equalsAsciiIgnoreCase(words.get(next), "TIME"));
         }
 
         /**
@@ -4566,7 +4750,7 @@ public final class ParsedSql {
             for (int i = start; i >= 0; i = nextNonCommentWord(words, i + 1)) {
                 final String word = words.get(i);
 
-                if ("RANGE".equalsIgnoreCase(word) || "GROUPS".equalsIgnoreCase(word)) {
+                if (equalsAsciiIgnoreCase(word, "RANGE") || equalsAsciiIgnoreCase(word, "GROUPS")) {
                     return false;
                 }
 
@@ -4577,7 +4761,7 @@ public final class ParsedSql {
                         return false;
                     }
                 } else if (nesting == 0) {
-                    if ("PRECEDING".equalsIgnoreCase(word) || "FOLLOWING".equalsIgnoreCase(word)) {
+                    if (equalsAsciiIgnoreCase(word, "PRECEDING") || equalsAsciiIgnoreCase(word, "FOLLOWING")) {
                         return true;
                     }
 
@@ -4640,7 +4824,7 @@ public final class ParsedSql {
                     continue; // Iterative unwrapping also handles deeply parenthesized operands safely.
                 }
 
-                if ("CAST".equalsIgnoreCase(word) && next >= 0 && next < end && words.get(next).equals("(")) {
+                if (equalsAsciiIgnoreCase(word, "CAST") && next >= 0 && next < end && words.get(next).equals("(")) {
                     final int close = closingParenthesis(next);
                     final int after = close > next && close < end ? nextNonCommentWord(words, close + 1) : -1;
 
@@ -4655,7 +4839,7 @@ public final class ParsedSql {
                     for (int parts = 0; parts < 3 && type > next; parts++) {
                         final int as = previousNonCommentWord(words, type - 1);
 
-                        if (as > next && "AS".equalsIgnoreCase(words.get(as))) {
+                        if (as > next && equalsAsciiIgnoreCase(words.get(as), "AS")) {
                             final int typeEnd = geometricTypeEnd(type, 0, close);
                             return typeEnd >= 0 && nextNonCommentWord(words, typeEnd) == close;
                         }
@@ -4695,11 +4879,11 @@ public final class ParsedSql {
                     // quoted token. Accept the same typed literal in either representation.
                     final int literal = nextNonCommentWord(words, followingIndex + 1);
 
-                    if ("E".equalsIgnoreCase(following) || "N".equalsIgnoreCase(following)) {
+                    if (equalsAsciiIgnoreCase(following, "E") || equalsAsciiIgnoreCase(following, "N")) {
                         return literal >= 0 && literal < end && words.get(literal).startsWith("'") && hasGeometricFinalType(literal, end);
                     }
 
-                    if ("U".equalsIgnoreCase(following) && literal >= 0 && literal < end && words.get(literal).equals("&")) {
+                    if (equalsAsciiIgnoreCase(following, "U") && literal >= 0 && literal < end && words.get(literal).equals("&")) {
                         final int quoted = nextNonCommentWord(words, literal + 1);
                         return quoted >= 0 && quoted < end && words.get(quoted).startsWith("'") && hasGeometricFinalType(quoted, end);
                     }
@@ -4739,9 +4923,9 @@ public final class ParsedSql {
             final String word = words.get(start);
             int literal = next;
 
-            if ("U".equalsIgnoreCase(word) && next >= 0 && next < end && words.get(next).equals("&")) {
+            if (equalsAsciiIgnoreCase(word, "U") && next >= 0 && next < end && words.get(next).equals("&")) {
                 literal = nextNonCommentWord(words, next + 1);
-            } else if (!"E".equalsIgnoreCase(word) && !"N".equalsIgnoreCase(word)) {
+            } else if (!equalsAsciiIgnoreCase(word, "E") && !equalsAsciiIgnoreCase(word, "N")) {
                 return -1;
             }
 
@@ -4802,7 +4986,7 @@ public final class ParsedSql {
             final SqlParser.QuoteScanMemo quotes = SqlParser.quoteMemoFor(word);
             final int previous = word.startsWith("'") ? previousNonCommentWord(words, index - 1) : -1;
             // The bracket lexer separates E from its literal; SqlParser retains the prefix in the token.
-            final boolean backslashEscapes = previous >= 0 && "E".equalsIgnoreCase(words.get(previous));
+            final boolean backslashEscapes = previous >= 0 && equalsAsciiIgnoreCase(words.get(previous), "E");
             int cast = -1;
 
             for (int offset = 0; offset < word.length(); offset++) {
@@ -4825,15 +5009,19 @@ public final class ParsedSql {
         private int nextCastAfterType(final int typeEnd, final int end) {
             final String type = words.get(typeEnd - 1);
             int next = nextNonCommentWord(words, typeEnd);
-            final String continuation = typeNameEndsWith(type, "double") ? "precision"
-                    : typeNameEndsWith(type, "character") || typeNameEndsWith(type, "char") || typeNameEndsWith(type, "bit") ? "varying" : null;
+            final String continuation = typeNameEndsWith(type, "DOUBLE") ? "PRECISION"
+                    : typeNameEndsWith(type, "CHARACTER") || typeNameEndsWith(type, "CHAR") || typeNameEndsWith(type, "BIT") ? "VARYING" : null;
 
-            if (next >= 0 && next < end && continuation != null && typeWordMatches(words.get(next), continuation)) {
-                if (words.get(next).length() > continuation.length()) {
-                    return next; // e.g. character varying::line, with the cast glued to the final type word
+            if (next >= 0 && next < end && continuation != null) {
+                final String contWord = words.get(next);
+                final int contSuffixEnd = typeWordEnd(contWord, continuation);
+                if (contSuffixEnd >= 0) {
+                    if (contSuffixEnd < contWord.length()) {
+                        return next; // e.g. character varying::line or character varying[]::line
+                    }
+
+                    next = nextNonCommentWord(words, next + 1);
                 }
-
-                next = nextNonCommentWord(words, next + 1);
             }
 
             if (next >= 0 && next < end && words.get(next).equals("(")) {
@@ -4841,17 +5029,23 @@ public final class ParsedSql {
                 next = close > next && close < end ? nextNonCommentWord(words, close + 1) : -1;
             }
 
-            if (next >= 0 && next < end && (typeNameEndsWith(type, "time") || typeNameEndsWith(type, "timestamp"))
-                    && ("WITH".equalsIgnoreCase(words.get(next)) || "WITHOUT".equalsIgnoreCase(words.get(next)))) {
+            if (next >= 0 && next < end && (typeNameEndsWith(type, "TIME") || typeNameEndsWith(type, "TIMESTAMP"))
+                    && (equalsAsciiIgnoreCase(words.get(next), "WITH") || equalsAsciiIgnoreCase(words.get(next), "WITHOUT"))) {
                 final int time = nextNonCommentWord(words, next + 1);
-                final int zone = time >= 0 && time < end && "TIME".equalsIgnoreCase(words.get(time)) ? nextNonCommentWord(words, time + 1) : -1;
+                final int zone = time >= 0 && time < end && equalsAsciiIgnoreCase(words.get(time), "TIME") ? nextNonCommentWord(words, time + 1) : -1;
 
-                if (zone < 0 || zone >= end || !typeWordMatches(words.get(zone), "zone")) {
+                if (zone < 0 || zone >= end) {
                     return -1;
                 }
 
-                if (words.get(zone).length() > "zone".length()) {
-                    return zone;
+                final String zoneWord = words.get(zone);
+                final int zoneSuffixEnd = typeWordEnd(zoneWord, "ZONE");
+                if (zoneSuffixEnd < 0) {
+                    return -1;
+                }
+
+                if (zoneSuffixEnd < zoneWord.length()) {
+                    return zone; // e.g. time with time zone::line or time with time zone[]::line
                 }
 
                 next = nextNonCommentWord(words, zone + 1);
@@ -4877,7 +5071,7 @@ public final class ParsedSql {
                 if (word.equals("[")) {
                     int close = nextNonCommentWord(words, next + 1);
 
-                    if (close >= 0 && close < end && isArrayDimension(words.get(close))) {
+                    if (close >= 0 && close < end && isUnsignedIntegerWord(words.get(close))) {
                         close = nextNonCommentWord(words, close + 1);
                     }
 
@@ -4906,7 +5100,9 @@ public final class ParsedSql {
 
         /** Recognizes the unquoted ARRAY type keyword, including glued dimensions or a following cast. */
         private static boolean isArrayTypeKeyword(final String word) {
-            return typeWordMatches(word, "ARRAY") || word.regionMatches(true, 0, "ARRAY[", 0, "ARRAY[".length());
+            final int len = "ARRAY".length();
+            return word.length() >= len && matchesAsciiKeyword(word, 0, len, "ARRAY")
+                    && (word.length() == len || word.startsWith("::", len) || word.charAt(len) == '[');
         }
 
         /** Skips empty or integer array dimensions glued to a type token, leaving any cast suffix visible. */
@@ -4936,26 +5132,24 @@ public final class ParsedSql {
             return offset;
         }
 
-        /** Array type bounds are integer constants, not arbitrary subscript expressions. */
-        private static boolean isArrayDimension(final String word) {
-            for (int i = 0; i < word.length(); i++) {
-                if (word.charAt(i) < '0' || word.charAt(i) > '9') {
-                    return false;
-                }
+        /**
+         * Matches a standard multiword type's final keyword, optionally followed by glued array dimensions
+         * and/or a glued {@code ::} cast suffix, returning the index right after the keyword and dimensions
+         * (or {@code -1} if {@code word} does not match).
+         */
+        private static int typeWordEnd(final String word, final String upperAsciiName) {
+            final int nameLen = upperAsciiName.length();
+            if (word.length() < nameLen || !matchesAsciiKeyword(word, 0, nameLen, upperAsciiName)) {
+                return -1;
             }
-
-            return !word.isEmpty();
-        }
-
-        /** Matches a standard multiword type's final keyword, optionally followed by a glued cast suffix. */
-        private static boolean typeWordMatches(final String word, final String name) {
-            return word.regionMatches(true, 0, name, 0, name.length()) && (word.length() == name.length() || word.startsWith("::", name.length()));
+            final int suffixEnd = arrayTypeSuffixEnd(word, nameLen);
+            return suffixEnd == word.length() || word.startsWith("::", suffixEnd) ? suffixEnd : -1;
         }
 
         /** Recognizes the final identifier of a possibly qualified cast type without matching longer identifiers. */
-        private static boolean typeNameEndsWith(final String word, final String name) {
-            final int start = word.length() - name.length();
-            return start >= 0 && word.regionMatches(true, start, name, 0, name.length())
+        private static boolean typeNameEndsWith(final String word, final String upperAsciiName) {
+            final int start = word.length() - upperAsciiName.length();
+            return start >= 0 && matchesAsciiKeyword(word, start, word.length(), upperAsciiName)
                     && (start == 0 || word.charAt(start - 1) == '.' || word.charAt(start - 1) == ':');
         }
 
@@ -5181,6 +5375,10 @@ public final class ParsedSql {
         }
     }
 
+    private static boolean equalsAsciiIgnoreCase(final String word, final String upperAsciiKeyword) {
+        return word != null && matchesAsciiKeyword(word, 0, word.length(), upperAsciiKeyword);
+    }
+
     private static boolean isSqlJsonConstructor(final String word) {
         return switch (word.length()) {
             case 4 -> matchesAsciiKeyword(word, 0, 4, "JSON");
@@ -5193,8 +5391,12 @@ public final class ParsedSql {
     }
 
     private static boolean isSqlStringLiteral(final String word) {
-        return word.startsWith("'") || word.regionMatches(true, 0, "E'", 0, 2) || word.regionMatches(true, 0, "N'", 0, 2)
-                || word.regionMatches(true, 0, "U&'", 0, 3) || SqlParser.startsWithDollarQuoteOpener(word);
+        if (word.isEmpty()) {
+            return false;
+        }
+        final char first = word.charAt(0);
+        return first == '\'' || ((first == 'E' || first == 'e' || first == 'N' || first == 'n') && word.length() >= 2 && word.charAt(1) == '\'')
+                || SqlParser.startsWithDollarQuoteOpener(word);
     }
 
     /**
@@ -5247,7 +5449,7 @@ public final class ParsedSql {
                 || first == '.'
                 || (first == _PREFIX_OF_NAMED_PARAMETER && ((word.length() > 2 && word.startsWith("::"))
                         || (word.length() >= 2 && isNamedParameterIdentifierStart(namedParameterCodePointAt(word, 1)))))
-                || word.startsWith(LEFT_OF_IBATIS_NAMED_PARAMETER) || (first == '[' && word.length() > 1) || "END".equalsIgnoreCase(word)
+                || word.startsWith(LEFT_OF_IBATIS_NAMED_PARAMETER) || (first == '[' && word.length() > 1) || equalsAsciiIgnoreCase(word, "END")
                 || (startsWithSqlExpressionWord(word) && !isSqlExpressionBoundaryWord(word) && !isPlaceholderLeadingKeyword(word));
     }
 
@@ -5267,16 +5469,16 @@ public final class ParsedSql {
     private static boolean isPlaceholderLeadingKeyword(final String word) {
         // Length dispatch avoids testing every keyword for identifiers, punctuation and quoted text.
         // Only words not already excluded by isSqlExpressionBoundaryWord need to be listed here.
-        final boolean keyword = switch (word.length()) {
-            case 2 -> "TO".equalsIgnoreCase(word);
-            case 3 -> "SET".equalsIgnoreCase(word) || "DIV".equalsIgnoreCase(word) || "MOD".equalsIgnoreCase(word);
-            case 4 -> "CASE".equalsIgnoreCase(word);
-            case 5 -> "ILIKE".equalsIgnoreCase(word) || "RLIKE".equalsIgnoreCase(word);
-            case 6 -> "SELECT".equalsIgnoreCase(word) || "REGEXP".equalsIgnoreCase(word) || "ESCAPE".equalsIgnoreCase(word) || "BINARY".equalsIgnoreCase(word);
-            case 8 -> "INTERVAL".equalsIgnoreCase(word);
+        return switch (word.length()) {
+            case 2 -> equalsAsciiIgnoreCase(word, "TO");
+            case 3 -> equalsAsciiIgnoreCase(word, "SET") || equalsAsciiIgnoreCase(word, "DIV") || equalsAsciiIgnoreCase(word, "MOD");
+            case 4 -> equalsAsciiIgnoreCase(word, "CASE");
+            case 5 -> equalsAsciiIgnoreCase(word, "ILIKE") || equalsAsciiIgnoreCase(word, "RLIKE");
+            case 6 -> equalsAsciiIgnoreCase(word, "SELECT") || equalsAsciiIgnoreCase(word, "REGEXP") || equalsAsciiIgnoreCase(word, "ESCAPE")
+                    || equalsAsciiIgnoreCase(word, "BINARY");
+            case 8 -> equalsAsciiIgnoreCase(word, "INTERVAL");
             default -> false;
         };
-        return keyword && SqlParser.isAsciiWord(word, 0, word.length());
     }
 
     /**
@@ -5328,20 +5530,20 @@ public final class ParsedSql {
      */
     private static boolean isContextualPlaceholderKeyword(final String wordBeforePrevious, final String previousWord, final String marker,
             final String nextWord, final QuestionMarkClassifier classifier) {
-        if ("XOR".equalsIgnoreCase(previousWord)) {
+        if (equalsAsciiIgnoreCase(previousWord, "XOR")) {
             // MySQL's logical XOR takes a value on its right only after a left operand ("a = 1 XOR ?", "? XOR ?"). Where an
             // operand is expected instead ("SELECT xor ? 'key'", "WHERE xor ? 'key'", "SELECT t. xor ? 'key'"), the word names
             // a PostgreSQL column. A qualification dot ("t." or ".") introduces a column name, not a left operand.
             return isXorOperatorAfter(wordBeforePrevious);
         }
 
-        if (matchesAsciiKeyword(previousWord, 0, previousWord.length(), "SKIP")) {
+        if (equalsAsciiIgnoreCase(previousWord, "SKIP")) {
             // PostgreSQL jsonb/geometric operators (?|, ?&, ?#, ?-|) apply to a column named "skip", not Firebird SKIP.
             if (marker.equals("?|") || marker.equals("?&") || marker.equals("?#") || marker.equals("?-|")) {
                 return false;
             }
 
-            if ("SELECT".equalsIgnoreCase(wordBeforePrevious)) {
+            if (equalsAsciiIgnoreCase(wordBeforePrevious, "SELECT")) {
                 return !isStringLiteralToken(nextWord) && !SqlParser.startsWithDollarQuoteOpener(nextWord) && !classifier.containsNamedMarker();
             }
 
@@ -5353,15 +5555,16 @@ public final class ParsedSql {
     }
 
     private static boolean isTemporalPlaceholderKeyword(final String wordBeforePrevious, final String previousWord) {
-        if ("OF".equalsIgnoreCase(previousWord)) {
-            return "AS".equalsIgnoreCase(wordBeforePrevious);
+        if (equalsAsciiIgnoreCase(previousWord, "OF")) {
+            return equalsAsciiIgnoreCase(wordBeforePrevious, "AS");
         }
 
-        if ("ZONE".equalsIgnoreCase(previousWord)) {
-            return "TIME".equalsIgnoreCase(wordBeforePrevious);
+        if (equalsAsciiIgnoreCase(previousWord, "ZONE")) {
+            return equalsAsciiIgnoreCase(wordBeforePrevious, "TIME");
         }
 
-        return "OF".equalsIgnoreCase(wordBeforePrevious) && ("TIMESTAMP".equalsIgnoreCase(previousWord) || "SCN".equalsIgnoreCase(previousWord));
+        return equalsAsciiIgnoreCase(wordBeforePrevious, "OF")
+                && (equalsAsciiIgnoreCase(previousWord, "TIMESTAMP") || equalsAsciiIgnoreCase(previousWord, "SCN"));
     }
 
     private static boolean isXorOperatorAfter(final String left) {
@@ -5480,7 +5683,7 @@ public final class ParsedSql {
      * Checks whether a token can be the right operand of a JSON question-mark operator
      * after a value. Callers must distinguish a pagination marker such as {@code OFFSET ? ROWS}.
      *
-     * <p><b>Usage examples</b></p>
+     * <p><b>Usage Examples:</b></p>
      * <pre>{@code
      * ParsedSql.canFollowJsonQuestionOperator("lower"); // true for doc ? lower(:key)
      * ParsedSql.canFollowJsonQuestionOperator("FROM");  // false for SELECT ? FROM t
@@ -5494,6 +5697,15 @@ public final class ParsedSql {
      */
     @Internal
     public static boolean canFollowJsonQuestionOperator(final String word) {
+        try {
+            return canFollowJsonQuestionOperatorInternal(word);
+        } catch (final MalformedMarkerException e) {
+            // Do not leak the private MalformedMarkerException subtype through a public entry point.
+            throw new IllegalArgumentException(e.getMessage());
+        }
+    }
+
+    private static boolean canFollowJsonQuestionOperatorInternal(final String word) {
         if (Strings.isEmpty(word)) {
             return false;
         }
@@ -5533,42 +5745,43 @@ public final class ParsedSql {
      * {@code RIGHT} are not listed: they also name functions ({@code doc ? left(name, 2)}).
      */
     private static boolean isReservedClauseWord(final String word) {
-        final boolean keyword = switch (word.length()) {
-            case 4 -> "INTO".equalsIgnoreCase(word) || "FULL".equalsIgnoreCase(word);
-            case 5 -> "INNER".equalsIgnoreCase(word) || "CROSS".equalsIgnoreCase(word) || "OUTER".equalsIgnoreCase(word);
-            case 6 -> "WINDOW".equalsIgnoreCase(word);
-            case 7 -> "COLLATE".equalsIgnoreCase(word) || "NATURAL".equalsIgnoreCase(word);
+        return switch (word.length()) {
+            case 4 -> equalsAsciiIgnoreCase(word, "INTO") || equalsAsciiIgnoreCase(word, "FULL");
+            case 5 -> equalsAsciiIgnoreCase(word, "INNER") || equalsAsciiIgnoreCase(word, "CROSS") || equalsAsciiIgnoreCase(word, "OUTER");
+            case 6 -> equalsAsciiIgnoreCase(word, "WINDOW");
+            case 7 -> equalsAsciiIgnoreCase(word, "COLLATE") || equalsAsciiIgnoreCase(word, "NATURAL");
             default -> false;
         };
-        return keyword && SqlParser.isAsciiWord(word, 0, word.length());
     }
 
     private static boolean isRowKeyword(final String word) {
-        return "FIRST".equalsIgnoreCase(word) || "LAST".equalsIgnoreCase(word) || "NEXT".equalsIgnoreCase(word) || "ROW".equalsIgnoreCase(word)
-                || "ROWS".equalsIgnoreCase(word);
+        return equalsAsciiIgnoreCase(word, "FIRST") || equalsAsciiIgnoreCase(word, "LAST") || equalsAsciiIgnoreCase(word, "NEXT")
+                || equalsAsciiIgnoreCase(word, "ROW") || equalsAsciiIgnoreCase(word, "ROWS");
     }
 
     private static boolean isSqlExpressionBoundaryWord(final String word) {
         // Length dispatch avoids testing every keyword for identifiers, punctuation and quoted text.
-        final boolean keyword = switch (word.length()) {
-            case 2 -> "OR".equalsIgnoreCase(word) || "ON".equalsIgnoreCase(word) || "AS".equalsIgnoreCase(word) || "IS".equalsIgnoreCase(word)
-                    || "IN".equalsIgnoreCase(word) || "BY".equalsIgnoreCase(word);
-            case 3 -> "AND".equalsIgnoreCase(word) || "XOR".equalsIgnoreCase(word) || "FOR".equalsIgnoreCase(word) || "END".equalsIgnoreCase(word)
-                    || "NOT".equalsIgnoreCase(word) || "ASC".equalsIgnoreCase(word) || "ROW".equalsIgnoreCase(word) || "TOP".equalsIgnoreCase(word)
-                    || "ALL".equalsIgnoreCase(word) || "ANY".equalsIgnoreCase(word);
-            case 4 -> "FROM".equalsIgnoreCase(word) || "JOIN".equalsIgnoreCase(word) || "WHEN".equalsIgnoreCase(word) || "THEN".equalsIgnoreCase(word)
-                    || "ELSE".equalsIgnoreCase(word) || "LIKE".equalsIgnoreCase(word) || "DESC".equalsIgnoreCase(word) || "LAST".equalsIgnoreCase(word)
-                    || "ROWS".equalsIgnoreCase(word) || "ONLY".equalsIgnoreCase(word) || "NEXT".equalsIgnoreCase(word) || "SOME".equalsIgnoreCase(word);
-            case 5 -> "WHERE".equalsIgnoreCase(word) || "GROUP".equalsIgnoreCase(word) || "ORDER".equalsIgnoreCase(word) || "LIMIT".equalsIgnoreCase(word)
-                    || "FETCH".equalsIgnoreCase(word) || "UNION".equalsIgnoreCase(word) || "MINUS".equalsIgnoreCase(word) || "USING".equalsIgnoreCase(word)
-                    || "NULLS".equalsIgnoreCase(word) || "FIRST".equalsIgnoreCase(word);
-            case 6 -> "HAVING".equalsIgnoreCase(word) || "OFFSET".equalsIgnoreCase(word) || "EXCEPT".equalsIgnoreCase(word);
-            case 7 -> "BETWEEN".equalsIgnoreCase(word);
-            case 8 -> "DISTINCT".equalsIgnoreCase(word);
-            case 9 -> "RETURNING".equalsIgnoreCase(word) || "INTERSECT".equalsIgnoreCase(word);
+        return switch (word.length()) {
+            case 2 -> equalsAsciiIgnoreCase(word, "OR") || equalsAsciiIgnoreCase(word, "ON") || equalsAsciiIgnoreCase(word, "AS")
+                    || equalsAsciiIgnoreCase(word, "IS") || equalsAsciiIgnoreCase(word, "IN") || equalsAsciiIgnoreCase(word, "BY");
+            case 3 -> equalsAsciiIgnoreCase(word, "AND") || equalsAsciiIgnoreCase(word, "XOR") || equalsAsciiIgnoreCase(word, "FOR")
+                    || equalsAsciiIgnoreCase(word, "END") || equalsAsciiIgnoreCase(word, "NOT") || equalsAsciiIgnoreCase(word, "ASC")
+                    || equalsAsciiIgnoreCase(word, "ROW") || equalsAsciiIgnoreCase(word, "TOP") || equalsAsciiIgnoreCase(word, "ALL")
+                    || equalsAsciiIgnoreCase(word, "ANY");
+            case 4 -> equalsAsciiIgnoreCase(word, "FROM") || equalsAsciiIgnoreCase(word, "JOIN") || equalsAsciiIgnoreCase(word, "WHEN")
+                    || equalsAsciiIgnoreCase(word, "THEN") || equalsAsciiIgnoreCase(word, "ELSE") || equalsAsciiIgnoreCase(word, "LIKE")
+                    || equalsAsciiIgnoreCase(word, "DESC") || equalsAsciiIgnoreCase(word, "LAST") || equalsAsciiIgnoreCase(word, "ROWS")
+                    || equalsAsciiIgnoreCase(word, "ONLY") || equalsAsciiIgnoreCase(word, "NEXT") || equalsAsciiIgnoreCase(word, "SOME");
+            case 5 -> equalsAsciiIgnoreCase(word, "WHERE") || equalsAsciiIgnoreCase(word, "GROUP") || equalsAsciiIgnoreCase(word, "ORDER")
+                    || equalsAsciiIgnoreCase(word, "LIMIT") || equalsAsciiIgnoreCase(word, "FETCH") || equalsAsciiIgnoreCase(word, "UNION")
+                    || equalsAsciiIgnoreCase(word, "MINUS") || equalsAsciiIgnoreCase(word, "USING") || equalsAsciiIgnoreCase(word, "NULLS")
+                    || equalsAsciiIgnoreCase(word, "FIRST");
+            case 6 -> equalsAsciiIgnoreCase(word, "HAVING") || equalsAsciiIgnoreCase(word, "OFFSET") || equalsAsciiIgnoreCase(word, "EXCEPT");
+            case 7 -> equalsAsciiIgnoreCase(word, "BETWEEN");
+            case 8 -> equalsAsciiIgnoreCase(word, "DISTINCT");
+            case 9 -> equalsAsciiIgnoreCase(word, "RETURNING") || equalsAsciiIgnoreCase(word, "INTERSECT");
             default -> false;
         };
-        return keyword && SqlParser.isAsciiWord(word, 0, word.length());
     }
 
     /**

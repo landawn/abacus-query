@@ -33,7 +33,8 @@ import com.landawn.abacus.util.Strings;
  * {@code USING}, or to create clause conditions like {@code WHERE}, {@code HAVING}, etc.
  * It acts as a decorator that adds an operator context to an existing condition.</p>
  *
- * <p>Direct subclasses include {@link On}, {@link Using}, and the abstract {@link Clause}
+ * <p>Direct subclasses include {@link On}, {@link Using}, {@link AbstractQuantifiedSubQuery}
+ * ({@link All}, {@link Any}, {@link Some}), and the abstract {@link Clause}
  * (along with its concrete subclasses such as {@link Where} and {@link Having}). For
  * composable wrappers like {@link Not}, {@link Exists}, and {@link NotExists}, see
  * {@link ComposableCell}.</p>
@@ -200,7 +201,7 @@ public abstract class Cell extends AbstractCondition {
         if (cond == null) {
             return opStr;
         }
-        final String rendered = cond.toSql(effectiveNamingPolicy);
+        final String rendered = String.valueOf(cond.toSql(effectiveNamingPolicy));
         if ((op == Operator.GROUP_BY || op == Operator.ORDER_BY) && cond instanceof final SqlExpression sort) {
             final String literal = sort.literal();
             if (literal != null && literal.indexOf('#') >= 0 && !literal.equals(rendered)) {

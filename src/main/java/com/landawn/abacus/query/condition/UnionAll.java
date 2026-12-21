@@ -84,9 +84,10 @@ package com.landawn.abacus.query.condition;
  * @see Except
  * @see Minus
  * @see SubQuery
+ * @see AbstractSetOperation
  * @see Clause
  */
-public class UnionAll extends Clause {
+public class UnionAll extends AbstractSetOperation {
 
     /**
      * Default constructor for serialization frameworks like Kryo.
@@ -142,30 +143,6 @@ public class UnionAll extends Clause {
      * @see Minus
      */
     public UnionAll(final SubQuery subQuery) {
-        super(Operator.UNION_ALL, checkSubQuery(subQuery), true);
-    }
-
-    /**
-     * Returns the subquery used by this UNION ALL clause.
-     *
-     * <p><b>Usage Examples:</b></p>
-     * <pre>{@code
-     * // Retrieve the wrapped subquery
-     * SubQuery subQuery = Filters.subQuery("SELECT order_id, amount FROM orders WHERE region = 'EAST'");
-     * UnionAll unionAll = new UnionAll(subQuery);
-     * SubQuery retrieved = unionAll.subQuery();
-     * // returns the subquery passed to the constructor
-     *
-     * // The wrapped subquery is also what condition() returns
-     * boolean sameAsCondition = unionAll.subQuery() == unionAll.condition();
-     * // returns true
-     * }</pre>
-     *
-     * @return the {@link SubQuery} supplied at construction time, or {@code null} for an uninitialized
-     *         serialization-framework instance
-     * @throws IllegalArgumentException if an overridden {@link #condition()} returns a non-subquery operand
-     */
-    public SubQuery subQuery() {
-        return asSubQuery(condition(), operator);
+        super(Operator.UNION_ALL, subQuery);
     }
 }

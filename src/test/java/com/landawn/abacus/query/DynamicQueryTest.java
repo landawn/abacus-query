@@ -2993,7 +2993,7 @@ public class DynamicQueryTest extends TestBase {
         }
 
         @Test
-        void testSelectAppendMapRejectsSnapshotThatBecomesEmpty() {
+        void testSelectAppendMapUsesEmptySnapshotDespiteReportedSize() {
             Map<String, String> disappearingMap = new AbstractMap<>() {
                 @Override
                 public Set<Entry<String, String>> entrySet() {
@@ -3007,7 +3007,8 @@ public class DynamicQueryTest extends TestBase {
             };
 
             Builder builder = DynamicQuery.builder();
-            assertThrows(IllegalArgumentException.class, () -> builder.select().append(disappearingMap));
+            // Unified with SelectClause.append(Collection): an empty entry snapshot is a no-op even if size() was stale.
+            builder.select().append(disappearingMap);
             assertEquals("", builder.build());
         }
 
@@ -4534,5 +4535,152 @@ public class DynamicQueryTest extends TestBase {
         ok.where().append("a = 'it''s' AND url LIKE 'https://%' AND id = #{id,\n jdbcType=INTEGER}");
         ok.where().and("tenant_id = 7");
         assertEquals("SELECT a FROM t WHERE a = 'it''s' AND url LIKE 'https://%' AND id = #{id,\n jdbcType=INTEGER} AND tenant_id = 7", ok.build());
+    }
+
+    @Test
+    public void testWaveD_mergeClauseMyBatisMarkerAcrossCommaAndPlaceholders() {
+        // DYN-F1: a MyBatis marker opened in one clause and closed in a later clause (including via comma-separated
+        // builder/clause fragments or appendPlaceholders prefix/postfix) must be caught when assembled.
+        final Builder crossClause = DynamicQuery.builder();
+        crossClause.select().append("a = #{x");
+        crossClause.from().append("t");
+        crossClause.where().append("'} AND c = 1 -- '");
+        assertThrows(IllegalArgumentException.class, crossClause::build);
+
+        // DYN-F3: appendFramedPlaceholders propagates mayHaveOpenMyBatisMarker from prefix/postfix.
+        final Builder openInPlaceholderPrefix = DynamicQuery.builder();
+        openInPlaceholderPrefix.select().append("id");
+        openInPlaceholderPrefix.from().append("t");
+        openInPlaceholderPrefix.where().append("a = 1").appendPlaceholders(1, " AND b = #{p,type=", ",x=");
+        openInPlaceholderPrefix.orderBy().append("'} -- evil");
+        assertThrows(IllegalArgumentException.class, openInPlaceholderPrefix::build);
+
+        // DYN-F3: failed FROM block-comment rollback restores previous mayHaveOpenMyBatisMarker cleanly.
+        final Builder fromRollback = DynamicQuery.builder();
+        fromRollback.select().append("id");
+        final DynamicQuery.FromClause from = fromRollback.from().append("t");
+        assertThrows(IllegalArgumentException.class, () -> from.join("u #{open /* unclosed", "1 = 1"));
+        from.join("v", "v.id = t.id");
+        assertEquals("SELECT id FROM t JOIN v ON v.id = t.id", fromRollback.build());
+    }
+
+    @Test
+    public void testWaveD_selectAppendEmptyMapSnapshotIsNoOp() {
+        // DYN-F2: SelectClause.append(Map) matches append(Collection) when empty or emptied concurrently.
+        final Builder b = DynamicQuery.builder();
+        b.select().append(Collections.emptyMap()).append("id");
+        b.from().append("users");
+        assertEquals("SELECT id FROM users", b.build());
+
+        final Map<String, String> racingMap = new AbstractMap<>() {
+            @Override
+            public int size() {
+                return 1;
+            }
+
+            @Override
+            public boolean isEmpty() {
+                return false;
+            }
+
+            @Override
+            public Set<Entry<String, String>> entrySet() {
+                return Collections.emptySet();
+            }
+        };
+        final Builder b2 = DynamicQuery.builder();
+        b2.select().append(racingMap).append("name");
+        b2.from().append("users");
+        assertEquals("SELECT name FROM users", b2.build());
+    }
+
+    @Test
+    public void testWaveD_whereAndHavingConditionalConnectors() {
+        // DYN-F4: WhereClause and HavingClause conditional AND/OR connectors.
+        final Builder b = DynamicQuery.builder();
+        b.select().append("dept, COUNT(*)");
+        b.from().append("emp");
+        b.where()
+                .andIf(false, "skipped = 1")
+                .andIf(true, "active = 1")
+                .orIf(false, "skipped = 2")
+                .orIf(true, "role = 'ADMIN'")
+                .andIfOrElse(false, "a = 1", "b = 2")
+                .orIfOrElse(true, "c = 3", "d = 4");
+        b.groupBy().append("dept");
+        b.having()
+                .orIf(false, "COUNT(*) > 100")
+                .orIf(true, "COUNT(*) > 5")
+                .andIf(true, "SUM(salary) > 1000")
+                .andIfOrElse(true, "MIN(age) > 18", "MAX(age) < 65")
+                .orIfOrElse(false, "AVG(age) > 30", "AVG(age) < 50");
+
+        assertEquals("SELECT dept, COUNT(*) FROM emp WHERE active = 1 OR role = 'ADMIN' AND b = 2 OR c = 3"
+                + " GROUP BY dept HAVING COUNT(*) > 5 AND SUM(salary) > 1000 AND MIN(age) > 18 OR AVG(age) < 50", b.build());
+
+        // Active blank branch is rejected; inactive blank branch is ignored.
+        final Builder check = DynamicQuery.builder();
+        check.where().andIf(false, "   ").orIf(false, null);
+        assertThrows(IllegalArgumentException.class, () -> check.where().andIf(true, "   "));
+        assertThrows(IllegalArgumentException.class, () -> check.where().orIfOrElse(false, "a = 1", "  "));
+        assertThrows(IllegalArgumentException.class, () -> check.having().andIfOrElse(true, "", "COUNT(*) > 1"));
+    }
+
+    @Test
+    public void testWaveD_builderSingleClauseFastPathFinalClassesAndParamNames() {
+        // DYN-F6: single-clause build without touching select() works and closes builder cleanly.
+        final Builder whereOnly = DynamicQuery.builder();
+        whereOnly.where().append("id = ?");
+        assertEquals("WHERE id = ?", whereOnly.build());
+        assertThrows(IllegalStateException.class, whereOnly::build);
+
+        // DYN-F8: Builder and all six Clause classes are final; GroupBy/OrderBy report "column".
+        assertTrue(java.lang.reflect.Modifier.isFinal(DynamicQuery.Builder.class.getModifiers()));
+        assertTrue(java.lang.reflect.Modifier.isFinal(DynamicQuery.SelectClause.class.getModifiers()));
+        assertTrue(java.lang.reflect.Modifier.isFinal(DynamicQuery.FromClause.class.getModifiers()));
+        assertTrue(java.lang.reflect.Modifier.isFinal(DynamicQuery.WhereClause.class.getModifiers()));
+        assertTrue(java.lang.reflect.Modifier.isFinal(DynamicQuery.GroupByClause.class.getModifiers()));
+        assertTrue(java.lang.reflect.Modifier.isFinal(DynamicQuery.HavingClause.class.getModifiers()));
+        assertTrue(java.lang.reflect.Modifier.isFinal(DynamicQuery.OrderByClause.class.getModifiers()));
+
+        final IllegalArgumentException gbErr = assertThrows(IllegalArgumentException.class, () -> DynamicQuery.builder().groupBy().append("   "));
+        assertTrue(gbErr.getMessage().contains("column"), gbErr.getMessage());
+        final IllegalArgumentException obErr = assertThrows(IllegalArgumentException.class, () -> DynamicQuery.builder().orderBy().append("   "));
+        assertTrue(obErr.getMessage().contains("column"), obErr.getMessage());
+
+        // Diff-audit regressions: cross-fragment and context-dependent MyBatis markers caught in placeholders and FROM.
+        final Builder crossFragmentBeforePlaceholders = DynamicQuery.builder();
+        crossFragmentBeforePlaceholders.where().append("a = #{x").and("b = '1'}");
+        assertThrows(IllegalArgumentException.class, () -> crossFragmentBeforePlaceholders.where().appendPlaceholders(2));
+
+        final Builder contextBeforePlaceholders = DynamicQuery.builder();
+        contextBeforePlaceholders.where().append("[a").and("b #{m[0]} ' c]");
+        assertThrows(IllegalArgumentException.class, () -> contextBeforePlaceholders.where().appendPlaceholders(2));
+
+        final Builder bracketAndMarkerInFramed = DynamicQuery.builder();
+        bracketAndMarkerInFramed.where().append("[a");
+        assertThrows(IllegalArgumentException.class, () -> bracketAndMarkerInFramed.where().appendPlaceholders(2, " #{m[0]} ' b] AND id IN (", ")"));
+
+        final Builder fromContextMarker = DynamicQuery.builder();
+        fromContextMarker.from().append("[a");
+        assertThrows(IllegalArgumentException.class, () -> fromContextMarker.from().append("b #{m[0]} ' c]"));
+        assertEquals("FROM [a", fromContextMarker.build());
+    }
+
+    @Test
+    void testDigitLedTableAliases() {
+        for (final String alias : List.of("1st_team", "AS 1st_team", "AS /* note */ 2fa", "0X1F", "0b101team")) {
+            final Builder builder = DynamicQuery.builder();
+            builder.from().append("teams", alias);
+            assertEquals("FROM teams " + alias, builder.build());
+        }
+        final Builder builder = DynamicQuery.builder();
+        for (final String literal : List.of("123", "0x1F", "0b101", "1.5", "1e5", "1E-5")) {
+            assertThrows(IllegalArgumentException.class, () -> builder.from().append("teams", literal));
+            assertThrows(IllegalArgumentException.class, () -> builder.from().append("teams", "AS " + literal));
+            assertThrows(IllegalArgumentException.class, () -> builder.from().append("teams", literal + "# note"));
+        }
+        builder.from().append("teams", "t");
+        assertEquals("FROM teams t", builder.build());
     }
 }

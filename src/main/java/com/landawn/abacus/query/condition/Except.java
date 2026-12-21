@@ -97,9 +97,10 @@ package com.landawn.abacus.query.condition;
  * @see UnionAll
  * @see Intersect
  * @see SubQuery
+ * @see AbstractSetOperation
  * @see Clause
  */
-public class Except extends Clause {
+public class Except extends AbstractSetOperation {
 
     /**
      * Default constructor for serialization frameworks like Kryo.
@@ -165,30 +166,6 @@ public class Except extends Clause {
      * @see Intersect
      */
     public Except(final SubQuery subQuery) {
-        super(Operator.EXCEPT, checkSubQuery(subQuery), true);
-    }
-
-    /**
-     * Returns the subquery used by this EXCEPT clause.
-     *
-     * <p><b>Usage Examples:</b></p>
-     * <pre>{@code
-     * // Retrieve the wrapped subquery
-     * SubQuery subQuery = Filters.subQuery("SELECT employee_id FROM employees WHERE is_manager = true");
-     * Except except = new Except(subQuery);
-     * SubQuery retrieved = except.subQuery();
-     * // returns the subquery passed to the constructor
-     *
-     * // The wrapped subquery is also what condition() returns
-     * boolean sameAsCondition = except.subQuery() == except.condition();
-     * // returns true
-     * }</pre>
-     *
-     * @return the {@link SubQuery} supplied at construction time, or {@code null} for an uninitialized
-     *         serialization-framework instance
-     * @throws IllegalArgumentException if an overridden {@link #condition()} returns a non-subquery operand
-     */
-    public SubQuery subQuery() {
-        return asSubQuery(condition(), operator);
+        super(Operator.EXCEPT, subQuery);
     }
 }

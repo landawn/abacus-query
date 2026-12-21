@@ -1250,4 +1250,62 @@ public class AbstractInTest extends TestBase {
         assertEquals(List.of(1), scalar.parameters());
         assertSame(scalar.parameters(), scalar.parameters());
     }
+
+    @Test
+    void testDeepReviewAbstractInFixes() {
+        // MCS-F1: covariant Collection.toArray() returning Map[] or RowBeanA[] must not throw ArrayStoreException when normalized.
+        final java.util.Collection<Map<String, Object>> covariantMapRows = new AbstractCollection<>() {
+            @SuppressWarnings("unchecked")
+            private final Map<String, Object>[] rows = new Map[] { Map.of("a", 1, "b", 2), Map.of("a", 3, "b", 4) };
+
+            @Override
+            public Iterator<Map<String, Object>> iterator() {
+                return Arrays.asList(rows).iterator();
+            }
+
+            @Override
+            public int size() {
+                return rows.length;
+            }
+
+            @Override
+            public Object[] toArray() {
+                return rows.clone(); // returns Map[], not Object[]
+            }
+        };
+        final In fromCovariantMaps = new In(List.of("a", "b"), covariantMapRows);
+        assertEquals("(a, b) IN ((1, 2), (3, 4))", fromCovariantMaps.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals(List.of(1, 2, 3, 4), fromCovariantMaps.parameters());
+
+        final java.util.Collection<RowBeanA> covariantBeanRows = new AbstractCollection<>() {
+            private final RowBeanA[] rows = { new RowBeanA(1, "X"), new RowBeanA(2, "Y") };
+
+            @Override
+            public Iterator<RowBeanA> iterator() {
+                return Arrays.asList(rows).iterator();
+            }
+
+            @Override
+            public int size() {
+                return rows.length;
+            }
+
+            @Override
+            public Object[] toArray() {
+                return rows.clone(); // returns RowBeanA[], not Object[]
+            }
+        };
+        final NotIn fromCovariantBeans = new NotIn(List.of("tenantId", "userCode"), covariantBeanRows);
+        assertEquals("(tenant_id, user_code) NOT IN ((1, 'X'), (2, 'Y'))", fromCovariantBeans.toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals(List.of(1, "X", 2, "Y"), fromCovariantBeans.parameters());
+
+        // MCS-F6: appendParametersTo reuses cached parameters and pre-sizes capacity for row values.
+        final List<Object> out = new ArrayList<>();
+        fromCovariantMaps.appendParametersTo(out);
+        assertEquals(List.of(1, 2, 3, 4), out);
+        final In largeRowIn = new In(List.of("a", "b"), List.of(List.of(1, 2), List.of(3, 4), List.of(5, 6)));
+        final List<Object> out2 = new ArrayList<>();
+        largeRowIn.appendParametersTo(out2);
+        assertEquals(List.of(1, 2, 3, 4, 5, 6), out2);
+    }
 }

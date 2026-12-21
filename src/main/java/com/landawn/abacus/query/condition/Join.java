@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.function.IntPredicate;
 import java.util.function.UnaryOperator;
 
 import com.landawn.abacus.annotation.Internal;
@@ -96,6 +97,12 @@ public class Join extends AbstractCondition {
     private transient ImmutableList<String> cachedJoinEntitiesView;
 
     /**
+     * {@code true} only for instances created through a validated constructor; {@code false} for uninitialized or
+     * Kryo-deserialized instances so fast paths never skip validation on tampered deserialized fields.
+     */
+    private transient final boolean validatedState;
+
+    /**
      * Default constructor for serialization frameworks like Kryo.
      * This constructor creates an uninitialized Join instance and should not be used
      * directly in application code. It exists solely for serialization/deserialization purposes.
@@ -103,6 +110,7 @@ public class Join extends AbstractCondition {
     Join() {
         joinEntities = null;
         condition = null;
+        validatedState = false;
     }
 
     /**
@@ -206,6 +214,7 @@ public class Join extends AbstractCondition {
 
         this.joinEntities = Collections.singletonList(joinEntity);
         this.condition = validatedJoinCondition;
+        this.validatedState = true;
     }
 
     /** Both the table reference and each side of an ON comparison must survive comment removal. */
@@ -218,6 +227,9 @@ public class Join extends AbstractCondition {
             default -> {
                 // Valid fragment.
             }
+        }
+        if (fragment.indexOf('!') >= 0 && QueryUtil.hasExecutableCommentHidingDelimiter(fragment)) {
+            throw new IllegalArgumentException(argName + " must not contain " + QueryUtil.executableCommentHidingDelimiterDefect() + ": " + fragment);
         }
     }
 
@@ -309,6 +321,7 @@ public class Join extends AbstractCondition {
 
         this.joinEntities = validatedJoinEntities;
         this.condition = validatedJoinCondition;
+        this.validatedState = true;
     }
 
     /**
@@ -403,52 +416,85 @@ public class Join extends AbstractCondition {
         final boolean hasDollar = sql.indexOf('$') >= 0;
         final boolean hasSlashSlash = sql.contains("//");
         final boolean hasHash = sql.indexOf('#') >= 0;
-        final boolean hasNestedBlock = sql.contains("/*");
+        final int firstBlock = sql.indexOf("/*");
+        // Nested block comments diverge from flat block comments only when a second "/*" appears.
+        final boolean hasNestedBlock = firstBlock >= 0 && sql.indexOf("/*", firstBlock + 2) >= 0;
         final boolean hasCompactDashes = hasNonMySqlCommentDashes(sql);
         final boolean hasLoneCr = hasLoneCarriageReturn(sql);
-        final QueryUtil.QuotedRegions quotes = new QueryUtil.QuotedRegions(sql);
-        final java.util.function.IntPredicate hashIdentifiers = hasHash ? QueryUtil.hashPrefixedIdentifierMatcher(sql) : null;
+        final boolean hasQuotes = sql.indexOf('\'') >= 0 || sql.indexOf('"') >= 0 || sql.indexOf('`') >= 0;
+        final QueryUtil.QuotedRegions quotes = hasQuotes ? new QueryUtil.QuotedRegions(sql) : null;
+        IntPredicate hashIdentifiers = null;
 
         // Standard SQL reading with SQL Server bracket-quoted identifiers (e.g. "(SELECT id FROM orders) [a'b] ON 1=1").
-        if (scanTopLevelJoinConnector(sql, quotes, QuoteMode.STANDARD, false, false, false, false, hasDollar, false, false, false, null)) {
+        if (scanTopLevelJoinConnector(sql, quotes, QuoteMode.STANDARD, false, false, false, false, hasDollar, false, false, false, false, false, null)) {
             return true;
         }
         // Standard SQL reading with PostgreSQL array subscripts/constructors (e.g. "arr[']'] ... 'C:\' ON 1=1", "ARRAY[ARRAY[1]] ... ON 1=1").
-        if (hasBracket && scanTopLevelJoinConnector(sql, quotes, QuoteMode.STANDARD, false, false, false, false, hasDollar, false, false, true, null)) {
+        if (hasBracket
+                && scanTopLevelJoinConnector(sql, quotes, QuoteMode.STANDARD, false, false, false, false, hasDollar, false, false, true, false, false, null)) {
             return true;
         }
-        // Standard SQL reading without dollar quotes when both '$' and '\\' appear (Oracle/SQL Server where '$$' is not a quote).
-        if (hasDollar && hasBackslash
-                && scanTopLevelJoinConnector(sql, quotes, QuoteMode.STANDARD, false, false, false, false, false, false, false, hasBracket, null)) {
+        // Standard SQL reading without dollar quotes (Oracle/SQL Server/SQLite where '$$' is not a quote).
+        if (hasDollar
+                && scanTopLevelJoinConnector(sql, quotes, QuoteMode.STANDARD, false, false, false, false, false, false, false, false, false, false, null)) {
             return true;
         }
-        // Nested block comments (PostgreSQL / SQL Server / H2).
-        if (hasNestedBlock
-                && scanTopLevelJoinConnector(sql, quotes, QuoteMode.STANDARD, true, false, false, false, hasDollar, false, false, hasBracket, null)) {
+        // Standard SQL reading without PostgreSQL E'...' backslash escapes (e.g. SQLite column 'e' aliased '\').
+        if (hasBackslash && (sql.contains("e'") || sql.contains("E'"))
+                && scanTopLevelJoinConnector(sql, quotes, QuoteMode.STANDARD, false, false, false, false, hasDollar, false, false, false, true, false, null)) {
             return true;
+        }
+        // BigQuery triple-quoted string literals ('''...''' / """...""").
+        if ((sql.contains("'''") || sql.contains("\"\"\""))
+                && scanTopLevelJoinConnector(sql, quotes, QuoteMode.STANDARD, false, false, false, false, false, false, false, false, false, true, null)) {
+            return true;
+        }
+        // Nested block comments (PostgreSQL / SQL Server / H2): check bracket identifiers first, then array subscripts and no-dollar.
+        if (hasNestedBlock) {
+            if (scanTopLevelJoinConnector(sql, quotes, QuoteMode.STANDARD, true, false, false, false, hasDollar, false, false, false, false, false, null)) {
+                return true;
+            }
+            if (hasBracket && scanTopLevelJoinConnector(sql, quotes, QuoteMode.STANDARD, true, false, false, false, hasDollar, false, false, true, false, false,
+                    null)) {
+                return true;
+            }
+            if (hasDollar
+                    && scanTopLevelJoinConnector(sql, quotes, QuoteMode.STANDARD, true, false, false, false, false, false, false, false, false, false, null)) {
+                return true;
+            }
+        }
+        // H2 // line comments (with nested block comments and H2 '$$'-only dollar quotes).
+        if (hasSlashSlash) {
+            if (scanTopLevelJoinConnector(sql, quotes, QuoteMode.STANDARD, true, false, true, false, hasDollar, true, false, false, false, false, null)) {
+                return true;
+            }
+            if (hasBracket
+                    && scanTopLevelJoinConnector(sql, quotes, QuoteMode.STANDARD, true, false, true, false, hasDollar, true, false, true, false, false, null)) {
+                return true;
+            }
+        }
+        // Lone CR not ending a line comment (MySQL / SQLite).
+        if (hasLoneCr
+                && scanTopLevelJoinConnector(sql, quotes, QuoteMode.STANDARD, false, false, false, false, false, false, true, false, false, false, null)) {
+            return true;
+        }
+        if (hasHash) {
+            hashIdentifiers = QueryUtil.hashPrefixedIdentifierMatcher(sql);
         }
         // Backslash-escaped strings/identifiers (MySQL / legacy PostgreSQL).
-        if (hasBackslash && scanTopLevelJoinConnector(sql, quotes, QuoteMode.MYSQL, false, hasCompactDashes, false, hasHash, false, false, hasLoneCr,
-                hasBracket, hashIdentifiers)) {
+        if (hasBackslash && scanTopLevelJoinConnector(sql, quotes, QuoteMode.MYSQL, false, hasCompactDashes, false, hasHash, false, false, hasLoneCr, false,
+                false, false, hashIdentifiers)) {
             return true;
         }
         // ANSI_QUOTES still honors backslash escapes in strings, but a double-quoted identifier
         // ends even after a backslash. Neither of the preceding readings handles that combination.
         if (hasBackslash && sql.contains("\\\"") && scanTopLevelJoinConnector(sql, quotes, QuoteMode.ANSI_QUOTES, false, hasCompactDashes, false, hasHash,
-                false, false, hasLoneCr, hasBracket, hashIdentifiers)) {
+                false, false, hasLoneCr, false, false, false, hashIdentifiers)) {
             return true;
         }
         // MySQL NO_BACKSLASH_ESCAPES with non-comment dashes (--x) and # line comments (even when '\\' is present).
         if ((hasCompactDashes || hasHash) && scanTopLevelJoinConnector(sql, quotes, QuoteMode.STANDARD, false, hasCompactDashes, false, hasHash, false, false,
-                hasLoneCr, hasBracket, hashIdentifiers)) {
-            return true;
-        }
-        // H2 // line comments (with nested block comments and H2 '$$'-only dollar quotes).
-        if (hasSlashSlash && scanTopLevelJoinConnector(sql, quotes, QuoteMode.STANDARD, true, false, true, false, hasDollar, true, false, hasBracket, null)) {
-            return true;
-        }
-        // Lone CR not ending a line comment (MySQL / SQLite).
-        if (hasLoneCr && scanTopLevelJoinConnector(sql, quotes, QuoteMode.STANDARD, false, false, false, false, false, false, true, hasBracket, null)) {
+                hasLoneCr, false, false, false, hashIdentifiers)) {
             return true;
         }
 
@@ -464,7 +510,7 @@ public class Join extends AbstractCondition {
     private static boolean scanTopLevelJoinConnector(final String sql, final QueryUtil.QuotedRegions quotes, final QuoteMode mode,
             final boolean nestedBlockComments, final boolean mysqlDashComments, final boolean h2SlashComments, final boolean hashComments,
             final boolean dollarQuotes, final boolean h2DollarQuotes, final boolean lfOnlyLineComments, final boolean allowArraySubscripts,
-            final java.util.function.IntPredicate hashIdentifiers) {
+            final boolean disableEscapeStrings, final boolean tripleQuotes, final IntPredicate hashIdentifiers) {
         final int len = sql.length();
         int depth = 0;
         int arrayBracketDepth = 0;
@@ -475,8 +521,15 @@ public class Join extends AbstractCondition {
             final char ch = sql.charAt(i);
 
             if (ch == '\'' || ch == '"' || ch == '`') {
-                final boolean escapes = ch == '\'' && mode != QuoteMode.STANDARD || ch == '"' && mode == QuoteMode.MYSQL;
-                final int close = quotes.closingIndex(i, escapes, mode == QuoteMode.STANDARD);
+                final int close;
+                if (tripleQuotes && ch != '`' && i + 2 < len && sql.charAt(i + 1) == ch && sql.charAt(i + 2) == ch) {
+                    close = closingTripleQuoteEnd(sql, i + 3, ch);
+                } else if (disableEscapeStrings && ch == '\'') {
+                    close = closingStandardQuoteEnd(sql, i + 1, ch);
+                } else {
+                    final boolean escapes = ch == '\'' && mode != QuoteMode.STANDARD || ch == '"' && mode == QuoteMode.MYSQL;
+                    close = quotes.closingIndex(i, escapes, mode == QuoteMode.STANDARD);
+                }
                 if (close >= len) {
                     return false;
                 }
@@ -559,10 +612,7 @@ public class Join extends AbstractCondition {
             }
 
             if (hashComments && ch == '#') {
-                final char next = i + 1 < len ? sql.charAt(i + 1) : 0;
-                // Do not treat MyBatis #{...}, PostgreSQL #>/#>>/#- operators, or SQL Server #temp/##temp identifiers
-                // as MySQL '#' comments, which would otherwise swallow '(' in multiline derived tables.
-                if (next != '{' && next != '>' && next != '-' && (hashIdentifiers == null || !hashIdentifiers.test(i))) {
+                if (startsMySqlHashComment(sql, i, hashIdentifiers)) {
                     i = skipLineCommentEnd(sql, i + 1, lfOnlyLineComments);
                     continue;
                 }
@@ -575,7 +625,7 @@ public class Join extends AbstractCondition {
                     depth--;
                 }
             } else if (depth == 0 && arrayBracketDepth == 0 && (i == 0 || sql.charAt(i - 1) != '@' && !isJoinKeywordCodePoint(sql.codePointBefore(i)))) {
-                if (matchesAsciiWordAt(sql, i, "ON") || matchesAsciiWordAt(sql, i, "USING")) {
+                if (matchesAsciiWordAt(sql, i, "ON", hashComments, hashIdentifiers) || matchesAsciiWordAt(sql, i, "USING", hashComments, hashIdentifiers)) {
                     if (!allowArraySubscripts || !sawArraySubscript) {
                         return true;
                     }
@@ -588,6 +638,44 @@ public class Join extends AbstractCondition {
         }
 
         return foundConnector && arrayBracketDepth == 0;
+    }
+
+    private static int closingStandardQuoteEnd(final String sql, int index, final char quote) {
+        final int len = sql.length();
+        while (index < len) {
+            if (sql.charAt(index) == quote) {
+                if (index + 1 < len && sql.charAt(index + 1) == quote) {
+                    index += 2;
+                    continue;
+                }
+                return index;
+            }
+            index++;
+        }
+        return len;
+    }
+
+    private static int closingTripleQuoteEnd(final String sql, int index, final char quote) {
+        final int len = sql.length();
+        while (index + 2 < len) {
+            final char ch = sql.charAt(index);
+            if (ch == '\\') {
+                index += 2;
+                continue;
+            }
+            if (ch == quote && sql.charAt(index + 1) == quote && sql.charAt(index + 2) == quote) {
+                return index + 2;
+            }
+            index++;
+        }
+        return len;
+    }
+
+    private static boolean startsMySqlHashComment(final String sql, final int index, final IntPredicate hashIdentifiers) {
+        final char next = index + 1 < sql.length() ? sql.charAt(index + 1) : 0;
+        // Do not treat MyBatis #{...}, PostgreSQL #>/#>>/#- operators, or SQL Server #temp/##temp identifiers
+        // as MySQL '#' comments, which would otherwise swallow '(' in multiline derived tables.
+        return next != '{' && next != '>' && next != '-' && (hashIdentifiers == null || !hashIdentifiers.test(index));
     }
 
     private static int skipLineCommentEnd(final String sql, int index, final boolean lfOnly) {
@@ -628,7 +716,8 @@ public class Join extends AbstractCondition {
         return cp == '$' || cp == '#' || Character.isUnicodeIdentifierPart(cp) && !Character.isISOControl(cp);
     }
 
-    private static boolean matchesAsciiWordAt(final String sql, final int start, final String upperWord) {
+    private static boolean matchesAsciiWordAt(final String sql, final int start, final String upperWord, final boolean hashComments,
+            final IntPredicate hashIdentifiers) {
         final int wordLen = upperWord.length();
         final int end = start + wordLen;
         if (end > sql.length()) {
@@ -643,7 +732,14 @@ public class Join extends AbstractCondition {
                 return false;
             }
         }
-        return end == sql.length() || !isJoinKeywordCodePoint(sql.codePointAt(end));
+        if (end == sql.length()) {
+            return true;
+        }
+        // In MySQL mode, a '#' comment directly glued to ON/USING (e.g. "ON#c\n 1=1") terminates the keyword.
+        if (hashComments && sql.charAt(end) == '#' && startsMySqlHashComment(sql, end, hashIdentifiers)) {
+            return true;
+        }
+        return !isJoinKeywordCodePoint(sql.codePointAt(end));
     }
 
     private static void checkJoinTokens(final String joinEntity, final String argName, final String text) {
@@ -715,26 +811,77 @@ public class Join extends AbstractCondition {
      *
      * @param prepare prepares operators and comments for validation, or {@code null} for the default rules
      * @return this join when its shape is fixed, otherwise a validated copy
+     * @throws IllegalArgumentException if this join or its condition fails validation under the default or dialect-specific rules
      */
     @Internal
     public final Join snapshotForRendering(final UnaryOperator<String> prepare) {
-        final Class<?> type = getClass();
-        if (type == Join.class || type == InnerJoin.class || type == LeftJoin.class || type == RightJoin.class || type == FullJoin.class
-                || type == CrossJoin.class || type == NaturalJoin.class) {
-            if (condition == null || condition.getClass() == Using.class) {
-                return this;
-            }
-            final Condition predicate = condition.getClass() == On.class ? ((On) condition).condition() : condition;
-            if (predicate != null && hasStablePredicateShape(predicate)) {
-                if (prepare != null) {
-                    snapshotPredicate(predicate, "ON", prepare);
+        if (validatedState && isExactBuiltInJoin() && isJoinOperator(operator) && joinEntities != null && !joinEntities.isEmpty()) {
+            final boolean conditionless = operator == Operator.CROSS_JOIN || operator == Operator.NATURAL_JOIN;
+            if (condition == null) {
+                if (conditionless) {
+                    return this;
                 }
-                return this;
+            } else if (!conditionless) {
+                if (condition.getClass() == Using.class) {
+                    if (condition.operator() == Operator.USING && ((Using) condition).condition() != null) {
+                        return this;
+                    }
+                } else {
+                    final Condition predicate = condition.getClass() == On.class ? (condition.operator() == Operator.ON ? ((On) condition).condition() : null)
+                            : condition;
+                    if (predicate != null && hasStablePredicateShape(predicate)) {
+                        if (prepare != null) {
+                            snapshotPredicate(predicate, "ON", prepare);
+                        }
+                        return this;
+                    }
+                }
             }
         }
 
         // Both connectors already capture and validate their operands under the target dialect.
         return new Join(operator(), joinEntities(), condition(), connector -> snapshotJoinCondition(connector, prepare));
+    }
+
+    /**
+     * Validates this join's entities, condition policy, and current condition predicate using an already-captured
+     * {@code operator} (without re-reading {@link #operator()}), guarding {@code Criteria} and {@code SubQuery}
+     * against uninitialized/custom {@code Join} subclasses or mutated predicates.
+     */
+    final void validateCurrentState(final Operator capturedOperator) {
+        if (validatedState && isExactBuiltInJoin() && capturedOperator == operator && isJoinOperator(capturedOperator) && joinEntities != null
+                && !joinEntities.isEmpty()) {
+            final boolean conditionless = capturedOperator == Operator.CROSS_JOIN || capturedOperator == Operator.NATURAL_JOIN;
+            if (condition == null) {
+                if (conditionless) {
+                    return;
+                }
+            } else if (!conditionless) {
+                if (condition.getClass() == Using.class && condition.operator() == Operator.USING && ((Using) condition).condition() != null) {
+                    return;
+                }
+                final Condition predicate = condition.getClass() == On.class ? (condition.operator() == Operator.ON ? ((On) condition).condition() : null)
+                        : condition;
+                if (predicate != null && hasStablePredicateShape(predicate)) {
+                    return;
+                }
+            }
+        }
+
+        validateJoinOperator(capturedOperator);
+        final List<String> validatedEntities = copyAndValidateJoinEntities(joinEntities());
+        final Condition currentCondition = condition();
+        validateJoinConditionPolicy(capturedOperator, currentCondition);
+        validateJoinCondition(currentCondition);
+        for (final String entity : validatedEntities) {
+            checkNoTopLevelJoinConnector(entity, "joinEntity in joinEntities");
+        }
+    }
+
+    private boolean isExactBuiltInJoin() {
+        final Class<?> type = getClass();
+        return type == Join.class || type == InnerJoin.class || type == LeftJoin.class || type == RightJoin.class || type == FullJoin.class
+                || type == CrossJoin.class || type == NaturalJoin.class;
     }
 
     /**
@@ -833,7 +980,8 @@ public class Join extends AbstractCondition {
      * entities.add("more");   // throws UnsupportedOperationException
      * }</pre>
      *
-     * @return an immutable list of join entities
+     * @return an immutable list of join entities, or an empty immutable list for an uninitialized instance
+     *         produced by the package-private default constructor
      */
     public ImmutableList<String> joinEntities() {
         if (joinEntities == null) {
@@ -906,7 +1054,7 @@ public class Join extends AbstractCondition {
      * @return {@code true} if this join has a condition, {@code false} otherwise
      */
     public boolean hasCondition() {
-        return condition != null;
+        return condition() != null;
     }
 
     /**
@@ -936,7 +1084,8 @@ public class Join extends AbstractCondition {
      */
     @Override
     public ImmutableList<Object> parameters() {
-        return (condition == null) ? ImmutableList.empty() : condition.parameters();
+        final Condition cond = condition();
+        return (cond == null) ? ImmutableList.empty() : cond.parameters();
     }
 
     /**
@@ -947,7 +1096,7 @@ public class Join extends AbstractCondition {
      */
     @Override
     protected void appendParametersTo(final List<Object> out) {
-        appendParametersOf(condition, out);
+        appendParametersOf(condition(), out);
     }
 
     /**
@@ -989,29 +1138,45 @@ public class Join extends AbstractCondition {
     public String toSql(final NamingPolicy namingPolicy) {
         final NamingPolicy effectiveNamingPolicy = namingPolicy == null ? NamingPolicy.NO_CHANGE : namingPolicy;
         final Operator op = operator();
-        final boolean noEntities = joinEntities == null || joinEntities.isEmpty();
+        final List<String> entities = joinEntities();
+        final Condition cond = condition();
+        final boolean noEntities = entities == null || entities.isEmpty();
 
         if (op == null && noEntities) {
             // Default (Kryo) state: avoid emitting "null " with a trailing space.
-            return condition == null ? Strings.NULL : Strings.NULL + _SPACE + condition.toSql(effectiveNamingPolicy);
+            return cond == null ? Strings.NULL : Strings.NULL + _SPACE + cond.toSql(effectiveNamingPolicy);
         }
 
         final String opStr = (op == null) ? Strings.NULL : op.toString();
-        final String conditionString = condition == null ? null : condition.toSql(effectiveNamingPolicy);
-        final int entityCount = noEntities ? 0 : joinEntities.size();
-        final StringBuilder sb = new StringBuilder(opStr.length() + entityCount * 24 + (conditionString == null ? 0 : conditionString.length() + 4));
+        final int entityCount = noEntities ? 0 : entities.size();
+
+        if (entityCount == 1 && cond == null) {
+            return opStr + _SPACE + QueryUtil.terminateLineComment(String.valueOf(entities.get(0)));
+        }
+
+        final String conditionString = cond == null ? null : cond.toSql(effectiveNamingPolicy);
+        long estimatedCapacity = opStr.length() + (conditionString == null ? 0L : conditionString.length() + 5L);
+        if (entityCount == 1) {
+            estimatedCapacity += 1L + String.valueOf(entities.get(0)).length();
+        } else if (entityCount > 1) {
+            estimatedCapacity += 3L + (entityCount - 1) * 12L;
+            for (int i = 0; i < entityCount; i++) {
+                estimatedCapacity += String.valueOf(entities.get(i)).length();
+            }
+        }
+        final StringBuilder sb = new StringBuilder(estimatedCapacity > Integer.MAX_VALUE - 8 ? 64 : (int) estimatedCapacity);
         sb.append(opStr);
 
         if (!noEntities) {
             sb.append(_SPACE);
-            appendJoinEntitiesTo(sb);
+            appendJoinEntitiesTo(sb, entities);
         }
 
-        if (condition != null) {
+        if (cond != null) {
             sb.append(_SPACE);
             // Only explicit connectors provide their own keyword. A custom predicate's operator()
             // can change after construction or even during the rendering above.
-            if (!(condition instanceof On || condition instanceof Using)) {
+            if (!(cond instanceof On || cond instanceof Using)) {
                 sb.append(Operator.ON).append(_SPACE);
             }
             sb.append(conditionString);
@@ -1024,11 +1189,11 @@ public class Join extends AbstractCondition {
      * Appends a multi-entity operand as a standard joined table. A parenthesized comma list in this
      * position is a MySQL extension and is rejected by several otherwise-supported SQL dialects.
      */
-    private void appendJoinEntitiesTo(final StringBuilder sb) {
-        final int size = joinEntities.size();
+    private static void appendJoinEntitiesTo(final StringBuilder sb, final List<String> entities) {
+        final int size = entities.size();
 
         if (size == 1) {
-            sb.append(QueryUtil.terminateLineComment(joinEntities.get(0)));
+            sb.append(QueryUtil.terminateLineComment(String.valueOf(entities.get(0))));
             return;
         }
 
@@ -1039,7 +1204,7 @@ public class Join extends AbstractCondition {
                 sb.append(" CROSS JOIN ");
             }
 
-            sb.append(QueryUtil.terminateLineComment(joinEntities.get(i)));
+            sb.append(QueryUtil.terminateLineComment(String.valueOf(entities.get(i))));
         }
 
         sb.append(')');
@@ -1064,10 +1229,12 @@ public class Join extends AbstractCondition {
     @Override
     public int hashCode() {
         final Operator op = operator();
+        final List<String> entities = joinEntities();
+        final Condition cond = condition();
         int h = 17;
         h = (h * 31) + ((op == null) ? 0 : op.hashCode());
-        h = (h * 31) + ((joinEntities == null) ? 0 : joinEntities.hashCode());
-        h = (h * 31) + ((condition == null) ? 0 : condition.hashCode());
+        h = (h * 31) + ((entities == null || entities.isEmpty()) ? 0 : entities.hashCode());
+        h = (h * 31) + ((cond == null) ? 0 : cond.hashCode());
 
         return h == 0 ? 1 : h;
     }
@@ -1110,6 +1277,10 @@ public class Join extends AbstractCondition {
         }
 
         final Join other = (Join) obj;
-        return N.equals(operator(), other.operator()) && N.equals(joinEntities, other.joinEntities) && N.equals(condition, other.condition);
+        final List<String> entities = joinEntities();
+        final List<String> otherEntities = other.joinEntities();
+        final boolean sameEntities = (entities == null || entities.isEmpty()) ? (otherEntities == null || otherEntities.isEmpty())
+                : N.equals(entities, otherEntities);
+        return N.equals(operator(), other.operator()) && sameEntities && N.equals(condition(), other.condition());
     }
 }

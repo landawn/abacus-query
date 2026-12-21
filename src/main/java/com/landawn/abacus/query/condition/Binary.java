@@ -140,7 +140,7 @@ public class Binary extends ComposableCondition {
     private final boolean rebuildParametersPerCall;
 
     /** Lazily memoized parameters (performance only; unused when {@link #rebuildParametersPerCall} is {@code true}). */
-    private transient ImmutableList<Object> cachedParameters;
+    private transient volatile ImmutableList<Object> cachedParameters;
 
     /**
      * Default constructor for serialization frameworks like Kryo.
@@ -197,7 +197,7 @@ public class Binary extends ComposableCondition {
      *                  {@code IS NULL} / {@code IS NOT NULL}), an explicit {@link SqlExpression}, or
      *                  a scalar {@link SubQuery}. An {@link All}, {@link Any}, or {@link Some} operand is accepted
      *                  only as the direct right-hand side of {@code =}, {@code !=}, {@code <>}, {@code <},
-     *                  {@code <=}, {@code >}, or {@code >=}. For an {@code IN}/{@code NOT_IN} operator, a
+     *                  {@code <=}, {@code >}, or {@code >=}. For an {@code IN}/{@code NOT IN} operator, a
      *                  {@link Collection} or array value is copied defensively and must be non-empty;
      *                  elements must be non-null scalar values, explicit scalar expressions, or scalar sub-queries. A
      *                  {@link SqlExpression} or a {@link SubQuery} is also accepted as the whole right-hand
@@ -216,7 +216,7 @@ public class Binary extends ComposableCondition {
      * @throws IllegalArgumentException if {@code operator} is {@code null} or is not one of the operators listed above (checked
      *                                  first); if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated
      *                                  block comment; if {@code propValue}, or an element of an {@code IN}/{@code NOT IN} membership list,
-     *                                  is a {@link NamedProperty} (use {@code Filters.expr("col")} for a column reference); or if, for an {@code IN}/{@code NOT_IN}
+     *                                  is a {@link NamedProperty} (use {@code Filters.expr("col")} for a column reference); or if, for an {@code IN}/{@code NOT IN}
      *                                  operator, {@code propValue} is not a non-empty {@link Collection}, a non-empty
      *                                  array, a {@link SqlExpression}, or a {@link SubQuery}; if {@code propValue} is
      *                                  {@code null} for an operator other than {@code =}, {@code !=}, {@code <>}, {@code IS},
@@ -466,7 +466,8 @@ public class Binary extends ComposableCondition {
     }
 
     private boolean omitsBinding(final Operator op) {
-        return op == null || (propValue == null
+        // Also omit binding on uninitialized Kryo instances (propName == null) even if a subclass overrides operator().
+        return op == null || propName == null || (propValue == null
                 && (op == Operator.EQUAL || op == Operator.NOT_EQUAL || op == Operator.NOT_EQUAL_ANSI || op == Operator.IS || op == Operator.IS_NOT));
     }
 
@@ -535,7 +536,7 @@ public class Binary extends ComposableCondition {
     @Override
     final String toSqlWithOperator(final NamingPolicy namingPolicy, final Operator op) {
         final NamingPolicy effectiveNamingPolicy = namingPolicy == null ? NamingPolicy.NO_CHANGE : namingPolicy;
-        final String renderedPropName = QueryUtil.terminateLineComment(String.valueOf(QueryUtil.convertPropName(propName, effectiveNamingPolicy)));
+        final String renderedPropName = QueryUtil.terminateLineComment(String.valueOf(QueryUtil.convertPropName(propName(), effectiveNamingPolicy)));
 
         if (propValue == null) {
             if (op == Operator.EQUAL || op == Operator.IS) {
@@ -732,9 +733,10 @@ public class Binary extends ComposableCondition {
      */
     @Override
     public int hashCode() {
+        final String name = propName();
         final Operator op = operator();
         int h = 17;
-        h = (h * 31) + ((propName == null) ? 0 : propName.hashCode());
+        h = (h * 31) + ((name == null) ? 0 : name.hashCode());
         h = (h * 31) + ((op == null) ? 0 : op.hashCode());
         // Only membership operands are ordered value lists. A scalar Collection remains one bound
         // value and must retain its own equality/hash contract (notably order-independent Set equality).
@@ -785,7 +787,7 @@ public class Binary extends ComposableCondition {
 
         final Binary other = (Binary) obj;
         final Operator op = operator();
-        return N.equals(propName, other.propName) && N.equals(op, other.operator())
+        return N.equals(propName(), other.propName()) && N.equals(op, other.operator())
                 && sameOperand(propValue, other.propValue, isCollectionOperator(op) ? 1 : 0);
     }
 }

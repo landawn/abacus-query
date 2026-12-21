@@ -51,8 +51,12 @@ final class ConditionValues {
             throw new IllegalArgumentException(argumentName + " must be a non-null primitive array");
         }
 
-        final Object[] boxed = new Object[Array.getLength(array)];
-        N.checkArgNotEmpty(boxed, argumentName);
+        final int len = Array.getLength(array);
+        if (len == 0) {
+            N.checkArgNotEmpty(N.EMPTY_OBJECT_ARRAY, argumentName);
+        }
+
+        final Object[] boxed = new Object[len];
         boxPrimitiveArrayInto(array, boxed);
         return boxed;
     }
@@ -111,18 +115,10 @@ final class ConditionValues {
         }
 
         if (value.getClass().isArray()) {
-            return switch (value) {
-                case final Object[] a -> copyArray(a).values();
-                case final byte[] a -> a.clone();
-                case final int[] a -> a.clone();
-                case final long[] a -> a.clone();
-                case final char[] a -> a.clone();
-                case final boolean[] a -> a.clone();
-                case final double[] a -> a.clone();
-                case final float[] a -> a.clone();
-                case final short[] a -> a.clone();
-                default -> throw new AssertionError("Unexpected array type: " + value.getClass().getName());
-            };
+            if (value instanceof final Object[] a) {
+                return needsElementCopies(a) ? (Object[]) copyArrayCore(a, false) : a.clone();
+            }
+            return clonePrimitiveArray(value);
         }
         if (value instanceof final Date date) {
             return date.clone();
@@ -131,6 +127,20 @@ final class ConditionValues {
             return calendar.clone();
         }
         return value;
+    }
+
+    private static Object clonePrimitiveArray(final Object value) {
+        return switch (value) {
+            case final byte[] a -> a.clone();
+            case final int[] a -> a.clone();
+            case final long[] a -> a.clone();
+            case final char[] a -> a.clone();
+            case final boolean[] a -> a.clone();
+            case final double[] a -> a.clone();
+            case final float[] a -> a.clone();
+            case final short[] a -> a.clone();
+            default -> throw new AssertionError("Unexpected array type: " + value.getClass().getName());
+        };
     }
 
     private static boolean needsElementCopies(final Object[] array) {
@@ -148,10 +158,16 @@ final class ConditionValues {
     private static final Object COPYING = new Object();
 
     static ArraySnapshot copyArray(final Object[] source) {
-        final Object[] result = source.clone();
         if (!needsElementCopies(source)) {
-            return new ArraySnapshot(result, false);
+            return new ArraySnapshot(source.clone(), false);
         }
+        return (ArraySnapshot) copyArrayCore(source, true);
+    }
+
+    // Shared iterative DAG/cycle-safe copier: returns ArraySnapshot when construction tracks sharing,
+    // or the copied Object[] directly on read snapshots to avoid allocating throwaway records.
+    private static Object copyArrayCore(final Object[] source, final boolean returnSnapshot) {
+        final Object[] result = source.clone();
 
         record Parent(Object[] original, Object[] copy, int next, Parent previous) {
         }
@@ -173,7 +189,7 @@ final class ConditionValues {
         while (true) {
             if (index == copy.length) {
                 if (parent == null) {
-                    return new ArraySnapshot(result, shared);
+                    return returnSnapshot ? new ArraySnapshot(result, shared) : result;
                 }
                 copies.put(original, copy);
                 original = parent.original();
@@ -185,7 +201,13 @@ final class ConditionValues {
 
             final Object element = copy[index];
             if (element == null || !element.getClass().isArray()) {
-                copy[index++] = snapshot(element);
+                // Only write back when cloning a mutable Date/Calendar to avoid store checks/write barriers on scalars.
+                if (element instanceof final Date date) {
+                    copy[index] = date.clone();
+                } else if (element instanceof final Calendar calendar) {
+                    copy[index] = calendar.clone();
+                }
+                index++;
                 continue;
             }
 
@@ -208,7 +230,7 @@ final class ConditionValues {
                 copy = nestedCopy;
                 index = 0;
             } else {
-                final Object elementCopy = snapshot(element);
+                final Object elementCopy = element instanceof final Object[] shallow ? shallow.clone() : clonePrimitiveArray(element);
                 copies.put(element, elementCopy);
                 copy[index++] = elementCopy;
             }
@@ -361,20 +383,16 @@ final class ConditionValues {
             if (left == right) {
                 continue;
             }
-            final boolean arrayPair = left != null && right != null && left.getClass().isArray() && right.getClass().isArray();
-            // A pair cannot recur when the left snapshot contains each primitive leaf once.
-            // Always track reference arrays so the hint never controls deep traversal.
-            if (arrayPair && (left instanceof Object[] || !unshared && needsPrimitiveMemo(a, index, left, entered != null))) {
+            if (left instanceof final Object[] nestedLeft) {
+                // Fast-fail mismatched array kind or length before allocating DAG memo state.
+                if (!(right instanceof final Object[] nestedRight) || nestedLeft.length != nestedRight.length) {
+                    return false;
+                }
                 if (entered == null) {
                     entered = new HashSet<>();
                 }
-                if (!entered.add(new IdentityPair(left, right))) {
+                if (!entered.add(new IdentityPair(nestedLeft, nestedRight))) {
                     continue;
-                }
-            }
-            if (arrayPair && left instanceof final Object[] nestedLeft && right instanceof final Object[] nestedRight) {
-                if (nestedLeft.length != nestedRight.length) {
-                    return false;
                 }
                 if (index < a.length) {
                     parent = new Parent(a, b, index, parent);
@@ -382,6 +400,22 @@ final class ConditionValues {
                 a = nestedLeft;
                 b = nestedRight;
                 index = 0;
+            } else if (left != null && right != null && left.getClass().isArray() && right.getClass().isArray()) {
+                if (left.getClass() != right.getClass()) {
+                    return false;
+                }
+                // A pair cannot recur when the left snapshot contains each primitive leaf once.
+                if (!unshared && needsPrimitiveMemo(a, index, left, entered != null)) {
+                    if (entered == null) {
+                        entered = new HashSet<>();
+                    }
+                    if (!entered.add(new IdentityPair(left, right))) {
+                        continue;
+                    }
+                }
+                if (!sameLeaf(left, right)) {
+                    return false;
+                }
             } else if (!sameLeaf(left, right)) {
                 return false;
             }

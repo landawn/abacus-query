@@ -1,6 +1,7 @@
 package com.landawn.abacus.query.condition;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -203,8 +204,9 @@ public class AllTest extends TestBase {
     void testInheritance() {
         SubQuery subQuery = Filters.subQuery("SELECT value FROM table1");
         All condition = new All(subQuery);
-        assertTrue(condition instanceof ComposableCell);
-        assertTrue(condition instanceof ComposableCondition);
+        assertTrue(condition instanceof AbstractQuantifiedSubQuery);
+        assertTrue(condition instanceof Cell);
+        assertFalse(ComposableCondition.class.isInstance(condition));
         assertTrue(condition instanceof AbstractCondition);
         assertTrue(condition instanceof Condition);
     }
@@ -273,7 +275,8 @@ public class AllTest extends TestBase {
         All condition = new All(Filters.subQuery("SELECT score FROM tests"));
 
         assertThrows(IllegalArgumentException.class, () -> new Where(condition));
-        assertThrows(IllegalArgumentException.class, () -> condition.and(Filters.eq("active", true)));
+        assertThrows(IllegalArgumentException.class, () -> Filters.eq("active", true).and(condition));
+        assertFalse(ComposableCondition.class.isInstance(condition));
     }
 
     @Test

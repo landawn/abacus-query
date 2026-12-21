@@ -2834,4 +2834,86 @@ public class SqlExpressionTest extends TestBase {
         assertEquals("unknown", SqlExpression.of("unknown").toSql(NamingPolicy.SCREAMING_SNAKE_CASE));
         assertEquals("my_col", SqlExpression.of("myCol").toSql(NamingPolicy.SNAKE_CASE));
     }
+
+    @Test
+    void testDeepReviewSqlExpressionFixes() {
+        // ES-F1: toSql, hashCode, and equals honor overridden literal() without reusing stale parsed literal cache.
+        final class DynamicExpr extends SqlExpression {
+            private final String dynamicLiteral;
+
+            DynamicExpr(final String dynamicLiteral) {
+                super("placeholderCol");
+                this.dynamicLiteral = dynamicLiteral;
+            }
+
+            @Override
+            public String literal() {
+                return dynamicLiteral;
+            }
+        }
+        final DynamicExpr d1 = new DynamicExpr("firstName = 1");
+        final DynamicExpr d2 = new DynamicExpr("firstName = 1");
+        final DynamicExpr d3 = new DynamicExpr("lastName = 2");
+        assertEquals("first_name = 1", d1.toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("firstName = 1", d1.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals(d1, d2);
+        assertEquals(d1.hashCode(), d2.hashCode());
+        assertNotEquals(d1, d3);
+
+        // ES-F2: renderOperand validates Exists/NotExists and custom Cell/ComposableCell wrappers before rendering.
+        final Exists cyclicExists = new Exists(new SubQuery("SELECT 1")) {
+            @Override
+            public Condition condition() {
+                return this;
+            }
+        };
+        assertThrows(IllegalArgumentException.class, () -> SqlExpression.equal("flag", cyclicExists));
+
+        final Exists badExists = new Exists(new SubQuery("SELECT 1")) {
+            @Override
+            public Condition condition() {
+                return new Equal("a", 1);
+            }
+        };
+        assertThrows(IllegalArgumentException.class, () -> SqlExpression.equal("flag", badExists));
+
+        final ComposableCell cellWithWhere = new ComposableCell(Operator.EQUAL, new Where(new Equal("a", 1))) {
+        };
+        assertThrows(IllegalArgumentException.class, () -> SqlExpression.equal("flag", cellWithWhere));
+
+        final Cell cellWithOpenComment = new Cell(Operator.EQUAL, SqlExpression.of("a /* open")) {
+        };
+        assertThrows(IllegalArgumentException.class, () -> SqlExpression.equal("flag", cellWithOpenComment));
+
+        // ES-F4: isSimpleIdentifier("") is false.
+        assertFalse(SqlExpression.isSimpleIdentifier(""));
+        assertTrue(SqlExpression.isSimpleIdentifier("userName"));
+
+        // Diff-audit regression: custom Junction subclasses overriding toSql still validate nested clause/cyclic children.
+        final Junction junctionWithWhere = new Junction(Operator.AND, List.of(new Equal("a", 1))) {
+            @Override
+            public com.landawn.abacus.util.ImmutableList<Condition> conditions() {
+                return com.landawn.abacus.util.ImmutableList.of(new Where(new Equal("a", 1)));
+            }
+
+            @Override
+            public String toSql(final NamingPolicy namingPolicy) {
+                return "a = 1";
+            }
+        };
+        assertThrows(IllegalArgumentException.class, () -> SqlExpression.equal("flag", junctionWithWhere));
+
+        final Junction cyclicJunction = new Junction(Operator.AND, List.of(new Equal("a", 1))) {
+            @Override
+            public com.landawn.abacus.util.ImmutableList<Condition> conditions() {
+                return com.landawn.abacus.util.ImmutableList.of(this);
+            }
+
+            @Override
+            public String toSql(final NamingPolicy namingPolicy) {
+                return "a = 1";
+            }
+        };
+        assertThrows(IllegalArgumentException.class, () -> SqlExpression.equal("flag", cyclicJunction));
+    }
 }

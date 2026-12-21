@@ -188,4 +188,49 @@ public class UnionTest extends TestBase {
         assertEquals(subQuery, union.condition());
         assertEquals(2, union.parameters().size());
     }
+
+    @Test
+    void testAbstractSetOperationAndQuantifiedSubQueryHierarchy() {
+        // MCS-F4: all 5 set operations extend AbstractSetOperation (extends Clause), and All/Any/Some extend
+        // AbstractQuantifiedSubQuery (extends Cell, not ComposableCondition).
+        final SubQuery sq = Filters.subQuery("SELECT id FROM orders");
+        for (final Clause op : List.of(new Union(sq), new UnionAll(sq), new Intersect(sq), new Except(sq), new Minus(sq))) {
+            assertTrue(op instanceof AbstractSetOperation, op.getClass().getName());
+            assertSame(sq, ((AbstractSetOperation) op).subQuery());
+        }
+
+        final Union badSetOp = new Union(sq) {
+            @Override
+            public Operator operator() {
+                return Operator.INTERSECT;
+            }
+
+            @Override
+            public Condition condition() {
+                return Filters.eq("a", 1);
+            }
+        };
+        final IllegalArgumentException setOpEx = assertThrows(IllegalArgumentException.class, badSetOp::subQuery);
+        assertTrue(setOpEx.getMessage().contains("INTERSECT"), setOpEx.getMessage());
+
+        for (final Cell q : List.of(new All(sq), new Any(sq), new Some(sq))) {
+            assertTrue(q instanceof AbstractQuantifiedSubQuery, q.getClass().getName());
+            assertTrue(!ComposableCondition.class.isInstance(q));
+            assertSame(sq, ((AbstractQuantifiedSubQuery) q).subQuery());
+        }
+
+        final Any badQuantified = new Any(sq) {
+            @Override
+            public Operator operator() {
+                return Operator.SOME;
+            }
+
+            @Override
+            public Condition condition() {
+                return Filters.eq("a", 1);
+            }
+        };
+        final IllegalArgumentException quantEx = assertThrows(IllegalArgumentException.class, badQuantified::subQuery);
+        assertTrue(quantEx.getMessage().contains("SOME"), quantEx.getMessage());
+    }
 }

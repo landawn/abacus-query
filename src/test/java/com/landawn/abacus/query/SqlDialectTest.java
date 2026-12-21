@@ -189,5 +189,11 @@ public class SqlDialectTest extends TestBase {
             assertFalse(ProductInfo.of("sql \u017Ferver").isSQLServer());
             assertFalse(ProductInfo.of("sql\u017Ferver").isSQLServer());
         }
+
+        @Test
+        void testIdentifierQuoteChar() {
+            assertEquals('"', SqlDialect.IdentifierQuote.DOUBLE_QUOTE.quoteChar());
+            assertEquals('`', SqlDialect.IdentifierQuote.BACKTICK.quoteChar());
+        }
     }
 }

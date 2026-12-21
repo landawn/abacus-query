@@ -52,13 +52,13 @@ import com.landawn.abacus.util.Strings;
  * Sibling branches may share operands. A child that points back to an ancestor creates a cycle
  * and causes validation to throw {@link IllegalArgumentException}.</p>
  * 
- * <p>This class serves as the parent for specific junction types:
+ * <p>This class serves as the parent for specific junction types:</p>
  * <ul>
  *   <li>{@link And} - combines conditions with logical AND (all must be true)</li>
  *   <li>{@link Or} - combines conditions with logical OR (at least one must be true)</li>
  * </ul>
  * 
- * <p>Key features:
+ * <p>Key features:</p>
  * <ul>
  *   <li>Fixed after construction — no conditions can be added or removed after creation</li>
  *   <li>Automatic parentheses handling for correct precedence in generated SQL</li>
@@ -109,7 +109,7 @@ public class Junction extends ComposableCondition {
      * predicate shape and must be rechecked when the junction is composed again. {@code null} when unknown
      * (trusted or deserialized instances) or when there are none.
      */
-    private transient UnstableOperand unstableOperands;
+    private transient volatile UnstableOperand unstableOperands;
 
     /**
      * The conditions combined by this junction, in the order they are joined in the generated SQL.
@@ -120,7 +120,7 @@ public class Junction extends ComposableCondition {
     final List<Condition> conditions;
 
     /** Lazily memoized immutable view of {@link #conditions} (performance only). */
-    private transient ImmutableList<Condition> cachedConditionsView;
+    private transient volatile ImmutableList<Condition> cachedConditionsView;
 
     /**
      * Default constructor for serialization frameworks like Kryo.
@@ -163,10 +163,13 @@ public class Junction extends ComposableCondition {
         if (!previous.hasValidatedOperands()) {
             unstable = previous.unstableOperands;
             if (unstable == null) {
-                // Unknown set (trusted factory or deserialized prefix): walk it once, then remember
-                // which operands later appends must recheck.
+                // Unknown set (trusted factory or deserialized prefix): walk it once, then cache
+                // the unstable subset back on previous so branching from it stays linear.
                 validateComposableOperand(previous, method);
                 unstable = collectUnstableOperands(previous.conditions);
+                if (unstable != null) {
+                    previous.unstableOperands = unstable;
+                }
             } else {
                 // Stable operands cannot change shape. A custom operand can, so recheck it; a cycle
                 // back through the prefix also revisits that operand, so its own check detects it.
@@ -195,26 +198,65 @@ public class Junction extends ComposableCondition {
 
     private static UnstableOperand collectUnstableOperands(final List<Condition> operands) {
         UnstableOperand unstable = null;
-        for (final Condition operand : operands) {
-            if (!hasStablePredicateShape(operand)) {
-                unstable = new UnstableOperand(operand, unstable);
+        if (operands instanceof RandomAccess) {
+            for (int i = 0, size = operands.size(); i < size; i++) {
+                final Condition operand = operands.get(i);
+                if (!hasStablePredicateShape(operand)) {
+                    unstable = new UnstableOperand(operand, unstable);
+                }
+            }
+        } else {
+            for (final Condition operand : operands) {
+                if (!hasStablePredicateShape(operand)) {
+                    unstable = new UnstableOperand(operand, unstable);
+                }
             }
         }
         return unstable;
     }
 
     /**
-     * Checks a trusted factory's operand list without walking any subtree: rejects {@code null} elements and a raw
-     * {@link SqlExpression} operand whose text is not a predicate. A {@code SqlExpression} has a stable predicate shape,
-     * so {@link #markOperandsValidated()} would otherwise mark it validated without its text ever being classified.
+     * Checks a trusted factory's operand list in a single pass without walking any subtree: rejects {@code null}
+     * elements and non-predicate {@link SqlExpression}s, and returns whether every operand has a stable predicate
+     * shape (allowing callers to mark {@code operandsValidated} without a second traversal).
      */
-    static void checkTrustedOperands(final List<? extends Condition> operands) {
-        for (final Condition operand : operands) {
-            N.checkArgNotNull(operand, cs.condition);
-            if (operand instanceof SqlExpression && containsNonPredicateComponent(operand)) {
-                throw new IllegalArgumentException("Condition " + describeForMessage(operand) + " cannot be used in a junction constructor");
+    static boolean checkTrustedOperands(final List<? extends Condition> operands) {
+        boolean allStable = true;
+        if (operands instanceof RandomAccess) {
+            for (int i = 0, size = operands.size(); i < size; i++) {
+                final Condition operand = operands.get(i);
+                N.checkArgNotNull(operand, cs.condition);
+                if (operand instanceof SqlExpression && containsNonPredicateComponent(operand)) {
+                    throw new IllegalArgumentException("Condition " + describeForMessage(operand) + " cannot be used in a junction constructor");
+                }
+                if (allStable && !hasStablePredicateShape(operand)) {
+                    allStable = false;
+                }
+            }
+        } else {
+            for (final Condition operand : operands) {
+                N.checkArgNotNull(operand, cs.condition);
+                if (operand instanceof SqlExpression && containsNonPredicateComponent(operand)) {
+                    throw new IllegalArgumentException("Condition " + describeForMessage(operand) + " cannot be used in a junction constructor");
+                }
+                if (allStable && !hasStablePredicateShape(operand)) {
+                    allStable = false;
+                }
             }
         }
+        return allStable;
+    }
+
+    /** Normalizes non-RandomAccess lists so indexed operations in Junction and SqlBuilder stay linear. */
+    static List<? extends Condition> ensureRandomAccess(final List<? extends Condition> operands) {
+        if (operands instanceof RandomAccess) {
+            return operands;
+        }
+        return operands.isEmpty() ? Collections.emptyList() : new ArrayList<>(operands);
+    }
+
+    final void setOperandsValidated() {
+        operandsValidated = true;
     }
 
     /**
@@ -327,12 +369,20 @@ public class Junction extends ComposableCondition {
      *             an {@code ON}/{@code USING} connector, an
      *             {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery},
      *             a {@link SqlExpression} whose text begins with a recognized clause (such as {@code WHERE}) or with {@code ON}/{@code USING},
-     *             or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
+     *             or a {@link SqlExpression} with no SQL tokens or an unterminated block comment, or if the condition tree contains a cycle
      */
     public Junction(final Operator operator, final Condition... conditions) {
         super(operator);
         validateJunctionOperator(operator);
-        this.conditions = N.isEmpty(conditions) ? Collections.emptyList() : Arrays.asList(conditions.clone());
+        if (N.isEmpty(conditions)) {
+            this.conditions = Collections.emptyList();
+        } else if (conditions.length == 1) {
+            final Condition first = conditions[0];
+            N.checkArgNotNull(first, cs.condition);
+            this.conditions = List.of(first);
+        } else {
+            this.conditions = Arrays.asList(conditions.clone());
+        }
         operandsValidated = validateConstructorOperands();
     }
 
@@ -370,12 +420,19 @@ public class Junction extends ComposableCondition {
      *             an {@code ON}/{@code USING} connector, an
      *             {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery},
      *             a {@link SqlExpression} whose text begins with a recognized clause (such as {@code WHERE}) or with {@code ON}/{@code USING},
-     *             or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
+     *             or a {@link SqlExpression} with no SQL tokens or an unterminated block comment, or if the condition tree contains a cycle
      */
     public Junction(final Operator operator, final Collection<? extends Condition> conditions) {
         super(operator);
         validateJunctionOperator(operator);
-        this.conditions = conditions == null ? Collections.emptyList() : new ArrayList<>(conditions);
+        if (conditions == null || conditions == Collections.EMPTY_LIST || conditions == Collections.EMPTY_SET
+                || (conditions instanceof ImmutableList<?> && conditions.isEmpty())) {
+            this.conditions = Collections.emptyList();
+        } else {
+            // Copy in a single pass so a live collection with a stale size() is still snapshotted once.
+            final List<Condition> copy = new ArrayList<>(conditions);
+            this.conditions = copy.isEmpty() ? Collections.emptyList() : copy;
+        }
         operandsValidated = validateConstructorOperands();
     }
 

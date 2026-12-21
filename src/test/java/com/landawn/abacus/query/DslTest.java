@@ -10232,6 +10232,59 @@ public class DslTest extends TestBase {
             assertEquals("DELETE FROM padded_orders", PSC.deleteFrom(PaddedValidTableEntity.class).build().query());
             assertEquals(before, AbstractQueryBuilder.activeStringBuilderCounter.get());
         }
+
+        @Test
+        void testWaveD_trailingNewlineAfterLineCommentTableNameRejectedUniformly() {
+            // DSL-F1: "@Table(name = "parent -- note\n")" loses its trailing newline when normalized and must be rejected
+            // uniformly across every DML and SELECT entry point without leaking active builders.
+            final int before = AbstractQueryBuilder.activeStringBuilderCounter.get();
+            assertThrows(IllegalArgumentException.class, () -> PSC.update(TrailingNewlineCommentTableEntity.class));
+            assertThrows(IllegalArgumentException.class, () -> PSC.deleteFrom(TrailingNewlineCommentTableEntity.class));
+            assertThrows(IllegalArgumentException.class, () -> PSC.insertInto(TrailingNewlineCommentTableEntity.class));
+            assertThrows(IllegalArgumentException.class, () -> PSC.selectFrom(TrailingNewlineCommentTableEntity.class));
+            assertThrows(IllegalArgumentException.class, () -> PSC.selectCountFrom(TrailingNewlineCommentTableEntity.class));
+            assertThrows(IllegalArgumentException.class, () -> PSC.selectFrom(Selection.builder(TrailingNewlineCommentTableEntity.class).build()));
+            assertEquals(before, AbstractQueryBuilder.activeStringBuilderCounter.get());
+        }
+
+        @Test
+        void testWaveD_postgresSlashCommentTableWithExcludedSubEntityIsUniform() {
+            // DSL-F2: on PostgreSQL ("//" is not a comment), selectFrom with an excluded sub-entity succeeds uniformly
+            // whether using the @Table alias overload, explicit alias, or null alias; on H2 ("//" is a comment), all fail.
+            final Dsl pg = Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of("PostgreSQL", "16")).build());
+            final Dsl h2 = Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of("H2", "2.2")).build());
+
+            assertEquals("SELECT p.id AS \"id\" FROM parent // note p", pg.selectFrom(SlashCommentParentEntity.class, true, Set.of("child")).build().query());
+            assertEquals("SELECT x.id AS \"id\" FROM parent // note x",
+                    pg.selectFrom(SlashCommentParentEntity.class, "x", true, Set.of("child")).build().query());
+            assertEquals("SELECT note.id AS \"id\" FROM parent // note",
+                    pg.selectFrom(SlashCommentParentEntity.class, null, true, Set.of("child")).build().query());
+
+            assertThrows(IllegalArgumentException.class, () -> h2.selectFrom(SlashCommentParentEntity.class, true, Set.of("child")));
+            assertThrows(IllegalArgumentException.class, () -> h2.selectFrom(SlashCommentParentEntity.class, "x", true, Set.of("child")));
+            assertThrows(IllegalArgumentException.class, () -> h2.selectFrom(SlashCommentParentEntity.class, null, true, Set.of("child")));
+        }
+
+        @Test
+        void testWaveD_dslEqualsHashCodeToStringAndCountTableValidation() {
+            // DSL-F3: custom dialect Dsl instances implement value-based equals/hashCode and readable toString.
+            final SqlDialect d1 = PSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of("PostgreSQL", "16")).build();
+            final SqlDialect d2 = PSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of("PostgreSQL", "16")).build();
+            final Dsl pg1 = Dsl.forDialect(d1);
+            final Dsl pg2 = Dsl.forDialect(d2);
+            assertEquals(pg1, pg2);
+            assertEquals(pg1.hashCode(), pg2.hashCode());
+            assertTrue(pg1.toString().contains("PostgreSQL"), pg1.toString());
+
+            // DSL-F4/F5: selectCountFrom(String) preserves "tableName" arg message; select(Selection) & 8-arg overloads work.
+            final IllegalArgumentException blankCount = assertThrows(IllegalArgumentException.class, () -> PSC.selectCountFrom("   "));
+            assertTrue(blankCount.getMessage().contains("tableName"), blankCount.getMessage());
+
+            final Selection sel = Selection.builder(PaddedValidTableEntity.class).tableAlias("po").includedPropNames(List.of("id", "label")).build();
+            assertEquals("SELECT po.id AS \"id\", po.label AS \"label\" FROM padded_orders po", PSC.selectFrom(sel).build().query());
+            assertEquals("SELECT po.id AS \"id\", po.label AS \"label\" FROM padded_orders po", PSC.select(sel).from("padded_orders po").build().query());
+            assertEquals("SELECT c1, c2, c3, c4, c5, c6, c7, c8 FROM t", PSC.select("c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8").from("t").build().query());
+        }
     }
 
     enum Factory {
@@ -11002,6 +11055,50 @@ public class DslTest extends TestBase {
 
         public void setLabel(final String label) {
             this.label = label;
+        }
+    }
+
+    @Table(name = "parent -- note\n")
+    static class TrailingNewlineCommentTableEntity {
+        private long id;
+        private String label;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public String getLabel() {
+            return label;
+        }
+
+        public void setLabel(final String label) {
+            this.label = label;
+        }
+    }
+
+    @Table(name = "parent // note", alias = "p")
+    static class SlashCommentParentEntity {
+        private long id;
+        private PlainSubChild child;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public PlainSubChild getChild() {
+            return child;
+        }
+
+        public void setChild(final PlainSubChild child) {
+            this.child = child;
         }
     }
 }

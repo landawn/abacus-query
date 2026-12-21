@@ -3351,4 +3351,170 @@ public class CriteriaTest extends TestBase {
         // A second LIMIT replaces the first, as for limit(Limit).
         assertEquals(" LIMIT 5", Criteria.builder().add(limit).add(new Limit(5)).build().toSql(NamingPolicy.NO_CHANGE));
     }
+
+    @Test
+    void testDeepReviewCriteriaFixes() {
+        // NC-F1: Join clauses in Criteria are validated/re-validated for mutated predicates, entities, and condition policy.
+        final String[] joinSql = { "u.id = o.user_id" };
+        final SqlExpression mutableJoinPred = new SqlExpression(joinSql[0]) {
+            @Override
+            public String literal() {
+                return joinSql[0];
+            }
+        };
+        final Criteria.Builder joinBuilder = Criteria.builder().join("orders o", mutableJoinPred);
+        final Criteria validJoinCriteria = joinBuilder.build();
+        joinSql[0] = "WHERE 1 = 1";
+        assertThrows(IllegalArgumentException.class, joinBuilder::build);
+        assertThrows(IllegalArgumentException.class, validJoinCriteria::toBuilder);
+
+        final Join uninitJoin = new Join() {
+            @Override
+            public Operator operator() {
+                return Operator.LEFT_JOIN;
+            }
+        };
+        final CrossJoin badCrossJoin = new CrossJoin("orders o") {
+            @Override
+            public Condition condition() {
+                return Filters.eq("a", 1);
+            }
+        };
+        final Criteria.Builder intactBuilder = Criteria.builder().where(Filters.eq("a", 1));
+        assertThrows(IllegalArgumentException.class, () -> intactBuilder.join(uninitJoin));
+        assertThrows(IllegalArgumentException.class, () -> intactBuilder.add(uninitJoin));
+        assertThrows(IllegalArgumentException.class, () -> intactBuilder.join(badCrossJoin));
+        assertThrows(IllegalArgumentException.class, () -> new Criteria(null, List.of(uninitJoin)));
+        assertEquals(" WHERE a = 1", intactBuilder.build().toSql(NamingPolicy.NO_CHANGE));
+
+        // NC-F2: non-set-op Clause operands are validated eagerly so failed setters/add do not corrupt builder state.
+        final Criteria.Builder atomicBuilder = Criteria.builder().add(Filters.eq("tenantId", 7)).add(Filters.eq("active", true)).limit(10);
+        final Where brokenWhere = new Where(Filters.eq("x", 1)) {
+            @Override
+            public Condition condition() {
+                return null;
+            }
+        };
+        final Limit brokenLimit = new Limit() {
+            @Override
+            public Operator operator() {
+                return Operator.LIMIT;
+            }
+        };
+        assertThrows(IllegalArgumentException.class, () -> atomicBuilder.where(brokenWhere));
+        assertThrows(IllegalArgumentException.class, () -> atomicBuilder.add(brokenWhere));
+        assertThrows(IllegalArgumentException.class, () -> atomicBuilder.limit(brokenLimit));
+        assertThrows(IllegalArgumentException.class, () -> atomicBuilder.add(brokenLimit));
+        assertEquals(" WHERE ((tenantId = 7) AND (active = true)) LIMIT 10", atomicBuilder.build().toSql(NamingPolicy.NO_CHANGE));
+
+        final String[] whereSql = { "a = 1" };
+        final Criteria mutableWhereCriteria = Criteria.builder().where(new SqlExpression(whereSql[0]) {
+            @Override
+            public String literal() {
+                return whereSql[0];
+            }
+        }).build();
+        whereSql[0] = "ORDER BY x";
+        assertThrows(IllegalArgumentException.class, mutableWhereCriteria::toBuilder);
+
+        // NC-F3: Builder.build() validates custom pending WHERE predicates once (not twice) and marks all-stable And validated.
+        final int[] litCalls = { 0 };
+        final String[] exprText = { "x > 0" };
+        final SqlExpression countingExpr = new SqlExpression(exprText[0]) {
+            @Override
+            public String literal() {
+                litCalls[0]++;
+                return exprText[0];
+            }
+        };
+        final Criteria.Builder pendingBuilder = Criteria.builder();
+        for (int i = 0; i < 20; i++) {
+            pendingBuilder.add(Filters.eq("c" + i, i));
+        }
+        pendingBuilder.add(countingExpr);
+        litCalls[0] = 0;
+        pendingBuilder.build();
+        assertEquals(1, litCalls[0], "custom pending WHERE predicate should be validated once during build()");
+        exprText[0] = "WHERE 1 = 1";
+        assertThrows(IllegalArgumentException.class, pendingBuilder::build);
+
+        final Criteria allStableCriteria = Criteria.builder().add(Filters.eq("a", 1)).add(Filters.eq("b", 2)).build();
+        assertTrue(((And) allStableCriteria.where().condition()).hasValidatedOperands());
+
+        // NC-F4: Builder.add reads operator() once and does not blame a clause keyword when SqlExpression overrides operator().
+        final int[] opReads = { 0 };
+        final Limit flippingLimit = new Limit(5) {
+            @Override
+            public Operator operator() {
+                return ++opReads[0] == 1 ? Operator.LIMIT : Operator.WHERE;
+            }
+        };
+        final Criteria.Builder flipBuilder = Criteria.builder().where(Filters.eq("tenant", 3)).add(flippingLimit);
+        assertEquals(1, opReads[0]);
+        assertThrows(IllegalArgumentException.class, flipBuilder::build);
+
+        final SqlExpression customOpExpr = new SqlExpression("a = 1") {
+            @Override
+            public Operator operator() {
+                return Operator.ANY;
+            }
+        };
+        final IllegalArgumentException customOpEx = assertThrows(IllegalArgumentException.class, () -> Criteria.builder().where(customOpExpr));
+        assertFalse(customOpEx.getMessage().contains("a raw expression must not begin with a clause keyword"), customOpEx.getMessage());
+
+        // NC-F6: clear* methods on Criteria.Builder support toBuilder() workflows and clear pending WHERE state.
+        final Criteria full = Criteria.builder()
+                .distinct()
+                .leftJoin("orders o", Filters.on("u.id", "o.user_id"))
+                .add(Filters.eq("a", 1))
+                .add(Filters.eq("b", 2))
+                .groupBy("dept")
+                .having("COUNT(*) > 1")
+                .union(Filters.subQuery("SELECT id FROM archive"))
+                .orderBy("id", SortDirection.DESC)
+                .limit(20, 10)
+                .build();
+        final Criteria countCriteria = full.toBuilder().clearOrderBy().clearLimit().build();
+        assertNull(countCriteria.orderBy());
+        assertNull(countCriteria.limit());
+        assertEquals("DISTINCT", countCriteria.selectModifier());
+        assertEquals(1, countCriteria.joins().size());
+        assertNotNull(countCriteria.where());
+        assertNotNull(countCriteria.groupBy());
+        assertNotNull(countCriteria.having());
+        assertEquals(1, countCriteria.setOperations().size());
+        assertNotNull(full.orderBy());
+        assertNotNull(full.limit());
+
+        final Criteria clearedAll = full.toBuilder()
+                .clearSelectModifier()
+                .clearJoins()
+                .clearWhere()
+                .clearGroupBy()
+                .clearHaving()
+                .clearSetOperations()
+                .clearOrderBy()
+                .clearLimit()
+                .build();
+        assertTrue(clearedAll.conditions().isEmpty());
+        assertNull(clearedAll.selectModifier());
+
+        final Criteria clearedPending = Criteria.builder().add(Filters.eq("a", 1)).add(Filters.eq("b", 2)).clearWhere().build();
+        assertTrue(clearedPending.conditions().isEmpty());
+    }
+
+    @Test
+    void testMissingLimitCountDoesNotReplaceExistingClause() {
+        final Limit missingCount = new Limit(10) {
+            @Override
+            public String countLiteral() {
+                return null;
+            }
+        };
+        final Criteria.Builder builder = Criteria.builder().limit(5);
+        assertThrows(IllegalArgumentException.class, () -> builder.limit(missingCount));
+        assertThrows(IllegalArgumentException.class, () -> builder.add(missingCount));
+        assertEquals(" LIMIT 5", builder.build().toSql(NamingPolicy.NO_CHANGE));
+        assertThrows(IllegalArgumentException.class, () -> new SubQuery("t", List.of("id"), missingCount));
+    }
 }

@@ -18,6 +18,7 @@ import java.util.Collection;
 import java.util.List;
 
 import com.landawn.abacus.annotation.Internal;
+import com.landawn.abacus.query.cs;
 import com.landawn.abacus.util.N;
 
 /**
@@ -113,7 +114,7 @@ public class And extends Junction {
      *             {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as
      *             {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery},
      *             a {@link SqlExpression} whose text begins with a recognized clause (such as {@code WHERE}) or with {@code ON}/{@code USING},
-     *             or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
+     *             or a {@link SqlExpression} with no SQL tokens or an unterminated block comment, or if the condition tree contains a cycle
      */
     public And(final Condition... conditions) {
         super(Operator.AND, conditions);
@@ -148,7 +149,7 @@ public class And extends Junction {
      *             {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as
      *             {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery},
      *             a {@link SqlExpression} whose text begins with a recognized clause (such as {@code WHERE}) or with {@code ON}/{@code USING},
-     *             or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
+     *             or a {@link SqlExpression} with no SQL tokens or an unterminated block comment, or if the condition tree contains a cycle
      */
     public And(final Collection<? extends Condition> conditions) {
         super(Operator.AND, conditions);
@@ -180,10 +181,24 @@ public class And extends Junction {
      */
     @Internal
     public static And ofValidated(final List<? extends Condition> validatedConditions) {
-        N.checkArgNotNull(validatedConditions, "conditions");
-        checkTrustedOperands(validatedConditions);
+        N.checkArgNotNull(validatedConditions, cs.conditions);
+        final List<? extends Condition> list = ensureRandomAccess(validatedConditions);
+        final boolean allStable = checkTrustedOperands(list);
+        final And result = new And(list, true);
+        if (allStable) {
+            result.setOperandsValidated();
+        }
+        return result;
+    }
+
+    /**
+     * Package-private fast path for callers that already own a {@link java.util.RandomAccess} list containing
+     * exclusively validated, stable built-in predicates (for example {@link Criteria.Builder#build()} when no
+     * custom predicates were accumulated), skipping both operand scanning and {@code STABLE_PREDICATES} lookups.
+     */
+    static And ofTrustedStableBuiltins(final List<? extends Condition> validatedConditions) {
         final And result = new And(validatedConditions, true);
-        result.markOperandsValidated();
+        result.setOperandsValidated();
         return result;
     }
 
@@ -229,7 +244,7 @@ public class And extends Junction {
      *             {@link SqlExpression} whose text begins with a recognized clause (such as {@code WHERE}) or with {@code ON}/{@code USING}, an
      *             {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as
      *             {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens
-     *             or an unterminated block comment
+     *             or an unterminated block comment, or if the condition tree contains a cycle
      */
     @Override
     public And and(final Condition condition) {

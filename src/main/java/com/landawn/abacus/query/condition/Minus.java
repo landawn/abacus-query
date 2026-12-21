@@ -102,9 +102,10 @@ package com.landawn.abacus.query.condition;
  * @see UnionAll
  * @see Intersect
  * @see SubQuery
+ * @see AbstractSetOperation
  * @see Clause
  */
-public class Minus extends Clause {
+public class Minus extends AbstractSetOperation {
 
     /**
      * Default constructor for serialization frameworks like Kryo.
@@ -174,30 +175,6 @@ public class Minus extends Clause {
      * @see Intersect
      */
     public Minus(final SubQuery subQuery) {
-        super(Operator.MINUS, checkSubQuery(subQuery), true);
-    }
-
-    /**
-     * Returns the subquery used by this MINUS clause.
-     *
-     * <p><b>Usage Examples:</b></p>
-     * <pre>{@code
-     * // Retrieve the wrapped subquery
-     * SubQuery subQuery = Filters.subQuery("SELECT product_id FROM sales");
-     * Minus minus = new Minus(subQuery);
-     * SubQuery retrieved = minus.subQuery();
-     * // returns the subquery passed to the constructor
-     *
-     * // The wrapped subquery is also what condition() returns
-     * boolean sameAsCondition = minus.subQuery() == minus.condition();
-     * // returns true
-     * }</pre>
-     *
-     * @return the {@link SubQuery} supplied at construction time, or {@code null} for an uninitialized
-     *         serialization-framework instance
-     * @throws IllegalArgumentException if an overridden {@link #condition()} returns a non-subquery operand
-     */
-    public SubQuery subQuery() {
-        return asSubQuery(condition(), operator);
+        super(Operator.MINUS, subQuery);
     }
 }

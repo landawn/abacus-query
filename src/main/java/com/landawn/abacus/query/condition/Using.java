@@ -162,7 +162,7 @@ public class Using extends Cell {
      *                                  a name with unmatched quotes or brackets, quotes/brackets that do not delimit the whole name,
      *                                  an unquoted dollar-quote delimiter ({@code $$} or {@code $tag$}),
      *                                  a quoted name with an ambiguous backslash-escaped closing quote or an escaped {@code ]]}
-     *                                  followed by a SQL comment token or quote delimiter, a name containing
+     *                                  followed by a SQL comment token, quote delimiter, or dollar-quote delimiter, a name containing
      *                                  {@code ,}, {@code (}, or {@code )}, an unquoted name containing whitespace or another character
      *                                  that cannot appear in an unquoted identifier (such as {@code ;}, {@code ?}, {@code *}, {@code :} or {@code -}),
      *                                  a numeric literal or an unquoted name containing a positional parameter marker such as {@code $1},
@@ -222,7 +222,7 @@ public class Using extends Cell {
      *                                  a name with unmatched quotes or brackets, quotes/brackets that do not delimit the whole name,
      *                                  an unquoted dollar-quote delimiter ({@code $$} or {@code $tag$}),
      *                                  a quoted name with an ambiguous backslash-escaped closing quote or an escaped {@code ]]}
-     *                                  followed by a SQL comment token or quote delimiter, a name containing
+     *                                  followed by a SQL comment token, quote delimiter, or dollar-quote delimiter, a name containing
      *                                  {@code ,}, {@code (}, or {@code )}, an unquoted name containing whitespace or another character
      *                                  that cannot appear in an unquoted identifier (such as {@code ;}, {@code ?}, {@code *}, {@code :} or {@code -}),
      *                                  a numeric literal or an unquoted name containing a positional parameter marker such as {@code $1},
@@ -300,7 +300,7 @@ public class Using extends Cell {
      */
     @Override
     public String toSql(final NamingPolicy namingPolicy) {
-        if (getClass() != Using.class || columnNames == null) {
+        if (getClass() != Using.class || columnNames == null || columnNames.isEmpty()) {
             return super.toSql(namingPolicy);
         }
 
@@ -311,7 +311,8 @@ public class Using extends Cell {
             return Operator.USING.sqlToken() + " (" + renderUsingColumn(columnNames.get(0), effectiveNamingPolicy) + ")";
         }
 
-        final StringBuilder sb = new StringBuilder(Operator.USING.sqlToken().length() + 3 + size * 16);
+        final long estimatedCapacity = Operator.USING.sqlToken().length() + 3L + size * 16L;
+        final StringBuilder sb = new StringBuilder(estimatedCapacity > Integer.MAX_VALUE - 8 ? 64 : (int) estimatedCapacity);
         sb.append(Operator.USING.sqlToken()).append(" (");
 
         for (int i = 0; i < size; i++) {
@@ -329,15 +330,20 @@ public class Using extends Cell {
     }
 
     private static String renderUsingColumn(final String columnName, final NamingPolicy namingPolicy) {
-        if (columnName.length() < 64 && SqlExpression.isSimpleIdentifier(columnName)) {
-            if (namingPolicy == NamingPolicy.NO_CHANGE || !SqlExpression.isIdentifierStart(columnName.charAt(0)) || SqlExpression.isSqlKeyword(columnName)) {
+        final int len = columnName.length();
+        if (namingPolicy == NamingPolicy.NO_CHANGE && !isSqlWhitespaceOrUnicodeSpace(columnName.charAt(0))
+                && !isSqlWhitespaceOrUnicodeSpace(columnName.charAt(len - 1))) {
+            return columnName;
+        }
+
+        if (len < 64 && SqlExpression.isSimpleIdentifier(columnName)) {
+            if (!SqlExpression.isIdentifierStart(columnName.charAt(0)) || SqlExpression.isSqlKeyword(columnName)) {
                 return columnName;
             }
 
             return QueryUtil.convertIdentifier(columnName, namingPolicy);
         }
 
-        final int len = columnName.length();
         int start = 0;
         int end = len;
         while (start < end && isSqlWhitespaceOrUnicodeSpace(columnName.charAt(start))) {
@@ -350,14 +356,13 @@ public class Using extends Cell {
         final String trimmed = start == 0 && end == len ? columnName : columnName.substring(start, end);
         final String rendered;
 
-        if (trimmed.length() < 64 && SqlExpression.isSimpleIdentifier(trimmed)) {
-            rendered = namingPolicy == NamingPolicy.NO_CHANGE || !SqlExpression.isIdentifierStart(trimmed.charAt(0)) || SqlExpression.isSqlKeyword(trimmed)
-                    ? trimmed
-                    : QueryUtil.convertIdentifier(trimmed, namingPolicy);
-        } else if (isDelimiterStart(trimmed.charAt(0))) {
-            // Validated single delimited identifiers (e.g. "[a--b]", "[:a--b]", "\"a/* x */\"") are kept verbatim so
-            // SqlExpression tokenization cannot re-read a bracketed name like "[:a--b]" as a marker-led subscript.
+        if (namingPolicy == NamingPolicy.NO_CHANGE || isDelimiterStart(trimmed.charAt(0))) {
+            // Validated single names under NO_CHANGE and single delimited identifiers (e.g. "[a--b]", "[:a--b]", "\"a/* x */\"")
+            // are kept verbatim without SqlExpression allocation/tokenization.
             rendered = trimmed;
+        } else if (trimmed.length() < 64 && SqlExpression.isSimpleIdentifier(trimmed)) {
+            rendered = !SqlExpression.isIdentifierStart(trimmed.charAt(0)) || SqlExpression.isSqlKeyword(trimmed) ? trimmed
+                    : QueryUtil.convertIdentifier(trimmed, namingPolicy);
         } else {
             rendered = SqlExpression.of(trimmed).toSql(namingPolicy);
         }
@@ -423,7 +428,7 @@ public class Using extends Cell {
         for (final String columnName : columnNames) {
             validateColumnName(columnName);
 
-            if (single == null && copy == null) {
+            if (single == null) {
                 single = columnName;
             } else {
                 if (copy == null) {
@@ -473,7 +478,7 @@ public class Using extends Cell {
      *                                  a name with unmatched quotes or brackets, quotes/brackets that do not delimit the whole name,
      *                                  an unquoted dollar-quote delimiter ({@code $$} or {@code $tag$}),
      *                                  a quoted name with an ambiguous backslash-escaped closing quote or an escaped {@code ]]}
-     *                                  followed by a SQL comment token or quote delimiter, a name containing
+     *                                  followed by a SQL comment token, quote delimiter, or dollar-quote delimiter, a name containing
      *                                  {@code ,}, {@code (}, or {@code )}, an unquoted name containing whitespace or another character
      *                                  that cannot appear in an unquoted identifier (such as {@code ;}, {@code ?}, {@code *}, {@code :} or {@code -}),
      *                                  a numeric literal or an unquoted name containing a positional parameter marker such as {@code $1},
@@ -515,7 +520,7 @@ public class Using extends Cell {
      *                                  a name with unmatched quotes or brackets, quotes/brackets that do not delimit the whole name,
      *                                  an unquoted dollar-quote delimiter ({@code $$} or {@code $tag$}),
      *                                  a quoted name with an ambiguous backslash-escaped closing quote or an escaped {@code ]]}
-     *                                  followed by a SQL comment token or quote delimiter, a name containing
+     *                                  followed by a SQL comment token, quote delimiter, or dollar-quote delimiter, a name containing
      *                                  {@code ,}, {@code (}, or {@code )}, an unquoted name containing whitespace or another character
      *                                  that cannot appear in an unquoted identifier (such as {@code ;}, {@code ?}, {@code *}, {@code :} or {@code -}),
      *                                  a numeric literal or an unquoted name containing a positional parameter marker such as {@code $1},
@@ -713,6 +718,7 @@ public class Using extends Cell {
         final int len = trimmed.length();
         int lastCommentOpener = -2;
         int lastDelimiter = -2;
+        int lastDollarQuote = -2;
 
         // Keep empty delimited names for SQLite. The enclosing builder checks the rendered list for its target.
         for (int i = 1; i < len; i++) {
@@ -731,7 +737,8 @@ public class Using extends Cell {
             }
 
             if (i + 1 < len && trimmed.charAt(i + 1) == close) {
-                // SQLite does not escape "]]" inside [...] and would expose any comment opener or quote delimiter after the first ']'.
+                // SQLite does not escape "]]" inside [...] and would expose any comment opener, quote delimiter,
+                // or dollar-quote delimiter after the first ']'.
                 if (close == ']') {
                     if (hasComment) {
                         if (lastCommentOpener == -2) {
@@ -745,6 +752,12 @@ public class Using extends Cell {
                         lastDelimiter = lastDelimiterIndex(trimmed);
                     }
                     if (lastDelimiter >= i + 2) {
+                        throw new IllegalArgumentException("Ambiguous quoted USING column name: " + originalColumnName);
+                    }
+                    if (lastDollarQuote == -2) {
+                        lastDollarQuote = lastDollarQuoteIndex(trimmed);
+                    }
+                    if (lastDollarQuote >= i + 2) {
                         throw new IllegalArgumentException("Ambiguous quoted USING column name: " + originalColumnName);
                     }
                 }
@@ -764,6 +777,18 @@ public class Using extends Cell {
     private static int lastDelimiterIndex(final String text) {
         for (int j = text.length() - 1; j >= 1; j--) {
             if (isDelimiterStart(text.charAt(j))) {
+                return j;
+            }
+        }
+        return -1;
+    }
+
+    private static int lastDollarQuoteIndex(final String text) {
+        if (text.indexOf('$') < 0) {
+            return -1;
+        }
+        for (int j = text.length() - 2; j >= 1; j--) {
+            if (text.charAt(j) == '$' && startsDollarQuote(text, j)) {
                 return j;
             }
         }
@@ -801,8 +826,18 @@ public class Using extends Cell {
     }
 
     private static boolean isGlobalIdentifier(final String name) {
-        return name.startsWith("##") && name.length() > 2
-                && name.codePoints().skip(2).allMatch(ch -> Character.isJavaIdentifierPart(ch) && !Character.isIdentifierIgnorable(ch));
+        final int len = name.length();
+        if (len <= 2 || name.charAt(0) != '#' || name.charAt(1) != '#') {
+            return false;
+        }
+        for (int i = 2; i < len;) {
+            final int cp = name.codePointAt(i);
+            if (!Character.isJavaIdentifierPart(cp) || Character.isIdentifierIgnorable(cp)) {
+                return false;
+            }
+            i += Character.charCount(cp);
+        }
+        return true;
     }
 
     /**

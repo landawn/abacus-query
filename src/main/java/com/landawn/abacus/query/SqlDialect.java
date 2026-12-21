@@ -179,12 +179,27 @@ public class SqlDialect {
          * {@code identifierQuote} is {@code null}, except when {@code productInfo} names MySQL or
          * MariaDB, in which case {@link #BACKTICK} is the default.
          */
-        DOUBLE_QUOTE,
+        DOUBLE_QUOTE('"'),
 
         /**
          * MySQL/MariaDB-style backtick ({@code `}).
          */
-        BACKTICK;
+        BACKTICK('`');
+
+        private final char quoteChar;
+
+        IdentifierQuote(final char quoteChar) {
+            this.quoteChar = quoteChar;
+        }
+
+        /**
+         * Returns the quote character represented by this style ({@code '"'} or {@code '`'}).
+         *
+         * @return the identifier quote character
+         */
+        public char quoteChar() {
+            return quoteChar;
+        }
     }
 
     /**
@@ -434,7 +449,7 @@ public class SqlDialect {
          * when checking support for an older version. Negating {@code isVersionAtLeast} would also
          * match a product whose version is unknown.</p>
          *
-         * <p><b>Usage examples</b></p>
+         * <p><b>Usage Examples:</b></p>
          * <pre>{@code
          * ProductInfo.of("Oracle", "19c").isVersionAtMost("19.0"); // true
          * ProductInfo.of("Oracle").isVersionAtMost("19.0");        // false

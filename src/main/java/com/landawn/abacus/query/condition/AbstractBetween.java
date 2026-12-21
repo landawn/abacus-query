@@ -74,7 +74,7 @@ public abstract class AbstractBetween extends ComposableCondition {
     private final boolean rebuildParametersPerCall;
 
     /** Lazily memoized parameters (performance only; unused when {@link #rebuildParametersPerCall} is {@code true}). */
-    private transient ImmutableList<Object> cachedParameters;
+    private transient volatile ImmutableList<Object> cachedParameters;
 
     /**
      * Default constructor for serialization frameworks like Kryo.
@@ -299,6 +299,12 @@ public abstract class AbstractBetween extends ComposableCondition {
      */
     @Override
     public ImmutableList<Object> parameters() {
+        // Check operator() and bounds before cachedParameters so a subclass toggling operator()
+        // stays consistent with appendParametersTo() and never returns stale memoized values.
+        if (operator() == null || minValue == null || maxValue == null) {
+            return ImmutableList.empty();
+        }
+
         if (rebuildParametersPerCall) {
             return computeParameters();
         }
@@ -337,13 +343,20 @@ public abstract class AbstractBetween extends ComposableCondition {
     }
 
     private ImmutableList<Object> computeParameters() {
-        // Guard bounds alongside operator() so List.of(minValue, maxValue) cannot throw NPE on uninitialized instances.
-        if (operator() == null || minValue == null || maxValue == null) {
-            return ImmutableList.empty();
-        }
-
-        if (!rebuildParametersPerCall && !(minValue instanceof Condition) && !(maxValue instanceof Condition)) {
-            return ImmutableList.wrap(List.of(minValue, maxValue));
+        if (!rebuildParametersPerCall) {
+            // When !rebuildParametersPerCall, any Condition bound is a parameterless SqlExpression.
+            final boolean minExpr = minValue instanceof SqlExpression;
+            final boolean maxExpr = maxValue instanceof SqlExpression;
+            if (minExpr && maxExpr) {
+                return ImmutableList.empty();
+            }
+            if (minExpr) {
+                return ImmutableList.of(maxValue);
+            }
+            if (maxExpr) {
+                return ImmutableList.of(minValue);
+            }
+            return ImmutableList.of(minValue, maxValue);
         }
 
         final List<Object> parameters = new ArrayList<>(2);
@@ -410,7 +423,7 @@ public abstract class AbstractBetween extends ComposableCondition {
         final NamingPolicy effectiveNamingPolicy = namingPolicy == null ? NamingPolicy.NO_CHANGE : namingPolicy;
         final String opStr = op == null ? Strings.NULL : op.toString();
 
-        final String propSql = QueryUtil.terminateLineComment(String.valueOf(QueryUtil.convertPropName(propName, effectiveNamingPolicy)));
+        final String propSql = QueryUtil.terminateLineComment(String.valueOf(QueryUtil.convertPropName(propName(), effectiveNamingPolicy)));
         final String minSql = formatParameter(minValue, effectiveNamingPolicy);
         final String maxSql = formatParameter(maxValue, effectiveNamingPolicy);
 
@@ -435,9 +448,10 @@ public abstract class AbstractBetween extends ComposableCondition {
      */
     @Override
     public int hashCode() {
+        final String name = propName();
         final Operator op = operator();
         int h = 17;
-        h = (h * 31) + ((propName == null) ? 0 : propName.hashCode());
+        h = (h * 31) + ((name == null) ? 0 : name.hashCode());
         h = (h * 31) + ((op == null) ? 0 : op.hashCode());
         h = (h * 31) + operandHash(minValue, 0);
         h = (h * 31) + operandHash(maxValue, 0);
@@ -481,7 +495,7 @@ public abstract class AbstractBetween extends ComposableCondition {
         }
 
         final AbstractBetween other = (AbstractBetween) obj;
-        return N.equals(propName, other.propName) && N.equals(operator(), other.operator()) && sameOperand(minValue, other.minValue, 0)
+        return N.equals(propName(), other.propName()) && N.equals(operator(), other.operator()) && sameOperand(minValue, other.minValue, 0)
                 && sameOperand(maxValue, other.maxValue, 0);
     }
 }

@@ -1507,4 +1507,48 @@ public class JunctionTest extends TestBase {
         // Unarmed, the same prefix still composes.
         assertEquals("((x = 1) AND (a = 1) AND (z = 3))", prefix.and(Filters.eq("z", 3)).toString());
     }
+
+    @Test
+    void testDeepReviewJunctionFixes() {
+        // JBP-F5: caching unstableOperands on prefix prevents repeated scans across multiple branches.
+        final int[] litReads = { 0 };
+        final SqlExpression customExpr = new SqlExpression("a = 1") {
+            @Override
+            public String literal() {
+                litReads[0]++;
+                return "a = 1";
+            }
+        };
+        final List<Condition> manyStable = new ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+            manyStable.add(Filters.eq("c" + i, i));
+        }
+        manyStable.add(customExpr);
+        final And base = new And(manyStable);
+        final And branch1 = base.and(Filters.eq("x", 1));
+        final And branch2 = base.and(Filters.eq("y", 2));
+        assertEquals(22, branch1.conditions().size());
+        assertEquals(22, branch2.conditions().size());
+        assertTrue(litReads[0] >= 3);
+
+        // JBP-F6: And.ofValidated / Or.ofValidated wrap non-RandomAccess LinkedList into RandomAccess and preserve validation state.
+        final java.util.LinkedList<Condition> linked = new java.util.LinkedList<>(List.of(Filters.eq("a", 1), Filters.eq("b", 2)));
+        final And fromLinkedAnd = And.ofValidated(linked);
+        final Or fromLinkedOr = Or.ofValidated(linked);
+        assertTrue(fromLinkedAnd.hasValidatedOperands());
+        assertTrue(fromLinkedOr.hasValidatedOperands());
+        assertEquals("((a = 1) AND (b = 2))", fromLinkedAnd.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("((a = 1) OR (b = 2))", fromLinkedOr.toSql(NamingPolicy.NO_CHANGE));
+
+        final And withCustom = And.ofValidated(new java.util.LinkedList<>(List.of(Filters.eq("a", 1), customExpr)));
+        assertFalse(withCustom.hasValidatedOperands());
+
+        // JBP-F8: empty collection & 1-element varargs fast paths.
+        final Junction emptyFromList = new Junction(Operator.AND, List.of());
+        assertTrue(emptyFromList.conditions().isEmpty());
+        assertEquals("1 = 1", emptyFromList.toSql(NamingPolicy.NO_CHANGE));
+        final Junction singleVarargs = new Junction(Operator.OR, Filters.eq("k", 7));
+        assertEquals(List.of(7), singleVarargs.parameters());
+        assertEquals("((k = 7))", singleVarargs.toSql(NamingPolicy.NO_CHANGE));
+    }
 }

@@ -137,6 +137,19 @@ public class CellTest extends TestBase {
         assertTrue(sql.contains("user_name"));
     }
 
+    @Test
+    void testCellToSqlRendersNullLiteralExplicitlyWhenWrappedConditionReturnsNull() {
+        // CC-F7: Cell.toSql must stringify null from cond.toSql(...) as "null" rather than silently dropping it.
+        final Condition nullRenderer = new SqlExpression("#tmp") {
+            @Override
+            public String toSql(final NamingPolicy namingPolicy) {
+                return null;
+            }
+        };
+        final TestCell cell = new TestCell(Operator.WHERE, nullRenderer);
+        assertEquals("WHERE null", cell.toSql(NamingPolicy.NO_CHANGE));
+    }
+
     @Nested
     class UncoveredPaths {
         @Test

@@ -98,9 +98,10 @@ package com.landawn.abacus.query.condition;
  * @see Except
  * @see Minus
  * @see SubQuery
+ * @see AbstractSetOperation
  * @see Clause
  */
-public class Intersect extends Clause {
+public class Intersect extends AbstractSetOperation {
 
     /**
      * Default constructor for serialization frameworks like Kryo.
@@ -161,30 +162,6 @@ public class Intersect extends Clause {
      * @see Minus
      */
     public Intersect(final SubQuery subQuery) {
-        super(Operator.INTERSECT, checkSubQuery(subQuery), true);
-    }
-
-    /**
-     * Returns the subquery used by this INTERSECT clause.
-     *
-     * <p><b>Usage Examples:</b></p>
-     * <pre>{@code
-     * // Retrieve the wrapped subquery
-     * SubQuery subQuery = Filters.subQuery("SELECT user_id FROM activity WHERE last_login > CURRENT_DATE - 30");
-     * Intersect intersect = new Intersect(subQuery);
-     * SubQuery retrieved = intersect.subQuery();
-     * // returns the subquery passed to the constructor
-     *
-     * // The wrapped subquery is also what condition() returns
-     * boolean sameAsCondition = intersect.subQuery() == intersect.condition();
-     * // returns true
-     * }</pre>
-     *
-     * @return the {@link SubQuery} supplied at construction time, or {@code null} for an uninitialized
-     *         serialization-framework instance
-     * @throws IllegalArgumentException if an overridden {@link #condition()} returns a non-subquery operand
-     */
-    public SubQuery subQuery() {
-        return asSubQuery(condition(), operator);
+        super(Operator.INTERSECT, subQuery);
     }
 }

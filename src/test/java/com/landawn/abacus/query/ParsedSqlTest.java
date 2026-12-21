@@ -6982,6 +6982,30 @@ public class ParsedSqlTest extends TestBase {
     }
 
     @Test
+    void testRepeatedHashContractionsScale() {
+        // Exercise both the no-marker path and repeated PostgreSQL suffix checks ending at an open comment.
+        final String sql = "SELECT 1" + " # don't\n + 1".repeat(80_000);
+        assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), () -> {
+            assertEquals(0, ParsedSql.parse(sql, null).parameterCount());
+            assertEquals(1, ParsedSql.parse(sql + " + ? # /*", null).parameterCount());
+            assertEquals(1, ParsedSql.parse("SELECT 1" + " # don't /*\n + 1".repeat(30_000) + " + ?", null).parameterCount());
+        });
+    }
+
+    @Test
+    void testHashContractionSuffixDependsOnSqlBoundaries() {
+        final String prefix = "SELECT 1 # don't\n + 1 # won't\n + ";
+        // A later contraction can have a complete suffix even when the first one did not.
+        assertAmbiguousHashLine(prefix + "1 # can't\n + :id");
+        for (final String tail : List.of(":id::int", "#{value}", "? # $q$a$q$$f$b$f$", "? # /* outer /* inner */ end */")) {
+            assertAmbiguousHashLine(prefix + tail);
+        }
+        for (final String tail : List.of("? # $miss$", "? # /*", "? # /* outer /* inner */")) {
+            assertEquals(1, ParsedSql.parse(prefix + tail).parameterCount(), tail);
+        }
+    }
+
+    @Test
     void testHashContractionCannotHideTheEndOfAMultilineLiteral() {
         // If treating the apostrophe as punctuation leaves an unmatched quote, it can
         // instead close a literal around the apparent binding on the next line.
@@ -7404,6 +7428,67 @@ public class ParsedSqlTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse(sql), sql);
         }
         assertEquals("SELECT a FROM t WHERE x=? AND z=2", ParsedSql.parse("SELECT a FROM t WHERE x=? -- a\r/*m ordinary */\n AND z=2").parameterizedSql());
+    }
+
+    @Test
+    void testDeepReviewParsedSqlRegressions() {
+        // PSQL-F1: leading "--" comment ending at lone CR before non-data text defers to full ambiguity guard.
+        assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("-- head\r x\nUPDATE t SET a = ?"));
+
+        // PSQL-F2: split MyBatis row-limit markers, TOP (@@ROWCOUNT), and backtick-quoted dotted alias after TOP.
+        final ParsedSql topSplitMyBatis = ParsedSql.parse("SELECT top(10) ? #{ key } FROM t");
+        assertEquals(List.of("key"), topSplitMyBatis.namedParameters());
+        assertEquals(1, topSplitMyBatis.parameterCount());
+
+        assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("SELECT FIRST #{ n } ? 'k' FROM t"));
+        assertEquals(1, ParsedSql.parse("SELECT TOP (@@ROWCOUNT) ? x FROM t").parameterCount());
+        assertEquals(1, ParsedSql.parse("SELECT TOP (1) ? `a.b` FROM t").parameterCount());
+
+        // PSQL-F3: brackets inside split MyBatis markers are OGNL property paths, not SQL subscripts,
+        // while SQL subscripts glued after '}' remain recognized (including chained groups).
+        assertArrayEquals(new int[0], ParsedSql.subscriptOpeningOffsets("SELECT #{ a[0] } FROM t"));
+        assertArrayEquals(new int[0], ParsedSql.subscriptOpeningOffsets("SELECT #{a[0][1]} FROM t"));
+        final String chainedAfterSplit = "SELECT #{ a[0] }[1][2] FROM t";
+        assertArrayEquals(new int[] { chainedAfterSplit.indexOf("[1]"), chainedAfterSplit.indexOf("[2]") },
+                ParsedSql.subscriptOpeningOffsets(chainedAfterSplit));
+
+        // PSQL-F4: lone "#" token must not align against an earlier discarded "#@comment" before "##{".
+        final String afterDiscardedHashAtPositional = "#@comment ?\nSELECT 1 WHERE ##{} AND b = ?";
+        assertArrayEquals(new int[] { afterDiscardedHashAtPositional.lastIndexOf('?') },
+                ParsedSql.parse(afterDiscardedHashAtPositional).positionalParameterOffsets());
+        final String afterDiscardedHashAtSubscript = "#@comment arr[0]\nSELECT 1 WHERE ##{} AND arr[1]";
+        assertArrayEquals(new int[] { afterDiscardedHashAtSubscript.lastIndexOf('[') }, ParsedSql.subscriptOpeningOffsets(afterDiscardedHashAtSubscript));
+
+        // PSQL-F5: '#' line contraction cannot hide/expose bindings when quote parity is restored by "-- '", "/* ' */", or a second contraction.
+        for (final String sql : List.of("SELECT flags # TEXT's value\n:literal' FROM t WHERE y = ? -- '",
+                "SELECT flags # TEXT's value\n:literal' FROM t WHERE y = ? /* ' */", "SELECT flags # don't\nWHERE id = :id # won't\nAND x = 1")) {
+            assertAmbiguousHashLine(sql);
+        }
+
+        // PSQL-F6: non-ASCII Unicode case-folding equivalents (dotless 'ı', long 'ſ') are identifiers, not SQL keywords.
+        assertEquals(0, ParsedSql.parse("SELECT doc ? row\u017F FROM t").parameterCount());
+        assertEquals(0, ParsedSql.parse("SELECT f\u0131rst ? 'k' FROM t").parameterCount());
+        assertEquals(0, ParsedSql.parse("SELECT t\u0131me ? 'k' FROM t").parameterCount());
+
+        // PSQL-F7: multi-word SQL cast types with glued array dimensions before ::line keep unary geometric operator.
+        assertEquals(1, ParsedSql.parse("SELECT ?- (?::character varying[]::line) FROM t").parameterCount());
+        assertEquals(1, ParsedSql.parse("SELECT ?- (?::timestamp with time zone[]::line) FROM t").parameterCount());
+
+        // PSQL-F9: stray ']' inside JSON_OBJECT does not pop JSON constructor scope; single named param compacts cleanly.
+        assertEquals(1, ParsedSql.parse("SELECT JSON_OBJECT('k' VALUE ? NULL ON NULL) FROM t").parameterCount());
+        final ParsedSql singleNamed = ParsedSql.parse("SELECT * FROM t WHERE id = :id");
+        assertEquals(List.of("id"), singleNamed.namedParameters());
+        assertArrayEquals(new int[0], singleNamed.positionalParameterOffsets());
+
+        // PSQL-F10: public canFollowJsonQuestionOperator throws plain IllegalArgumentException (not private MalformedMarkerException).
+        final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> ParsedSql.canFollowJsonQuestionOperator(":\uD800"));
+        assertEquals(IllegalArgumentException.class, ex.getClass());
+        assertNull(ex.getCause());
+
+        // Diff-audit regressions: '#' line with both contraction and '/*' still triggers ambiguity check; internal malformed marker retains " in: <sql>".
+        assertAmbiguousHashLine("SELECT a # don't /*\nFROM t WHERE x = :id -- '");
+        final IllegalArgumentException jsonFollowErr = assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("SELECT doc ? :\uD800"));
+        assertTrue(jsonFollowErr.getMessage().contains(" in: SELECT doc ? :\uD800"), jsonFollowErr.getMessage());
     }
 
 }

@@ -182,9 +182,9 @@ public class LineCoverageGapTest extends TestBase {
 
     @Test
     void testFlatBeanContributesNoSubEntityTable() {
-        // R01-9/R02-5: the removed static buildFromTableRefs returned an empty list here (dropping the primary table);
-        // the builder-bound helper lists the primary table alone.
-        assertEquals(List.of("flat_row"),
+        // When no sub-entity table is listed, buildValidatedSubEntityFromTableRefs returns an empty list uniformly
+        // (leaving the caller's single-table FROM path to validate and emit the primary table).
+        assertEquals(List.of(),
                 PSC.select("id").buildValidatedSubEntityFromTableRefs(FlatRow.class, null, QueryUtil.selectPropNames(FlatRow.class, true, null)));
     }
 

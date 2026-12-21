@@ -1113,4 +1113,60 @@ public class JoinTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> new CrossJoin(entity), entity);
         }
     }
+
+    @Test
+    void testDeepReviewJoinFixes() {
+        // JOU-F1: lexical bypasses in joinEntity (single-quoted backslash escape, double-quoted backslash escape,
+        // nested block comment, MySQL non-comment --noSpace, lone CR -- comment, and MySQL # comment).
+        for (final String bypassEntity : List.of("t 'a\\' ON 1=1", "t \"a\\\" ON 1=1", "t /* /* */ ON 1=1 */", "t --noSpace ON 1=1", "t -- note\rON 1=1",
+                "t (SELECT 1 #)\n ON 1=1")) {
+            assertThrows(IllegalArgumentException.class, () -> new CrossJoin(bypassEntity), bypassEntity);
+            assertThrows(IllegalArgumentException.class, () -> new LeftJoin(bypassEntity, ON_AB), bypassEntity);
+        }
+
+        // Positive cases remain accepted.
+        assertEquals("JOIN [ON] ON a.id = b.id", new Join("[ON]", ON_AB).toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("JOIN on_col ON a.id = b.id", new Join("on_col", ON_AB).toSql(NamingPolicy.NO_CHANGE));
+
+        // JOU-F2: executable comment hiding delimiters rejected in Join entities.
+        assertThrows(IllegalArgumentException.class, () -> new LeftJoin("orders o /*! -- */", ON_AB));
+        assertThrows(IllegalArgumentException.class, () -> new CrossJoin("orders o /*! ' */"));
+
+        // JOU-F3: uninitialized Join subclass rejected by snapshotForRendering(null) and validateCurrentState.
+        final LeftJoin uninitLeft = new LeftJoin();
+        assertThrows(IllegalArgumentException.class, () -> uninitLeft.snapshotForRendering(null));
+        assertThrows(IllegalArgumentException.class, () -> uninitLeft.validateCurrentState(Operator.LEFT_JOIN));
+
+        // JOU-F7: Join subclass overriding joinEntities() and condition() honored by toSql, parameters, hashCode, equals.
+        final class DynamicJoin extends LeftJoin {
+            private final com.landawn.abacus.util.ImmutableList<String> entities;
+            private final Condition cond;
+
+            DynamicJoin(final com.landawn.abacus.util.ImmutableList<String> entities, final Condition cond) {
+                super("placeholder", ON_AB);
+                this.entities = entities;
+                this.cond = cond;
+            }
+
+            @Override
+            public com.landawn.abacus.util.ImmutableList<String> joinEntities() {
+                return entities;
+            }
+
+            @Override
+            public Condition condition() {
+                return cond;
+            }
+        }
+        final Condition cond1 = new On(Filters.eq("o.status", "OPEN"));
+        final Condition cond2 = new On(Filters.eq("o.status", "OPEN"));
+        final DynamicJoin dj1 = new DynamicJoin(com.landawn.abacus.util.ImmutableList.of("orders o"), cond1);
+        final DynamicJoin dj2 = new DynamicJoin(com.landawn.abacus.util.ImmutableList.of("orders o"), cond2);
+        final DynamicJoin dj3 = new DynamicJoin(com.landawn.abacus.util.ImmutableList.of("invoices i"), cond1);
+        assertEquals("LEFT JOIN orders o ON o.status = 'OPEN'", dj1.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals(List.of("OPEN"), dj1.parameters());
+        assertEquals(dj1, dj2);
+        assertEquals(dj1.hashCode(), dj2.hashCode());
+        assertNotEquals(dj1, dj3);
+    }
 }

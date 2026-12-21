@@ -31,11 +31,9 @@ import com.landawn.abacus.util.Strings;
  * Unlike {@link Cell}, the wrapped condition is always enclosed in parentheses in the rendered output:
  * {@code OPERATOR (cond)}.
  *
- * <p>Concrete subclasses include {@link Not}, {@link Exists}, {@link NotExists}, {@link All}, {@link Any},
- * and {@link Some}.</p>
- *
- * <p><b>&#9888;&#65039;</b> {@link All}, {@link Any}, and {@link Some} are quantified right-hand operands and
- * cannot themselves be combined as boolean predicates.</p>
+ * <p>Concrete subclasses include {@link Not}, {@link Exists}, and {@link NotExists}. Quantified
+ * right-hand operands ({@link All}, {@link Any}, {@link Some}) extend {@link AbstractQuantifiedSubQuery}
+ * (a non-composable {@link Cell}) instead.</p>
  *
  * @see Cell
  * @see ComposableCondition
@@ -48,7 +46,7 @@ public abstract class ComposableCell extends ComposableCondition {
     /**
      * The wrapped condition. This field is immutable once set in the constructor.
      * The bundled subclasses read it through {@link #condition()}. Typed accessors such as
-     * {@link All#subQuery()} check the returned operand before casting it.
+     * {@link Exists#subQuery()} check the returned operand before casting it.
      */
     private final Condition condition;
 
@@ -65,7 +63,7 @@ public abstract class ComposableCell extends ComposableCondition {
      * Creates a new {@code ComposableCell} with the specified operator and condition.
      *
      * <p>This constructor is typically invoked by subclass constructors such as
-     * {@link Not}, {@link Exists}, {@link NotExists}, {@link All}, {@link Any}, and {@link Some}.</p>
+     * {@link Not}, {@link Exists}, and {@link NotExists}.</p>
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code

@@ -770,4 +770,24 @@ public class UsingTest extends TestBase {
         assertEquals(List.of("  a  ", "b"), new Using("  a  ", "b").columnNames());
         assertEquals("USING ( a , b)", new Using("  a  ", "b").toString());
     }
+
+    @Test
+    void testDeepReviewUsingFixes() throws Exception {
+        // JOU-F4: dollar-quote delimiter after SQLite-closed "]]" inside bracketed column rejected; safe cases kept.
+        assertThrows(IllegalArgumentException.class, () -> new Using("[a]]$$b]"));
+        assertThrows(IllegalArgumentException.class, () -> new Using("[a]] $tag$b]"));
+        assertEquals("USING ([a]]$b])", new Using("[a]]$b]").toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("USING ([a$$b])", new Using("[a$$b]").toSql(NamingPolicy.NO_CHANGE));
+
+        // JOU-F8: empty non-null columnNames list safely handled in toSql without IndexOutOfBoundsException.
+        final Using emptyUsing = new Using();
+        final java.lang.reflect.Field colsField = Using.class.getDeclaredField("columnNames");
+        colsField.setAccessible(true);
+        colsField.set(emptyUsing, List.of());
+        assertEquals("null", emptyUsing.toSql(NamingPolicy.NO_CHANGE));
+
+        // JOU-F10: NO_CHANGE non-simple names and supplementary Unicode temp-table names.
+        assertEquals("USING (`orderId`, [userId])", new Using("`orderId`", "[userId]").toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("USING (##tmp\uD835\uDC00)", new Using("##tmp\uD835\uDC00").toSql(NamingPolicy.NO_CHANGE));
+    }
 }

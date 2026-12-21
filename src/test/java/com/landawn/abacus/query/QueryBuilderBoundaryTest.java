@@ -619,12 +619,16 @@ class QueryBuilderBoundaryTest {
         assertThrows(IllegalArgumentException.class, () -> dialect("PostgreSQL").select("COUNT(*) AS [a b]").into("t").from("s"));
         assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from("t").orderBy("q'[a' -- evil"));
         assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from("t").crossJoin("b q'[x' ON 1=1"));
-        for (final String expr : List.of("q'[x' -- note ]'", "Q'[x' # note ]'", "(arr)['a]'] -- [ --")) {
+        for (final String expr : List.of("q'[x' -- note ]'", "Q'[x' # note ]'")) {
             final String sql = PSC.update("t").set("a = " + expr).where(Filters.eq("id", 1)).build().query();
             assertTrue(sql.endsWith("\n WHERE id = ?"), sql);
         }
+        // Under ProjectionBrackets, (arr)['a]'] is recognized as a subscript so the trailing -- comment is rejected in SET
+        // (matching arr['a]'] -- [ -- and PostgreSQL) and separated by a newline in WHERE where comments are allowed.
+        assertThrows(IllegalArgumentException.class, () -> PSC.update("t").set("a = (arr)['a]'] -- [ --"));
         for (final Dsl dsl : List.of(PSC, dialect("PostgreSQL"))) {
             assertTrue(dsl.select("*").from("t").where("(arr)['a]'] = '[' -- c").orderBy("id").build().query().endsWith("\n ORDER BY id"));
+            assertTrue(dsl.select("*").from("t").where("a = (arr)['a]'] -- [ --").orderBy("id").build().query().endsWith("\n ORDER BY id"));
         }
         assertTrue(PSC.select("*").from("t").orderBy("q'[x' -- note ]'").limit(5).build().query().endsWith("\n LIMIT 5"));
         for (final String table : List.of("-- note\r u", "# note\r u")) {
@@ -754,10 +758,12 @@ class QueryBuilderBoundaryTest {
 
             final int btStart = pgBacktickWithDoubleAlias._sb.indexOf("`a\\`");
             pgBacktickWithDoubleAlias._sb.replace(btStart, btStart + 4, "\"a\\\"");
-            pgBacktickWithDoubleAlias.union("SELECT 1 FROM u").orderBy("\"a\\\"");
-            assertTrue(pgBacktickWithDoubleAlias._propColumnNameMap.containsKey("\"a\\\""));
-            assertFalse(pgBacktickWithDoubleAlias._propColumnNameMap.containsKey("\"a\\\\\""));
-            assertEquals("\"a\\\"", pgBacktickWithDoubleAlias._propColumnNameMap.get("\"a\\\"").columnName());
+            pgBacktickWithDoubleAlias.union("SELECT 1 FROM u").orderBy("a\\");
+            // PostgreSQL recognizes "..." as an identifier quote even when configured with BACKTICK for generated aliases,
+            // so "a\" unquotes to key "a\" while keeping its un-doubled emitted label "\"a\\\"".
+            assertTrue(pgBacktickWithDoubleAlias._propColumnNameMap.containsKey("a\\"));
+            assertFalse(pgBacktickWithDoubleAlias._propColumnNameMap.containsKey("a\\\\"));
+            assertEquals("\"a\\\"", pgBacktickWithDoubleAlias._propColumnNameMap.get("a\\").columnName());
             assertTrue(pgBacktickWithDoubleAlias.build().query().endsWith("ORDER BY \"a\\\""));
         } finally {
             pgWithBacktickAlias.releaseResources();

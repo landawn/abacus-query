@@ -73,17 +73,16 @@ package com.landawn.abacus.query.condition;
  *       subquery, ANY/SOME is false while ALL is true</li>
  * </ul>
  *
- * <p><b>&#9888;&#65039;</b> Although this class extends {@link ComposableCell}, the inherited composition methods
- * ({@code and()}, {@code or()}, {@code not()}, {@code xor()}) are unavailable for ANY conditions and throw
- * {@link IllegalArgumentException}, because a quantified-subquery operand can only appear as the
- * right-hand side of a comparison.</p>
+ * <p>Because a quantified-subquery operand can only appear on the right-hand side of a scalar
+ * comparison, this class extends {@link AbstractQuantifiedSubQuery} (a non-composable {@link Cell})
+ * rather than {@link ComposableCondition}.</p>
  *
  * @see All
  * @see Some
  * @see SubQuery
- * @see ComposableCell
+ * @see AbstractQuantifiedSubQuery
  */
-public class Any extends ComposableCell {
+public class Any extends AbstractQuantifiedSubQuery {
 
     /**
      * Default constructor for serialization frameworks like Kryo.
@@ -125,29 +124,5 @@ public class Any extends ComposableCell {
      */
     public Any(final SubQuery subQuery) {
         super(Operator.ANY, subQuery);
-    }
-
-    /**
-     * Returns the subquery used by this ANY condition.
-     *
-     * <p><b>Usage Examples:</b></p>
-     * <pre>{@code
-     * // Retrieve the wrapped subquery
-     * SubQuery subQuery = Filters.subQuery("SELECT price FROM products WHERE category = 'Electronics'");
-     * Any any = new Any(subQuery);
-     * SubQuery retrieved = any.subQuery();
-     * // returns the subquery passed to the constructor
-     *
-     * // The wrapped subquery is also what condition() returns
-     * boolean sameAsCondition = any.subQuery() == any.condition();
-     * // returns true
-     * }</pre>
-     *
-     * @return the {@link SubQuery} supplied at construction time, or {@code null} for an uninitialized
-     *         serialization-framework instance
-     * @throws IllegalArgumentException if an overridden {@link #condition()} returns a non-subquery operand
-     */
-    public SubQuery subQuery() {
-        return asSubQuery(condition(), operator);
     }
 }
