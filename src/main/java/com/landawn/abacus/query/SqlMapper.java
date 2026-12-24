@@ -60,9 +60,10 @@ import com.landawn.abacus.util.Strings;
 import com.landawn.abacus.util.XmlUtil;
 
 /**
- * A utility class for managing SQL scripts stored in XML files and mapping them to short identifiers.
- * This class provides a centralized way to manage SQL queries outside of application code,
- * making it easier to maintain and modify SQL statements without recompiling.
+ * Maps case-sensitive identifiers to parsed SQL statements and optional string attributes.
+ * Definitions can be registered with {@link #add(String, String)} or loaded from XML.
+ * Saving writes each statement's {@link ParsedSql#originalSql() original SQL}, preserving
+ * named parameters and comments so the same bindings are available after reloading.
  * 
  * <p>SQL scripts are configured in XML format with the following structure:</p>
  * <pre>{@code
@@ -77,8 +78,10 @@ import com.landawn.abacus.util.XmlUtil;
  * 
  * <p>All XML attributes on {@code <sql>} elements other than {@code id} are copied after structural validation:
  * names must be nonempty, valid non-namespace XML attribute names (and not {@code xmlns}), and
- * values must be non-null. This class interprets only the {@code id} contract; remaining attributes
- * are stored verbatim for downstream callers such as JDBC executors:</p>
+ * values must be non-null. Only {@code id} is interpreted here. The mapper stores the other
+ * attributes as strings after XML parsing, leaving type conversion to downstream callers such as JDBC executors.
+ * To preserve tabs and line breaks in an XML attribute, use character references such as
+ * {@code &#9;}, {@code &#10;} and {@code &#13;}, as the save methods do.</p>
  * <ul>
  *   <li>{@code id} - unique identifier for the SQL (required, max {@value #MAX_ID_LENGTH} UTF-16 code units,
  *       must not contain whitespace, including non-breaking spaces)</li>

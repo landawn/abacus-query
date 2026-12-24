@@ -16,6 +16,7 @@ package com.landawn.abacus.query.condition;
 
 import java.lang.reflect.Array;
 import java.lang.reflect.Modifier;
+import java.util.Arrays;
 import java.util.Calendar;
 import java.util.Collection;
 import java.util.Date;
@@ -167,9 +168,7 @@ final class ConditionValues {
     // Shared iterative DAG/cycle-safe copier: returns ArraySnapshot when construction tracks sharing,
     // or the copied Object[] directly on read snapshots to avoid allocating throwaway records.
     private static Object copyArrayCore(final Object[] source, final boolean returnSnapshot) {
-        final Object[] result = source.clone();
-
-        record Parent(Object[] original, Object[] copy, int next, Parent previous) {
+        record Parent(Object[] original, Object[] copy, int slot, Parent previous) {
         }
 
         // Returning to an ancestor on the active path is a cycle. A nested array that is merely shared (a DAG), or a
@@ -182,19 +181,20 @@ final class ConditionValues {
         IdentityHashMap<Object, Object> copies = null;
         Parent parent = null;
         Object[] original = source;
-        Object[] copy = result;
+        Object[] copy = source.clone();
         int index = 0;
         boolean shared = false;
 
         while (true) {
             if (index == copy.length) {
                 if (parent == null) {
-                    return returnSnapshot ? new ArraySnapshot(result, shared) : result;
+                    return returnSnapshot ? new ArraySnapshot(copy, shared) : copy;
                 }
                 copies.put(original, copy);
                 original = parent.original();
-                copy = parent.copy();
-                index = parent.next();
+                // Store a completed child only now. A clone in that child may have widened its array.
+                copy = storeSnapshot(parent.copy(), parent.slot(), copy);
+                index = parent.slot() + 1;
                 parent = parent.previous();
                 continue;
             }
@@ -203,9 +203,9 @@ final class ConditionValues {
             if (element == null || !element.getClass().isArray()) {
                 // Only write back when cloning a mutable Date/Calendar to avoid store checks/write barriers on scalars.
                 if (element instanceof final Date date) {
-                    copy[index] = date.clone();
+                    copy = storeSnapshot(copy, index, date.clone());
                 } else if (element instanceof final Calendar calendar) {
-                    copy[index] = calendar.clone();
+                    copy = storeSnapshot(copy, index, calendar.clone());
                 }
                 index++;
                 continue;
@@ -220,14 +220,12 @@ final class ConditionValues {
                 throw new IllegalArgumentException("Cyclic object arrays are not supported as condition values");
             } else if (previous != null) {
                 shared = true;
-                copy[index++] = previous;
+                copy = storeSnapshot(copy, index++, previous);
             } else if (element instanceof final Object[] nested && needsElementCopies(nested)) {
                 copies.put(nested, COPYING);
-                final Object[] nestedCopy = nested.clone();
-                copy[index++] = nestedCopy;
                 parent = new Parent(original, copy, index, parent);
                 original = nested;
-                copy = nestedCopy;
+                copy = nested.clone();
                 index = 0;
             } else {
                 final Object elementCopy = element instanceof final Object[] shallow ? shallow.clone() : clonePrimitiveArray(element);
@@ -235,6 +233,16 @@ final class ConditionValues {
                 copy[index++] = elementCopy;
             }
         }
+    }
+
+    // A Date or Calendar subclass can clone itself as its base class. Retain the input array's
+    // runtime type whenever possible, widening only the arrays that cannot store the snapshot.
+    private static Object[] storeSnapshot(Object[] copy, final int index, final Object value) {
+        if (value != null && copy.getClass() != Object[].class && !copy.getClass().getComponentType().isInstance(value)) {
+            copy = Arrays.copyOf(copy, copy.length, Object[].class);
+        }
+        copy[index] = value;
+        return copy;
     }
 
     static boolean same(final Object left, final Object right, final int structuralDepth, final boolean unshared) {

@@ -31,7 +31,9 @@ import java.util.Collection;
  *       still makes {@code NOT IN} false, while an otherwise nonmatching value becomes unknown.
  *       Neither result matches a {@code WHERE} clause. For row comparisons, a NULL component does not
  *       force UNKNOWN when another component establishes that the rows are unequal</li>
- *   <li>Performance: for large result sets, consider using NOT EXISTS instead</li>
+ *   <li>To test for the absence of a matching row even if the subquery includes nulls, use
+ *       {@link NotExists} with a correlated equality predicate. That form also accepts a null
+ *       outer value unless you filter it explicitly</li>
  *   <li>Empty subquery results: if the subquery returns no rows, all values pass the NOT IN check</li>
  * </ul>
  *

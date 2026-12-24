@@ -139,7 +139,9 @@ import com.landawn.abacus.util.u.Optional;
  * as SQL expressions and cannot expand sub-entities. Use a scalar path such as {@code devices.name} or a
  * result label defined by the SELECT list.</p>
  *
- * <p>Raw predicates and sort keys reject leading clauses, including {@code FETCH FIRST} and {@code FETCH NEXT}.
+ * <p>Raw predicates and sort keys reject recognizable leading clauses, including {@code FETCH FIRST} and {@code FETCH NEXT}.
+ * Raw predicate strings allow {@code LIMIT}, {@code OFFSET}, {@code INTERSECT}, {@code EXCEPT} and {@code MINUS}
+ * as leading column names so expressions such as {@code offset + 1 = 2} remain usable.
  * A mapped property may start a comparison even when its name is a keyword, e.g. {@code on = true}
  * when {@code on} maps to {@code flag_on}. This also applies to an adjacent literal ({@code on LIKE'x%'})
  * or array subscript ({@code where[1]}).</p>
@@ -148,14 +150,18 @@ import com.landawn.abacus.util.u.Optional;
  * or Unicode space characters (including nonbreaking spaces) counts as blank. Each supplied table reference
  * and derived-table alias must also contain a SQL token outside comments. An entity table alias
  * cannot contain a line break, even at its edges. A {@link Selection} or sub-entity alias used
- * to qualify columns must supply one identifier after an optional {@code AS}. Supply additional
- * table references and column lists through the raw FROM overloads.</p>
+ * to qualify columns must supply one identifier after an optional {@code AS}. Bracket-delimited
+ * aliases are supported by SQL Server, SQLite and the default dialect. SQLite closes the name
+ * at the first {@code ]}. Use {@code AS FINAL} to distinguish an alias from the ClickHouse
+ * table modifier when using ClickHouse or the default dialect. Supply additional table references
+ * and column lists through the raw FROM overloads.</p>
  *
  * <p>Raw SQL fragments are trusted input and follow the lexical limitations documented by {@link SqlParser}. The builder
  * scans them only to find clause boundaries, comments and quotes:</p>
  * <ul>
  *   <li>A trailing line comment in a complete FROM, JOIN, set-operation or subquery fragment is ended with a line feed,
- *       so it cannot hide what follows. {@link #append(String)} is a verbatim escape hatch.</li>
+ *       so it cannot hide what follows. {@link #append(String)} also ends a trailing line comment and otherwise
+ *       preserves the supplied text.</li>
  *   <li>A raw predicate with an unterminated block comment is rejected.</li>
  *   <li>Set-operation operands and builder-backed subqueries reject any semicolon outside quoted text and comments,
  *       including a final one.</li>
@@ -2060,6 +2066,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @param targetMappingInstalled whether the installed entity mapping is the target entity's ({@code into(Class)} /
      *        {@code into(String, Class)}). Otherwise each source supplies its own mapping.
      * @param tableNameValidated whether {@code normalizedTableName} has already passed {@link #checkEntityMappedTableName(String)}
+     * @param sourceAlreadyValidated whether the INSERT ... SELECT items were already checked against a different source mapping
      * @throws IllegalArgumentException if {@code normalizedTableName} contains an unterminated block comment (checked last),
      *         if a column is null or blank, contains a SQL comment token, or leaves a quote open, if an INSERT ... SELECT wildcard
      *         item is combined with other select items, an INSERT column or INSERT ... SELECT item names a sub-entity property
@@ -2876,7 +2883,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     private int skipQuotedTextOrComment(final String str, final int index, final SqlParser.QuoteScanMemo quotes) {
         final char ch = str.charAt(index);
         if (ch == '$' && _dollarQuotes) {
-            final int end = SqlParser.dollarQuoteEnd(str, index, _h2);
+            final int end = SqlParser.dollarQuoteRunEnd(str, index, _h2);
             return end == 0 ? index : end;
         }
 
@@ -3525,7 +3532,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         or if a staged column expression or inline alias
      *         contains an unterminated quote, a column contains a SQL comment token, or its explicit
      *         {@code AS} alias contains a single quote, double quote, backtick, line break or SQL comment token,
-     *         or if a staged {@link Selection} table alias contains a SQL comment token under this builder's dialect,
+     *         or if a staged {@link Selection} table alias contains a SQL comment token or cannot qualify columns under this builder's dialect,
      *         or if a selected column is qualified with an included sub-entity's {@code @Table} alias that contains a line break or a
      *         SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block
      *         comment, or ends inside a line comment)
@@ -5085,7 +5092,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         final char ch = sql.charAt(start);
 
         if (ch == '$' && reading.dollarQuotes()) {
-            final int end = SqlParser.dollarQuoteEnd(sql, start, _h2);
+            final int end = SqlParser.dollarQuoteRunEnd(sql, start, _h2);
             return end < 0 ? sql.length() : end == 0 ? start : end;
         }
 
@@ -5374,7 +5381,12 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      */
     private String checkEntityTableQualifier(final Class<?> entityClass, final String alias) {
         checkEntityTableAlias(entityClass, alias);
-        return Strings.isEmpty(alias) ? null : checkEntityTableQualifierShape(entityClass, alias);
+        if (Strings.isEmpty(alias)) {
+            return null;
+        }
+        final String qualifier = checkEntityTableQualifierShape(entityClass, alias);
+        checkEntityAliasDialect(entityClass, alias, qualifier, qualifier.length());
+        return qualifier;
     }
 
     /** Validates the alias and returns the identifier that qualifies columns, without its optional AS keyword. */
@@ -5476,22 +5488,26 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         final String normalized = QueryUtil.normalizeTableAlias(alias);
         final String qualifier = QueryUtil.tableQualifier(normalized);
         final int end = checkedEntityAliasEnd(entityClass, alias, qualifier);
-        final char first = qualifier.charAt(0);
-        // Reject bracket-quoted aliases on dialects that do not support [...] identifiers (matching hasDerivedTableAlias).
-        if (first == '[' && !_bracketQuotedIdentifiers) {
-            throw invalidEntityAlias(entityClass, alias);
-        }
-        // Reject bare implicit FINAL on ClickHouse and DEFAULT (matching isValidTopLevelAlias), where FINAL is a
-        // ClickHouse table modifier rather than an alias; explicit "AS FINAL" remains valid.
-        final boolean explicitAs = !normalized.equals(qualifier);
-        if ((_clickHouse || _dialectFamily == DialectFamily.DEFAULT) && !explicitAs && SqlParser.matchesAsciiKeyword(qualifier, 0, end, "FINAL")) {
-            throw new IllegalArgumentException("Table alias for '" + entityClass.getSimpleName() + "' must not be a reserved SQL keyword: " + alias);
-        }
+        checkEntityAliasDialect(entityClass, alias, qualifier, end);
         if (end < qualifier.length() && !isTrailingTableOrIndexHintUnderAllReadings(qualifier, end)) {
             throw invalidEntityAlias(entityClass, alias);
         }
 
         return normalized;
+    }
+
+    // Selection uses the declared qualifier directly, whereas WHERE infers it from FROM. Both must recognize the same identifier.
+    private void checkEntityAliasDialect(final Class<?> entityClass, final String alias, final String qualifier, final int end) {
+        if (qualifier.charAt(0) == '[' && (!_bracketQuotedIdentifiers || _sqlite && qualifier.indexOf(']') != end - 1)) {
+            throw invalidEntityAlias(entityClass, alias);
+        }
+        if (isFinalTableModifier(qualifier, 0, end) && !QueryUtil.isAliasKeyword(stripControlAndSpacePadding(alias), 0, false)) {
+            throw new IllegalArgumentException("Table alias for '" + entityClass.getSimpleName() + "' must not be a reserved SQL keyword: " + alias);
+        }
+    }
+
+    private boolean isFinalTableModifier(final String text, final int start, final int end) {
+        return (_clickHouse || _dialectFamily == DialectFamily.DEFAULT) && SqlParser.matchesAsciiKeyword(text, start, end, "FINAL");
     }
 
     /** Validates a trailing table/index hint under every fail-closed lexical reading for this builder's dialect. */
@@ -6475,7 +6491,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
             if (ch == '$' && reading.dollarQuotes()) {
                 // An unterminated dollar quote holds the rest of the text, which is then no comment.
-                final int end = SqlParser.dollarQuoteEnd(sql, i, h2LineComments);
+                final int end = SqlParser.dollarQuoteRunEnd(sql, i, h2LineComments);
                 next = end < 0 ? len : end == 0 ? i : end;
             } else if (ch == '"' && reading.doubleQuotedBackslashEscapes()) {
                 final int end = quotedRegionEnd(sql, i, reading.backslashEscapes(), true, true, true);
@@ -6991,7 +7007,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             }
 
             // A dollar-quoted string is quoted text under a dollar-quote reading; 0 where none opens.
-            final int dollarQuoteEnd = ch == '$' && reading.dollarQuotes() ? SqlParser.dollarQuoteEnd(sqlFragment, i, _h2) : 0;
+            final int dollarQuoteEnd = ch == '$' && reading.dollarQuotes() ? SqlParser.dollarQuoteRunEnd(sqlFragment, i, _h2) : 0;
             final boolean quoteStart = dollarQuoteEnd != 0 || isScannedQuoteStart(ch);
 
             if (!quoteStart) {
@@ -7329,8 +7345,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
         // FINAL is ClickHouse's table modifier ("t FINAL", "t a FINAL"), but an ordinary alias on other servers and after AS.
         // The dialect-agnostic default may target ClickHouse, so there an implicit FINAL is not inferred as an alias either.
-        if ((_clickHouse || _dialectFamily == DialectFamily.DEFAULT) && !explicitAs
-                && SqlParser.matchesAsciiKeyword(sqlFragment, alias.aliasStart(), alias.aliasEnd(), "FINAL")) {
+        if (!explicitAs && isFinalTableModifier(sqlFragment, alias.aliasStart(), alias.aliasEnd())) {
             return false;
         }
 
@@ -7579,7 +7594,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     private boolean hasDerivedTableAlias(final String fragment, final LexicalReading reading, final FragmentScan scan) {
         final boolean mysql = _dialectFamily == DialectFamily.MYSQL;
         int start = skipAliasTrivia(fragment, 0, reading, scan);
-        if (QueryUtil.isAliasKeyword(fragment, start, mysql)) {
+        final boolean explicitAs = QueryUtil.isAliasKeyword(fragment, start, mysql);
+        if (explicitAs) {
             start = skipAliasTrivia(fragment, start + 2, reading, scan);
         }
         // A leading ## is allowed in a table position, but as an alias it could disappear on MySQL.
@@ -7597,7 +7613,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         }
         if (!isScannedQuoteStart(first)) {
             final String word = fragment.substring(start, end);
-            if (isReservedTableAliasWord(word)) {
+            if (isReservedTableAliasWord(word) || !explicitAs && isFinalTableModifier(fragment, start, end)) {
                 return false;
             }
         }
@@ -10095,9 +10111,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         if (key != null && _entityInfo != null && N.notEmpty(_entityInfo.subEntityPropNameList)) {
             // The normal property lookup expands bare roots. Resolve a qualified or parenthesized root
             // before it falls through to expression rendering as a nonexistent scalar column.
-            if (key.indexOf(',') >= 0) {
-                checkSortKeysAreNotSubEntities(key);
-            } else if (key.indexOf('.') < 0 && isPlainNameOrQualifiedName(key)) {
+            if (key.indexOf('.') < 0 && isPlainNameOrQualifiedName(key)) {
                 // A matching result label names one scalar even when the entity also has that child.
                 if (!_hasSetOperation && expandsAsSubEntityProperty(key, false) && isSelectListLabel(key)) {
                     checkColumnNameFragment(key);
@@ -10118,6 +10132,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                         throw new IllegalArgumentException("Cannot apply '" + suffix + "' to sub-entity '" + root.path() + "'. Use scalar sort keys");
                     }
                     return;
+                }
+                // A comma can belong to a delimited qualifier ("a,b".devices). Resolve single keys before checking lists.
+                if (key.indexOf(',') >= 0) {
+                    checkSortKeysAreNotSubEntities(key);
                 }
             }
         }
@@ -12505,7 +12523,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
     /**
      * Recognizes a single sub-entity root, allowing grouping, comments and the alias or name of the current table as a qualifier.
-     * A path below the root, another table's column or a calculation is a different expression.
+     * A delimited qualifier must match the declared alias exactly. A path below the root, another table's column or a calculation
+     * is a different expression.
      */
     private SubEntityKey subEntityKey(final String text, final BeanInfo info, final String tableAlias, final boolean sort) {
         final LexicalReading reading = syntaxReadings(text, false, false)[0];
@@ -12518,14 +12537,19 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             start = skipAliasTrivia(text, start + 1, reading, scan);
         }
 
-        int end = start < 0 ? -1 : QueryUtil.unquotedAliasEnd(text, start);
+        int end = findAliasTokenEnd(text, start, reading, scan);
         if (end < 0) {
             return null;
         }
         int next = skipAliasTrivia(text, end, reading, scan);
-        String qualifier = null;
-        if (next >= 0 && next < len && text.charAt(next) == '.') {
-            qualifier = text.substring(start, end);
+        // Only the qualifier can be delimited. Keep a quoted "devices" as a physical column, and do not fold
+        // differently cased quoted aliases together when two tables are joined.
+        final String qualifier = next >= 0 && next < len && text.charAt(next) == '.' ? text.substring(start, end) : null;
+        if ((isScannedQuoteStart(text.charAt(start)) || QueryUtil.isUnicodeQuotedIdentifierStart(text, start))
+                && (qualifier == null || !qualifier.equals(tableAlias))) {
+            return null;
+        }
+        if (qualifier != null) {
             start = skipAliasTrivia(text, next + 1, reading, scan);
             end = start < 0 ? -1 : QueryUtil.unquotedAliasEnd(text, start);
             if (end < 0) {
@@ -15471,7 +15495,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
             for (int i = 0, len = expression.length(); i < len; i++) {
                 final char ch = expression.charAt(i);
-                final int dollarQuoteEnd = ch == '$' && reading.dollarQuotes() ? SqlParser.dollarQuoteEnd(expression, i, _h2) : 0;
+                final int dollarQuoteEnd = ch == '$' && reading.dollarQuotes() ? SqlParser.dollarQuoteRunEnd(expression, i, _h2) : 0;
 
                 if (ch == '[' && _dialectFamily == DialectFamily.DEFAULT) {
                     if (subscriptOpenings == null) {
@@ -16132,7 +16156,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     /**
      * Returns the list of parameter values accumulated so far for the generated SQL.
      * For parameterized SQL (using {@code ?}), this list contains the actual values in order.
-     * For named SQL, this list contains the values corresponding to named parameters.
+     * For named SQL, this list contains the supplied values in placeholder order. Template placeholders
+     * such as those generated by {@link #set(String)} or {@link Filters#QME} contribute no value.
      *
      * <p>This is a live, unmodifiable view of the builder's internal parameter buffer; to retrieve the
      * finished SQL and parameters together (after which the builder is closed), use {@link #build()}.</p>
@@ -16152,8 +16177,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * {@code _propOrColumnNames}, {@code _propOrColumnNameAliases}, and {@code _multiSelects}.
      * Subclasses must capture any needed staged inputs before final rendering.
      *
-     * <p>To get just the SQL string, call {@code build().query()}. To get the parameter values,
-     * call {@code build().parameters()}.</p>
+     * <p>Call {@code build()} once and keep the returned pair if you need both {@link SP#query()}
+     * and {@link SP#parameters()}. The latter contains only supplied bindings. Template placeholders
+     * such as those generated by {@link #set(String)} still need values at execution time.</p>
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -18263,7 +18289,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
             if (next == len) {
                 if (ch == '$') {
-                    return reading.dollarQuotes() && SqlParser.dollarQuoteEnd(text, i, _h2) < 0;
+                    return reading.dollarQuotes() && SqlParser.dollarQuoteRunEnd(text, i, _h2) < 0;
                 }
 
                 if (isScannedQuoteStart(ch)) {
@@ -18745,7 +18771,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             }
 
             if (ch == '$' && dollarQuotes) {
-                final int end = SqlParser.dollarQuoteEnd(expr, i, _h2);
+                final int end = SqlParser.dollarQuoteRunEnd(expr, i, _h2);
 
                 if (end < 0) {
                     return false; // an unterminated dollar quote holds the rest of the text
@@ -19787,7 +19813,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 }
             }
             if (ch == '$' && reading.dollarQuotes()) {
-                final int end = SqlParser.dollarQuoteEnd(query, i, _h2);
+                final int end = SqlParser.dollarQuoteRunEnd(query, i, _h2);
                 if (end < 0) {
                     return 0;
                 }
@@ -20613,7 +20639,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 }
             }
             if (h2 && ch == '$') {
-                final int end = SqlParser.dollarQuoteEnd(expr, i, true);
+                final int end = SqlParser.dollarQuoteRunEnd(expr, i, true);
                 if (end < 0) {
                     break;
                 }

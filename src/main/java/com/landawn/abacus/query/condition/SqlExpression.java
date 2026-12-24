@@ -2164,14 +2164,15 @@ public class SqlExpression extends ComposableCondition {
      *   <li>a column after a delimited qualifier ({@code "T".firstName} renders as {@code "T".first_name}) or after a marker and a
      *       dot (<code>log_${month}.createdAt</code> renders as <code>log_${month}.created_at</code>);</li>
      *   <li>words that are not recognized keywords, which includes lower-case keywords and a few upper-case ones such as {@code CASE},
-     *       {@code WHEN} and {@code INTERVAL}. Without an underscore only their letter case changes, which SQL ignores:
+     *       {@code WHEN} and {@code INTERVAL}. Where the expression requires a keyword, the naming policy may
+     *       change its letter case but cannot introduce underscores into an operator such as {@code aNd}.
      *       {@code CASE WHEN isActive THEN 1 END} renders as {@code case when is_active then 1 end}.</li>
      * </ul>
      *
      * <p><b>Kept as written:</b></p>
      * <ul>
-     *   <li>function names, cast types (also quoted ones such as {@code ::"OrderStatus"}), numeric literals and SQL variables
-     *       ({@code @name});</li>
+     *   <li>function names, the field and {@code FROM} in {@code EXTRACT(field FROM source)}, cast types
+     *       (also quoted ones such as {@code ::"OrderStatus"}), numeric literals and SQL variables ({@code @name});</li>
      *   <li>string literals, including prefixed ones such as {@code N'text'}, and delimited identifiers ({@code "name"},
      *       {@code `name`}, {@code [name]});</li>
      *   <li>placeholders ({@code ?}, {@code :name}, {@code #{name}}, {@code ${name}}) with the names and MyBatis attributes in them.

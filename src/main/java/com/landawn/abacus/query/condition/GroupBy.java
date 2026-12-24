@@ -40,7 +40,8 @@ import com.landawn.abacus.query.cs;
  *
  * <p><b>&#9888;&#65039;</b> Sort directions in {@code GROUP BY} (e.g. {@code GROUP BY col ASC/DESC})
  * are non-standard SQL and not supported by all databases. Use them only when targeting
- * a database that explicitly supports this syntax.</p>
+ * a database that explicitly supports this syntax. A direction is appended once per supplied key.
+ * Use an explicit {@link OrderBy} to request a particular order for the resulting groups.</p>
  * 
  * <p>Common use cases:</p>
  * <ul>
@@ -113,7 +114,8 @@ public class GroupBy extends Clause {
      *             operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), or is or contains a {@link SqlExpression}
      *             whose text begins with a recognized clause (such as {@code WHERE}) or with {@code ON}/{@code USING}, or one with no SQL tokens,
      *             an unterminated block comment, a MySQL executable comment hiding a delimiter, or an ambiguous MyBatis {@code #{...}} marker
-     *             (or escaped <code>\#{</code>) — none of which can be nested inside a clause.
+     *             (or escaped <code>\#{</code>). A grouping expression with an empty top-level item,
+     *             such as {@code "region, , city"}, is also rejected.
      *             An empty {@link Junction} is accepted and renders its Boolean identity (for example {@code GROUP BY 1 = 1})
      * @see Filters#expr(String)
      */

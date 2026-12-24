@@ -20,7 +20,6 @@ import static com.landawn.abacus.util.SK._SPACE;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -72,7 +71,8 @@ import com.landawn.abacus.util.Strings;
  * is stored as separate select items. Both direct rendering and query builders then apply column
  * mappings to each expression independently and preserve its explicit alias. Commas inside
  * function calls, quoted text, brackets and comments stay inside their item. For text whose
- * boundaries can depend on dialect (dollar quotes, escaped quotes or nested block comments),
+ * boundaries can depend on dialect (dollar quotes, escaped quotes, nested block comments
+ * or a comma after {@code //} on the same line),
  * supply one item per list entry to make the intended boundaries explicit.</p>
  *
  * <p>A structured subquery treats a blank expression filter as absent. A nonblank expression
@@ -254,6 +254,8 @@ public class SubQuery extends AbstractCondition {
      * condition is rendered as SQL rather than bound, except that no naming policy is applied and comments are kept):
      * a {@link SqlExpression} replaces its {@code ?} verbatim, and a raw
      * {@code SubQuery} replaces it as {@code (sql)} with its own bindings taking its place in the binding list.
+     * Include any parentheses needed by a compound expression. For example, in {@code SELECT 2 * ?},
+     * use {@code SqlExpression.of("(price + tax)")} to multiply the entire sum.
      * {@link #rawSql()} and {@link #parameters()} report the result. Such an expression must not be blank or comment-only, start
      * with a clause or join connector, or contain an unterminated block comment or parameter markers of its own (such as
      * {@link Filters#QME}). Any other {@link Condition} (a predicate, or a structured or builder-backed subquery) is rejected, because
@@ -656,7 +658,8 @@ public class SubQuery extends AbstractCondition {
      * Returns the collection of property names to select in this subquery.
      * Each unambiguous top-level item in a comma-separated projection has its own entry.
      * A comma inside a function call, string literal or quoted identifier stays part of that expression.
-     * Text with ambiguous boundaries, such as a dollar-quoted expression, stays in one entry.
+     * Text with ambiguous boundaries, such as a dollar-quoted expression or a comma in a possible
+     * H2 {@code //} comment, stays in one entry. Its width is left to the database.
      * For raw SQL subqueries and builder-backed snapshots, this returns {@code null} because their
      * complete SELECT lists are already represented by the stored SQL text.
      *
@@ -712,7 +715,7 @@ public class SubQuery extends AbstractCondition {
             throw new IllegalArgumentException("Property names must not be empty");
         }
 
-        final List<String> result = new ArrayList<>(propNames.size());
+        final List<String> result = new ArrayList<>(nameCountHint(propNames));
 
         for (final String propName : propNames) {
             final int first = result.size();
@@ -1132,7 +1135,7 @@ public class SubQuery extends AbstractCondition {
                 // every reading (backslashes do not escape inside it), so it never discards a reading: "] as $$ \x.("
                 // keeps its alias keyword, as in the fast path and the query builders.
                 seenNonTrivia = true;
-                final int end = QueryUtil.dollarQuoteEnd(item, i);
+                final int end = quotes.dollarQuoteRunEnd(i, false);
                 subscriptChainOpen = false;
 
                 if (end != 0) {
@@ -1351,7 +1354,7 @@ public class SubQuery extends AbstractCondition {
                     return UNTERMINATED_QUOTE;
                 }
             } else if (ch == '$') {
-                final int end = QueryUtil.dollarQuoteEnd(text, i);
+                final int end = quotes.dollarQuoteRunEnd(i, false);
 
                 if (end != 0) {
                     i = end < 0 ? len : end - 1;
@@ -1506,7 +1509,7 @@ public class SubQuery extends AbstractCondition {
                     i--;
                 }
             } else if (ch == '$') {
-                final int end = QueryUtil.dollarQuoteEnd(text, i);
+                final int end = quotes.dollarQuoteRunEnd(i, false);
                 subscriptChainOpen = false;
 
                 if (end < 0) {
@@ -1971,7 +1974,6 @@ public class SubQuery extends AbstractCondition {
             final boolean mysqlDashComments, final boolean allHashComments, final boolean crEndsLineComment, final int[] droppedRanges, final IntList offsets) {
         int droppedRange = 0;
         final QueryUtil.QuotedRegions quotes = new QueryUtil.QuotedRegions(sql);
-        DollarQuoteEnds dollarQuotes = null;
         boolean oracleQuotes = true;
 
         for (int i = 0, len = sql.length(); i < len; i++) {
@@ -2012,11 +2014,8 @@ public class SubQuery extends AbstractCondition {
                     i = close;
                 }
             } else if (ch == '$') {
-                if (dollarQuotes == null) {
-                    dollarQuotes = new DollarQuoteEnds(sql);
-                }
-
-                final int end = dollarQuotes.end(i);
+                // Only a complete literal hides markers. Reuse the scan's tag index for long runs of unmatched tags.
+                final int end = quotes.completeDollarQuoteRunEnd(i);
 
                 if (end > 0) {
                     i = end - 1;
@@ -2038,75 +2037,6 @@ public class SubQuery extends AbstractCondition {
         }
 
         return offsets != null && !offsets.isEmpty();
-    }
-
-    /**
-     * {@link QueryUtil#dollarQuoteEnd(String, int)} for one scan of {@code sql}, linear over many distinct unterminated tags.
-     * Every unterminated tag would otherwise search to the end of the text ({@code $t0$ $t1$ ... $tN$} is quadratic). After
-     * the first failed search, the last start of every span between consecutive {@code $} characters that can spell a tag
-     * is indexed (a tag body holds no {@code $}, so each occurrence of a tag is such a span); a tag with no later
-     * occurrence cannot be closed, so its search is skipped. The result is the same as the uncached call's, except that an
-     * unterminated quote may report {@code 0} instead of {@code -1}; both mean that nothing is hidden.
-     */
-    private static final class DollarQuoteEnds {
-        private final String sql;
-        private Map<String, Integer> lastTagStarts;
-
-        DollarQuoteEnds(final String sql) {
-            this.sql = sql;
-        }
-
-        int end(final int index) {
-            if (lastTagStarts != null) {
-                final int tagEnd = sql.indexOf('$', index + 1);
-
-                // A tag occurrence after this one is required for a closer; without one, the quote (if any) is unterminated.
-                if (tagEnd < 0 || !canSpellDollarQuoteTagBody(sql, index + 1, tagEnd)
-                        || lastTagStarts.getOrDefault(sql.substring(index, tagEnd + 1), -1) <= tagEnd) {
-                    return 0;
-                }
-            }
-
-            final int end = QueryUtil.dollarQuoteEnd(sql, index);
-
-            if (end < 0 && lastTagStarts == null) {
-                lastTagStarts = indexTagSpans(sql);
-            }
-
-            return end;
-        }
-
-        private static Map<String, Integer> indexTagSpans(final String sql) {
-            final Map<String, Integer> result = new HashMap<>();
-
-            for (int i = sql.indexOf('$'), j; i >= 0; i = j) {
-                j = sql.indexOf('$', i + 1);
-
-                if (j < 0) {
-                    break;
-                }
-
-                if (canSpellDollarQuoteTagBody(sql, i + 1, j)) {
-                    result.put(sql.substring(i, j + 1), i);
-                }
-            }
-
-            return result;
-        }
-
-        // A superset of PostgreSQL's tag characters (ASCII letters and digits, '_', and any non-ASCII character), so no
-        // real tag is left out of the index.
-        private static boolean canSpellDollarQuoteTagBody(final String sql, final int start, final int end) {
-            for (int k = start; k < end; k++) {
-                final char ch = sql.charAt(k);
-
-                if (ch < 0x80 && ch != '_' && !(ch >= 'a' && ch <= 'z') && !(ch >= 'A' && ch <= 'Z') && !(ch >= '0' && ch <= '9')) {
-                    return false;
-                }
-            }
-
-            return true;
-        }
     }
 
     /**

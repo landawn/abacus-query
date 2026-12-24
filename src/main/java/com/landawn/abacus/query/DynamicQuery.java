@@ -41,24 +41,27 @@ import com.landawn.abacus.util.N;
  * <p><b>Important:</b> Always call {@link Builder#build()} to generate the final SQL string and
  * release resources. A builder is one-shot: {@code build()} closes it and every retained clause handle.</p>
  *
- * <p>String arguments containing only ASCII controls or whitespace (including non-breaking spaces) count as blank.
- * SQL fragments must be non-blank, except that placeholder prefixes and postfixes may be empty or blank.
- * A fragment containing an unterminated {@code /*} block comment is rejected before it can hide
- * subsequent clauses. The builder does not know the target dialect, so a literal such as {@code 'text/*'} is also
- * rejected when an earlier {@code [Customer's Name]} or a backslash before a quote ({@code 'C:\'}) makes some dialect read
- * it as code. Bind such a value as a parameter instead. The assembled SQL is checked again by {@link Builder#build()} because a
- * delimiter can span two fragments. So is a MyBatis <code>#{...}</code> marker whose body holds a quote, comment or escape
- * character (MyBatis replaces the marker with {@code ?}, which moves where a quote or comment ends: {@code a = #{b,x='} -- '}
- * becomes {@code a = ? -- '}), and a backslash-escaped <code>\#{</code>; an OGNL index key such as
- * {@code #{map['k']}} is accepted. A detected trailing {@code --}, {@code #} or H2 {@code //} line comment is
- * followed by a line feed before the next fragment, including when a quote spans clauses. Each fragment
- * is also checked independently. Keep a quoted literal in one fragment to preserve its whitespace. For
- * example, a fragment containing only a URL can acquire a line feed after the apparent {@code //} comment.
- * The checks cover common SQL syntax, Oracle alternative quotes and BigQuery triple quotes. They do not validate the SQL
- * grammar. This class does not quote identifiers, escape literals, or collect parameter values. Placeholder
- * helpers emit {@code ?} markers without binding them. Keep SQL text
- * application-controlled and represent untrusted values with placeholders bound by the execution
- * layer. Builders and their clause builders are mutable and are not thread-safe.</p>
+ * <p>Keep SQL text application-controlled. The builder copies identifiers and literals as supplied.
+ * Placeholder helpers emit {@code ?} markers. Bind the values separately in the order in which the markers
+ * appear in the assembled SQL, even if you built the clauses in a different order.</p>
+ *
+ * <p>Fragments must contain more than ASCII controls and whitespace (including non-breaking spaces).
+ * Placeholder prefixes and postfixes may be empty or blank. Each fragment is checked individually and
+ * {@link Builder#build()} checks the assembled text because delimiters can span fragments.</p>
+ * <ul>
+ * <li>A line feed terminates a detected trailing {@code --}, {@code #} or H2 {@code //} comment so that
+ * the next fragment remains visible. Keep each quoted literal together. A URL split across fragments
+ * can otherwise acquire a line feed after an apparent {@code //} comment.</li>
+ * <li>An unterminated {@code /*} block comment is rejected. The builder considers multiple dialects,
+ * including Oracle alternative quotes and BigQuery triple quotes. For example, an apostrophe in
+ * {@code [Customer's Name]} can make a later {@code 'text/*'} look like an open comment under another
+ * dialect. Bind such values as parameters.</li>
+ * <li>Ambiguous MyBatis <code>#{...}</code> markers and backslash-escaped <code>\#{</code> are rejected.
+ * A quote, comment delimiter or escape in the marker body can change where a quote or comment ends when
+ * MyBatis replaces the marker with {@code ?}. An OGNL index key such as {@code #{map['k']}} is accepted.</li>
+ * </ul>
+ * <p>These checks do not validate SQL grammar. Builders and their clause builders are mutable and are
+ * not thread-safe.</p>
  *
  * <h2>Example usage:</h2>
  * <pre>{@code
@@ -875,7 +878,7 @@ public final class DynamicQuery {
                     return true;
                 }
             } else if (ch == '$') {
-                final int end = SqlParser.dollarQuoteEnd(text, i, h2);
+                final int end = SqlParser.dollarQuoteRunEnd(text, i, h2);
 
                 if (end < 0) {
                     return true;

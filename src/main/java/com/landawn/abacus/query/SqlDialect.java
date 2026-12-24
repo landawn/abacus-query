@@ -28,8 +28,7 @@ import lombok.experimental.Accessors;
 /**
  * Immutable configuration object used by {@link Dsl} to render generated SQL.
  *
- * <p>A {@code SqlDialect} is not a complete database grammar. It captures the rendering choices that
- * query builders need while composing SQL:</p>
+ * <p>A {@code SqlDialect} controls these rendering choices when builders compose SQL.</p>
  * <ul>
  *   <li>the {@link NamingPolicy} used to translate Java property names into SQL identifiers, such as
  *       {@code firstName} to {@code first_name};</li>
@@ -69,6 +68,15 @@ import lombok.experimental.Accessors;
  * check, which considers multiple SQL dialects.
  * When {@code productInfo} is {@code null} or its name is not recognized, builders generate the default
  * {@code LIMIT}/{@code OFFSET} syntax.</p>
+ *
+ * <p>Use {@code toBuilder()} to derive a dialect from an existing one. It copies the configured
+ * options, including any custom handler reference. Leaving the quote style unset lets the new
+ * product determine it when a query is built.</p>
+ * <pre>{@code
+ * SqlDialect base = SqlDialect.builder().sqlPolicy(SqlDialect.SqlPolicy.NAMED_SQL).build();
+ * SqlDialect mysql = base.toBuilder().productInfo(SqlDialect.ProductInfo.of("MySQL")).build();
+ * // mysql.identifierQuote() is still null. Builders using mysql default to backticks.
+ * }</pre>
  *
  * @see Dsl#forDialect(SqlDialect)
  * @see AbstractQueryBuilder

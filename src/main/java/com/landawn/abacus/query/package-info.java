@@ -34,6 +34,12 @@
  * can emit placeholders with no supplied value. Such placeholders have no entry in the list.
  * Supply their values separately when executing the template.</p>
  *
+ * <p>To reuse a SELECT in several statements, call
+ * {@link com.landawn.abacus.query.AbstractQueryBuilder#toSubQuery() toSubQuery()} once and pass the
+ * result to each parent builder. When the SELECT contains generated placeholders, use the same
+ * SQL policy in each parent. The builder preserves binding order and renames generated parameters
+ * as needed to avoid collisions.</p>
+ *
  * <p>A constant's name encodes both the parameter style and the naming policy applied to property
  * names. The leading letter gives the parameter style &mdash; {@code P} for positional {@code ?}
  * ({@link com.landawn.abacus.query.Dsl#PSB PSB}, {@link com.landawn.abacus.query.Dsl#PSC PSC},

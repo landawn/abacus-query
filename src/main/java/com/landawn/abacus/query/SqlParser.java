@@ -68,7 +68,8 @@ import com.landawn.abacus.util.Strings;
  *       even across comments or whitespace ({@code t. [:a/*]}, {@code JSON_OBJECT(:key : [?--])}).
  *       Outside these subscript groups, block comments end at the first closing delimiter. PostgreSQL
  *       dollar-quoting ({@code $$...$$}) is not supported by the tokenizer at top level; inside such a subscript group
- *       a dollar-quoted literal is skipped, so its brackets do not end the group ({@code x[$$]$$]} is one token).</li>
+ *       dollar-quoted literals are skipped, so their brackets do not end the group ({@code x[$$]$$]} is one token).
+ *       A closing dollar tag also establishes a token boundary for an immediately adjacent opening tag.</li>
  *   <li>With the built-in separator configuration, ASCII space, horizontal tab, line feed,
  *       carriage return, and form feed are whitespace separators. Runs of those characters between
  *       emitted tokens are collapsed into a single space token ({@code " "}); leading whitespace
@@ -2163,7 +2164,7 @@ public final class SqlParser {
                 // A literal such as $$a] b$$ must not close an ARRAY row early. Both the token
                 // cursor and expression renderer need the same bracket boundaries as ParsedSql.
                 memo = quoteMemoAt(sql, i, memo);
-                final int after = parameterDollarQuoteEnd(sql, i, memo);
+                final int after = parameterDollarQuoteRunEnd(sql, i, memo);
                 if (after > 0) {
                     i = after - 1;
                 }
@@ -2311,7 +2312,7 @@ public final class SqlParser {
                 // A bracketed identifier can contain comment delimiters. A subscript can contain real ESCAPE clauses.
                 i = bracketIdentifierEndIndex(sql, i + 1);
             } else if (ch == '$') {
-                i = Math.max(i, parameterDollarQuoteEnd(sql, i, quotes) - 1);
+                i = Math.max(i, parameterDollarQuoteRunEnd(sql, i, quotes) - 1);
             }
         }
         return operands;
@@ -4623,7 +4624,7 @@ public final class SqlParser {
         // A lookup can pause inside either, so retain the end beyond the current prefix.
         private int quotedThrough(final int index, final char ch) {
             if (ch == '$') {
-                return parameterDollarQuoteEnd(str, index, this) - 1;
+                return parameterDollarQuoteRunEnd(str, index, this) - 1;
             }
             return parameterQuotedRegionEnd(str, index, true, this);
         }
@@ -5160,16 +5161,13 @@ public final class SqlParser {
      * Determines if a token at a specific position in a parsed token list represents a function name.
      * A token is considered a function name if it is followed by the opening parenthesis token,
      * either immediately or after whitespace (including custom separators made entirely of SQL whitespace),
-     * block-comment tokens retained by {@code "-- Keep comments"}, or retained {@code #} or {@code --}
-     * line-comment tokens with a line break.
+     * block-comment tokens retained by {@code "-- Keep comments"}, or retained {@code #}, {@code --} or
+     * {@code //} line-comment tokens with a line break.
      * The check is positional only, so a keyword such as {@code IN} or {@code VALUES}, or a literal, that is
      * followed by {@code (} is reported as well. Multi-character separators that merely start with
      * {@code '('}, such as Oracle's outer-join marker {@code (+)}, are not function-call markers.
-     * Empty, space, and comment tokens (including retained block and line comments),
-     * the tokens {@code (}, {@code )}, {@code ,} and {@code ;}, and invalid
-     * indices are never considered function names.
-     *
-     * <p>This method is useful for identifying SQL function calls during parsing or analysis.</p>
+     * The check excludes null, empty, whitespace and comment tokens, and any token starting
+     * with {@code (}, {@code )}, {@code ,} or {@code ;}. Invalid indices return {@code false}.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -7356,6 +7354,42 @@ public final class SqlParser {
      */
     static int parameterDollarQuoteEndAtBoundary(final String sql, final int index, final QuoteScanMemo memo) {
         return parameterDollarQuoteEnd(sql, index, dollarQuoteTagEndAtBoundary(sql, index), memo);
+    }
+
+    /** Skips consecutive complete dollar-quoted regions. A lone tag can still name an identifier. */
+    static int parameterDollarQuoteRunEnd(final String sql, final int index, final QuoteScanMemo memo) {
+        return parameterDollarQuoteRunEnd(sql, index, memo, false);
+    }
+
+    /** Subquery validation also accepts an opening tag after a Unicode space, as the builders do. */
+    static int parameterDollarQuoteRunEnd(final String sql, final int index, final QuoteScanMemo memo, final boolean h2Boundaries) {
+        final int tagEnd = dollarQuoteTagEnd(sql, index, h2Boundaries);
+        return dollarQuoteRunEnd(sql, parameterDollarQuoteEnd(sql, index, tagEnd, memo), false, true, memo);
+    }
+
+    /**
+     * Skips consecutive dollar-quoted literals in a query builder fragment.
+     *
+     * @param sql the fragment to scan
+     * @param start position of the first potential opener
+     * @param h2 whether to restrict openers to H2's untagged dollar quotes
+     * @return the exclusive end of the run, zero if it does not start a literal, or -1 if any literal remains open
+     */
+    static int dollarQuoteRunEnd(final String sql, final int start, final boolean h2) {
+        return dollarQuoteRunEnd(sql, dollarQuoteEnd(sql, start, h2), h2, false, null);
+    }
+
+    // A closing '$' establishes a token boundary for the next opener. Only the parameter
+    // scanner permits a lone tag after a complete literal. Builders report it as unclosed.
+    private static int dollarQuoteRunEnd(final String sql, int end, final boolean h2, final boolean forParameters, final QuoteScanMemo memo) {
+        while (end > 0 && end < sql.length() && sql.charAt(end) == '$') {
+            final int next = forParameters ? parameterDollarQuoteEndAtBoundary(sql, end, memo) : dollarQuoteEndAtBoundary(sql, end, h2);
+            if (next == 0) {
+                break;
+            }
+            end = next;
+        }
+        return end;
     }
 
     private static int parameterDollarQuoteEnd(final String sql, final int index, final int tagEnd, final QuoteScanMemo memo) {

@@ -31,6 +31,20 @@ import com.landawn.abacus.query.DynamicQuery.Builder;
 
 public class DynamicQueryTest extends TestBase {
 
+    @Test
+    void adjacentDollarQuotesCanSpanFragmentsAndExposeATrailingComment() {
+        for (final String tag : List.of("$$", "$body$")) {
+            final String first = "value = $a$x$a$" + tag + "text";
+            final String second = "' " + tag + " -- note '";
+            assertTrue(DynamicQuery.mayEndInsideOpenRegion(first));
+            assertFalse(DynamicQuery.mayEndInsideOpenRegion(first + tag));
+
+            final var builder = DynamicQuery.builder();
+            builder.where().append(first).append(second).and("active = 1");
+            assertEquals("WHERE " + first + " " + second + "\n AND active = 1", builder.build());
+        }
+    }
+
     private static final String[] SINGLE_ARG_JOINS = { "JOIN", "INNER JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL JOIN", "CROSS JOIN", "NATURAL JOIN" };
 
     @Nested

@@ -375,7 +375,7 @@ public class Using extends Cell {
                 single = name;
             } else {
                 if (copy == null) {
-                    copy = new ArrayList<>(Math.max(columnNames.size(), 2));
+                    copy = new ArrayList<>(nameCountHint(columnNames));
                     copy.add(single);
                 }
                 copy.add(name);

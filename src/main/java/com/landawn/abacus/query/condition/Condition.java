@@ -130,8 +130,9 @@ public interface Condition {
      * Standard comparisons inline their values. Raw and builder-backed subqueries can still contain
      * placeholders, so the result may include both literals and placeholders.
      * The naming policy determines how property names are formatted in the output.
-     * Standard renderers terminate trailing SQL line comments in embedded fragments with a newline
-     * before appending operators, separators, or closing parentheses.
+     * Standard renderers terminate trailing {@code --} and {@code #} line comments in embedded
+     * fragments before appending operators, separators, or closing parentheses. Supply your own
+     * line break after an H2 {@code //} comment in a raw fragment.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code

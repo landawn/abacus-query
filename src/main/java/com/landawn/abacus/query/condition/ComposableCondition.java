@@ -83,12 +83,11 @@ public abstract class ComposableCondition extends AbstractCondition {
 
     /**
      * Creates a new NOT condition that negates this condition.
-     * The result is true when this condition is false, and vice versa.
+     * The result is true when this condition is false, and vice versa. An unknown result stays unknown.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
-     * Condition active = Filters.equal("status", "active");
-     * Not notActive = ((ComposableCondition) active).not();
+     * Not notActive = Filters.equal("status", "active").not();
      * // SQL: NOT (status = 'active')
      * }</pre>
      *
@@ -107,9 +106,9 @@ public abstract class ComposableCondition extends AbstractCondition {
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
-     * Condition age = Filters.greaterThan("age", 18);
+     * GreaterThan age = Filters.greaterThan("age", 18);
      * Condition status = Filters.equal("status", "active");
-     * And combined = ((ComposableCondition) age).and(status);
+     * And combined = age.and(status);
      * // SQL: ((age > 18) AND (status = 'active'))
      * }</pre>
      *
@@ -133,9 +132,9 @@ public abstract class ComposableCondition extends AbstractCondition {
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
-     * Condition admin = Filters.equal("role", "admin");
+     * Equal admin = Filters.equal("role", "admin");
      * Condition manager = Filters.equal("role", "manager");
-     * Or either = ((ComposableCondition) admin).or(manager);
+     * Or either = admin.or(manager);
      * // SQL: ((role = 'admin') OR (role = 'manager'))
      * }</pre>
      *
@@ -155,7 +154,7 @@ public abstract class ComposableCondition extends AbstractCondition {
 
     /**
      * Creates a new XOR (exclusive OR) condition combining this condition with another.
-     * Exactly one of the two conditions must be true for the result to be true.
+     * The result is true when one operand is true and the other is false.
      *
      * <p>For portability across databases, XOR is expanded to its composable definition:
      * {@code (A AND NOT B) OR (NOT A AND B)}. The object returned is the outer {@link Or} of that
@@ -166,9 +165,9 @@ public abstract class ComposableCondition extends AbstractCondition {
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
-     * Condition a = Filters.equal("type", "A");
+     * Equal a = Filters.equal("type", "A");
      * Condition b = Filters.equal("type", "B");
-     * Or exclusive = ((ComposableCondition) a).xor(b);
+     * Or exclusive = a.xor(b);
      * // Logically: (a AND NOT b) OR (NOT a AND b)
      * // SQL: ((((type = 'A') AND (NOT (type = 'B')))) OR (((NOT (type = 'A')) AND (type = 'B'))))
      * // (each junction wraps every child in parentheses and the whole expression in an outer pair,

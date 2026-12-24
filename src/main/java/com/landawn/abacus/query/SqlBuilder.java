@@ -60,8 +60,10 @@ import com.landawn.abacus.util.Strings;
  *
  * <p>Create a separate builder for each query. Instances are single-use and are not thread-safe.
  * {@link #build()} returns SQL and supplied values in binding order. {@link #toSubQuery()} captures
- * a reusable SELECT operand. Both operations consume the builder. A parent query can rename
- * generated parameters in that operand to avoid collisions with its own bindings.</p>
+ * a reusable SELECT operand. Both operations consume the builder once final rendering begins.
+ * If a qualified JOIN still needs its {@code on(...)} or {@code using(...)} connector, supply
+ * the connector and retry. A parent query can rename generated parameters in a captured operand
+ * to avoid collisions with its own bindings.</p>
  *
  * <p>Use one of the predefined {@link Dsl} constants based on the desired parameter style and naming
  * convention. The constant name encodes both the parameter style and the identifier naming policy. The
@@ -77,9 +79,9 @@ import com.landawn.abacus.util.Strings;
  *
  * <p>Each Example cell below is the literal output of
  * {@code select("firstName").from("account").where(Filters.eq("id", 1)).build().query()} under that
- * constant. A selected column gains an {@code AS "firstName"} alias exactly when the naming policy
- * changes the rendered column text (so the no-change and camelCase policies emit no alias here), and
- * a table name passed to {@code from} as a string is always used as-is, regardless of naming policy.</p>
+ * constant. In this example the builder adds {@code AS "firstName"} when the naming policy changes
+ * the column text. {@link #from(String)} leaves table names independent of the naming policy, strips
+ * outer padding and ends a trailing line comment with a newline.</p>
  * <table border="1">
  *   <caption>Predefined Dsl constants</caption>
  *   <tr><th>Constant</th><th>Parameters</th><th>Naming</th><th>Example</th></tr>

@@ -27,6 +27,11 @@ import com.landawn.abacus.query.SortDirection;
  * <p>The ORDER BY clause sorts the result set by one or more columns in ascending (ASC)
  * or descending (DESC) order. By default, sorting is in ascending order if not specified.
  * The order of columns in the ORDER BY clause determines the priority of sorting.</p>
+ *
+ * <p>A direction applies once per supplied key. For example,
+ * {@code new OrderBy("region, city", SortDirection.DESC)} produces {@code ORDER BY region, city DESC}.
+ * To sort both columns descending, pass {@code List.of("region", "city")} with that direction.
+ * The order of rows tied on all keys is unspecified. Include a unique key for deterministic pagination.</p>
  * 
  * <p>Key features:</p>
  * <ul>
@@ -107,7 +112,8 @@ public class OrderBy extends Clause {
      *             operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), or is or contains a {@link SqlExpression}
      *             whose text begins with a recognized clause (such as {@code WHERE}) or with {@code ON}/{@code USING}, or one with no SQL tokens,
      *             an unterminated block comment, a MySQL executable comment hiding a delimiter, or an ambiguous MyBatis {@code #{...}} marker
-     *             (or escaped <code>\#{</code>) — none of which can be nested inside a clause.
+     *             (or escaped <code>\#{</code>). A sort expression with an empty top-level item,
+     *             such as {@code "priority, , created"}, is also rejected.
      *             An empty {@link Junction} is accepted and renders its Boolean identity (for example {@code ORDER BY 1 = 0})
      * @see Filters#expr(String)
      */

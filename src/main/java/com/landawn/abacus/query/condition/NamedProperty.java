@@ -59,8 +59,11 @@ import com.landawn.abacus.util.Strings;
  *   <li>A {@link SqlExpression} must contain a SQL token and close its block comments. It must not start with a SQL clause
  *       keyword or an {@code ON}/{@code USING} connector, or contain an ambiguous MyBatis {@code #{...}} marker (whose body
  *       holds a quote, comment or escape character) or an escaped <code>\#{</code>.</li>
- *   <li>Any other {@link Condition} is rejected, except a scalar {@link SubQuery} and, in comparisons but not in
- *       {@code between}/{@code notBetween}/{@code in}/{@code notIn}, a direct {@link All}/{@link Any}/{@link Some}.</li>
+ *   <li>A scalar {@link SubQuery} can supply a comparison value, range bound or list element.
+ *       A direct {@link All}, {@link Any} or {@link Some} operand requires {@code =}, {@code !=},
+ *       {@code <>}, {@code <}, {@code <=}, {@code >} or {@code >=}. Other conditions cannot serve as scalar values.</li>
+ *   <li>{@link #is(Object)} and {@link #isNot(Object)} accept only {@code null}, a {@link Boolean}
+ *       or an explicit {@link SqlExpression}.</li>
  *   <li>A structured {@link SubQuery} whose projection is known and has no wildcard must select exactly one column.</li>
  *   <li>A cyclic object array and a {@link NamedProperty} are rejected.</li>
  * </ul>

@@ -199,6 +199,9 @@ public final class QueryUtil {
 
     // Lazy initialization keeps the reflective scan off the metadata and placeholder-only paths.
     private static final class Keywords {
+        private static final Set<String> COMPOUND_INTERVAL_UNITS = Set.of("DAY_HOUR", "DAY_MINUTE", "DAY_SECOND", "DAY_MICROSECOND", "HOUR_MINUTE",
+                "HOUR_SECOND", "HOUR_MICROSECOND", "MINUTE_SECOND", "MINUTE_MICROSECOND", "SECOND_MICROSECOND", "YEAR_MONTH");
+
         private static final Set<String> VALUE_EXPRESSIONS = Set.of("NULL", "TRUE", "FALSE", "UNKNOWN", "DEFAULT", "CURRENT_CATALOG", "CURRENT_DATE",
                 "CURRENT_PATH", "CURRENT_ROLE", "CURRENT_SCHEMA", "CURRENT_TIME", "CURRENT_TIMESTAMP", "CURRENT_USER", "LOCALTIME", "LOCALTIMESTAMP",
                 "SESSION_USER", "SYSTEM_USER", "UTC_DATE", "UTC_TIME", "UTC_TIMESTAMP", "BINARY_FLOAT_NAN", "BINARY_FLOAT_INFINITY", "BINARY_DOUBLE_NAN",
@@ -226,9 +229,9 @@ public final class QueryUtil {
 
             // A naming policy would otherwise change the underscores in e.g. DAY_HOUR or CURRENT_USER.
             tokens.addAll(VALUE_EXPRESSIONS);
-            tokens.addAll(List.of("NAN", "INFINITE", "DAY_HOUR", "DAY_MINUTE", "DAY_SECOND", "DAY_MICROSECOND", "HOUR_MINUTE", "HOUR_SECOND",
-                    "HOUR_MICROSECOND", "MINUTE_SECOND", "MINUTE_MICROSECOND", "SECOND_MICROSECOND", "YEAR_MONTH", "BINARY_DOUBLE", "BINARY_FLOAT",
-                    "TIMEZONE_HOUR", "TIMEZONE_MINUTE", "TIMEZONE_REGION", "TIMEZONE_ABBR", "CONNECT_BY_ROOT", "CONNECT_BY_ISLEAF", "CONNECT_BY_ISCYCLE"));
+            tokens.addAll(COMPOUND_INTERVAL_UNITS);
+            tokens.addAll(List.of("NAN", "INFINITE", "BINARY_DOUBLE", "BINARY_FLOAT", "TIMEZONE_HOUR", "TIMEZONE_MINUTE", "TIMEZONE_REGION", "TIMEZONE_ABBR",
+                    "CONNECT_BY_ROOT", "CONNECT_BY_ISLEAF", "CONNECT_BY_ISCYCLE"));
             return ImmutableSet.wrap(tokens);
         }
     }
@@ -2286,6 +2289,31 @@ public final class QueryUtil {
         }
 
         /**
+         * Skips adjacent dollar-quoted literals when looking for clause boundaries. A closing tag
+         * allows another literal to begin immediately, even though a name can also contain a dollar sign.
+         *
+         * @param start the index of the possible opening dollar sign
+         * @param h2 whether to recognize only untagged H2 literals
+         * @return the exclusive end of the run, zero if none starts here, or -1 if a literal is unterminated
+         * @throws IndexOutOfBoundsException if {@code start} is outside the string
+         */
+        public int dollarQuoteRunEnd(final int start, final boolean h2) {
+            return sql.charAt(start) == '$' ? SqlParser.dollarQuoteRunEnd(sql, start, h2) : 0;
+        }
+
+        /**
+         * Skips adjacent complete dollar-quoted literals when checking raw parameter markers.
+         * An unmatched tag leaves the following text visible to the binding check.
+         *
+         * @param start the index of the possible opening dollar sign
+         * @return the exclusive end of the last complete literal or zero if none starts here
+         * @throws IndexOutOfBoundsException if {@code start} is outside the string
+         */
+        public int completeDollarQuoteRunEnd(final int start) {
+            return sql.charAt(start) == '$' ? SqlParser.parameterDollarQuoteRunEnd(sql, start, quotes, true) : 0;
+        }
+
+        /**
          * Finds the inclusive end of a quoted region. Doubled quotes escape the delimiter,
          * and a standalone PostgreSQL {@code E} prefix always enables backslash escapes.
          *
@@ -3689,6 +3717,7 @@ public final class QueryUtil {
      * <li>markers ({@code ?}, {@code :name}, {@code #{name}}, {@code ${name}}), {@code @variables}, literals and delimited
      * identifiers;</li>
      * <li>function names;</li>
+     * <li>the field and {@code FROM} in {@code EXTRACT(field FROM source)}. The source expression still undergoes column conversion;</li>
      * <li>type and collation names: after {@code ::}, after {@code COLLATE}, and from {@code AS} to the end of the type in a
      * {@code CAST}, {@code TRY_CAST} or {@code SAFE_CAST} call;</li>
      * <li>a subscript interior that holds a comment, a {@code '#'} that is not a closed <code>#{...}</code> marker, or more
@@ -3701,9 +3730,13 @@ public final class QueryUtil {
      * <li>an unqualified name inside a nested {@code (SELECT ...)} or {@code (WITH ...)}, whose tables the properties do not
      * describe;</li>
      * <li>a word that can only be a keyword at its position, such as {@code desc} in {@code name desc}, {@code end} after a
-     * {@code CASE} result, {@code order} before {@code by}, or {@code date} before a literal. (Not recognized
-     * are the {@code day} of {@code extract(day from x)}, and {@code distinct} or {@code interval} if a property has that name.)</li>
+     * {@code CASE} result, {@code order} before {@code by}, or {@code distinct} in {@code count(distinct day)}
+     * and {@code x is distinct from y}. In {@code interval day day}, the first {@code day} supplies the quantity
+     * and can name a mapped column. The second specifies the unit.</li>
      * </ul>
+     *
+     * <p>In a keyword position a naming policy may change letter case. If it would change the spelling
+     * (for example, {@code aNd} to {@code a_nd}), the original word is kept.</p>
      *
      * <p>Whitespace and dropped comments become one space (a line break between two string literals is kept as
      * {@code "\n"}, because only then does standard SQL concatenate them). A trailing comment is dropped.</p>
@@ -4572,7 +4605,9 @@ public final class QueryUtil {
         int nestedQueryLevel = 0; // innermost open SELECT in this token list
         QueryIndex queryIndex = null;
         boolean afterOperand = false; // the previous non-trivia token ends an operand, so a keyword cannot be a column here
-        boolean distinctComparison = false; // the last keyword is the DISTINCT of IS [NOT] DISTINCT FROM
+        boolean callOpening = false; // the most recent '(' followed a function name, not a grouping operator
+        int distinctFrom = -1; // index of FROM in IS [NOT] DISTINCT FROM
+        int extractFrom = -1;
         int rowLimitLevel = 0; // the paren level of TOP (n) or DISTINCT ON (...), which a column follows directly
         boolean inBracedPlaceholder = false;
         int lastBracedPlaceholderEnd = -2; // index of the last token closing a braced marker, -2 until first needed
@@ -4630,6 +4665,17 @@ public final class QueryUtil {
                             ? previousNonTrivia.substring(previousNonTrivia.lastIndexOf(':') + 1)
                             : previousNonTrivia;
                     parenLevel++;
+                    callOpening = afterOperand && !function.isEmpty() && isRawIdentifierStart(function, 0);
+
+                    // A field such as timezone_hour is part of EXTRACT's syntax. Even the ordinary naming
+                    // policy could change it. Check FROM so a one-argument function still maps its argument.
+                    if (equalsAsciiIgnoreCase(function, "EXTRACT")) {
+                        final int field = findNextNonTriviaIndex(tokens, i);
+                        final int from = findNextNonTriviaIndex(tokens, field);
+                        if (from < end && equalsAsciiIgnoreCase(tokens.get(from), "FROM")) {
+                            extractFrom = from;
+                        }
+                    }
 
                     if (equalsAsciiIgnoreCase(previousNonTrivia, "TOP") || equalsAsciiIgnoreCase(previousNonTrivia, "ON")) {
                         rowLimitLevel = parenLevel;
@@ -4787,13 +4833,16 @@ public final class QueryUtil {
                 endsOperand = true;
             } else if (!token.isEmpty() && isRawIdentifierStart(token, 0)) {
                 endsOperand = true;
-                if (isSqlVariable(tokens, i)) {
+                if (i <= extractFrom) {
+                    sb.append(token);
+                    endsOperand = i != extractFrom;
+                } else if (isSqlVariable(tokens, i)) {
                     sb.append(token);
                 } else {
                     // A space or retained comment after a qualification dot can split "t. id" into separate tokens.
                     // Applying the entity's table alias again would produce "t. t.id".
-                    final boolean qualified = i > 0 && mapsProperties && previousNonTrivia.endsWith(SK.PERIOD);
-                    final String keyword = mapsProperties && !qualified ? expressionKeyword(token) : null;
+                    final boolean qualified = i > 0 && previousNonTrivia.endsWith(SK.PERIOD);
+                    final String keyword = qualified ? null : expressionKeyword(token);
                     boolean keywordPosition = false;
                     if (keyword != null) {
                         if (nextNonTriviaIndex <= i) {
@@ -4801,12 +4850,22 @@ public final class QueryUtil {
                         }
                         final String nextNonTrivia = nextNonTriviaIndex < tokens.size() ? tokens.get(nextNonTriviaIndex) : "";
                         // "x IS [NOT] DISTINCT FROM y", unlike a column in "COUNT(DISTINCT from)".
-                        keywordPosition = isKeywordPosition(keyword, afterOperand, previousNonTrivia, nextNonTrivia)
-                                || distinctComparison && "FROM".equals(keyword) && equalsAsciiIgnoreCase(previousNonTrivia, "DISTINCT");
-                        distinctComparison = "DISTINCT".equals(keyword)
-                                && (equalsAsciiIgnoreCase(previousNonTrivia, "IS") || equalsAsciiIgnoreCase(previousNonTrivia, "NOT"));
-                        endsOperand = keywordPosition ? afterOperand && OPERAND_ENDING_KEYWORDS.contains(keyword)
-                                : !OPERAND_PREFIX_KEYWORDS.contains(keyword) || outerRendering.mappedPath() != null && outerRendering.mappedPath().test(token);
+                        if ("DISTINCT".equals(keyword) && (equalsAsciiIgnoreCase(previousNonTrivia, "IS") || equalsAsciiIgnoreCase(previousNonTrivia, "NOT"))
+                                && equalsAsciiIgnoreCase(nextNonTrivia, "FROM")) {
+                            distinctFrom = nextNonTriviaIndex;
+                            keywordPosition = true;
+                        } else {
+                            keywordPosition = i == distinctFrom || isKeywordPosition(keyword, afterOperand, previousNonTrivia, nextNonTrivia)
+                                    || "INTERVAL".equals(keyword) && startsIntervalQuantity(tokens, nextNonTriviaIndex, end)
+                                    || callOpening && "(".equals(previousNonTrivia) && ("DISTINCT".equals(keyword) || "ALL".equals(keyword))
+                                            && startsAggregateArgument(tokens, nextNonTriviaIndex, end);
+                        }
+                        if (keywordPosition) {
+                            endsOperand = afterOperand && (OPERAND_ENDING_KEYWORDS.contains(keyword) || Keywords.COMPOUND_INTERVAL_UNITS.contains(keyword));
+                        } else {
+                            endsOperand = !OPERAND_PREFIX_KEYWORDS.contains(keyword)
+                                    || outerRendering.mappedPath() != null && outerRendering.mappedPath().test(token);
+                        }
                     }
 
                     final int first = i;
@@ -4821,8 +4880,15 @@ public final class QueryUtil {
                         }
                     }
                     final int start = sb.length();
-                    appendIdentifierToken(sb, token, SqlParser.isFunctionName(tokens, i),
-                            qualified || keywordPosition ? qualifiedPartConverter : rendering.wordConverter(), rendering, depth, colonSeparatesExpressions);
+                    final boolean functionName = SqlParser.isFunctionName(tokens, i);
+                    if (keywordPosition && joined == null && !functionName) {
+                        // A naming policy can split a mixed-case operator into a different word (e.g. aNd -> a_nd).
+                        final String converted = qualifiedPartConverter.apply(token);
+                        sb.append(equalsAsciiIgnoreCase(converted, keyword) ? converted : token);
+                    } else {
+                        appendIdentifierToken(sb, token, functionName, qualified ? qualifiedPartConverter : rendering.wordConverter(), rendering, depth,
+                                colonSeparatesExpressions);
+                    }
                     if (first != i && sb.length() - start == token.length() && sb.indexOf(token, start) == start) {
                         // Joining was only for lookup. Keep the original spacing when the
                         // mapped spelling is unchanged, including for implicit result labels.
@@ -5050,9 +5116,53 @@ public final class QueryUtil {
             case "ZONE" -> equalsAsciiIgnoreCase(previous, "TIME");
             case "TO" -> equalsAsciiIgnoreCase(previous, "SIMILAR");
             case "OF" -> equalsAsciiIgnoreCase(previous, "MEMBER");
+            case "NOT" -> equalsAsciiIgnoreCase(previous, "IS");
             case "DATE", "TIME", "TIMESTAMP", "INTERVAL" -> !next.isEmpty() && (next.charAt(0) == SK._SINGLE_QUOTE || SqlParser.isAsciiDigit(next.charAt(0)))
                     || "TIME".equals(keyword) && equalsAsciiIgnoreCase(previous, "AT");
             default -> false;
+        };
+    }
+
+    // In count(distinct day), day starts the argument. In count(distinct), sum(distinct + 1)
+    // or (distinct IS NULL), the same word can be a property in its own right.
+    private static boolean startsAggregateArgument(final List<String> tokens, final int index, final int end) {
+        if (index >= end) {
+            return false;
+        }
+        final String token = tokens.get(index);
+        if ("?".equals(token)) {
+            // A marker can be the entire argument. With a right operand, '?' can instead test a JSON property.
+            final int next = findNextNonTriviaIndex(tokens, index);
+            return next < end && (")".equals(tokens.get(next)) || ",".equals(tokens.get(next)));
+        }
+        return startsModifierOperand(token);
+    }
+
+    private static boolean startsModifierOperand(final String token) {
+        if (token.isEmpty()) {
+            return false;
+        }
+        if (!isRawIdentifierStart(token, 0)) {
+            return SqlParser.isAsciiDigit(token.charAt(0)) || "?".equals(token) || "'\"`[(:$#@".indexOf(token.charAt(0)) >= 0 && !token.startsWith("::");
+        }
+        return switch (token.toUpperCase(Locale.ROOT)) {
+            case "IS", "ISNULL", "NOTNULL", "NOT", "IN", "AND", "OR", "XOR", "LIKE", "ILIKE", "BETWEEN", "COLLATE", "AS", "AT", "REGEXP", "RLIKE", "GLOB", "SIMILAR", "MATCH", "DIV", "MOD" -> false;
+            default -> true;
+        };
+    }
+
+    private static boolean startsIntervalQuantity(final List<String> tokens, final int quantity, final int end) {
+        if (quantity >= end || !startsModifierOperand(tokens.get(quantity))) {
+            return false;
+        }
+        final int unit = findNextNonTriviaIndex(tokens, quantity);
+        if (unit >= end) {
+            return false;
+        }
+        final String name = tokens.get(unit).toUpperCase(Locale.ROOT);
+        return switch (name) {
+            case "MICROSECOND", "SECOND", "MINUTE", "HOUR", "DAY", "WEEK", "MONTH", "QUARTER", "YEAR" -> true;
+            default -> Keywords.COMPOUND_INTERVAL_UNITS.contains(name);
         };
     }
 

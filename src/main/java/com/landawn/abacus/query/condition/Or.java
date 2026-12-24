@@ -22,18 +22,14 @@ import com.landawn.abacus.query.cs;
 import com.landawn.abacus.util.N;
 
 /**
- * Represents a composable OR condition that combines multiple conditions.
- * The OR condition evaluates to true if at least one of its child conditions evaluates to true.
- * 
- * <p>This class extends {@link Junction} and provides a fluent API for building complex OR conditions.
- * The OR operator follows standard SQL evaluation rules where the entire expression is true if
- * any single condition is true.
- * An empty, initialized OR therefore renders as the portable false predicate {@code 1 = 0}.</p>
+ * Combines predicates with SQL {@code OR}. The result is true if any operand is true,
+ * false if all operands are false, and unknown otherwise. For example, when {@code age}
+ * is null, {@code age > 18 OR age IS NULL} is true.
+ *
+ * <p>An empty disjunction such as {@code new Or(List.of())} renders as the false predicate {@code 1 = 0}.</p>
  * 
  * <p>Key characteristics:</p>
  * <ul>
- *   <li>Returns true if ANY child condition is true</li>
- *   <li>Returns false only if ALL child conditions are false</li>
  *   <li>Can combine any types of composable conditions</li>
  *   <li>Can be nested with other composable operators (AND, NOT)</li>
  *   <li>Supports chaining for readability via {@link #or(Condition)}</li>
@@ -46,7 +42,7 @@ import com.landawn.abacus.util.N;
  *   <li>OR requires at least one condition to be true</li>
  *   <li>AND requires all conditions to be true</li>
  *   <li>NOT negates a condition</li>
- *   <li>XOR is available via the {@link ComposableCondition#xor(Condition)} method, requiring exactly one of two conditions to be true</li>
+ *   <li>{@link ComposableCondition#xor(Condition)} is true when one operand is true and the other is false</li>
  * </ul>
  *
  * <p><b>Usage Examples:</b></p>

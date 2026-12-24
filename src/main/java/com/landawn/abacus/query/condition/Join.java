@@ -547,7 +547,7 @@ public class Join extends AbstractCondition {
             }
 
             if (dollarQuotes && ch == '$') {
-                final int end = QueryUtil.dollarQuoteEnd(sql, i, h2DollarQuotes);
+                final int end = quotes.dollarQuoteRunEnd(i, h2DollarQuotes);
                 if (end < 0) {
                     return false;
                 }
@@ -839,7 +839,7 @@ public class Join extends AbstractCondition {
                 single = joinEntity;
             } else {
                 if (copy == null) {
-                    copy = new ArrayList<>(Math.max(joinEntities.size(), 2));
+                    copy = new ArrayList<>(nameCountHint(joinEntities));
                     copy.add(single);
                 }
                 copy.add(joinEntity);

@@ -1723,7 +1723,8 @@ public class Criteria extends AbstractCondition {
          *                                  reports the {@code GROUP_BY} operator without being a {@link GroupBy}, or is or contains a clause condition
          *                                  with an operator other than {@code GROUP_BY} (an {@link SqlExpression} whose literal
          *                                  begins with a recognized clause such as {@code WHERE} or {@code ORDER BY} is rejected as well;
-         *                                  pass only the grouping text). An empty {@link Junction} is
+         *                                  pass only the grouping text), or the grouping expression contains an empty
+         *                                  comma-separated item. An empty {@link Junction} is
          *                                  accepted and renders its Boolean identity (for example {@code GROUP BY 1 = 1})
          */
         public Builder groupBy(final Condition condition) {
@@ -2159,7 +2160,8 @@ public class Criteria extends AbstractCondition {
          *                                  reports the {@code ORDER_BY} operator without being an {@link OrderBy}, or is or contains a clause condition
          *                                  with an operator other than {@code ORDER_BY} (an {@link SqlExpression} whose literal
          *                                  begins with a recognized clause such as {@code WHERE} or {@code ORDER BY} is rejected as well;
-         *                                  pass only the ordering text). An empty {@link Junction} is
+         *                                  pass only the ordering text), or the ordering expression contains an empty
+         *                                  comma-separated item. An empty {@link Junction} is
          *                                  accepted and renders its Boolean identity (for example {@code ORDER BY 1 = 0})
          */
         public Builder orderBy(final Condition condition) {

@@ -433,10 +433,12 @@ public final class Selection {
          * string means no alias. A non-empty alias is validated when the selection is rendered and
          * must name one identifier after a single optional {@code AS}. Additional identifiers, column
          * lists and table references cannot be used as column qualifiers. As with
-         * {@link Dsl#selectFrom(Class, String)}, a delimited identifier such as {@code "\"Acct\""} or
-         * {@code AS [acct]} is allowed and qualifies the columns with its delimiters. Blank aliases, unquoted reserved
-         * keywords, single-quoted text, embedded line breaks and SQL comment tokens are rejected. CR, LF and NEL are
-         * rejected even in padding.
+         * {@link Dsl#selectFrom(Class, String)}, a delimited identifier such as {@code "\"Acct\""} qualifies the
+         * columns with its delimiters. SQL Server, SQLite and the default dialect accept {@code AS [acct]}.
+         * SQLite closes a bracketed identifier at the first {@code ]}. On ClickHouse and the default dialect,
+         * write {@code AS FINAL} if the alias is {@code FINAL}, since the bare keyword is a table modifier.
+         * Blank aliases, unquoted reserved keywords, single-quoted text, embedded line breaks and SQL comment
+         * tokens are rejected. CR, LF and NEL are rejected even in padding.
          *
          * <p><b>Usage Example</b></p>
          * <pre>{@code

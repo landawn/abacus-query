@@ -784,11 +784,9 @@ public final class Dsl {
     }
 
     /**
-     * Generates a MySQL-style batch INSERT statement.
-     *
-     * <p>This method creates an efficient batch insert statement with multiple value sets
-     * in a single INSERT statement, which is particularly useful for MySQL databases and
-     * provides better performance than multiple individual INSERT statements.</p>
+     * Generates one multi-row {@code INSERT} statement with a {@code VALUES} tuple for each non-null row.
+     * The database must support this syntax. Under a parameterized policy, the parameter list follows
+     * the row order, with values in the same column order within each row.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -1249,9 +1247,10 @@ public final class Dsl {
      *                  .from("orders")
      *                  .build().query();
      *
-     * // With sub-entities (includes nested object properties); FROM lists the sub-entity table too
+     * // The customer table supplies the nested columns. Specify how each order relates to its customer.
      * String sql2 = PSC.select(Order.class, true)
      *                  .from("orders o, customer")
+     *                  .where(Filters.expr("o.customer_id = customer.id"))
      *                  .build().query();
      * }</pre>
      *
@@ -1307,6 +1306,7 @@ public final class Dsl {
      * Set<String> excluded = N.asSet("internalNotes", "auditLog");
      * String sql = PSC.select(Order.class, true, excluded)
      *                 .from("orders o, customer")
+     *                 .where(Filters.expr("o.customer_id = customer.id"))
      *                 .build().query();
      * // Selects all Order properties including sub-entities, except excluded ones
      * }</pre>
@@ -1986,14 +1986,15 @@ public final class Dsl {
      * <pre>{@code
      * List<Selection> selections = Arrays.asList(
      *     Selection.builder(Account.class).tableAlias("a").classAlias("account").build(),
-     *     Selection.builder(Order.class).tableAlias("o").classAlias("order")
-     *         .includeSubEntityProperties(true).build(),
+     *     Selection.builder(Order.class).tableAlias("o").classAlias("order").build(),
      *     Selection.builder(Product.class).tableAlias("p").classAlias("product")
      *         .excludedPropNames(N.asSet("details")).build()
      * );
      *
      * String sql = PSC.selectFrom(selections)
-     *                 .where(Filters.equal("a.status", "active"))
+     *                 .where(Filters.and(Filters.expr("a.id = o.account_id"),
+     *                                    Filters.expr("o.product_id = p.id"),
+     *                                    Filters.equal("a.status", "active")))
      *                 .build().query();
      * }</pre>
      *

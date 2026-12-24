@@ -3155,8 +3155,8 @@ public final class Filters {
      * @return a {@link GroupBy} clause
      * @throws IllegalArgumentException if the condition is null, uninitialized or includes a nested
      *         clause, criteria, join connector, standalone subquery or standalone quantified operand.
-     *         A raw grouping key must contain SQL tokens and cannot start with a clause or join connector
-     *         or contain an unterminated block comment
+     *         A raw expression cannot start with a clause or join connector or contain an unterminated block
+     *         comment. Each top-level comma-separated item must contain SQL beyond whitespace and comments.
      */
     public static GroupBy groupBy(final Condition condition) {
         return new GroupBy(condition);
@@ -3498,8 +3498,8 @@ public final class Filters {
      * @return an {@link OrderBy} clause
      * @throws IllegalArgumentException if the condition is null, uninitialized or includes a nested
      *         clause, criteria, join connector, standalone subquery or standalone quantified operand.
-     *         A raw sort key must contain SQL tokens and cannot start with a clause or join connector
-     *         or contain an unterminated block comment
+     *         A raw expression cannot start with a clause or join connector or contain an unterminated block
+     *         comment. Each top-level comma-separated item must contain SQL beyond whitespace and comments.
      */
     public static OrderBy orderBy(final Condition condition) {
         return new OrderBy(condition);
@@ -4519,8 +4519,9 @@ public final class Filters {
     }
 
     /**
-     * Creates a NOT IN condition with a subquery.
-     * The property value must not be in the result set of the subquery.
+     * Creates a {@code NOT IN} condition with a subquery. An empty result makes the predicate true.
+     * If no value matches and the subquery returns a {@code NULL}, the predicate is unknown, so
+     * a {@code WHERE} clause excludes the row. Filter out nulls in the subquery if appropriate.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -4542,8 +4543,9 @@ public final class Filters {
     }
 
     /**
-     * Creates a NOT IN condition with multiple properties and a subquery.
-     * Used for composite key exclusions.
+     * Creates a row-valued {@code NOT IN} condition for composite key exclusions.
+     * The order of the properties must match the projection order. A row comparison can be
+     * unknown if a component is {@code NULL} and no other component is known to differ.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -4565,8 +4567,9 @@ public final class Filters {
     }
 
     /**
-     * Creates an ALL condition for comparison with all values from a subquery.
-     * The condition is true if the comparison is true for all values returned by the subquery.
+     * Wraps a subquery as the right operand of an {@code ALL} comparison. The comparison is true
+     * for an empty result or when every comparison is true. If none is false and at least one is
+     * unknown, the result is unknown.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -4587,8 +4590,9 @@ public final class Filters {
     }
 
     /**
-     * Creates an ANY condition for comparison with any value from a subquery.
-     * The condition is true if the comparison is true for at least one value returned by the subquery.
+     * Wraps a subquery as the right operand of an {@code ANY} comparison. The comparison is true
+     * if at least one comparison is true and false for an empty result. If none is true and at
+     * least one is unknown, the result is unknown.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -4609,8 +4613,8 @@ public final class Filters {
     }
 
     /**
-     * Creates a SOME condition for comparison with some values from a subquery.
-     * SOME is functionally equivalent to ANY.
+     * Wraps a subquery as the right operand of a {@code SOME} comparison. SQL treats this as a
+     * synonym for {@link #any(SubQuery) ANY}, including the false result for an empty subquery.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code

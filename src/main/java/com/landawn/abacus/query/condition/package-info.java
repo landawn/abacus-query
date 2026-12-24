@@ -135,7 +135,9 @@
  * construction. A collection bound as one scalar value, for example the value of an {@code Equal},
  * keeps its original type and identity. Arrays, {@link java.util.Date}, and {@link java.util.Calendar}
  * supplied as parameters or membership elements are snapshotted at construction and returned as
- * defensive copies. Scalar collections, other application-defined mutable values and custom
+ * defensive copies. An array keeps its runtime type unless a custom date or calendar clone, or
+ * an already widened nested array, requires the enclosing array to widen to {@code Object[]}.
+ * Scalar collections, other application-defined mutable values and custom
  * {@code Condition} implementations are retained by reference. Keep them unchanged while a containing
  * condition is in use.</p>
  *
@@ -150,9 +152,10 @@
  * arrays are rejected. When a diagnostic SQL string inlines an array, the value serializer's
  * nesting limit still applies.</p>
  *
- * <p>When a renderer combines SQL fragments, it inserts a newline after an unterminated line comment
- * before adding an operator, clause, separator, or closing parenthesis. Raw subquery text returned
- * directly by {@code SubQuery.toSql(...)} and raw-text accessors remains unchanged.</p>
+ * <p>When combining SQL fragments, condition renderers terminate trailing {@code --} and {@code #}
+ * line comments before appending generated syntax. Dialect-neutral helpers cannot generally distinguish
+ * an H2 {@code //} comment from a division operator. End such comments with a newline yourself.
+ * Raw subquery text returned directly by {@code SubQuery.toSql(...)} and raw-text accessors remains unchanged.</p>
  *
  * <h2>Usage example</h2>
  * <pre>{@code

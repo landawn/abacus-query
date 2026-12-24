@@ -118,7 +118,8 @@ public abstract class Clause extends Cell {
      *         {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand, or is a {@link SqlExpression} whose text begins with a
      *         SQL clause keyword or with {@code ON}/{@code USING}, or one with no SQL tokens, an unterminated block comment, or a
      *         MyBatis {@code #{...}} marker whose body holds a quote, comment or escape character (or an escaped <code>\#{</code>)
-     *         — none of which can be nested inside a clause. An empty {@link Junction} is accepted and renders its
+     *         — none of which can be nested inside a clause. A raw GROUP BY or ORDER BY list must also have
+     *         no empty top-level item. An empty {@link Junction} is accepted and renders its
      *         Boolean identity ({@code 1 = 1} / {@code 1 = 0})
      */
     protected Clause(final Operator operator, final Condition condition) {
@@ -145,7 +146,7 @@ public abstract class Clause extends Cell {
      *         operator; if {@code cond} is null; if a set operation does not wrap an initialized SubQuery; if another
      *         clause wraps a condition containing a non-predicate component; or if a {@link SqlExpression} operand starts
      *         with a clause keyword or {@code ON}/{@code USING}, has no SQL tokens, or has an unterminated block comment or an
-     *         ambiguous MyBatis {@code #{...}} marker
+     *         ambiguous MyBatis {@code #{...}} marker. A raw sort or grouping list with an empty item is also rejected
      */
     static Condition validateClauseOperand(final Operator operator, final Condition cond) {
         N.checkArgNotNull(operator, cs.operator);
@@ -211,7 +212,7 @@ public abstract class Clause extends Cell {
      *         if {@code current} is {@code null}; if a set operation does not wrap an initialized {@link SubQuery}; if
      *         {@code current} is or contains a non-predicate component; or if {@code current} is a {@link SqlExpression} that
      *         starts with a clause keyword or {@code ON}/{@code USING}, has no SQL tokens, or has an unterminated block comment
-     *         or an ambiguous MyBatis {@code #{...}} marker
+     *         or an ambiguous MyBatis {@code #{...}} marker. A raw sort or grouping list with an empty item is also rejected
      */
     @Internal
     public final Condition validateCurrentOperand(final Operator operator, final Condition current) {

@@ -24,9 +24,10 @@ import com.landawn.abacus.util.SK;
 import com.landawn.abacus.util.Strings;
 
 /**
- * Enumeration representing SQL operation types.
- * This enum provides a list of SQL operations including DML, DDL, and TCL commands.
- * Pass a single operation token to {@link #of(String)}. For a statement beginning with
+ * SQL operations recognized by {@link #of(String)} and {@link #fromOrUnknown(String)}.
+ * Both methods accept a complete operation token, such as {@code SELECT} or {@code BEGIN TRANSACTION},
+ * or its enum constant name. Passing an entire statement such as {@code SELECT 1} yields {@code null}
+ * from {@code of} and {@link #UNKNOWN} from {@code fromOrUnknown}. For a statement beginning with
  * {@code WITH}, use a predicate such as {@link SqlParser#isSelectQuery(String)} to identify
  * the operation that follows the common table expressions.
  *
@@ -180,8 +181,9 @@ public enum SqlOperation {
 
     /**
      * Retrieves the {@code SqlOperation} enum value corresponding to the given operation name.
-     * Matching ignores ASCII case for both SQL tokens and enum constant names. Surrounding
-     * whitespace is significant. Non-ASCII input, {@code null}, empty, blank and unsupported
+     * Matching ignores ASCII case for both SQL tokens and enum constant names. All whitespace is
+     * significant, including the single space in {@code BEGIN TRANSACTION}.
+     * Non-ASCII input, {@code null}, empty, blank and unsupported
      * names return {@code null}.
      *
      * <p><b>Usage Examples:</b></p>

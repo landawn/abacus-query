@@ -17,10 +17,10 @@ package com.landawn.abacus.query.condition;
 import java.util.Collection;
 
 /**
- * Represents an IN subquery condition in SQL queries.
- * This condition checks if a property value (or multiple property values) is contained
- * in the result set of a subquery. It's commonly used for filtering records based on
- * values from another table or complex query result.
+ * Tests whether a column or tuple matches a row returned by a subquery.
+ * An empty subquery makes {@code IN} false even when the tested value is null.
+ * A match makes it true. With no match, it is unknown if any row comparison is
+ * unknown and false otherwise. For example, {@code 2 IN (1, NULL)} is unknown.
  *
  * <p>The IN subquery condition is particularly useful when:</p>
  * <ul>

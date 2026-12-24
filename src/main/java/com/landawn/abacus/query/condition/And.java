@@ -22,13 +22,12 @@ import com.landawn.abacus.query.cs;
 import com.landawn.abacus.util.N;
 
 /**
- * Represents a composable AND condition that combines multiple conditions.
- * All conditions within an AND must evaluate to true for the AND condition to be true.
- * 
- * <p>The AND condition is one of the fundamental composable operations in query building,
- * allowing you to combine multiple criteria where all must be satisfied. It follows
- * standard boolean algebra rules where the result is true only when all operands are true.
- * An empty, initialized AND therefore renders as the portable true predicate {@code 1 = 1}.</p>
+ * Combines predicates with SQL {@code AND}. The result is true if all operands are true,
+ * false if any operand is false, and unknown otherwise. For example, when {@code age}
+ * is null, {@code age > 18 AND active = 1} is unknown for an active row and false
+ * for a row with {@code active = 0}.
+ *
+ * <p>An empty conjunction such as {@code new And(List.of())} renders as the true predicate {@code 1 = 1}.</p>
  * 
  * <p>Key characteristics:</p>
  * <ul>
@@ -44,7 +43,7 @@ import com.landawn.abacus.util.N;
  *   <li>AND requires all conditions to be true</li>
  *   <li>OR requires at least one condition to be true</li>
  *   <li>NOT negates a condition</li>
- *   <li>XOR is available via the {@link ComposableCondition#xor(Condition)} method, requiring exactly one of two conditions to be true</li>
+ *   <li>{@link ComposableCondition#xor(Condition)} is true when one operand is true and the other is false</li>
  * </ul>
  *
  * <p><b>Usage Examples:</b></p>

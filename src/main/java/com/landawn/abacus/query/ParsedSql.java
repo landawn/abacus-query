@@ -69,9 +69,10 @@ import com.landawn.abacus.util.Strings;
  *
  * <p>A colon-style parameter name follows Unicode identifier grammar. Each dot-separated segment
  * starts with {@code _} or a Unicode identifier-start code point and continues with {@code _} or
- * Unicode identifier-part code points. Digits are therefore allowed after the first code point but
- * not at the start of a segment. Unicode whitespace and punctuation are delimiters rather than name
- * characters, and an unpaired UTF-16 surrogate in, immediately before, or immediately after a prospective parameter
+ * Unicode identifier-part code points. Digits are therefore allowed only after the first code point of
+ * each segment. The parser uses {@link Character#isUnicodeIdentifierStart(int)} and
+ * {@link Character#isUnicodeIdentifierPart(int)}, with the restrictions on invisible characters
+ * described in {@link #parse(String)}. An unpaired UTF-16 surrogate in, immediately before, or immediately after a prospective parameter
  * name is rejected. A colon glued to a closing quote, parenthesis or bracket is not a marker: it separates the
  * key and value of a compact {@code JSON_OBJECT('key':value)}, or bounds a slice ({@code arr[f(x):n]}).</p>
  *
@@ -123,7 +124,8 @@ import com.landawn.abacus.util.Strings;
  *       ({@code q'[it's :text]'} or {@code nq'!it's :text!'}) are kept as written. The ambiguous {@code q''} and
  *       {@code nq''} count as typed empty strings. A complete Oracle literal takes precedence; without a matching closer,
  *       both {@code q'ordinary'} and {@code q'-42'} are ordinary typed strings. A lone dollar tag can name an
- *       identifier.</li>
+ *       identifier. Adjacent complete dollar-quoted regions remain opaque to marker detection, including
+ *       inside subscripts.</li>
  *   <li>A marker next to a literal still binds: {@code SELECT ARRAY[$$:x$$], :id}, {@code ARRAY['a', :id]} and
  *       {@code ARRAY['a', #{id}]} all bind {@code id}.</li>
  *   <li>Where a literal inside a subscript ends depends on the dialect once it contains a backslash: MySQL reads
@@ -231,7 +233,9 @@ import com.landawn.abacus.util.Strings;
  *       form an escape: {@code doc ?? ?} has one positional parameter, while {@code ? ?? ?} has two; whitespace or comments
  *       between the question marks prevent pairing.</li>
  *   <li>A {@code ?}, {@code ?|} or {@code ?&} between two operands is a PostgreSQL JSON existence operator. Its right operand
- *       may be {@code NULL}, an identifier named {@code format} or {@code value}, or a call to {@code format(...)}.</li>
+ *       may be {@code NULL}, an identifier named {@code format} or {@code value}, or a call to {@code format(...)}.
+ *       An explicit operator name such as {@code OPERATOR(pg_catalog.?)} also contributes no binding.
+ *       In {@code SELECT doc OPERATOR(pg_catalog.??) ? present FROM docs}, only the right operand binds.</li>
  *   <li>In an operand position, {@code minus}, {@code limit} and {@code offset} can name JSON columns. For example,
  *       {@code WHERE (offset ? 'rows') AND id = ?} binds only the last marker. A pagination clause such as
  *       {@code LIMIT ? OFFSET ?} or {@code OFFSET ? ROWS} still binds each row count.</li>
@@ -478,7 +482,8 @@ public final class ParsedSql {
                         }
                         final int offset = tokenSourceOffsets.length == 0 ? -1 : tokenSourceOffsets[i];
                         if (offset < 0 || switch (delimiter) {
-                            case '$' -> SqlParser.parameterDollarQuoteEnd(this.sql, offset + open, hashQuotes) > 0;
+                            // openHashLineRegion already established a boundary, possibly just after another closing tag.
+                            case '$' -> SqlParser.parameterDollarQuoteEndAtBoundary(this.sql, offset + open, hashQuotes) > 0;
                             case '/' -> lastBlockClose >= offset + word.length();
                             default -> this.sql.indexOf(delimiter, offset + word.length()) >= 0;
                         }) {
@@ -1559,39 +1564,41 @@ public final class ParsedSql {
     }
 
     /**
-     * Returns the parameterized SQL with named parameters replaced by JDBC placeholders ({@code ?})
-     * for recognized data-operation statements. Such a statement is rebuilt from its tokens, so its
-     * unambiguous comments are normally removed (see the class-level documentation) and each run of whitespace between
-     * tokens is collapsed to a single space (quoted text and bracket groups keep theirs), except that a gap
-     * containing a line break between a string literal and a following unprefixed {@code '...'} continuation
-     * becomes one line break, since SQL concatenates adjacent literals only across a line break
-     * ({@code 'a'\n'b'}). Likewise, after a line holding {@code //} outside a quoted literal or identifier, the first
-     * gap whose original text contains a line break becomes one line break, since H2 reads {@code //} as a line
-     * comment ({@code x = :a // c\nAND y = 2} becomes {@code x = ? // c\nAND y = 2}, not
-     * {@code x = ? // c AND y = 2}). A {@code /*} on such a line is comment text to H2, which reads the lines after it
-     * as SQL, so a block comment that opens there and spans that line break is kept as written, from the end of the
-     * preceding token up to the next one, instead of being dropped; the line on which such kept text ends is then treated
-     * as a line holding {@code //} as well, even if it holds none. If the output ends on such a line, the text discarded
-     * after its last token is kept as written whenever it contains a {@code /*} (on that line or a later one) and goes
-     * on to a later line (complete comments there are kept too); an unterminated {@code /*} on a later line then makes
-     * H2 report it instead of running the truncated statement. A block comment directly after a {@code /} opens an H2
-     * {@code //} line comment, so it is kept as written together with the whitespace and comments up to the next token
-     * ({@code id = :id //* c *}{@code / 1 OR 1 = 1} becomes {@code id = ? //* c *}{@code / 1 OR 1 = 1}, not
-     * {@code id = ? / 1 OR 1 = 1}), an unterminated one with the rest of the statement, and its line is a line holding
-     * {@code //}. Kept text is not converted, so a marker in it fails loudly. A line holding a hash operator token
-     * ({@code ?#}, {@code ##}, {@code #>}, {@code #>>}, {@code #-}) or a blank <code>#{}</code> / <code>#{ }</code> marker
-     * (kept as text) is treated exactly like a line holding {@code //}, since MySQL reads its {@code #} as the start of a
-     * line comment ({@code SET a = ?# c\nWHERE id = 42} keeps its line break instead of running as {@code SET a = ?} on
-     * MySQL, and <code>a = 1 #{}\nLIMIT 1</code> keeps its {@code LIMIT}); a blank marker that spans a line break is kept
-     * as written (<code>a = 1 #{\n} LIMIT 1</code> does not become <code>a = 1 #{ } LIMIT 1</code>).
-     * A {@code ?} converted
-     * from a named or iBatis marker that would otherwise pair with an adjacent {@code ?} is separated from it by
-     * one space ({@code payload?:key} becomes {@code payload? ?}, {@code :a:b} becomes {@code ? ?},
-     * {@code #{a}?|x} becomes {@code ? ?|x}), so the output never forms a pgJDBC {@code ??} escape absent from
-     * the source. For any other SQL, no parameter conversion is
-     * performed; the statement is still normalized by trimming surrounding whitespace and removing
-     * trailing semicolons, except the one that ends a procedural block ({@code BEGIN ... END;}, see the class-level
-     * documentation).
+     * Returns normalized SQL. For a recognized {@linkplain #isDataOperation() data operation},
+     * each named or MyBatis binding becomes a JDBC {@code ?} placeholder in {@link #namedParameters()}
+     * order. Other statements retain their parameter syntax. Both forms lose surrounding whitespace and
+     * trailing semicolons, except the semicolon that ends a procedural block such as {@code BEGIN ... END;}.
+     *
+     * <p><b>Adjacent markers.</b> A space separates a converted marker from a neighboring question mark
+     * whenever joining them would create a new pgJDBC {@code ??} escape. For example, {@code payload?:key}
+     * becomes {@code payload? ?}, {@code :a:b} becomes {@code ? ?}, and {@code #{a}?|x} becomes {@code ? ?|x}.</p>
+     *
+     * <p><b>Whitespace and comments.</b> Rebuilding a data operation normally drops unambiguous comments
+     * and collapses spaces, tabs, form feeds, carriage returns and line feeds between tokens to one space.
+     * Quoted text and bracket groups retain their whitespace. Some line breaks affect how the database
+     * reads the SQL and are preserved.</p>
+     * <ul>
+     *   <li>Between a string literal and its unprefixed continuation, a gap containing a line break
+     *       becomes one line break, so {@code 'a'\n'b'} remains a continued literal.</li>
+     *   <li>H2 reads {@code //} as a line comment. The next gap containing a line break keeps one line break,
+     *       so {@code x = :a // c\nAND y = 2} becomes {@code x = ? // c\nAND y = 2}.</li>
+     *   <li>MySQL reads a hash operator ({@code ?#}, {@code ##}, {@code #>}, {@code #>>}, {@code #-})
+     *       or a blank MyBatis marker as the start of a line comment. The same rule preserves the
+     *       {@code WHERE} in {@code SET a = ?# c\nWHERE id = 42} and the {@code LIMIT} in
+     *       {@code a = 1 #{}\nLIMIT 1}. A blank marker spanning a line break, as in
+     *       {@code a = 1 #{\n} LIMIT 1}, retains the original break.</li>
+     * </ul>
+     *
+     * <p><b>Overlapping comments.</b> A block comment that opens on a possible line-comment line and spans
+     * the break can contain SQL on later lines. The parser preserves the gap between the surrounding tokens
+     * verbatim and applies the same line-comment rules to the line where that gap ends. If the statement
+     * ends there, a discarded suffix containing {@code /*} and continuing onto a later line is also retained.
+     * This lets the database report an unterminated comment.</p>
+     *
+     * <p>A block comment immediately after a slash also starts an H2 line comment. The parser keeps the block
+     * and subsequent whitespace and comments up to the next token, or to the end for an unclosed block.
+     * For example, {@code id = :id //* c *}{@code / 1 OR 1 = 1} becomes
+     * {@code id = ? //* c *}{@code / 1 OR 1 = 1}. Markers inside these preserved gaps remain literal text.</p>
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -1989,6 +1996,7 @@ public final class ParsedSql {
     // A retained line is opaque to the tokenizer. Under PostgreSQL's XOR reading, a quote opened on
     // that line can hide the next line's SQL, or make what looks like SQL part of a literal instead.
     private static int openHashLineRegion(final String line, final boolean allowContractions) {
+        int dollarBoundary = -1;
         for (int i = 1, len = line.length(); i < len; i++) {
             final char ch = line.charAt(i);
             if (ch == '\'' || ch == '"') {
@@ -2002,11 +2010,12 @@ public final class ParsedSql {
                     return open;
                 }
             } else if (ch == '$') {
-                final int after = SqlParser.dollarQuoteEnd(line, i);
+                final int after = i == dollarBoundary ? SqlParser.dollarQuoteEndAtBoundary(line, i) : SqlParser.dollarQuoteEnd(line, i);
                 if (after < 0) {
                     return i;
                 }
                 if (after > 0) {
+                    dollarBoundary = after;
                     i = after - 1;
                 }
             } else if (ch == '/' && line.startsWith("/*", i)) {
@@ -2424,6 +2433,16 @@ public final class ParsedSql {
                     if (before != '=' && before != '<' && before != '>' && before != ',' && before != '(' && before != ' ') {
                         return -1;
                     }
+                    if (ch == '?' && before == '(') {
+                        // Even the space-normalized OPERATOR ( ? ) needs the left operand check.
+                        int end = i - (sql.charAt(i - 1) == ' ' ? 2 : 1);
+                        if (sql.charAt(end - 1) == ' ') {
+                            end--;
+                        }
+                        if (matchesAsciiKeyword(sql, end - "OPERATOR".length(), end, "OPERATOR")) {
+                            return -1;
+                        }
+                    }
                     if (ch != '?') {
                         final boolean braced = ch == '#';
                         if (braced && !sql.startsWith(LEFT_OF_IBATIS_NAMED_PARAMETER, i)) {
@@ -2832,16 +2851,13 @@ public final class ParsedSql {
         int bracketDepth = 0;
         final SqlParser.QuoteScanMemo quotes = SqlParser.quoteMemoFor(token);
         final boolean mayEscapeQuote = token.indexOf("\\'", fromIndex) >= 0;
-        int dollarBoundary = -1;
 
         for (int index = fromIndex, len = token.length(); index < len; index++) {
             final char ch = token.charAt(index);
 
             if (ch == '$') {
-                final int after = index == dollarBoundary ? SqlParser.parameterDollarQuoteEndAtBoundary(token, index, quotes)
-                        : SqlParser.parameterDollarQuoteEnd(token, index, quotes);
+                final int after = SqlParser.parameterDollarQuoteRunEnd(token, index, quotes);
                 if (after > 0) {
-                    dollarBoundary = after;
                     index = after - 1;
                 }
             } else if (isQuoteChar(ch)) {
@@ -3099,7 +3115,6 @@ public final class ParsedSql {
 
         final int len = token.length();
         SqlParser.QuoteScanMemo quotes = null;
-        int dollarBoundary = -1;
 
         for (int i = fromIndex; i < len; i++) {
             final char ch = token.charAt(i);
@@ -3112,10 +3127,8 @@ public final class ParsedSql {
                 i = closing;
             } else if (ch == '$') {
                 quotes = SqlParser.quoteMemoAt(token, i, quotes);
-                final int after = i == dollarBoundary ? SqlParser.parameterDollarQuoteEndAtBoundary(token, i, quotes)
-                        : SqlParser.parameterDollarQuoteEnd(token, i, quotes);
+                final int after = SqlParser.parameterDollarQuoteRunEnd(token, i, quotes);
                 if (after > 0) {
-                    dollarBoundary = after;
                     i = after - 1;
                 }
             } else if (isQuoteChar(ch)) {
@@ -3341,7 +3354,7 @@ public final class ParsedSql {
             final char ch = token.charAt(index);
 
             if (ch == '$') {
-                final int after = SqlParser.parameterDollarQuoteEnd(token, index, quotes);
+                final int after = SqlParser.parameterDollarQuoteRunEnd(token, index, quotes);
                 if (after > 0) {
                     index = after - 1;
                 }
@@ -3736,7 +3749,7 @@ public final class ParsedSql {
 
             final int start = index;
 
-            final int dollarEnd = ch == '$' ? SqlParser.parameterDollarQuoteEnd(token, index, quotes) : 0;
+            final int dollarEnd = ch == '$' ? SqlParser.parameterDollarQuoteRunEnd(token, index, quotes) : 0;
             if (dollarEnd > 0) {
                 index = dollarEnd;
             } else if (isQuoteChar(ch)) {
@@ -4030,7 +4043,7 @@ public final class ParsedSql {
                                 || (jsonObjectScope && equalsAsciiIgnoreCase(previousWord, "XOR") && followsJsonEntryKeyword(wordBeforePrevious, i, i));
                         // A row limit starts the select list, including compact bindings like "?-1".
                         // A parenthesized count can also be a function call returning a JSON operand.
-                        previousIsOperand = !previousClosesDistinctOn
+                        previousIsOperand = !previousClosesDistinctOn && !(previousWord.equals(")") && followsExplicitOperator(i))
                                 && (!previousEndsRowLimit || previousWord.equals(")") && followsRowLimitFunction(word, next))
                                 && (previousWord.equals(")") || previousWord.equals("]")
                                         || SqlParser.defaultSeparatorLength(previousWord, 0) != previousWord.length())
@@ -4053,7 +4066,12 @@ public final class ParsedSql {
                             && !(bareMarker && isMySqlCharsetIntroducer(previousWord) && !isQualificationDotToken(wordBeforePrevious)
                                     && startsMySqlKeywordOperator(next));
                     final boolean unaryOperator = !previousIsOperand && (word.equals("?-") || word.equals("?|")) && isExplicitGeometricOperand(next);
-                    final boolean placeholder = !binaryOperator && !unaryOperator;
+                    // PostgreSQL's OPERATOR(schema.?) names the operator itself. Its ')' closes
+                    // the name, so the next '?' can start an operand even before an implicit alias.
+                    final boolean explicitOperator = next >= 0 && words.get(next).equals(")")
+                            && (previousWord.equals("(") && equalsAsciiIgnoreCase(wordBeforePrevious, "OPERATOR") || isQualificationDotToken(previousWord))
+                            && isExplicitOperatorSymbol(i);
+                    final boolean placeholder = !binaryOperator && !unaryOperator && !explicitOperator;
 
                     if (placeholder) {
                         if (indexes == null) {
@@ -4494,7 +4512,8 @@ public final class ParsedSql {
                     final int operand = previousNonCommentWord(words, not - 1);
                     left = operand < 0 ? Strings.EMPTY : words.get(operand);
                 }
-                if (left.isEmpty() || isQualificationDotToken(left) || left.equals(")") && followsExplicitOperator(afterOperand)
+                if (left.isEmpty() || isQualificationDotToken(left)
+                        || left.equals(")") && followsExplicitOperator(previousNonCommentWord(words, afterOperand - 1))
                         || jsonObjectScope && followsJsonEntryKeyword(left, afterOperand, markerIndex)) {
                     return false;
                 }
@@ -4543,23 +4562,45 @@ public final class ParsedSql {
 
         // A ')' normally ends a value, but PostgreSQL's OPERATOR(pg_catalog.||) still expects
         // its right operand. Look back over just the symbol and optional schema qualifier.
-        private boolean followsExplicitOperator(final int afterOperand) {
-            final int operand = previousNonCommentWord(words, afterOperand - 1); // MATCH/GLOB or its preceding NOT
+        private boolean followsExplicitOperator(final int operand) {
             final int close = previousNonCommentWord(words, operand - 1);
             final int symbol = previousNonCommentWord(words, close - 1);
-            if (symbol < 0 || !isOperatorWord(words.get(symbol))) {
+            return symbol >= 0 && isExplicitOperatorSymbol(symbol);
+        }
+
+        private boolean isExplicitOperatorSymbol(final int symbol) {
+            final String token = words.get(symbol);
+            if (!token.startsWith("?") && !token.equals("@?") && !isOperatorWord(token)) {
                 return false;
             }
 
             int open = previousNonCommentWord(words, symbol - 1);
-            if (open >= 0 && isQualificationDotToken(words.get(open))) {
+            // pgJDBC doubles an operator '?', including the '?' in '?|' and '@?'.
+            final boolean escaped = token.startsWith("?") && open >= 0 && open == symbol - 1 && (words.get(open).equals("?") || words.get(open).equals("@?"))
+                    && (wordOffsets == null || wordOffsets.get(symbol) == wordOffsets.get(open) + words.get(open).length());
+            if (escaped) {
+                open = previousNonCommentWord(words, open - 1);
+            }
+
+            final boolean qualified = open >= 0 && isQualificationDotToken(words.get(open));
+            if (qualified) {
                 if (words.get(open).equals(".")) {
                     open = previousNonCommentWord(words, open - 1);
                 }
                 open = previousNonCommentWord(words, open - 1);
             }
             final int keyword = previousNonCommentWord(words, open - 1);
-            return keyword >= 0 && words.get(open).equals("(") && equalsAsciiIgnoreCase(words.get(keyword), "OPERATOR");
+            if (keyword < 0 || !words.get(open).equals("(") || !equalsAsciiIgnoreCase(words.get(keyword), "OPERATOR")) {
+                return false;
+            }
+
+            // Without a schema or a second symbol, operator(?) can also be an ordinary
+            // function call. Only take the infix reading when there is a left operand.
+            if (!qualified && !escaped && token.equals("?")) {
+                final int left = previousNonCommentWord(words, keyword - 1);
+                return left >= 0 && !isQualificationDotToken(words.get(left)) && canPrecedeJsonQuestionOperator(words.get(left));
+            }
+            return true;
         }
 
         /**
@@ -6011,7 +6052,7 @@ public final class ParsedSql {
                 depth = Math.max(0, depth - 1);
             } else if (ch == '$') {
                 quotes = SqlParser.quoteMemoAt(token, k, quotes);
-                final int after = SqlParser.parameterDollarQuoteEnd(token, k, quotes);
+                final int after = SqlParser.parameterDollarQuoteRunEnd(token, k, quotes);
                 if (after > 0) {
                     k = after - 1;
                 }

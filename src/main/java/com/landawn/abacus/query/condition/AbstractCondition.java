@@ -1155,13 +1155,15 @@ public abstract class AbstractCondition implements Condition {
     static final int SQL_EXPR_UNTERMINATED_BLOCK_COMMENT = 4;
 
     /**
-     * Classifies a {@link SqlExpression} in a single lexical pass for clause, {@code ON}/{@code USING},
+     * Classifies a {@link SqlExpression} for clause, {@code ON}/{@code USING},
      * empty-predicate, and unterminated block-comment checks. Also honors non-{@code EMPTY} overridden
      * operators on {@code SqlExpression} subclasses.
      *
      * @param expr the expression to classify
      * @param enclosingClause the clause that holds the expression, or {@code null} for a plain predicate. A bare
      *        keyword-named column ({@code offset DESC}) is valid only as a GROUP BY or ORDER BY operand
+     * @return the expression classification used by {@link Clause}
+     * @throws IllegalArgumentException if a sort or grouping list contains an empty item
      */
     static int classifySqlExpression(final SqlExpression expr, final Operator enclosingClause) {
         final Operator op = expr.operator();
@@ -1244,6 +1246,12 @@ public abstract class AbstractCondition implements Condition {
         if (!(prepare instanceof DialectExpressionPreparer)
                 && (QueryUtil.hasUnterminatedBlockComment(literal) || QueryUtil.hasExecutableCommentHidingDelimiter(literal))) {
             return SQL_EXPR_UNTERMINATED_BLOCK_COMMENT;
+        }
+
+        // A raw SqlExpression can carry the same comma-separated list as the String constructors.
+        // Check the captured text once. Dialect-aware builders check their actual rendered list separately.
+        if (position == ExpressionPosition.SORT_KEY && !(prepare instanceof DialectExpressionPreparer) && QueryUtil.hasEmptySortListItem(literal)) {
+            throw new IllegalArgumentException("Missing column in sort or grouping expression: " + literal);
         }
 
         return SQL_EXPR_VALID;
@@ -1603,6 +1611,16 @@ public abstract class AbstractCondition implements Condition {
     // Look for dialect-dependent syntax before adding any items to the caller's list. In
     // particular, '$$' inside a string or comment must not hide an unrelated projection comma.
     private static boolean hasAmbiguousProjectionSyntax(final String item) {
+        if (item.contains("//")) {
+            // H2 reads the remainder of the line as a comment, while DuckDB can read // as division.
+            // Splitting at a comma on that line could move comment text into the next SELECT item.
+            for (final String token : QueryUtil.tokenizeCommentedExpression(item)) {
+                if (token.startsWith("//") && token.indexOf(',') >= 0) {
+                    return true;
+                }
+            }
+        }
+
         final int first = item.indexOf("/*");
         if (item.indexOf('$') < 0 && item.indexOf('\\') < 0 && (first < 0 || item.indexOf("/*", first + 2) < 0)) {
             return false;
@@ -1853,8 +1871,10 @@ public abstract class AbstractCondition implements Condition {
     /**
      * Snapshots mutable JDK value types whose later mutation would otherwise change a condition's
      * rendering, equality, or hash code. Nested object arrays are copied iteratively so primitive
-     * arrays, dates, and calendars at any depth are protected. Other application-defined objects are
-     * retained by reference because this layer has no reliable general-purpose copy contract for them.
+     * arrays, dates, and calendars at any depth are protected. An array keeps its runtime type unless
+     * it cannot store a custom clone or a widened child array, in which case it becomes an {@code Object[]}.
+     * Other application-defined objects are retained by reference because this layer has no reliable
+     * general-purpose copy contract for them.
      *
      * @param value the value to snapshot; may be {@code null}
      * @return a defensive copy for an array, {@link Date}, or {@link Calendar}; otherwise {@code value}
@@ -2200,6 +2220,12 @@ public abstract class AbstractCondition implements Condition {
         return estimated > Integer.MAX_VALUE - 8 ? fallback : (int) estimated;
     }
 
+    // A live view may shrink between size() and iteration. Bound only the initial allocation
+    // so a stale estimate cannot exhaust the heap before the first few names are read.
+    static int nameCountHint(final Collection<String> names) {
+        return Math.clamp(names.size(), 2, 4096);
+    }
+
     /**
      * Creates a comma-separated string of property names for use in ORDER BY or GROUP BY clauses.
      * This is an internal helper method used by {@link OrderBy} and {@link GroupBy} constructors.
@@ -2270,9 +2296,9 @@ public abstract class AbstractCondition implements Condition {
             return QueryUtil.terminateLineComment(first).concat(suffix);
         }
 
-        final StringBuilder sb = new StringBuilder(safeCapacity(Math.max(propNames.size(), 2), 16 + suffix.length(), 64));
-        // Clamp HashSet hint so a custom collection reporting an inflated size() cannot trigger OOM.
-        final Set<String> seen = N.newHashSet(Math.min(Math.max(propNames.size(), 2), 4096));
+        final int countHint = nameCountHint(propNames);
+        final StringBuilder sb = new StringBuilder(safeCapacity(countHint, 16 + suffix.length(), 64));
+        final Set<String> seen = N.newHashSet(countHint);
         seen.add(sortKey(first));
         sb.append(QueryUtil.terminateLineComment(first)).append(suffix);
 
@@ -2691,13 +2717,13 @@ public abstract class AbstractCondition implements Condition {
     static List<String> copyAndValidateMembershipPropNames(final Collection<String> propNames) {
         N.checkArgNotNull(propNames, cs.propNames);
 
-        final List<String> copy = new ArrayList<>(propNames);
-        N.checkArgNotEmpty(copy, cs.propNames);
-
-        for (final String propName : copy) {
+        final List<String> copy = new ArrayList<>(nameCountHint(propNames));
+        for (final String propName : propNames) {
             checkPropName(propName);
+            copy.add(propName);
         }
 
+        N.checkArgNotEmpty(copy, cs.propNames);
         return copy;
     }
 
@@ -2712,10 +2738,6 @@ public abstract class AbstractCondition implements Condition {
         }
 
         checkPropName(propName);
-
-        if (propName.indexOf(',') >= 0 && QueryUtil.hasEmptySortListItem(propName)) {
-            throw new IllegalArgumentException("Missing column in sort or grouping expression: " + propName);
-        }
 
         // Align string/collection/map sort constructors with OrderBy(Condition)/GroupBy(Condition) and all
         // dialect builders: reject multi-token clause prefixes ("ORDER BY id", "WHERE x = 1", "LIMIT 10")

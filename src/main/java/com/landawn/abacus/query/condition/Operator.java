@@ -95,7 +95,7 @@ public enum Operator {
 
     /**
      * XOR (exclusive OR) operator.
-     * True when exactly one condition is true.
+     * True when one operand is true and the other is false. An unknown operand makes the result unknown.
      * Parse-only token: recognized by {@code Operator.of(...)} but not accepted by any public condition
      * constructor or factory; {@link ComposableCondition#xor(Condition)} composes the equivalent AND/OR/NOT
      * expansion instead of using this operator.
