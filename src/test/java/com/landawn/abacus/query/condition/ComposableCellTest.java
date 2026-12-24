@@ -9,7 +9,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Arrays;
 
-import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import com.landawn.abacus.TestBase;
@@ -148,9 +147,11 @@ public class ComposableCellTest extends TestBase {
     }
 
     @Test
-    void testQuantifiedOperatorRequiresSubQuery() {
-        // A quantified operator (ANY/ALL/SOME) must wrap a SubQuery; any other condition is rejected.
-        assertThrows(IllegalArgumentException.class, () -> new TestComposableCell(Operator.ANY, Filters.eq("a", 1)));
+    void testQuantifiedCellIsNoPredicate() {
+        // Like Cell, the constructor does not judge the operator; every composition rejects a quantified operand.
+        final ComposableCell quantified = new TestComposableCell(Operator.ANY, Filters.eq("a", 1));
+        assertThrows(IllegalArgumentException.class, () -> quantified.and(Filters.eq("b", 2)));
+        assertThrows(IllegalArgumentException.class, () -> new Where(quantified));
     }
 
     @Test
@@ -189,29 +190,6 @@ public class ComposableCellTest extends TestBase {
 
         assertTrue(sql.contains("NOT"));
         assertTrue(sql.contains("user_name"));
-    }
-
-    @Nested
-    class UncoveredPaths {
-        @Test
-        void testHashCollapsesAZeroSumToOne() {
-            int prefix = 17;
-            prefix = (prefix * 31) + Operator.NOT.hashCode();
-            final int needed = -(prefix * 31);
-            assertNotEquals(0, needed);
-
-            final Equal equal = equalWithHash(needed);
-            assertEquals(needed, equal.hashCode());
-            assertEquals(1, new Not(equal).hashCode());
-        }
-
-        private static Equal equalWithHash(final int target) {
-            final String propName = "age";
-            int prefix = 17;
-            prefix = (prefix * 31) + propName.hashCode();
-            prefix = (prefix * 31) + Operator.EQUAL.hashCode();
-            return new Equal(propName, target - (prefix * 31));
-        }
     }
 
     // R22-X: an anonymous subclass has an empty simple name; the composition error message must still name its type.

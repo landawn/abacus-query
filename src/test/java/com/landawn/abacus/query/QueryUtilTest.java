@@ -74,6 +74,7 @@ import com.landawn.abacus.query.condition.SqlExpression;
 import com.landawn.abacus.query.entity.Account;
 import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.ImmutableMap;
+import com.landawn.abacus.util.ImmutableSet;
 import com.landawn.abacus.util.NamingPolicy;
 import com.landawn.abacus.util.Strings;
 
@@ -704,6 +705,10 @@ public class QueryUtilTest extends TestBase {
             assertEquals("${a} ${b", renderRaw("${a} ${b", false, verbatimFrom));
             assertEquals("first_name = #{x} AND last_name = ${y", renderRaw("firstName = #{x} AND lastName = ${y", false, verbatimFrom));
             assertEquals(-1, verbatimFrom[0]);
+
+            // One token with 16,000 unterminated markers.
+            final String glued = "a" + ("#{b" + (char) 0xA0).repeat(16_000);
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> renderRaw(glued, false, new int[1]));
 
             // 64,000 unterminated markers: the pre-fix per-marker rescan took ~10 s here, the memoized check under 100 ms.
             final String expr = "${a ".repeat(64_000);
@@ -1741,17 +1746,17 @@ public class QueryUtilTest extends TestBase {
         @Test
         void testNonAsciiWhitespaceSplitSkipsBracedMarkersAndSubscripts() throws Exception {
             final var scan = QueryUtil.class.getDeclaredMethod("indexOfSplittableWhitespace", String.class, int.class, boolean.class, boolean.class,
-                    String[].class, int[].class);
+                    boolean.class, String[].class, int[].class);
             scan.setAccessible(true);
             final String subscript = "data[lo\u3000:hi]\u3000AS";
             final String marker = "name#{id,\u3000jdbcType=VARCHAR}\u3000AS";
             final String unclosed = "name#{unclosed\u3000AS";
-            assertEquals(subscript.lastIndexOf('\u3000'), scan.invoke(null, subscript, 0, true, false, new String[1], new int[1]));
-            assertEquals(marker.lastIndexOf('\u3000'), scan.invoke(null, marker, 0, true, false, new String[1], new int[1]));
+            assertEquals(subscript.lastIndexOf('\u3000'), scan.invoke(null, subscript, 0, true, false, true, new String[1], new int[1]));
+            assertEquals(marker.lastIndexOf('\u3000'), scan.invoke(null, marker, 0, true, false, true, new String[1], new int[1]));
             // Unclosed "#{" reports openDelimiter and does not mask whitespace outside a complete marker (handled by splitAtNonSeparatorWhitespace).
             final String[] open = new String[1];
             final int[] openEnd = new int[1];
-            assertEquals(-1, scan.invoke(null, unclosed, 0, true, false, open, openEnd));
+            assertEquals(-1, scan.invoke(null, unclosed, 0, true, false, true, open, openEnd));
             assertEquals("}", open[0]);
             assertEquals(unclosed.indexOf("#{") + 2, openEnd[0]);
         }
@@ -2370,6 +2375,18 @@ public class QueryUtilTest extends TestBase {
         }
 
         @Test
+        void testOnlyASortedSetItselfAppliesItsComparatorToNestedPaths() {
+            for (final int misses : new int[] { 2, 32 }) {
+                final Set<String> insensitive = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+                insensitive.addAll(exclusionMisses(misses));
+                insensitive.add("CHILD");
+                assertEquals(List.of("visible", "childish"), QueryUtil.selectPropNames(ExclusionRoot.class, true, insensitive));
+                assertEquals(List.of("visible", "childish", "child.firstName", "child.lastName"),
+                        QueryUtil.selectPropNames(ExclusionRoot.class, true, ImmutableSet.wrap(insensitive)));
+            }
+        }
+
+        @Test
         void testLargeExclusionsPreservePathBoundariesNullsAndOrder() {
             final Set<String> exclusions = exclusionMisses(32);
             exclusions.addAll(Arrays.asList(null, "", "chil", "child.", "child.first", "childish."));
@@ -2406,6 +2423,7 @@ public class QueryUtilTest extends TestBase {
             assertEquals(List.of("visible", "childish", "child.firstName", "child.lastName"),
                     QueryUtil.selectPropNames(ExclusionRoot.class, true, Set.of("CHILD")));
             assertEquals(List.of("visible", "childish"), QueryUtil.selectPropNames(ExclusionRoot.class, true, Set.of("child")));
+            assertEquals(List.of("childish"), QueryUtil.selectPropNames(ExclusionRoot.class, true, Set.of("child", "visible", "other")));
             assertEquals(List.of("visible", "childish", "child.firstName", "child.lastName"),
                     QueryUtil.selectPropNames(ExclusionRoot.class, true, Collections.singleton(null)));
         }
@@ -2518,12 +2536,12 @@ public class QueryUtilTest extends TestBase {
                 }
             }
 
-            // An expression with a temporary-table reference, or with any '#' the token loop would drop as a comment, also keeps
-            // convertIdentifier; any other '#' (a JSON operator, a marker, quoted text) does not.
-            for (final String name : List.of("COUNT(#t.id)", "#t.a + 1", "##g.a into evil", "x = #temp.firstName", "firstName # note",
-                    "firstName --compact#note\n + $$Text$$")) {
-                assertEquals(QueryUtil.convertIdentifier(name, snake), QueryUtil.convertPropName(name, snake), name);
-            }
+            // The dialect is unknown, so a '#' and the text after it are kept; the identifiers around it are converted one by one.
+            assertEquals("COUNT(#t.first_name)", QueryUtil.convertPropName("COUNT(#t.firstName)", snake));
+            assertEquals("#t.a_b + 1", QueryUtil.convertPropName("#t.aB + 1", snake));
+            assertEquals("x = #temp.first_name", QueryUtil.convertPropName("x = #temp.firstName", snake));
+            assertEquals("first_name # note", QueryUtil.convertPropName("firstName # note", snake));
+            assertEquals("first_name + $$Text$$", QueryUtil.convertPropName("firstName --compact#note\n + $$Text$$", snake));
 
             assertEquals("my_data #> '{a}'", QueryUtil.convertPropName("myData #> '{a}'", snake));
             assertEquals("my_data #- '{a}'", QueryUtil.convertPropName("myData #- '{a}'", snake));
@@ -2538,23 +2556,19 @@ public class QueryUtilTest extends TestBase {
 
         // V3-2: only a '#' that starts a temporary-table name kept convertIdentifier; any other '#' the tokenizer reads as a
         // comment truncated the name ("COUNT(user#id)" -> "COUNT(user", unbalanced; "flags # 1" -> "flags", where '#' is
-        // PostgreSQL's XOR). Such a name keeps every character, as convertIdentifier renders it.
+        // PostgreSQL's XOR). Such a name is still an expression: converting it as one identifier rendered "flags_#_1".
         @Test
         void testConvertPropNameKeepsTextAfterACommentLikeHash() {
             final NamingPolicy snake = NamingPolicy.SNAKE_CASE;
 
-            assertEquals("count(user#id)", QueryUtil.convertPropName("COUNT(user#id)", snake));
-            assertEquals("a#b_+_c", QueryUtil.convertPropName("a#b + c", snake));
-            assertEquals("flags_#_1", QueryUtil.convertPropName("flags # 1", snake));
+            assertEquals("COUNT(user#id)", QueryUtil.convertPropName("COUNT(user#id)", snake));
+            assertEquals("a#b + c", QueryUtil.convertPropName("a#b + c", snake));
+            assertEquals("flag_bits # 1", QueryUtil.convertPropName("flagBits # 1", snake));
+            assertEquals("sum(a_b) # x", QueryUtil.convertPropName("sum(aB) # x", snake));
+            assertEquals("x + y_z", QueryUtil.convertPropName("x /* # */ + yZ", snake));
 
-            for (final String name : List.of("COUNT(user#id)", "a#b + c", "flags # 1", "sum(aB) # x", "x /* # */ + yZ")) {
-                for (final NamingPolicy policy : NamingPolicy.values()) {
-                    assertEquals(QueryUtil.convertIdentifier(name, policy), QueryUtil.convertPropName(name, policy), policy + ": " + name);
-                }
-            }
-
-            assertEquals("count(user#id)\n > 5", Filters.gt("COUNT(user#id)", 5).toSql(snake));
-            assertEquals("flags_#_1\n > 5", Filters.gt("flags # 1", 5).toSql(snake));
+            assertEquals("COUNT(user#id)\n > 5", Filters.gt("COUNT(user#id)", 5).toSql(snake));
+            assertEquals("flag_bits # 1\n > 5", Filters.gt("flagBits # 1", 5).toSql(snake));
 
             // A '#' the tokenizer keeps still renders through the token loop.
             assertEquals("COALESCE(nick_name, '#N/A') > 5", Filters.gt("COALESCE(nickName, '#N/A')", 5).toSql(snake));
@@ -2563,6 +2577,30 @@ public class QueryUtilTest extends TestBase {
 
     @Nested
     class RawExpressionSubscripts {
+        @Test
+        void testClosedBindingMarkerDoesNotStopConversionOfASubscript() {
+            final NamingPolicy snake = NamingPolicy.SNAKE_CASE;
+            assertEquals("tag_name = ANY(ARRAY[#{first}, last_name])", SqlExpression.of("tagName = ANY(ARRAY[#{first}, lastName])").toSql(snake));
+            assertEquals("score_list[#{idx, jdbcType=INTEGER} + start_offset]",
+                    SqlExpression.of("scoreList[#{idx, jdbcType=INTEGER} + startOffset]").toSql(snake));
+            assertEquals("ARRAY[[#{x}, a_b], [c_d, 1]]", SqlExpression.of("ARRAY[[#{x}, aB], [cD, 1]]").toSql(snake));
+            assertEquals("arr[#{m['a]b']} + a_b]", SqlExpression.of("arr[#{m['a]b']} + aB]").toSql(snake));
+
+            // A '#' that can start a comment still keeps the interior as written.
+            for (final String expr : List.of("arr[aB #{x--y}]", "arr[aB # cD]", "arr[##{x} + aB]", "arr[#{x + aB]", "arr[#{} + aB]")) {
+                assertEquals(expr, SqlExpression.of(expr).toSql(snake));
+            }
+        }
+
+        @Test
+        void testNamesAfterABackslashEscapeClauseAreConverted() {
+            assertEquals("first_name LIKE ? escape '\\' AND last_name = ?",
+                    SqlExpression.of("firstName LIKE ? ESCAPE '\\' AND lastName = ?").toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("first_name LIKE ? ESCAPE'\\' AND last_name = ?",
+                    QueryUtil.convertPropName("firstName LIKE ? ESCAPE'\\' AND lastName = ?", NamingPolicy.SNAKE_CASE));
+            assertEquals("a = 'C:\\' AND lastName = ?", SqlExpression.of("a = 'C:\\' AND lastName = ?").toSql(NamingPolicy.SNAKE_CASE));
+        }
+
         @Test
         void testArrayRowsSeparatedByExpressionsKeepTheirIndividualMappings() {
             for (final String expression : List.of("ARRAY[[firstName], ARRAY[lastName], [firstName]]", "ARRAY[ARRAY[firstName], [lastName], ARRAY[firstName]]",
@@ -4949,10 +4987,7 @@ public class QueryUtilTest extends TestBase {
         assertEquals(false, unqualified.invoke(null, "U&\"foo\" UESCAPE '!''bar'"));
 
         // QU-F10: ### (3+ leading '#') is not a SQL Server temporary table name.
-        final var containsTemp = QueryUtil.class.getDeclaredMethod("containsTemporaryTableName", String.class);
-        containsTemp.setAccessible(true);
         assertFalse(QueryUtil.startsWithTemporaryTableName("###tmp"));
-        assertEquals(false, containsTemp.invoke(null, "SELECT * FROM ###tmp"));
         assertTrue(QueryUtil.startsWithTemporaryTableName("##tmp"));
         assertTrue(QueryUtil.startsWithTemporaryTableName("#tmp"));
 

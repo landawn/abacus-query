@@ -346,7 +346,7 @@ public class WhereTest extends TestBase {
         }
 
         assertTrue(assertThrows(IllegalArgumentException.class, () -> Filters.where(SqlExpression.of("/* x */"))).getMessage().contains("no SQL tokens"));
-        assertEquals("Invalid condition for where: empty predicates are not supported",
+        assertEquals("Condition SqlExpression \"/* x */\" has no SQL tokens (blank or comment-only) and cannot be wrapped in a clause",
                 assertThrows(IllegalArgumentException.class, () -> Criteria.builder().where(Filters.expr("/* x */"))).getMessage());
     }
 

@@ -278,12 +278,12 @@ public class NotTest extends TestBase {
     }
 
     @Test
-    void testNestedNegationsPreserveTheZeroHashReplacementAtEachLevel() {
-        // Choose a leaf that would give its immediate parent the zero used for an uncached hash.
-        final int increment = 31 * (31 * 17 + Operator.NOT.hashCode());
-        final int outer = increment + 1;
-        assertEquals(1, Not.wrapHash(-increment, 1));
-        assertEquals(outer == 0 ? 1 : outer, Not.wrapHash(-increment, 2));
+    void testNestedNegationHashMatchesTheHashOfOneNegationAppliedPerLevel() {
+        final Equal leaf = new Equal("a", 1);
+        final int single = new Not(leaf).hashCode();
+        assertEquals(single, Not.wrapHash(leaf.hashCode(), 1));
+        assertEquals(Not.wrapHash(single, 1), new Not(new Not(leaf)).hashCode());
+        assertEquals(Not.wrapHash(single, 2), new Not(new Not(new Not(leaf))).hashCode());
     }
 
     @Test

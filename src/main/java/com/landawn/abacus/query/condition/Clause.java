@@ -176,8 +176,18 @@ public abstract class Clause extends Cell {
                 }
                 case SQL_EXPR_EMPTY -> throw new IllegalArgumentException(
                         "Condition " + describeForMessage(cond) + " has no SQL tokens (blank or comment-only) and cannot be wrapped in a clause");
-                case SQL_EXPR_UNTERMINATED_BLOCK_COMMENT -> throw unterminatedBlockCommentOperand(cond);
-                default -> throw new IllegalArgumentException("Condition " + describeForMessage(cond) + " cannot be nested inside a clause");
+                case SQL_EXPR_UNTERMINATED_BLOCK_COMMENT -> {
+                    final String defect = unterminatedBlockCommentDefect(expr.literal());
+                    // The marker message ends in "\#{", so a comma keeps the clause suffix readable.
+                    throw new IllegalArgumentException("Condition " + describeForMessage(cond) + " contains " + defect
+                            + (defect.endsWith("{") ? ", and" : " and") + " cannot be wrapped in a clause");
+                }
+                default -> throw new IllegalArgumentException("Condition " + describeForMessage(cond) + " cannot be nested inside a clause"
+                    // A subclass can be rejected for its operator alone, whatever its text says.
+                        + (expr.operator() == Operator.EMPTY
+                                ? ": a raw expression must not begin with a clause or join keyword; pass only the clause body to the"
+                                        + " method or constructor for that clause"
+                                : ""));
             }
         }
 
@@ -188,23 +198,6 @@ public abstract class Clause extends Cell {
         }
 
         return cond;
-    }
-
-    /**
-     * Shared by {@code Clause} and {@code Criteria.Builder} so both report an operand rejected by
-     * {@link QueryUtil#hasUnterminatedBlockComment(String)} the same way.
-     */
-    static IllegalArgumentException unterminatedBlockCommentOperand(final Condition cond) {
-        return unterminatedBlockCommentOperand(cond, cond instanceof final SqlExpression expr ? expr.literal() : null);
-    }
-
-    static IllegalArgumentException unterminatedBlockCommentOperand(final Condition cond, final String literal) {
-        // That check also rejects an ambiguous MyBatis marker ("a = #{b,jdbcTypeName='} AND c = 1 -- '"); name it.
-        final String defect = unterminatedBlockCommentDefect(literal);
-        final String description = cond instanceof SqlExpression ? typeName(cond) + " \"" + literal + "\"" : describeForMessage(cond);
-        // The marker message ends in "\#{", so a comma keeps the clause suffix readable.
-        return new IllegalArgumentException(
-                "Condition " + description + " contains " + defect + (defect.endsWith("{") ? ", and" : " and") + " cannot be wrapped in a clause");
     }
 
     /**

@@ -3259,6 +3259,30 @@ public class DynamicQueryTest extends TestBase {
 
     @Nested
     class Validation {
+        // The dialect is unknown, so a literal some dialect reads as code is rejected, as the class documentation states.
+        @Test
+        void testBlockCommentOpenerInsideLiteralAfterAmbiguousQuoteIsRejected() {
+            assertEquals("expr must not contain an unterminated block comment: [Customer's Name] = 'image/*'",
+                    assertThrows(IllegalArgumentException.class, () -> DynamicQuery.builder().where().append("[Customer's Name] = 'image/*'")).getMessage());
+
+            final Builder builder = DynamicQuery.builder();
+            builder.where().append("[Name] = 'image/*'").and("p = 'C:\\'");
+            assertEquals("WHERE [Name] = 'image/*' AND p = 'C:\\'", builder.build());
+
+            final Builder composed = DynamicQuery.builder();
+            composed.where().append("p = 'C:\\'").and("m = 'text/*'");
+            assertThrows(IllegalArgumentException.class, composed::build);
+        }
+
+        @Test
+        void testControlOnlyFragmentIsReportedAsInTheSqlBuilder() {
+            final String control = String.valueOf((char) 1);
+            assertEquals("expr must not consist only of control or space characters",
+                    assertThrows(IllegalArgumentException.class, () -> DynamicQuery.builder().where().append(control)).getMessage());
+            assertEquals("Element in columns must not consist only of control or space characters",
+                    assertThrows(IllegalArgumentException.class, () -> DynamicQuery.builder().select().append(Arrays.asList("a", control))).getMessage());
+        }
+
         @Test
         void testDynamicQueryChecksClauseStateBeforeArguments() {
             final DynamicQuery.Builder builder = DynamicQuery.builder();
@@ -4665,6 +4689,26 @@ public class DynamicQueryTest extends TestBase {
         fromContextMarker.from().append("[a");
         assertThrows(IllegalArgumentException.class, () -> fromContextMarker.from().append("b #{m[0]} ' c]"));
         assertEquals("FROM [a", fromContextMarker.build());
+    }
+
+    @Test
+    void testStandaloneClausesReleaseBuffersAndKeepTheirBoundaries() {
+        final Builder single = DynamicQuery.builder();
+        final String large = "memo = '" + "x".repeat(100_000) + "'";
+        final var where = single.where().append(large);
+        assertEquals("WHERE " + large, single.build());
+        assertThrows(IllegalStateException.class, () -> where.append("x"));
+        assertThrows(IllegalStateException.class, single::build);
+        final Builder partial = DynamicQuery.builder();
+        partial.from();
+        partial.where().append("active = 1 -- note");
+        partial.groupBy().append("id");
+        partial.orderBy().append("id");
+        assertEquals("WHERE active = 1 -- note\n GROUP BY id ORDER BY id", partial.build());
+        final Builder empty = DynamicQuery.builder();
+        final var unused = empty.where();
+        assertEquals("", empty.build());
+        assertThrows(IllegalStateException.class, () -> unused.append("x"));
     }
 
     @Test

@@ -2,13 +2,10 @@ package com.landawn.abacus.query;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -27,18 +24,6 @@ import com.landawn.abacus.util.NamingPolicy;
 import com.landawn.abacus.util.OperationType;
 
 class QueryBuilderSelectionTuningTest {
-    @Test
-    void testCustomCollectionMembershipIsRespected() {
-        final List<String> custom = new ArrayList<>(Collections.nCopies(32, "id")) {
-            @Override
-            public boolean contains(final Object value) {
-                return "right".equals(value) || super.contains(value);
-            }
-        };
-        final Map<?, ?> selected = listedRoots(ParserUtil.getBeanInfo(WideRoot.class), custom, NamingPolicy.SNAKE_CASE);
-        assertEquals(List.of("right"), new ArrayList<>(selected.keySet()));
-    }
-
     @Test
     void testFromOverloadsRetainTheCollectionHookForSubclasses() {
         class TrackingFrom extends SqlBuilder {
@@ -110,7 +95,6 @@ class QueryBuilderSelectionTuningTest {
             assertSame(base, failClosed.invoke(null, base, "\"C:\\x\""));
             final Object[] expanded = (Object[]) failClosed.invoke(null, base, allFlags);
             assertArrayEquals(new int[] { 2, 0, 18, 7, 3, 5, 1, 23, 19, 10, 8, 26, 15, 11, 13, 9, 31, 27 }, flags(expanded));
-            assertSame(expanded, failClosed.invoke(null, base, allFlags));
             assertArrayEquals(new int[] { 10, 8, 26, 15, 13, 31 },
                     flags((Object[]) method("withLineFeedOnlyLineComments", base.getClass()).invoke(null, (Object) base)));
             assertArrayEquals(new int[] { 2, 18 }, flags(readings(postgres, allFlags, false, true)));
@@ -129,67 +113,40 @@ class QueryBuilderSelectionTuningTest {
     }
 
     @Test
-    void testLexicalHelperFallbacksKeepClonedAndEmptyPlansUncached() throws Exception {
+    void testLexicalHelpersWidenPlansWithoutChangingThem() throws Exception {
         final SqlBuilder owner = Dsl.PSC.select("id").from("t");
         try {
             final Object[] base = readings(owner, "##t 'C:\\' $$v$$", true, true);
             final Object[] original = base.clone();
-            final Map<?, ?> cache = lexicalPlanCache(base);
-            final int cacheSize = cache.size();
-            assertEquals(25, cacheSize);
             final Method lfOnly = method("withLineFeedOnlyLineComments", base.getClass());
             final Method failClosed = method("withFailClosedVariants", base.getClass(), String.class);
             final String ansi = "\"C:\\\"";
-            final Object[] cachedLf = (Object[]) lfOnly.invoke(null, (Object) base);
-            final Object[] cachedBoth = (Object[]) failClosed.invoke(null, base, ansi + '\r');
 
-            for (int attempt = 0; attempt < 16; attempt++) {
-                final Object[] clone = base.clone();
-                assertSame(clone, failClosed.invoke(null, clone, "plain"));
-                final Object[] clonedLf = (Object[]) lfOnly.invoke(null, (Object) clone);
-                assertArrayEquals(new int[] { 10, 8, 26, 15, 13, 31 }, flags(clonedLf));
-                assertNotSame(cachedLf, clonedLf);
-                assertArrayEquals(new int[] { 2, 0, 18, 7, 3, 5, 1, 23, 19 }, flags((Object[]) failClosed.invoke(null, clone, ansi)));
-                assertArrayEquals(new int[] { 2, 0, 18, 7, 5, 23, 10, 8, 26, 15, 13, 31 }, flags((Object[]) failClosed.invoke(null, clone, "\r")));
-                final Object[] clonedBoth = (Object[]) failClosed.invoke(null, clone, ansi + '\r');
-                assertArrayEquals(new int[] { 2, 0, 18, 7, 3, 5, 1, 23, 19, 10, 8, 26, 15, 11, 13, 9, 31, 27 }, flags(clonedBoth));
-                assertNotSame(cachedBoth, clonedBoth);
-                assertArrayEquals(original, clone);
-                assertFalse(cache.containsKey(clone));
-                assertFalse(cache.containsKey(clonedLf));
-                assertFalse(cache.containsKey(clonedBoth));
-            }
+            assertArrayEquals(new int[] { 10, 8, 26, 15, 13, 31 }, flags((Object[]) lfOnly.invoke(null, (Object) base)));
+            assertArrayEquals(new int[] { 2, 0, 18, 7, 3, 5, 1, 23, 19 }, flags((Object[]) failClosed.invoke(null, base, ansi)));
+            assertArrayEquals(new int[] { 2, 0, 18, 7, 5, 23, 10, 8, 26, 15, 13, 31 }, flags((Object[]) failClosed.invoke(null, base, "\r")));
+            assertArrayEquals(new int[] { 2, 0, 18, 7, 3, 5, 1, 23, 19, 10, 8, 26, 15, 11, 13, 9, 31, 27 },
+                    flags((Object[]) failClosed.invoke(null, base, ansi + '\r')));
 
             final Object[] empty = Arrays.copyOf(base, 0);
-            final Object[] emptyLf = (Object[]) lfOnly.invoke(null, (Object) empty);
-            assertEquals(0, emptyLf.length);
-            assertNotSame(empty, emptyLf);
+            assertEquals(0, ((Object[]) lfOnly.invoke(null, (Object) empty)).length);
             assertSame(empty, failClosed.invoke(null, empty, "plain"));
             for (final String sql : List.of(ansi, "\r", ansi + '\r')) {
-                final Object[] result = (Object[]) failClosed.invoke(null, empty, sql);
-                assertEquals(0, result.length);
-                assertNotSame(empty, result);
-                assertFalse(cache.containsKey(result));
+                assertEquals(0, ((Object[]) failClosed.invoke(null, empty, sql)).length);
             }
-            assertFalse(cache.containsKey(empty));
-            assertEquals(cacheSize, cache.size());
             assertArrayEquals(original, base);
-            assertSame(cachedLf, lfOnly.invoke(null, (Object) base));
-            assertSame(cachedBoth, failClosed.invoke(null, base, ansi + '\r'));
         } finally {
             owner.build();
         }
     }
 
     @Test
-    void testLexicalHelperFallbacksPreserveComposedPlanOrder() throws Exception {
+    void testLexicalHelpersPreserveComposedPlanOrder() throws Exception {
         final SqlBuilder owner = Dsl.forDialect(Dsl.PSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of("MySQL")).build())
                 .select("id")
                 .from("t");
         try {
             final Object[] base = readings(owner, "t", true, true);
-            final Map<?, ?> cache = lexicalPlanCache(base);
-            final int cacheSize = cache.size();
             final Method lfOnly = method("withLineFeedOnlyLineComments", base.getClass());
             final Method failClosed = method("withFailClosedVariants", base.getClass(), String.class);
             final String ansi = "\"C:\\\"";
@@ -209,11 +166,6 @@ class QueryBuilderSelectionTuningTest {
             assertArrayEquals(new int[] { 5 }, flags(base));
             assertArrayEquals(lfSnapshot, lf);
             assertArrayEquals(expandedSnapshot, expanded);
-            assertFalse(cache.containsKey(lf));
-            assertFalse(cache.containsKey(expanded));
-            assertEquals(cacheSize, cache.size());
-            assertSame(lf, lfOnly.invoke(null, (Object) base));
-            assertSame(expanded, failClosed.invoke(null, base, ansi + '\r'));
         } finally {
             owner.build();
         }
@@ -295,7 +247,8 @@ class QueryBuilderSelectionTuningTest {
     }
 
     private static Map<String, Class<?>> listedRoots(final BeanInfo info, final Collection<String> selections, final NamingPolicy policy) {
-        return AbstractQueryBuilder.listedSubEntityProps(WideRoot.class, info, info.subEntityPropNameList, selections, policy, null, Dsl.PSC.sqlDialect());
+        return AbstractQueryBuilder.listedSubEntityProps(WideRoot.class, info, info.subEntityPropNameList, selections, policy, null, Dsl.PSC.sqlDialect(),
+                true);
     }
 
     private static String fromClause(final String item) {
@@ -320,12 +273,6 @@ class QueryBuilderSelectionTuningTest {
 
     private static Object[] readings(final SqlBuilder owner, final String sql, final boolean explicitBackslash, final boolean defaultHash) throws Exception {
         return (Object[]) method("lexicalReadings", String.class, boolean.class, boolean.class).invoke(owner, sql, explicitBackslash, defaultHash);
-    }
-
-    private static Map<?, ?> lexicalPlanCache(final Object[] readings) throws Exception {
-        final Field field = readings[0].getClass().getDeclaredField("PLAN_VARIANTS");
-        field.setAccessible(true);
-        return (Map<?, ?>) field.get(null);
     }
 
     private static int[] flags(final Object[] readings) throws Exception {

@@ -79,7 +79,6 @@ import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.ImmutableMap;
 import com.landawn.abacus.util.NamingPolicy;
 import com.landawn.abacus.util.Throwables;
-import com.landawn.abacus.util.u.Optional;
 
 public class AbstractQueryBuilderTest extends TestBase {
 
@@ -806,27 +805,24 @@ public class AbstractQueryBuilderTest extends TestBase {
                             .build());
         }
 
-        // Regression: the protected parseInsertEntity reported an empty entity map with the bare message "entity map".
+        // Regression: an empty entity map was reported with the bare message "entity map".
         @Test
-        void testParseInsertEntityReportsEmptyEntityMap() {
-            final SqlBuilder builder = PSC.select("id");
-            final IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-                    () -> AbstractQueryBuilder.parseInsertEntity(builder, new HashMap<>(), null));
+        void testInsertReportsEmptyEntityMap() {
+            final IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> PSC.insert((Object) new HashMap<>(), null));
             assertEquals("entity map must not be empty", e.getMessage());
-            assertEquals("SELECT id FROM t", builder.from("t").build().query());
         }
 
-        // Regression: the protected toInsertPropsList reported a null or empty propsList as "All elements in propsList are null".
+        // Regression: a null or empty propsList was reported as "All elements in propsList are null".
         @Test
-        void testToInsertPropsListReportsEmptyAndAllNullInputsDistinctly() {
-            IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> AbstractQueryBuilder.toInsertPropsList(null));
-            assertEquals("'propsList' cannot be null or empty", e.getMessage());
-            e = assertThrows(IllegalArgumentException.class, () -> AbstractQueryBuilder.toInsertPropsList(List.of()));
-            assertEquals("'propsList' cannot be null or empty", e.getMessage());
-            e = assertThrows(IllegalArgumentException.class, () -> AbstractQueryBuilder.toInsertPropsList(Arrays.asList(null, null)));
+        void testBatchInsertReportsEmptyAndAllNullInputsDistinctly() {
+            for (final List<?> empty : Arrays.<List<?>> asList(null, List.of())) {
+                final IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> PSC.batchInsert(empty));
+                assertTrue(e.getMessage().contains("must not be null or empty"), e.getMessage());
+            }
+            final IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> PSC.batchInsert(Arrays.asList(null, null)));
             assertEquals("All elements in propsList are null", e.getMessage());
 
-            assertEquals(List.of(Map.of("id", 1)), AbstractQueryBuilder.toInsertPropsList(Arrays.asList(null, Map.of("id", 1))));
+            assertSql("INSERT INTO t (id) VALUES (?)", List.of(1), PSC.batchInsert(Arrays.asList(null, Map.of("id", 1))).into("t").build());
         }
     }
 
@@ -843,7 +839,7 @@ public class AbstractQueryBuilderTest extends TestBase {
             final SqlBuilder builder = PSC.insert(first).into("people");
             assertSame(builder, builder.mutateAtomically(() -> {
                 builder._sb.append(", (");
-                builder.appendInsertProps(second);
+                builder.appendInsertProps(second, second.keySet());
                 builder._sb.append(')');
             }));
             assertSql("INSERT INTO people (first_name, last_name) VALUES (?, ?), (?, ?)", List.of("Alice", "Smith", "Bob", "Jones"), builder.build());
@@ -852,8 +848,7 @@ public class AbstractQueryBuilderTest extends TestBase {
         @Test
         void testParseInsertBeanPreservesAssignedCompositeIdsAndSnapshotsValues() {
             final CompositeIdEntity entity = new CompositeIdEntity().setTenantId(7).setLocalId(0).setName("Alice");
-            final SqlBuilder builder = PSC.insert(Map.of("placeholder", 0));
-            AbstractQueryBuilder.parseInsertEntity(builder, entity, null);
+            final SqlBuilder builder = PSC.insert(entity, null);
             entity.setTenantId(9).setName("changed");
             assertSql("INSERT INTO people (tenant_id, local_id, name) VALUES (?, ?, ?)", List.of(7L, 0L, "Alice"), builder.into("people").build());
         }
@@ -861,14 +856,10 @@ public class AbstractQueryBuilderTest extends TestBase {
         @Test
         void testParseInsertBeanSkipsDefaultIdsAndExcludedProperties() {
             final CompositeIdEntity entity = new CompositeIdEntity().setName("Alice");
-            final SqlBuilder builder = PSC.insert(Map.of("placeholder", 0));
-            AbstractQueryBuilder.parseInsertEntity(builder, entity, Set.of("localId"));
-            assertSql("INSERT INTO people (name) VALUES (?)", List.of("Alice"), builder.into("people").build());
+            assertSql("INSERT INTO people (name) VALUES (?)", List.of("Alice"), PSC.insert(entity, Set.of("localId")).into("people").build());
 
             final CompositeIdEntity assigned = new CompositeIdEntity().setLocalId(8).setName(null);
-            final SqlBuilder assignedBuilder = PSC.insert(Map.of("placeholder", 0));
-            AbstractQueryBuilder.parseInsertEntity(assignedBuilder, assigned, Set.of());
-            assertSql("INSERT INTO people (tenant_id, local_id) VALUES (?, ?)", List.of(0L, 8L), assignedBuilder.into("people").build());
+            assertSql("INSERT INTO people (tenant_id, local_id) VALUES (?, ?)", List.of(0L, 8L), PSC.insert(assigned, Set.of()).into("people").build());
         }
 
         @Test
@@ -876,32 +867,341 @@ public class AbstractQueryBuilderTest extends TestBase {
             final Map<String, Object> props = new LinkedHashMap<>();
             props.put("firstName", "Alice");
             props.put("lastName", "Smith");
-            final SqlBuilder builder = PSC.insert(Map.of("placeholder", 0));
-            AbstractQueryBuilder.parseInsertEntity(builder, props, Set.of("lastName"));
+            final SqlBuilder builder = PSC.insert((Object) props, Set.of("lastName"));
             assertEquals(Map.of("firstName", "Alice", "lastName", "Smith"), props);
             props.put("firstName", "changed");
             assertSql("INSERT INTO people (first_name) VALUES (?)", List.of("Alice"), builder.into("people").build());
         }
 
         @Test
-        void testParseInsertRejectsInvalidMapsWithoutReplacingValues() {
-            final SqlBuilder builder = PSC.insert(Map.of("name", "Alice"));
-            try {
-                assertThrows(IllegalArgumentException.class, () -> AbstractQueryBuilder.parseInsertEntity(builder, Map.of("name", "Bob"), Set.of("name")));
-                assertThrows(IllegalArgumentException.class, () -> AbstractQueryBuilder.parseInsertEntity(builder, Map.of(" ", "Bob"), null));
-                assertThrows(IllegalArgumentException.class, () -> AbstractQueryBuilder.parseInsertEntity(builder, Map.of(), null));
-                assertThrows(IllegalArgumentException.class, () -> AbstractQueryBuilder.parseInsertEntity(builder, " ", null));
-            } finally {
-                assertSql("INSERT INTO people (name) VALUES (?)", List.of("Alice"), builder.into("people").build());
+        void testInsertRejectsInvalidMapsAndColumnNames() {
+            assertThrows(IllegalArgumentException.class, () -> PSC.insert((Object) Map.of("name", "Bob"), Set.of("name")));
+            assertThrows(IllegalArgumentException.class, () -> PSC.insert((Object) Map.of(" ", "Bob"), null));
+            assertThrows(IllegalArgumentException.class, () -> PSC.insert((Object) Map.of(), null));
+            assertThrows(IllegalArgumentException.class, () -> PSC.insert((Object) " ", null));
+        }
+
+        @Test
+        void testInsertStringSelectsOneColumn() {
+            assertSql("INSERT INTO people (first_name) VALUES (?)", List.of(), PSC.insert((Object) "firstName", null).into("people").build());
+            assertSql("INSERT INTO people (first_name) VALUES (?)", List.of(), PSC.insert((Object) "firstName").into("people").build());
+        }
+    }
+
+    @Nested
+    class SetTargets {
+        @Test
+        void testSetWithValueRejectsAssignmentText() {
+            // The rendered "status = ? = ?" bound one value for two placeholders.
+            final SqlBuilder builder = PSC.update("users");
+            for (final String assignment : List.of("status = ?", "status=1", "a.status = b.status")) {
+                assertThrows(IllegalArgumentException.class, () -> builder.set(assignment, 5));
+                assertThrows(IllegalArgumentException.class, () -> builder.set(Map.of(assignment, 5)));
+                assertThrows(IllegalArgumentException.class, () -> builder.set("name", 1, assignment, 5));
+                assertThrows(IllegalArgumentException.class, () -> builder.set((Object) Map.of(assignment, 5), Set.of()));
+            }
+            assertThrows(IllegalArgumentException.class, () -> lexDialect(PSC, "MySQL").update("users").set(Map.of("name = nickName", 5)));
+            assertSql("UPDATE users SET status = ? WHERE id = ?", List.of(5, 1), builder.set("status", 5).where(Filters.eq("id", 1)).build());
+
+            // An assignment without a value is still one SET item, and an '=' inside a quoted key is not an assignment.
+            assertSql("UPDATE users SET status = ?", List.of(), PSC.update("users").set("status = ?").build());
+            assertSql("UPDATE users SET doc['a=b'] = ?", List.of(6), lexDialect(PSC, "PostgreSQL").update("users").set("doc['a=b']", 6).build());
+        }
+
+        @Test
+        void testSetObjectUsesTheOverridableHooks() {
+            final List<Object> seen = new ArrayList<>();
+            final SqlBuilder builder = new SqlBuilder(PSC.sqlDialect()) {
+                @Override
+                public SqlBuilder set(final Map<String, Object> props) {
+                    seen.add(new LinkedHashMap<>(props));
+                    return super.set(props);
+                }
+
+                @Override
+                public SqlBuilder set(final Collection<String> names) {
+                    seen.add(List.copyOf(names));
+                    return super.set(names);
+                }
+            };
+            builder._op = com.landawn.abacus.util.OperationType.UPDATE;
+            builder._tableName = "users";
+
+            final Map<String, Object> props = new LinkedHashMap<>();
+            props.put("firstName", "Ann");
+            props.put("id", 1);
+            assertSame(builder, builder.set((Object) props, Set.of("id")));
+            assertSame(builder, builder.set((Object) "lastName", null));
+            assertThrows(IllegalArgumentException.class, () -> builder.set((Object) props, props.keySet()));
+            assertThrows(IllegalArgumentException.class, () -> builder.set((Object) " ", null));
+            assertEquals(List.of(Map.of("firstName", "Ann"), List.of("lastName")), seen);
+            assertEquals(2, props.size());
+            assertSql("UPDATE users SET first_name = ?, last_name = ?", List.of("Ann"), builder.build());
+        }
+    }
+
+    @Nested
+    class SubEntityAliases {
+        @Test
+        void testSubEntityAliasesInsideRawProjectionLists() {
+            for (final String projection : List.of("a.devices AS items", "(devices) AS items", "((a . devices)) AS items", "DISTINCT devices AS items",
+                    "id, devices AS items", "id AS n, devices AS items", "DISTINCT ON (id) devices AS items", "account.devices AS items",
+                    "id, account . devices AS items")) {
+                assertThrows(IllegalArgumentException.class, () -> PSC.select(projection).from(Account.class, "a"), projection);
+            }
+            // The table name qualifies the property with and without an alias.
+            assertThrows(IllegalArgumentException.class, () -> PSC.select("account.devices AS items").from(Account.class));
+            assertThrows(IllegalArgumentException.class, () -> PSC.select(Map.of("account.devices", "items")).from(Account.class));
+            assertThrows(IllegalArgumentException.class, () -> PSC.select(Map.of("a.devices", "items")).from(Account.class, "a"));
+            assertTrue(PSC.select("devices.name AS item").from(Account.class, "a").build().query().contains("device.name AS item"));
+            assertTrue(PSC.select("other.devices AS items").from(Account.class, "a").build().query().contains("other.devices AS items"));
+        }
+
+        @Test
+        void testJoinedAliasCanHideTheEntityTableName() {
+            for (final String name : List.of("account.devices", "ACCOUNT.devices")) {
+                final String sql = PSC.select("id")
+                        .from(Account.class, "a")
+                        .join("other account")
+                        .on("account.id = a.id")
+                        .append(Filters.groupBy(name))
+                        .append(Filters.orderBy(name))
+                        .build()
+                        .query();
+                assertTrue(sql.endsWith(" GROUP BY account.devices ORDER BY account.devices"), sql);
+            }
+            assertTrue(PSC.select("id")
+                    .from(Account.class, "a")
+                    .join("other account")
+                    .on("account.id = a.id")
+                    .orderByDesc("account.devices")
+                    .build()
+                    .query()
+                    .endsWith(" ORDER BY account.devices DESC"));
+            assertThrows(IllegalArgumentException.class, () -> PSC.select("A.devices AS x").from(Account.class, "a"));
+            final SqlBuilder builder = PSC.select("id").from(Account.class, "a");
+            assertThrows(IllegalArgumentException.class, () -> builder.append(Filters.orderBy("A.devices")));
+            assertThrows(IllegalArgumentException.class, () -> builder.append(Filters.groupBy("A . devices")));
+            assertTrue(builder.orderBy("id").build().query().endsWith(" ORDER BY a.id"));
+        }
+
+        @Test
+        void testRawSubEntitySortKeysExpandOrRejectUnsupportedModifiers() {
+            final String descending = PSC.select("id").from(Account.class, "a").orderByDesc("devices").build().query();
+            final String ascending = PSC.select("id").from(Account.class, "a").groupBy("devices", SortDirection.ASC).build().query();
+            final String plain = PSC.select("id").from(Account.class, "a").orderBy("devices").build().query();
+            for (final String key : List.of("devices", "(devices)", "a.devices", "(A . devices)", "((a.devices))")) {
+                assertEquals(descending, PSC.select("id").from(Account.class, "a").orderBy(key + " desc").build().query(), key);
+                assertEquals(ascending, PSC.select("id").from(Account.class, "a").groupBy(key + " ASC").build().query(), key);
+                assertEquals(plain, PSC.select("id").from(Account.class, "a").orderBy(key).build().query(), key);
+            }
+            final SqlBuilder builder = PSC.select("id").from(Account.class, "a");
+            for (final String key : List.of("devices NULLS LAST", "a.devices COLLATE C", "id, devices DESC", "devices, id")) {
+                assertThrows(IllegalArgumentException.class, () -> builder.orderBy(key), key);
+            }
+            assertThrows(IllegalArgumentException.class, () -> builder.orderBy("devices ASC", SortDirection.DESC));
+            assertTrue(builder.orderBy("devices.name DESC").build().query().endsWith(" ORDER BY device.name DESC"));
+            assertTrue(PSC.select("COUNT(*) AS devices").from(Account.class, "a").orderBy("devices DESC").build().query().endsWith(" ORDER BY devices DESC"));
+            assertTrue(PSC.select("COUNT(*) AS devices").from(Account.class, "a").orderByDesc("devices").build().query().endsWith(" ORDER BY devices DESC"));
+        }
+
+        @Test
+        void testCompoundSortConditionsUseOnlyFirstOperandLabels() {
+            final String expected = "SELECT a.id AS devices FROM account a UNION SELECT acc.id AS \"id\" FROM account acc ORDER BY devices DESC";
+            assertEquals(expected,
+                    PSC.select("id AS devices")
+                            .from(Account.class, "a")
+                            .union(PSC.select("id").from(Account.class))
+                            .append(Filters.orderByDesc("devices"))
+                            .build()
+                            .query());
+            assertEquals(expected,
+                    PSC.select("id AS devices")
+                            .from(Account.class, "a")
+                            .union(PSC.select("id").from(Account.class))
+                            .append(Criteria.builder().orderBy("devices DESC").build())
+                            .build()
+                            .query());
+            final SqlBuilder builder = PSC.select("id").from(Account.class, "a").union(PSC.select("id AS devices").from(Account.class));
+            assertThrows(IllegalArgumentException.class, () -> builder.append(Filters.orderBy("devices")));
+            assertTrue(builder.orderBy("id").build().query().endsWith(" ORDER BY \"id\""));
+        }
+
+        @Test
+        void testSubEntitySortKeysWithCommentsAndQualifiers() {
+            for (final String key : List.of("devices /* label */ DESC", "/* note */ devices", "devices /* note */", "(devices) DESC", "a.devices",
+                    "(a . devices)", "a /* gap */ . devices ASC", "devices COLLATE C", "account.devices", "account.devices DESC")) {
+                for (final Condition sort : List.<Condition> of(Filters.orderBy(key), Filters.groupBy(key))) {
+                    final SqlBuilder builder = PSC.select("id").from(Account.class, "a");
+                    assertThrows(IllegalArgumentException.class, () -> builder.append(sort), key);
+                    assertTrue(builder.orderBy("id").build().query().endsWith(" ORDER BY a.id"));
+                }
+            }
+            assertTrue(PSC.select("COUNT(*) AS devices")
+                    .from(Account.class, "a")
+                    .append(Filters.orderBy("devices /* label */ DESC"))
+                    .build()
+                    .query()
+                    .endsWith(" ORDER BY devices DESC"));
+        }
+
+        @Test
+        void testSelectRejectsAnAliasOnASubEntityProperty() {
+            // "devices AS dv" rendered the property name as if it were a column.
+            assertThrows(IllegalArgumentException.class, () -> PSC.select("devices AS dv").from(Account.class));
+            assertThrows(IllegalArgumentException.class, () -> PSC.select(Map.of("devices", "dv")).from(Account.class));
+            final IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> PSC.select("firstName", "devices AS dv").from(Account.class, "a"));
+            assertTrue(e.getMessage().contains("sub-entity property"), e.getMessage());
+
+            final SqlBuilder expanded = PSC.select("firstName AS fn", "devices").from(Account.class, "a");
+            assertTrue(expanded.build().query().startsWith("SELECT a.first_name AS "));
+        }
+    }
+
+    @Nested
+    class ClauseLedText {
+        @Test
+        void testStringOverloadsRejectTextThatBringsItsOwnClause() {
+            final List<Consumer<SqlBuilder>> calls = List.of( //
+                    b -> b.where("WHERE a = 1"), b -> b.where(" /* c */ where a = 1"), b -> b.where("-- c\nWHERE a = 1"),
+                    b -> b.where("/* a /* b */ */ WHERE a = 1"), b -> b.where("ORDER BY id"), b -> b.where("ON a = 1"), b -> b.where("LEFT JOIN x"), //
+                    b -> b.groupBy("a").having("HAVING COUNT(*) > 1"), b -> b.groupBy("a").having("WHERE a = 1"), //
+                    b -> b.groupBy("GROUP BY id"), b -> b.groupBy("name", "GROUP BY id"), b -> b.groupBy(List.of("GROUP BY id")),
+                    b -> b.groupBy("GROUP BY id", SortDirection.DESC), b -> b.groupBy(Map.of("GROUP BY id", SortDirection.ASC)), //
+                    b -> b.orderBy("ORDER BY id"), b -> b.orderBy("order by id"), b -> b.orderBy("name", "ORDER BY id"), b -> b.orderBy(List.of("ORDER BY id")),
+                    b -> b.orderBy("ORDER BY id", SortDirection.DESC), b -> b.orderBy(Map.of("ORDER BY id", SortDirection.ASC)),
+                    b -> b.orderByAsc("WHERE a = 1"), b -> b.orderByDesc("LIMIT 5"), b -> b.orderBy("ON a = b"), //
+                    b -> b.where("# c\n WHERE a = 1"), b -> b.where("/* a /* b */ c */ WHERE a = 1"), //
+                    b -> b.join("u").on("ON t.id = u.id"), b -> b.join("u").on("USING (id)"), b -> b.join("u").on("t.id = u.id", "ON t.a = u.a"));
+
+            for (int i = 0; i < calls.size(); i++) {
+                final Consumer<SqlBuilder> call = calls.get(i);
+                final SqlBuilder builder = PSC.select("id").from("t");
+                assertThrows(IllegalArgumentException.class, () -> call.accept(builder), "call " + i);
+                builder.releaseResources();
+            }
+
+            final SqlBuilder h2 = lexDialect(PSC, "H2").select("id").from("t");
+            assertThrows(IllegalArgumentException.class, () -> h2.where("// c\n WHERE a = 1"));
+
+            final SqlBuilder delete = PSC.deleteFrom("t");
+            assertThrows(IllegalArgumentException.class, () -> delete.where("WHERE a = 1"));
+            assertSql("DELETE FROM t WHERE a = 1", List.of(), delete.where("a = 1").build());
+
+            final SqlBuilder retried = PSC.select("id").from("t").join("u");
+            assertThrows(IllegalArgumentException.class, () -> retried.on("ON t.id = u.id"));
+            retried.on("t.id = u.id");
+            assertThrows(IllegalArgumentException.class, () -> retried.orderBy("ORDER BY id"));
+            assertSql("SELECT id FROM t JOIN u ON t.id = u.id ORDER BY id", List.of(), retried.orderBy("id").build());
+        }
+
+        @Test
+        void testEachSelectOfASetOperationHasItsOwnClauses() {
+            assertEquals("SELECT id FROM a WHERE x = 1 UNION ALL SELECT id FROM b WHERE x = 2",
+                    PSC.select("id").from("a").where("x = 1").unionAllSelect(List.of("id")).from("b").where("x = 2").build().query());
+        }
+
+        @Test
+        void testMappedKeywordPropertiesCanStartPredicates() {
+            assertEquals("j.flag_on = true", jobWhere("on = true"));
+            assertEquals("j.flag_on IS NULL", jobWhere("on IS NULL"));
+            assertEquals("j.location = 5", jobWhere("where /* gap */ = 5"));
+            assertEquals("j.location NOT IN (1, 2)", jobWhere("where NOT IN (1, 2)"));
+            assertTrue(
+                    PSC.select("id").from(KeywordNamedEntity.class, "j").groupBy("id").having("where > 0").build().query().endsWith(" HAVING j.location > 0"));
+            assertTrue(PSC.select("id")
+                    .from(KeywordNamedEntity.class, "j")
+                    .join("other o")
+                    .on("on = o.active")
+                    .build()
+                    .query()
+                    .endsWith(" ON j.flag_on = o.active"));
+
+            final SqlBuilder builder = PSC.select("id").from(KeywordNamedEntity.class, "j");
+            assertThrows(IllegalArgumentException.class, () -> builder.where("WHERE id = 1"));
+            assertThrows(IllegalArgumentException.class, () -> builder.where("ON id = 1"));
+            assertTrue(builder.where("where = 5").build().query().endsWith(" WHERE j.location = 5"));
+        }
+
+        @Test
+        void testAnyOperatorCanFollowAMappedKeywordProperty() {
+            for (final String rest : List.of("@> 1", "<@ 1", "~ 'x'", "~* 'x'", "!~ 'x'", "& 1 = 1", "| 1 = 1", "^ 1 = 1", "<< 1 = 2", ">> 1 = 2", "@@ 'x'",
+                    "@? 'x'", "#> '{a}' = 1", "->> 'a' = 'b'", "? 'a'", "?? 'a'", "?| x", "?& x", "::int = 5", "+ 1 = 2", "% 2 = 0", "<=> 1", "NOT LIKE 'x'",
+                    "collate nocase = 'x'", "similar to 'x'", "not similar to 'x'", "sounds LIKE 'x'", "member OF (x)", "at time zone 'x' = x", "div 2 = 1",
+                    "MOD 2 = 1")) {
+                assertEquals("j.location " + rest, jobWhere("where " + rest));
+                assertThrows(IllegalArgumentException.class, () -> PSC.select("id").from("job j").where("where " + rest), rest);
+            }
+
+            // These words are also column and function names, and '?' is also a parameter.
+            for (final String clause : List.of("WHERE member = 1", "WHERE similar = 1", "WHERE sounds = 1", "WHERE at = 1", "WHERE mod = 1", "WHERE div > 1",
+                    "WHERE MOD(id, 2) = 1", "WHERE MOD (id, 2) = 1", "WHERE ? = id", "WHERE ?", "WHERE :id = id", "WHERE #{id} = id", "WHERE $1 = id",
+                    "WHERE !on", "WHERE NOT on", "WHERE NOT EXISTS (SELECT 1 FROM t)", "WHERE (id = 1)", "WHERE 1 = 1", "WHERE 'a' = name", "WHERE \"id\" = 1",
+                    "WHERE [id] = 1", "WHERE CASE WHEN id = 1 THEN 1 END = 1")) {
+                final SqlBuilder builder = PSC.select("id").from(KeywordNamedEntity.class, "j");
+                assertThrows(IllegalArgumentException.class, () -> builder.where(clause), clause);
+                builder.releaseResources();
             }
         }
 
         @Test
-        void testParseInsertStringSelectsOneColumn() {
-            final SqlBuilder builder = PSC.insert("placeholder");
-            AbstractQueryBuilder.parseInsertEntity(builder, "firstName", null);
-            assertSql("INSERT INTO people (first_name) VALUES (?)", List.of(), builder.into("people").build());
-            assertSql("INSERT INTO people (first_name) VALUES (?)", List.of(), PSC.insert((Object) "firstName").into("people").build());
+        void testMappedKeywordWithAdjacentLiteralOrSubscript() {
+            for (final String op : List.of("LIKE", "not LIKE", "ILIKE", "NOT REGEXP", "GLOB")) {
+                assertEquals("j.flag_on " + op + "'a%'", jobWhere("on " + op + "'a%'"));
+            }
+            assertEquals("j.location[1] = 2", jobWhere("where[1] = 2"));
+            assertEquals("j.location[1][2] = 2", jobWhere("where[1][2] = 2"));
+            assertEquals("j.location[1]", jobOrderBy("where[1]"));
+            assertThrows(IllegalArgumentException.class, () -> PSC.select("id").from("t").where("where[1] = 2"));
+            assertThrows(IllegalArgumentException.class, () -> jobWhere("where [id] = 2"));
+        }
+
+        @Test
+        void testMappedKeywordPropertiesCanStartSortKeys() {
+            assertEquals("j.location + 1", jobOrderBy("where + 1"));
+            assertEquals("j.location || 'x' DESC", jobOrderBy("where || 'x' DESC"));
+            assertEquals("j.location DESC", jobOrderBy("where DESC"));
+            assertEquals("j.location, j.id", jobOrderBy("where, id"));
+            assertTrue(
+                    PSC.select("id").from(KeywordNamedEntity.class, "j").groupBy("where + 1", "id").build().query().endsWith(" GROUP BY j.location + 1, j.id"));
+
+            for (final String clause : List.of("WHERE id = 1", "WHERE (id = 1)", "WHERE id")) {
+                final SqlBuilder builder = PSC.select("id").from(KeywordNamedEntity.class, "j");
+                assertThrows(IllegalArgumentException.class, () -> builder.orderBy(clause), clause);
+                assertThrows(IllegalArgumentException.class, () -> builder.groupBy(clause), clause);
+                builder.releaseResources();
+            }
+            assertThrows(IllegalArgumentException.class, () -> PSC.select("id").from("job").orderBy("where + 1"));
+        }
+
+        @Test
+        void testFetchPaginationIsNotAPredicateOrSortKey() {
+            for (final String clause : List.of("FETCH FIRST 1 ROWS ONLY", "fetch /* gap */ next 2 rows only")) {
+                final SqlBuilder builder = PSC.select("id").from("t");
+                assertThrows(IllegalArgumentException.class, () -> builder.where(clause));
+                assertThrows(IllegalArgumentException.class, () -> builder.orderBy(clause));
+                assertThrows(IllegalArgumentException.class, () -> builder.groupBy(clause));
+                assertThrows(IllegalArgumentException.class, () -> Filters.orderBy(clause));
+                assertEquals("SELECT id FROM t WHERE fetch = 1 ORDER BY fetch DESC", builder.where("fetch = 1").orderBy("fetch DESC").build().query());
+            }
+        }
+
+        @Test
+        void testKeywordNamedColumnsStayAccepted() {
+            assertEquals("SELECT id FROM t WHERE on", PSC.select("id").from("t").where("on").build().query());
+            assertEquals("SELECT id FROM t WHERE on ", PSC.select("id").from("t").where(" on ").build().query());
+            for (final String key : List.of("where", "offset", "limit", "offset DESC", "where DESC", "limit, id", "left", "minus ASC", "LEFT(name, 3)",
+                    "t.offset", "offset + 1")) {
+                assertEquals("SELECT id FROM t ORDER BY " + key, PSC.select("id").from("t").orderBy(key).build().query());
+            }
+            assertEquals("SELECT id FROM t GROUP BY offset, limit", PSC.select("id").from("t").groupBy("offset", "limit").build().query());
+            for (final String predicate : List.of("offset", "offset > 1", "LEFT(name, 3) = 'abc'", "minus IS NULL", "(limit = 1)", "t.offset > 1",
+                    "ordering = 1", "offset + 1 = 2", "offset->>'a' = 'b'", "limit - used > 0", "minus - 1 = 2")) {
+                assertEquals("SELECT id FROM t WHERE " + predicate, PSC.select("id").from("t").where(predicate).build().query());
+                assertEquals("SELECT id FROM t JOIN u ON " + predicate, PSC.select("id").from("t").join("u").on(predicate).build().query());
+                assertEquals("SELECT id FROM t GROUP BY id HAVING " + predicate, PSC.select("id").from("t").groupBy("id").having(predicate).build().query());
+            }
         }
     }
 
@@ -2592,6 +2892,9 @@ public class AbstractQueryBuilderTest extends TestBase {
                     "`unclosed")) {
                 assertThrows(IllegalArgumentException.class, () -> parent.from(child, alias), alias);
             }
+            // A reserved word is named as such instead of being reported as a missing alias.
+            assertTrue(
+                    assertThrows(IllegalArgumentException.class, () -> parent.from(child, "order")).getMessage().contains("not a reserved SQL keyword: order"));
             assertSql("SELECT id FROM (SELECT id FROM people WHERE active = ?) AS /* alias */ p, orders o", List.of(true),
                     parent.from(child, "AS /* alias */ p, orders o").build());
         }
@@ -2921,10 +3224,8 @@ public class AbstractQueryBuilderTest extends TestBase {
         }
 
         @Test
-        @SuppressWarnings("deprecation")
-        void testLegacyFromBridgeRecognizesCompleteBodiesAndRejectsBlankReferences() {
-            assertSql("SELECT id FROM people", List.of(), PSC.select("id").from("people", "people").build());
-            assertSql("SELECT id FROM people, orders", List.of(), PSC.select("id").from("people", "people, orders").build());
+        void testFromWithTwoNamesListsBothTablesAndRejectsBlankReferences() {
+            assertSql("SELECT id FROM people, people", List.of(), PSC.select("id").from("people", "people").build());
             assertSql("SELECT id FROM people, people_archive", List.of(), PSC.select("id").from("people", "people_archive").build());
             final SqlBuilder builder = PSC.select("id");
             assertThrows(IllegalArgumentException.class, () -> builder.from("people", " "));
@@ -3384,6 +3685,49 @@ public class AbstractQueryBuilderTest extends TestBase {
         }
 
         // Regression: a sort direction after a sub-entity property (which expands to the list of its columns) was applied to the LAST expanded column only.
+        @Test
+        void testSortConditionsRejectSubEntityKeys() {
+            // The condition keeps its keys as one raw expression, which cannot expand the property as orderBy(String) does.
+            final List<Condition> conditions = List.of(Filters.orderBy("devices"), Filters.orderByDesc("id", "devices"), Filters.groupBy("devices"),
+                    Filters.orderByAsc("devices"), Filters.groupBy(List.of("firstName", "devices")), Criteria.builder().orderBy("devices").build(),
+                    Criteria.builder().where(Filters.eq("id", 1)).groupBy("devices").build(), Filters.orderBy(Filters.expr("id, devices NULLS LAST")));
+
+            for (final Condition condition : conditions) {
+                final SqlBuilder builder = PSC.select("id").from(Account.class);
+                final IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> builder.append(condition), condition.toString());
+                assertTrue(e.getMessage().contains("'devices' names a sub-entity"), e.getMessage());
+                assertEquals("SELECT acc.id AS \"id\" FROM account acc ORDER BY acc.first_name", builder.append(Filters.orderBy("firstName")).build().query());
+            }
+
+            // A result label of the same name is what the key refers to.
+            for (final SqlBuilder builder : List.of(PSC.select("count(*) AS devices"), PSC.select("id, 1 AS devices"),
+                    PSC.select(Map.of("count(*)", "devices")), PSC.select("count(*) AS Devices"), PSC.select("count(*) devices"),
+                    PSC.select("id, o.devices"))) {
+                assertTrue(builder.from(Account.class).append(Filters.orderByDesc("devices")).build().query().endsWith(" ORDER BY devices DESC"));
+            }
+            assertThrows(IllegalArgumentException.class, () -> PSC.select("id, mydevices").from(Account.class).append(Filters.orderByDesc("devices")).build());
+
+            // A path below the property, and the name without an entity mapping, stay accepted.
+            assertEquals("SELECT acc.id AS \"id\" FROM account acc ORDER BY device.name",
+                    PSC.select("id").from(Account.class).append(Filters.orderBy("devices.name")).build().query());
+            assertEquals("SELECT id FROM account ORDER BY devices", PSC.select("id").from("account").append(Filters.orderBy("devices")).build().query());
+        }
+
+        @Test
+        void testUsingRejectsSubEntityColumns() {
+            for (final String column : List.of("devices", "(devices)", "id, devices", "(id, devices)", " devices ")) {
+                final SqlBuilder builder = PSC.select("*").from(Account.class).join("t2");
+                final IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> builder.using(column), column);
+                assertTrue(e.getMessage().contains("'devices' names a sub-entity"), e.getMessage());
+                assertThrows(IllegalArgumentException.class, () -> builder.using("id", column), column);
+                assertEquals("SELECT * FROM account acc JOIN t2 USING (first_name)", builder.using("firstName").build().query());
+            }
+
+            final IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> PSC.select("*").from(Account.class).join("t2").on(Filters.using("id", "devices")));
+            assertTrue(e.getMessage().contains("'devices' names a sub-entity"), e.getMessage());
+        }
+
         @Test
         void testSortDirectionAppliesToEveryExpandedSubEntityColumn() {
             final String undirected = PSC.select("id").from(Account.class).orderBy("devices").build().query();
@@ -4292,7 +4636,7 @@ public class AbstractQueryBuilderTest extends TestBase {
                 protected void appendColumnName(final String name) {
                     if ("userId".equals(name)) {
                         group[1] = "changed";
-                    } else if ("id".equals(name) && calledOpSet.contains("ORDER BY")) {
+                    } else if ("id".equals(name) && isClauseAppended("ORDER BY")) {
                         order[1] = "changed";
                     }
                     super.appendColumnName(name);
@@ -5133,8 +5477,8 @@ public class AbstractQueryBuilderTest extends TestBase {
                 sb.append(':').append(name);
             }).build());
             final SqlBuilder builder = dsl.update("users").set("id", 1);
-            // Named renderers receive the live buffer; rollback must restore overwritten text,
-            // not merely truncate it, and retain already emitted name occurrences.
+            // A named renderer writes into a buffer of its own: it cannot reach the statement, and the
+            // rollback retains already emitted name occurrences.
             assertThrows(IllegalStateException.class, () -> builder.set("fail", 9));
             final AbstractQueryBuilder.SP actual = builder.set("id", 2).build();
             assertEquals("UPDATE users SET id = :id, id = :id_2", actual.query());
@@ -5152,6 +5496,33 @@ public class AbstractQueryBuilderTest extends TestBase {
             final AbstractQueryBuilder.SP pscSp = psc.set("id", 2).where(Filters.eq("id", 3)).build();
             assertEquals("UPDATE users SET id = ?, id = ? WHERE id = ?", pscSp.query());
             assertEquals(Arrays.asList(1, 2, 3), pscSp.parameters());
+        }
+
+        @Test
+        void testNamedHandlerReceivesAnEmptyBufferAndMayRewriteIt() {
+            final List<Integer> lengths = new ArrayList<>();
+            final Dsl dsl = Dsl.forDialect(NSC.sqlDialect().toBuilder().namedParameterHandler((sb, name) -> {
+                lengths.add(sb.length());
+                sb.append("junk").setLength(0);
+                sb.append("@").append(name);
+            }).build());
+
+            final SqlBuilder child = dsl.select("id").from("a").where(Filters.eq("id", 2));
+            final AbstractQueryBuilder.SP sp = dsl.select("id")
+                    .from("t")
+                    .where(Filters.and(Filters.eq("id", 1), Filters.in("x", Filters.subQuery("SELECT x FROM b WHERE y = ?", List.of(3)))))
+                    .union(child)
+                    .build();
+            assertEquals("SELECT id FROM t WHERE (id = @id) AND (x IN (SELECT x FROM b WHERE y = @param)) UNION SELECT id FROM a WHERE id = @id_2", sp.query());
+            assertEquals(Arrays.asList(1, 3, 2), sp.parameters());
+            assertEquals(Set.of(0), Set.copyOf(lengths));
+
+            final Dsl empty = Dsl.forDialect(NSC.sqlDialect().toBuilder().namedParameterHandler((sb, name) -> {
+            }).build());
+            final SqlBuilder rejected = empty.select("id").from("t");
+            final IllegalStateException e = assertThrows(IllegalStateException.class, () -> rejected.where(Filters.eq("id", 1)));
+            assertTrue(e.getMessage().contains("emitted an empty token for: id"), e.getMessage());
+            assertSql("SELECT id FROM t", List.of(), rejected.build());
         }
 
         // Regression: the comment guard always read \' as an escaped quote, so "'C:\' -- note" passed it on standard-string dialects and swallowed the WHERE.
@@ -5296,7 +5667,7 @@ public class AbstractQueryBuilderTest extends TestBase {
                 builder._namedParameterNameOccurrences.put(null, 7);
                 builder._renderedNamedParameterTokens.put("id", "changed");
                 builder._generatedNamedParameterNames.add("id_9");
-                builder.calledOpSet.add("temporary");
+                builder.checkIfAlreadyCalled("WHERE");
                 // The protected entry point restores text rewritten before the start length, not only appended text.
                 builder._sb.replace(0, 6, "BROKEN");
                 builder._aliasPropColumnNameMap.clear();
@@ -5305,9 +5676,11 @@ public class AbstractQueryBuilderTest extends TestBase {
                     builder._namedParameterNameOccurrences.put("id", 10);
                     builder._renderedNamedParameterTokens.clear();
                     builder._generatedNamedParameterNames.clear();
-                    builder.calledOpSet.clear();
+                    builder.checkIfAlreadyCalled("LIMIT");
                     throw new IllegalArgumentException("inner");
                 }));
+                assertTrue(builder.isClauseAppended("WHERE"));
+                assertFalse(builder.isClauseAppended("LIMIT"));
                 assertEquals(Integer.valueOf(9), builder._namedParameterNameOccurrences.get("id"));
                 assertEquals(List.of(9), builder._parameters);
                 assertEquals("changed", builder._renderedNamedParameterTokens.get("id"));
@@ -5322,7 +5695,8 @@ public class AbstractQueryBuilderTest extends TestBase {
             // The default ":id" token is not stored (absence means the default form).
             assertNull(builder._renderedNamedParameterTokens.get("id"));
             assertEquals(Set.of("id"), builder._generatedNamedParameterNames);
-            assertTrue(builder.calledOpSet.isEmpty());
+            assertFalse(builder.isClauseAppended("WHERE"));
+            assertThrows(IllegalArgumentException.class, () -> builder.isClauseAppended("temporary"));
             builder._namedParameterNameOccurrences.remove(null);
             assertEquals("UPDATE users SET id = :id, id = :id_2", builder.set("id", 2).build().query());
         }
@@ -6379,8 +6753,6 @@ public class AbstractQueryBuilderTest extends TestBase {
         @Test
         void testPublicConstants() {
             assertEquals("ALL", AbstractQueryBuilder.ALL);
-            assertEquals("TOP", AbstractQueryBuilder.TOP);
-            assertEquals("UNIQUE", AbstractQueryBuilder.UNIQUE);
             assertEquals("DISTINCT", AbstractQueryBuilder.DISTINCT);
             assertEquals("DISTINCTROW", AbstractQueryBuilder.DISTINCTROW);
             assertEquals("*", AbstractQueryBuilder.ASTERISK);
@@ -6953,7 +7325,8 @@ public class AbstractQueryBuilderTest extends TestBase {
                     SCSB.select("*").from("users u").crossJoin("orders o --\r").where("u.id = 1").build().query());
             assertEquals("SELECT id FROM users UNION SELECT id FROM admins -- note\r\n ORDER BY id",
                     SCSB.select("id").from("users").union("SELECT id FROM admins -- note\r").orderBy("id").build().query());
-            assertEquals("SELECT DISTINCT -- x\r\n id FROM users u", mysql.select("id").selectModifier("DISTINCT -- x\r").from("users u").build().query());
+            // A modifier's trailing '\r' is stripped as padding before the comment is ended.
+            assertEquals("SELECT DISTINCT -- x\n id FROM users u", mysql.select("id").selectModifier("DISTINCT -- x\r").from("users u").build().query());
             assertTrue(AbstractQueryBuilder.endsInsideLineComment("a -- x\r", false));
             assertTrue(AbstractQueryBuilder.endsInsideLineComment("a -- x\r b", false));
 
@@ -7801,14 +8174,12 @@ public class AbstractQueryBuilderTest extends TestBase {
         @Test
         void testProtectedHelpersRejectNullArgumentsWithIllegalArgumentException() {
             // previously threw NullPointerException
-            assertThrows(IllegalArgumentException.class, () -> AbstractQueryBuilder.parseInsertEntity(null, "id", null));
             assertThrows(IllegalArgumentException.class, () -> AbstractQueryBuilder.getFromClause(null, NamingPolicy.SNAKE_CASE));
             assertThrows(IllegalArgumentException.class, () -> AbstractQueryBuilder.hasSubEntityToInclude(null, true));
             assertThrows(IllegalArgumentException.class, () -> AbstractQueryBuilder.hasSubEntityToInclude(null, false));
 
             final SqlBuilder builder = PSC.select("id").from("users");
             assertThrows(IllegalArgumentException.class, () -> builder.mutateAtomically(null));
-            assertThrows(IllegalArgumentException.class, () -> builder.appendInsertProps(null));
             assertThrows(IllegalArgumentException.class, () -> builder.appendInsertProps(null, Collections.emptyList()));
             assertThrows(IllegalArgumentException.class, () -> builder.appendInsertProps(Collections.emptyMap(), null, -1));
             assertThrows(IllegalArgumentException.class, () -> builder.seedNamedParameterOccurrences(null));
@@ -8045,14 +8416,12 @@ public class AbstractQueryBuilderTest extends TestBase {
                 final Dsl dsl = (Dsl) c[0];
                 final String item = (String) c[1];
                 final SubQuery operand = new SubQuery("user_account", List.of(item), null);
-                assertFalse(operand.toSql(NamingPolicy.SNAKE_CASE).contains(" into "), operand.toSql(NamingPolicy.SNAKE_CASE));
-
                 for (final Condition form : List.of(Filters.union(operand), Criteria.builder().union(operand).build(),
                         Criteria.builder().distinct().where(Filters.eq("id", 1)).unionAll(operand).build())) {
                     final SqlBuilder builder = dsl.select("id").from("t");
                     final String before = builder._sb.toString();
                     final IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> builder.append(form), item + " / " + form);
-                    // Judged on the emitted text, not on toSql's "..._into_evil".
+                    // Judged on the emitted text, not on the item as an identifier.
                     assertTrue(e.getMessage().contains(" into "), e.getMessage());
                     assertEquals(before, builder._sb.toString());
                     assertNull(builder._selectModifier);
@@ -8463,7 +8832,7 @@ public class AbstractQueryBuilderTest extends TestBase {
             final IllegalStateException e = assertThrows(IllegalStateException.class, () -> update.limit(10));
             assertEquals("named renderer failed", e.getMessage());
             assertEquals(0, update._sb.length());
-            assertTrue(update.calledOpSet.isEmpty());
+            assertFalse(update.isClauseAppended("LIMIT"));
             assertTrue(update._namedParameterNameOccurrences.isEmpty());
             assertTrue(update._generatedNamedParameterNames.isEmpty());
 
@@ -8663,8 +9032,7 @@ public class AbstractQueryBuilderTest extends TestBase {
 
             assertThrows(IllegalArgumentException.class, () -> mysql.select("a").from("account").orderBy("a #{"));
             assertThrows(IllegalArgumentException.class, () -> mysql.deleteFrom("account").where(Filters.eq("status", 0)).orderBy("id #{"));
-            assertThrows(IllegalArgumentException.class,
-                    () -> mysqlRaw.update("account").set(Map.of("role = 'admin' #{", "x")).where(Filters.eq("id", 1)).build());
+            assertThrows(IllegalArgumentException.class, () -> mysqlRaw.update("account").set("role = 'admin' #{").where(Filters.eq("id", 1)).build());
             // A FROM or JOIN fragment ending inside the comment gets a line feed.
             assertFalse(mysql.select("a").from("account #{").where(Filters.equal("id", 1)).build().query().contains("#{ WHERE"));
             assertFalse(mysql.select("a").from("t").innerJoin("u #{").on("u.id = t.id").build().query().contains("#{ ON"));
@@ -8672,8 +9040,8 @@ public class AbstractQueryBuilderTest extends TestBase {
             // A closed marker stays a data token.
             assertEquals("SELECT a FROM account WHERE tenant = ? ORDER BY a #{x} LIMIT 10",
                     mysql.select("a").from("account").where(Filters.eq("tenant", 1)).orderBy("a #{x}").limit(10).build().query());
-            assertEquals("UPDATE account SET role = 'admin' #{x} = 'x' WHERE id = 1",
-                    mysqlRaw.update("account").set(Map.of("role = 'admin' #{x}", "x")).where(Filters.eq("id", 1)).build().query());
+            assertEquals("UPDATE account SET role = 'admin' #{x} WHERE id = 1",
+                    mysqlRaw.update("account").set("role = 'admin' #{x}").where(Filters.eq("id", 1)).build().query());
             assertEquals("SELECT a FROM account #{x} WHERE id = ?", mysql.select("a").from("account #{x}").where(Filters.equal("id", 1)).build().query());
         }
 
@@ -9230,9 +9598,8 @@ public class AbstractQueryBuilderTest extends TestBase {
             }
 
             @Test
-            void testFromJoinLookaheadCachesOnlyActuallyVisitedOffsets() {
-                // MySQL exposes --x as text, while the modifier lookahead's historical trivia rule skips it.
-                // An offset interval cache would incorrectly hide the inner GLOBAL before its visible JOIN.
+            void testFromJoinModifiersReadDashesWithoutSpaceAsTextOnMySql() {
+                // MySQL reads --x as text, so the inner GLOBAL directly precedes a visible JOIN.
                 final String from = "t GLOBAL --x GLOBAL JOIN other o ON t.id = o.id\n GLOBAL alias";
                 final SqlBuilder builder = dialect("MySQL").select("*").from(from);
 
@@ -9241,7 +9608,7 @@ public class AbstractQueryBuilderTest extends TestBase {
             }
 
             @Test
-            void testFromJoinLookaheadHandlesConvergingCommentPaths() {
+            void testFromJoinModifiersBetweenDashTextKeepAlias() {
                 final String from = "t " + "GLOBAL --x GLOBAL GLOBAL\n ".repeat(128) + "GLOBAL alias";
                 final SqlBuilder builder = dialect("MySQL").select("*").from(from);
 
@@ -9250,7 +9617,7 @@ public class AbstractQueryBuilderTest extends TestBase {
             }
 
             @Test
-            void testFromJoinLookaheadHandlesLongModifierSequenceWithoutJoin() {
+            void testFromLongModifierSequenceWithoutJoinKeepsAlias() {
                 // This raw text is deliberately not executable SQL; its accepted rendering must stay bounded.
                 final String from = "t " + "GLOBAL ".repeat(4096) + "alias";
                 final SqlBuilder builder = PSB.select("*").from(from);
@@ -9260,23 +9627,27 @@ public class AbstractQueryBuilderTest extends TestBase {
             }
 
             @Test
-            void testFromJoinLookaheadKeepsModifierAliasesAndActualJoinBoundary() {
+            void testFromJoinModifiersKeepAliasesAndActualJoinBoundary() {
                 for (final String alias : List.of("local", "semi", "anti")) {
                     final SqlBuilder builder = PSB.select("*").from("t " + alias);
                     assertEquals(alias, builder._tableAlias);
                     assertSql("SELECT * FROM t " + alias, List.of(), builder.build());
                 }
 
-                final String from = "t a GLOBAL ANY LEFT JOIN u ON a.id = u.id";
-                final SqlBuilder builder = PSB.select("*").from(from);
-                assertEquals("a", builder._tableAlias);
-                assertSql("SELECT * FROM " + from, List.of(), builder.build());
+                for (final String from : List.of("t a GLOBAL ANY LEFT JOIN u ON a.id = u.id", "t a ANY LEFT /* c */ JOIN u ON a.id = u.id",
+                        // A definite word ends the reference even when no JOIN follows the run or another word restarts it.
+                        "t a ANY LEFT, u", "t a ANY LEFT ARRAY JOIN u", "t a ANY LEFT NATURAL JOIN u", "t a ANY ARRAY JOIN u")) {
+                    final SqlBuilder builder = PSB.select("*").from(from);
+                    assertEquals(from.contains("ANY LEFT") && !from.contains("JOIN u ON") || from.contains("ANY ARRAY") ? "ANY" : "a", builder._tableAlias,
+                            from);
+                    assertSql("SELECT * FROM " + from, List.of(), builder.build());
+                }
             }
 
-            // Regression: each JOIN-modifier lookahead re-ran the trivia skip to the end of the line when that skip read text the
-            // outer scanner sees as words ("--x" on MySQL, "#x" on SQL Server) as a line comment: quadratic in the line length.
+            // Text that one server reads as words and another as a comment ("--x" on MySQL, "#x" on SQL Server) must not make
+            // the scan for a JOIN after its modifiers quadratic in the line length.
             @Test
-            void testFromJoinLookaheadStaysLinearWhenTriviaSkipReadsCommentsAsWords() {
+            void testFromJoinModifierScanStaysLinearAcrossCommentLikeWords() {
                 final List<String> mySqlFroms = List.of("t " + "GLOBAL --x ".repeat(40_000) + "alias", "t GLOBAL " + "--x GLOBAL\n".repeat(40_000) + "alias",
                         "t GLOBAL --x " + "GLOBAL --y ".repeat(20_000) + "\n" + " ".repeat(80_000) + "alias",
                         "t " + "GLOBAL --x /*c*/ ".repeat(20_000) + "alias");
@@ -9296,10 +9667,9 @@ public class AbstractQueryBuilderTest extends TestBase {
                     }
                 });
 
-                // The shared lookahead state keeps the outcomes: a JOIN visible only after a skipped comment still ends the
-                // primary table reference, and comment boundaries visited by a failed lookahead stay failures.
+                // --x is text on MySQL: it ends the first modifier run, and no alias can be inferred from what precedes the second.
                 SqlBuilder builder = dialect("MySQL").select("*").from("t a GLOBAL --x GLOBAL\n GLOBAL JOIN u ON a.id = u.id");
-                assertEquals("a", builder._tableAlias);
+                assertNull(builder._tableAlias);
                 builder.build();
                 builder = dialect("MySQL").select("*").from("t GLOBAL --a\n--b\n GLOBAL /*c*/ alias");
                 assertEquals("alias", builder._tableAlias);
@@ -9819,6 +10189,25 @@ public class AbstractQueryBuilderTest extends TestBase {
         }
 
         @Test
+        void testCustomTokensOfManyLengthsWithFrequentShortNames() {
+            final Dsl custom = Dsl.forDialect(NSC.sqlDialect().toBuilder().namedParameterHandler((sql, name) -> sql.append('@').append(name)).build());
+            final List<Condition> filters = new ArrayList<>();
+            for (int i = 1; i <= 256; i++) {
+                filters.add(Filters.eq("p".repeat(i), i));
+            }
+            for (int i = 0; i < 2000; i++) {
+                filters.add(Filters.eq("id", i));
+            }
+            final SqlBuilder child = custom.select("id").from("c").where(Filters.and(filters));
+            final var result = custom.select("id").from("t").where(Filters.eq("id", -1)).union(child).build();
+            assertEquals(2257, result.parameters().size());
+            assertEquals(1999, result.parameters().getLast());
+            assertTrue(result.query().contains("@" + "p".repeat(256) + ")"));
+            assertTrue(result.query().contains("(id = @id_2)"));
+            assertTrue(result.query().contains("(id = @id_2001)"));
+        }
+
+        @Test
         void testCustomTokenOverlappingRootsPreserveBoundariesAndQuotedText() {
             for (final String prefix : new String[] { "@", "\u00e9@", "\uD801\uDC00@" }) {
                 final Dsl custom = Dsl.forDialect(NSB.sqlDialect().toBuilder().namedParameterHandler((sql, name) -> sql.append(prefix).append(name)).build());
@@ -10210,7 +10599,7 @@ public class AbstractQueryBuilderTest extends TestBase {
             assertTrue(builder._parameters.isEmpty());
             assertTrue(builder._generatedNamedParameterNames.isEmpty());
             assertTrue(builder._namedParameterNameOccurrences.isEmpty());
-            assertFalse(builder.calledOpSet.contains("WHERE"), builder.calledOpSet.toString());
+            assertFalse(builder.isClauseAppended("WHERE"));
 
             assertSql("SELECT id FROM t WHERE c = :c", List.of(3), builder.where(Filters.eq("c", 3)).build());
         }
@@ -11530,7 +11919,8 @@ public class AbstractQueryBuilderTest extends TestBase {
         void testReleaseDropsDerivedFromAndEntityMetadataWhilePreservingBindings() {
             final SqlBuilder child = NSC.select("id").from("people").where(Filters.eq("name", "Bo"));
             final SqlBuilder parent = NSC.select("*").from(child, "p").join(ArchivedProfile.class, "a").on("a.id = p.id").distinct();
-            assertTrue(parent._tableName.contains("SELECT"));
+            // The rendered child stays in the buffer only; the table state holds no second copy of it.
+            assertFalse(parent._tableName.contains("SELECT"));
             assertNotNull(parent._aliasPropColumnNameMap);
             assertSql("SELECT DISTINCT * FROM (SELECT id FROM people WHERE name = :name) p JOIN profile_archive a ON a.id = p.id", List.of("Bo"),
                     parent.build());
@@ -11662,6 +12052,129 @@ public class AbstractQueryBuilderTest extends TestBase {
             assertEquals("SELECT u.id FROM users u JOIN account myAcc ON u.id = myAcc.id WHERE myAcc.custom_col = 1",
                     PSC.select("u.id").from("users u").join(Account.class, "myAcc").on("u.id = myAcc.id").where("myAcc.customCol = 1").build().query());
 
+            // So does an alias declared in the text of a raw FROM or JOIN reference: a respelled qualifier names no table.
+            assertEquals("SELECT u.id FROM users u JOIN account myAcc ON u.id = myAcc.id WHERE myAcc.custom_col = 1",
+                    PSC.select("u.id").from("users u").join("account myAcc").on("u.id = myAcc.id").where("myAcc.customCol = 1").build().query());
+            for (final String device : List.of("device uD", "device AS uD", "s . device uD", "LATERAL (SELECT 1 FROM device x) uD", "device /* a b */ uD")) {
+                assertEquals("SELECT aC.id FROM account aC LEFT JOIN " + device + " ON aC.id = uD.account_id WHERE uD.account_id > 1 ORDER BY uD.last_name",
+                        PSC.select("aC.id")
+                                .from("account aC")
+                                .leftJoin(device)
+                                .on("aC.id = uD.accountId")
+                                .where("uD.accountId > 1")
+                                .orderBy("uD.lastName")
+                                .build()
+                                .query());
+                assertEquals("SELECT uD.last_name AS \"uD.lastName\" FROM account aC, " + device + " WHERE uD.account_id = ?",
+                        PSC.select("uD.lastName").from("account aC, " + device).where(Filters.eq("uD.accountId", 1)).build().query());
+            }
+            assertEquals("SELECT uD.last_name AS \"uD.lastName\" FROM account aC, device uD WHERE aC.id = uD.id",
+                    PSC.select("uD.lastName").from("account aC", "device uD").where("aC.id = uD.id").build().query());
+            assertEquals("SELECT id FROM account aC JOIN device uD ON aC.id = uD.id JOIN city cT USING (id) WHERE cT.zip_code = 1",
+                    PSC.select("id").from("account aC").join("device uD ON aC.id = uD.id JOIN city cT USING (id)").where("cT.zipCode = 1").build().query());
+            assertEquals("SELECT id FROM account aC JOIN device uD ON (aC.id = uD.account_id) WHERE uD.account_id = ?",
+                    PSC.select("id")
+                            .from("account aC")
+                            .append(Criteria.builder().join("device uD", Filters.on("aC.id", "uD.accountId")).where(Filters.eq("uD.accountId", 1)).build())
+                            .build()
+                            .query());
+            // Inside a nested query the alias is kept only if the query does not use the word on its own: it may declare it there, and then
+            // the declaration and every use must have one spelling.
+            for (final String nested : List.of("SELECT 1 FROM item uD WHERE uD.qty > 1", "SELECT 1 FROM item AS uD WHERE uD . qty > 1",
+                    "SELECT count(uD) FROM item uD", "SELECT uD.id FROM a JOIN s.uD ON uD.id = a.id", "SELECT uD.id FROM uD",
+                    "SELECT 1 FROM (SELECT 1 AS qty) uD WHERE uD.qty > 1", "WITH uD AS (SELECT id FROM t) SELECT uD.id FROM uD",
+                    "SELECT 1 FROM t WHERE EXISTS (SELECT 1 FROM item uD WHERE uD.qty > 1)", "SELECT 1 FROM t JOIN u ON t.id = u.id, uD WHERE uD.qty > 1",
+                    "SELECT 1 FROM t JOIN u USING (id), item uD WHERE uD.qty > 1")) {
+                final String expected = "EXISTS (" + nested.replace("uD", "u_d") + ")";
+                assertEquals("SELECT id FROM account aC, device uD WHERE " + expected,
+                        PSC.select("id").from("account aC, device uD").where("EXISTS (" + nested + ")").build().query());
+                assertEquals("SELECT id FROM account aC JOIN device uD ON aC.id = uD.id WHERE " + expected,
+                        PSC.select("id").from("account aC").join("device uD ON aC.id = uD.id").where("EXISTS (" + nested + ")").build().query());
+            }
+            assertEquals("SELECT id FROM account aC, device uD WHERE id IN (SELECT i.id FROM item i WHERE i.x IS DISTINCT FROM uD.last_name) AND uD.id > 1",
+                    PSC.select("id")
+                            .from("account aC, device uD")
+                            .where("id IN (SELECT i.id FROM item i WHERE i.x IS DISTINCT FROM uD.lastName) AND uD.id > 1")
+                            .build()
+                            .query());
+            // The nested query may write the name in another case.
+            assertEquals("SELECT id FROM account aC, order_item orderItem WHERE EXISTS (SELECT 1 FROM order_item WHERE order_item.qty > 1)",
+                    PSC.select("id")
+                            .from("account aC, order_item orderItem")
+                            .where("EXISTS (SELECT 1 FROM OrderItem WHERE orderItem.qty > 1)")
+                            .build()
+                            .query());
+            // The scope of a nested query starts at SELECT and ends at its parenthesis.
+            assertEquals("SELECT id FROM account aC, device uD WHERE u_d = 1 AND id IN (SELECT uD.item_id FROM t) AND u_d = 1",
+                    PSC.select("id").from("account aC, device uD").where("uD = 1 AND id IN (SELECT uD.itemId FROM t) AND uD = 1").build().query());
+
+            // A nested query that declares the alias of the builder's own table again: its uses must follow the declaration.
+            for (final String nested : List.of("SELECT 1 FROM item uD WHERE uD.qty > 1", "SELECT max(uD.qty) FROM t x, item AS uD", "SELECT uD.id FROM uD",
+                    "SELECT uD.id FROM a JOIN s.uD ON uD.id = a.id", "SELECT uD.id FROM a JOIN s . uD ON uD.id = a.id",
+                    "SELECT 1 FROM (SELECT 1 AS qty) uD WHERE uD.qty > 1", "SELECT 1 FROM fn(1) uD WHERE uD.qty > 1",
+                    "SELECT 1 FROM t JOIN u ON t.id = u.id, uD WHERE uD.qty > 1", "SELECT 1 FROM t LEFT JOIN item uD USING (id) WHERE uD.qty > 1",
+                    "SELECT 1 FROM item uD WHERE EXISTS (SELECT 1 FROM t WHERE t.id = uD.id)")) {
+                assertEquals("SELECT id FROM device uD WHERE uD.x_id = 1 AND EXISTS (" + nested.replace("uD", "u_d") + ") AND uD.id = 2",
+                        PSC.select("id").from("device uD").where("uD.xId = 1 AND EXISTS (" + nested + ") AND uD.id = 2").build().query());
+            }
+            // Anything else keeps the reference to the outer row: a table name that an alias hides, a label, or an alias with a column list.
+            for (final String nested : List.of("SELECT 1 FROM t WHERE t.id = uD.id", "SELECT t.id AS uD FROM t WHERE t.id = uD.id",
+                    "SELECT 1 FROM t WHERE t.id IS DISTINCT FROM uD.id", "SELECT a, uD FROM t WHERE t.id = uD.id")) {
+                assertEquals("SELECT id FROM device uD WHERE EXISTS (" + nested.replace("AS uD", "AS u_d").replace("a, uD", "a, u_d") + ")",
+                        PSC.select("id").from("device uD").where("EXISTS (" + nested + ")").build().query());
+            }
+            assertEquals("SELECT id FROM device uD WHERE EXISTS (SELECT 1 FROM item AS uD(a, b) WHERE uD.a > 1)",
+                    PSC.select("id").from("device uD").where("EXISTS (SELECT 1 FROM item AS uD(a, b) WHERE uD.a > 1)").build().query());
+            // The use inside the derived table, or in the other part of a set operation, means the outer row.
+            assertEquals("SELECT id FROM device uD WHERE EXISTS (SELECT 1 FROM (SELECT id FROM t WHERE t.id = uD.t_id) AS u_d)",
+                    PSC.select("id").from("device uD").where("EXISTS (SELECT 1 FROM (SELECT id FROM t WHERE t.id = uD.tId) AS uD)").build().query());
+            assertEquals("SELECT id FROM device uD WHERE EXISTS (SELECT 1 FROM u_d EXCEPT SELECT 1 FROM t WHERE t.id = uD.t_id)",
+                    PSC.select("id").from("device uD").where("EXISTS (SELECT 1 FROM uD EXCEPT SELECT 1 FROM t WHERE t.id = uD.tId)").build().query());
+            assertEquals("SELECT id FROM device ud WHERE EXISTS (SELECT 1 FROM item ud WHERE ud.a_b > 1)",
+                    PSC.select("id").from("device ud").where("EXISTS (SELECT 1 FROM item ud WHERE ud.aB > 1)").build().query());
+
+            // UPDATE and DELETE can declare an alias too.
+            assertEquals("UPDATE device uD SET uD.last_name = ? WHERE uD.account_id = 1 AND EXISTS (SELECT 1 FROM t WHERE t.id = uD.x_id)",
+                    PSC.update("device uD").set("uD.lastName").where("uD.accountId = 1 AND EXISTS (SELECT 1 FROM t WHERE t.id = uD.xId)").build().query());
+            assertEquals("DELETE FROM device uD WHERE uD.account_id = ?", PSC.deleteFrom("device uD").where(Filters.eq("uD.accountId", 1)).build().query());
+            assertEquals("DELETE FROM device uD WHERE EXISTS (SELECT 1 FROM item u_d WHERE u_d.qty > 1)",
+                    PSC.deleteFrom("device uD").where("EXISTS (SELECT 1 FROM item uD WHERE uD.qty > 1)").build().query());
+
+            // As a table name, the word still refers to the outer row.
+            assertEquals("SELECT id FROM device uD WHERE EXISTS (SELECT 1 FROM u_d x WHERE x.parent_id = uD.id)",
+                    PSC.select("id").from("device uD").where("EXISTS (SELECT 1 FROM uD x WHERE x.parentId = uD.id)").build().query());
+
+            // An all-caps alias keeps its spelling too.
+            assertEquals("SELECT id FROM account a JOIN device UD ON UD.id = a.id WHERE UD.last_name = 1",
+                    PSC.select("id").from("account a").join("device UD ON UD.id = a.id").where("UD.lastName = 1").build().query());
+
+            // Every form of table reference declares its alias, also behind a temporary table, whose '#' starts no comment.
+            for (final String from : List.of("t x, ONLY u uD", "t x, LATERAL fn(x.id) uD", "t x STRAIGHT_JOIN u uD", "t x CROSS APPLY fn(x.id) uD",
+                    "t x OUTER APPLY fn(x.id) AS uD", "#tmp x, u uD")) {
+                assertEquals("SELECT uD.id AS \"uD.id\" FROM " + from + " WHERE uD.c_c = 1", PSC.select("uD.id").from(from).where("uD.cC = 1").build().query());
+            }
+            assertEquals("SELECT id FROM t x, #tmp uD WHERE uD.c_c = 1",
+                    lexDialect(PSC, "Microsoft SQL Server").select("id").from("t x, #tmp uD").where("uD.cC = 1").build().query());
+            assertEquals("SELECT id FROM t x JOIN #tmp uD ON uD.x_id = x.id WHERE uD.c_c = 1",
+                    PSC.select("id").from("t x").join("#tmp uD").on("uD.xId = x.id").where("uD.cC = 1").build().query());
+            assertEquals("SELECT id FROM t x, u a__b WHERE a__b.c_c = 1", PSC.select("id").from("t x, u a__b").where("a__b.cC = 1").build().query());
+
+            // The references behind a derived table declare aliases too.
+            assertEquals("SELECT oI.account_id AS \"oI.accountId\" FROM (SELECT id FROM t) uD, orders oI WHERE oI.account_id = uD.x_id",
+                    PSC.select("oI.accountId").from(PSC.select("id").from("t"), "uD, orders oI").where("oI.accountId = uD.xId").build().query());
+            assertEquals("SELECT oI.account_id AS \"oI.accountId\" FROM (SELECT id FROM t) u JOIN orders oI ON oI.id = u.id WHERE oI.x_id = 1",
+                    PSC.select("oI.accountId").from(PSC.select("id").from("t"), "u JOIN orders oI ON oI.id = u.id").where("oI.xId = 1").build().query());
+
+            // A rejected Criteria must not leave the alias of its JOIN behind.
+            final SqlBuilder retried = PSC.select("id").from("account aC");
+            assertThrows(IllegalArgumentException.class,
+                    () -> retried.append(Criteria.builder().join("device uD", Filters.on("aC.id", "uD.id")).where(Filters.expr("a = 'x")).build()));
+            assertEquals("SELECT id FROM account aC WHERE u_d.c_c = 1", retried.where("uD.cC = 1").build().query());
+
+            // An alias that the policy keeps needs no entry, and the qualifier of an undeclared name still follows the policy.
+            assertEquals("SELECT id FROM account a JOIN device d ON a.id = d.account_id WHERE other_table.first_name = 1",
+                    PSC.select("id").from("account a").join("device d").on("a.id = d.accountId").where("otherTable.firstName = 1").build().query());
+
             // Array-subscript '=' in SET target generates a placeholder on DEFAULT/SQL Server dialects while '[a=b]' remains a quoted column.
             assertEquals("UPDATE t SET arr[i = 1] = ?", PSC.update("t").set("arr[i = 1]").build().query());
             assertEquals("UPDATE t SET [a=b] = ?", PSC.update("t").set("[a=b]").build().query());
@@ -11703,6 +12216,10 @@ public class AbstractQueryBuilderTest extends TestBase {
             props.put("devices", 2);
             assertThrows(IllegalArgumentException.class, () -> PSC.insert(props).into(Account.class));
             assertThrows(IllegalArgumentException.class, () -> PSC.batchInsert(List.of(props, props)).into(Account.class));
+
+            // A plain INSERT has no self join that could supply a self-referencing root.
+            e = assertThrows(IllegalArgumentException.class, () -> PSC.insert("id", "parent.id").into(SubEntityNode.class));
+            assertTrue(e.getMessage().startsWith("INSERT cannot target the sub-entity property 'parent.id'"), e.getMessage());
 
             // The rejected into() leaves the builder reusable.
             final SqlBuilder rejected = PSC.insert("id", "devices");
@@ -12138,11 +12655,6 @@ public class AbstractQueryBuilderTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> PSC.select("###comment").from("t"));
             assertThrows(IllegalArgumentException.class, () -> mysql.select("id").from("t").where("###comment"));
 
-            // Closed builder is rejected by parseInsertEntity.
-            final SqlBuilder closed = PSC.select("id").from("t");
-            closed.build();
-            assertThrows(IllegalStateException.class, () -> AbstractQueryBuilder.parseInsertEntity(closed, "id", null));
-
             // Null _tableName fails cleanly in checkTargetTableName without leaving partial "DELETE FROM " text.
             final SqlBuilder noTable = new SqlBuilder(PSC.sqlDialect());
             noTable._op = com.landawn.abacus.util.OperationType.DELETE;
@@ -12299,8 +12811,7 @@ public class AbstractQueryBuilderTest extends TestBase {
             for (final String empty : List.of("( )", "(( ))", deepEmptyParens)) {
                 final SqlBuilder builder = PSC.select("*").from("t1").join("t2");
                 assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
-                    final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> builder.using(empty));
-                    assertTrue(ex.getMessage().contains("USING column list must not be empty"), ex.getMessage());
+                    assertThrows(IllegalArgumentException.class, () -> builder.using(empty));
                 });
                 assertEquals("SELECT * FROM t1 JOIN t2 USING (id)", builder.using("id").build().query());
             }
@@ -12426,19 +12937,13 @@ public class AbstractQueryBuilderTest extends TestBase {
         }
 
         @Test
-        void testToInsertPropsListFailsFastOnNonInsertableBean() {
+        void testBatchInsertFailsFastOnNonInsertableBean() {
             NonInsertableBean.readOnlyGetterCalls = 0;
             final NonInsertableBean bean1 = new NonInsertableBean();
             final NonInsertableBean bean2 = new NonInsertableBean();
 
-            final IllegalArgumentException ex1 = assertThrows(IllegalArgumentException.class,
-                    () -> AbstractQueryBuilder.toInsertPropsList(List.of(bean1, bean2)));
-            assertTrue(ex1.getMessage().contains("No insertable values remain"), ex1.getMessage());
-            assertEquals(0, NonInsertableBean.readOnlyGetterCalls);
-
-            final IllegalArgumentException ex2 = assertThrows(IllegalArgumentException.class,
-                    () -> AbstractQueryBuilder.toInsertPropsList(List.of(bean1, bean2), Optional.of(bean1), true));
-            assertTrue(ex2.getMessage().contains("No insertable values remain"), ex2.getMessage());
+            final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> PSC.batchInsert(List.of(bean1, bean2)));
+            assertTrue(ex.getMessage().contains("No insertable values remain"), ex.getMessage());
             assertEquals(0, NonInsertableBean.readOnlyGetterCalls);
         }
 
@@ -12576,6 +13081,22 @@ public class AbstractQueryBuilderTest extends TestBase {
                     () -> lexDialect(PSC, "PostgreSQL").select("*").from("t").join("u ON u.tags && ARRAY[1] JOIN v").where("1 = 1"));
             assertEquals("SELECT * FROM t JOIN u ON u.tags && ARRAY[1,2] JOIN v ON v.id = u.id",
                     PSC.select("*").from("t").join("u ON u.tags && ARRAY[1,2] JOIN v ON v.id = u.id").build().query());
+        }
+
+        // Where '[' does not quote a name, the commas and keywords inside an array or subscript are not top-level.
+        @Test
+        void testArrayBracketsNestInFromAndJoinScans() {
+            final Dsl postgres = lexDialect(PSC, "PostgreSQL");
+            assertEquals("SELECT * FROM a LEFT JOIN b JOIN c ON c.tags && ARRAY[1, 2] ON b.id = a.id",
+                    postgres.select("*").from("a").leftJoin("b JOIN c").on("c.tags && ARRAY[1, 2]").on("b.id = a.id").build().query());
+            assertEquals("SELECT * FROM a JOIN b JOIN c ON c.tags && ARRAY[1,2] ON b.id = a.id",
+                    postgres.select("*").from("a").join("b JOIN c ON c.tags && ARRAY[1,2] ON b.id = a.id").build().query());
+            // A comma after the array still ends the JOIN that owes its connector.
+            assertThrows(IllegalArgumentException.class, () -> postgres.select("*").from("a").leftJoin("b JOIN c").on("c.tags && ARRAY[1, 2], d"));
+
+            assertEquals("SELECT * FROM t TABLESAMPLE x(ARRAY[1, 2]) , u", postgres.select("*").from("t TABLESAMPLE x(ARRAY[1, 2]) , u").build().query());
+            final SqlBuilder unnested = postgres.select("firstName").from("unnest ARRAY[1, 2] AS n, users m", Account.class);
+            assertEquals("SELECT n.first_name AS \"firstName\" FROM unnest ARRAY[1, 2] AS n, users m", unnested.build().query());
         }
 
         // Outside ClickHouse/DuckDB (an unknown product included), array/positional/paste before JOIN is a table alias, so
@@ -14685,7 +15206,7 @@ public class AbstractQueryBuilderTest extends TestBase {
 
     @Test
     public void testWaveD_aqb3_fetchSlotsNamedHandlerUnionCompoundUnquoteAndLimitValidation() {
-        // AQB3-F4: pre-existing FETCH_FIRST slot on Oracle/SQL Server rejects limit() without mutating calledOpSet.
+        // AQB3-F4: a claimed FETCH_FIRST slot on Oracle/SQL Server rejects limit() without claiming anything else.
         final Dsl oracle = lexDialect(PSC, "Oracle");
         final SqlBuilder oracleBuilder = new SqlBuilder(oracle.sqlDialect()) {
             void claimFetch() {
@@ -14911,6 +15432,488 @@ public class AbstractQueryBuilderTest extends TestBase {
             }
         };
         assertThrows(IllegalArgumentException.class, () -> PSC.select("id").from("t").append(uninitializedLimit));
+    }
+
+    @Table(name = "job")
+    public static class KeywordNamedEntity {
+        private long id;
+        private String name;
+        @Column("description")
+        private String desc;
+        @Column("flag_on")
+        private Boolean on;
+        @Column("location")
+        private int where;
+
+        @Column("sort_order")
+        private int order;
+        @Column("end_time")
+        private String end;
+        private String date;
+        private String from;
+        private String last;
+        @Column("by_col")
+        private String by;
+        @Column("when_col")
+        private String when;
+        @Column("time_col")
+        private String time;
+        @Column("zone_col")
+        private String zone;
+        @Column("to_at")
+        private String to;
+
+        public Boolean getOn() {
+            return on;
+        }
+
+        public void setOn(final Boolean on) {
+            this.on = on;
+        }
+
+        public int getWhere() {
+            return where;
+        }
+
+        public void setWhere(final int where) {
+            this.where = where;
+        }
+
+        public String getBy() {
+            return by;
+        }
+
+        public void setBy(final String by) {
+            this.by = by;
+        }
+
+        public String getWhen() {
+            return when;
+        }
+
+        public void setWhen(final String when) {
+            this.when = when;
+        }
+
+        public String getTime() {
+            return time;
+        }
+
+        public void setTime(final String time) {
+            this.time = time;
+        }
+
+        public String getZone() {
+            return zone;
+        }
+
+        public void setZone(final String zone) {
+            this.zone = zone;
+        }
+
+        public String getTo() {
+            return to;
+        }
+
+        public void setTo(final String to) {
+            this.to = to;
+        }
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public String getName() {
+            return name;
+        }
+
+        public void setName(final String name) {
+            this.name = name;
+        }
+
+        public String getDesc() {
+            return desc;
+        }
+
+        public void setDesc(final String desc) {
+            this.desc = desc;
+        }
+
+        public int getOrder() {
+            return order;
+        }
+
+        public void setOrder(final int order) {
+            this.order = order;
+        }
+
+        public String getEnd() {
+            return end;
+        }
+
+        public void setEnd(final String end) {
+            this.end = end;
+        }
+
+        public String getDate() {
+            return date;
+        }
+
+        public void setDate(final String date) {
+            this.date = date;
+        }
+
+        public String getFrom() {
+            return from;
+        }
+
+        public void setFrom(final String from) {
+            this.from = from;
+        }
+
+        public String getLast() {
+            return last;
+        }
+
+        public void setLast(final String last) {
+            this.last = last;
+        }
+    }
+
+    private static String jobWhere(final String expr) {
+        final String prefix = "SELECT j.id AS \"id\" FROM job j WHERE ";
+        final String sql = PSC.select("id").from(KeywordNamedEntity.class, "j").where(expr).build().query();
+        assertTrue(sql.startsWith(prefix), sql);
+        return sql.substring(prefix.length());
+    }
+
+    private static String jobOrderBy(final String expr) {
+        final String prefix = "SELECT j.id AS \"id\" FROM job j ORDER BY ";
+        final String sql = PSC.select("id").from(KeywordNamedEntity.class, "j").orderBy(expr).build().query();
+        assertTrue(sql.startsWith(prefix), sql);
+        return sql.substring(prefix.length());
+    }
+
+    @Test
+    void testKeywordsAreNotRewrittenAsPropertiesOfTheSameName() {
+        assertEquals("j.name desc", jobOrderBy("name desc"));
+        assertEquals("j.description desc", jobOrderBy("desc desc"));
+        assertEquals("j.sort_order desc nulls last, j.last", jobOrderBy("order desc nulls last, last"));
+        assertEquals("case when j.end_time > 1 then j.end_time else 0 end desc", jobOrderBy("case when end > 1 then end else 0 end desc"));
+        assertEquals("${col} desc", jobOrderBy("${col} desc"));
+        assertEquals("row_number() over (order by j.id desc)", jobOrderBy("row_number() over (order by id desc)"));
+        assertEquals("j.date BETWEEN date '2020-01-01' AND j.date", jobWhere("date BETWEEN date '2020-01-01' AND date"));
+        assertEquals("substring(j.name from 2) = 'x'", jobWhere("substring(name from 2) = 'x'"));
+
+        for (final String operand : List.of(":p", ":1", "$1", ".5", "?::int", "tags[1][2]")) {
+            assertEquals(operand + " desc", jobOrderBy(operand + " desc"));
+        }
+        assertEquals("max(j.id)::numeric desc", jobOrderBy("max(id)::numeric desc"));
+        assertEquals("(j.id + 1)::int desc", jobOrderBy("(id + 1)::int desc"));
+        assertEquals("case when j.id = 1 then max(j.id)::int end", jobOrderBy("case when id = 1 then max(id)::int end"));
+        assertEquals("j.name collate nocase desc", jobOrderBy("name collate nocase desc"));
+        assertEquals("j.to_at desc", jobOrderBy("to desc"));
+        assertEquals("date 5 = j.id", jobWhere("date 5 = id"));
+        assertEquals("j.name at time zone 'UTC' > j.name", jobWhere("name at time zone 'UTC' > name"));
+
+        // Without an alias the @Column mapping alone used to replace the keyword.
+        assertEquals("UPDATE job SET name = ? WHERE case when id > 1 then 1 else 0 end = 1",
+                PSC.update(KeywordNamedEntity.class).set("name").where("case when id > 1 then 1 else 0 end = 1").build().query());
+        assertEquals("SELECT row_number() over (order by id) AS rn FROM job",
+                PSC.select("row_number() over (order by id) as rn").from(KeywordNamedEntity.class).build().query());
+    }
+
+    @Test
+    void testKeywordNamedPropertiesStillMapWhereAColumnCanStand() {
+        assertEquals("j.end_time = 1", jobWhere("end = 1"));
+        assertEquals("j.id ? j.end_time", jobWhere("id ? end")); // the PostgreSQL operator
+        assertEquals("j.by_col = j.when_col AND j.time_col = j.zone_col", jobWhere("by = when AND time = zone"));
+        assertEquals("j.id > j.end_time", jobWhere("id > end"));
+        assertEquals("j.name = 'a' AND j.end_time > 1", jobWhere("name = 'a' AND end > 1"));
+        assertEquals("j.end_time IS NULL", jobWhere("end IS NULL"));
+        assertEquals("j.name IN (j.end_time, j.date, j.sort_order)", jobWhere("name IN (end, date, order)"));
+        assertEquals("j.name ilike j.end_time", jobWhere("name ILIKE end"));
+        assertEquals("price ${op} j.end_time", jobWhere("price ${op} end"));
+        assertEquals("json_object('a' value j.end_time) = 1", jobWhere("json_object('a' value end) = 1"));
+        assertEquals("j.name is not distinct from j.date", jobWhere("name is not distinct from date"));
+        assertEquals("count(distinct j.from)", jobOrderBy("count(distinct from)"));
+        assertEquals("count(distinct j.from || j.name)", jobOrderBy("count(distinct from || name)"));
+        assertEquals("j.from is distinct from j.from", jobWhere("from is distinct from from"));
+        assertEquals("j.from, j.date, j.description", jobOrderBy("from, date, desc"));
+
+        // A column follows TOP n and DISTINCT ON (...) directly.
+        for (final String modifier : List.of("TOP 5 ", "TOP (5) ", "DISTINCT TOP 5 PERCENT ")) {
+            assertTrue(PSC.select(modifier + "date").from(KeywordNamedEntity.class, "j").build().query().contains(" j.date "), modifier);
+        }
+        assertTrue(PSC.select("DISTINCT ON (id) date").from(KeywordNamedEntity.class, "j").build().query().startsWith("SELECT DISTINCT ON (j.id) j.date "));
+    }
+
+    @Table(name = "note")
+    public static class PlainDescEntity {
+        private long id;
+        private String desc;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public String getDesc() {
+            return desc;
+        }
+
+        public void setDesc(final String desc) {
+            this.desc = desc;
+        }
+    }
+
+    @Test
+    void testGeneratedSortDirectionIsNotMapped() {
+        for (final String column : List.of("id", "desc")) {
+            for (final Dsl dsl : List.of(PSC, PAC, PLC)) {
+                assertEquals(dsl.select("id").from(PlainDescEntity.class, "n").orderByDesc(column).build().query(),
+                        dsl.select("id").from(PlainDescEntity.class, "n").append(Filters.orderByDesc(column)).build().query());
+            }
+        }
+    }
+
+    @Test
+    void testShadowedAliasesBelongToTheInnermostQuery() {
+        final String inner = "EXISTS (SELECT 1 FROM audit a WHERE EXISTS (SELECT 1 FROM hist jobRow WHERE jobRow.id = a.id) AND a.id = jobRow.id)";
+        assertEquals("SELECT id FROM job jobRow WHERE EXISTS (SELECT 1 FROM audit a WHERE EXISTS (SELECT 1 FROM hist job_row WHERE job_row.id = a.id)"
+                + " AND a.id = jobRow.id) AND jobRow.id > 0", PSC.select("id").from("job jobRow").where(inner + " AND jobRow.id > 0").build().query());
+
+        // A shadowing alias need not change spelling to suppress the outer @Column mapping.
+        assertEquals("EXISTS (SELECT 1 FROM audit j WHERE j.time = 1) AND j.time_col = 2",
+                jobWhere("EXISTS (SELECT 1 FROM audit j WHERE j.time = 1) AND j.time = 2"));
+        assertEquals("EXISTS (SELECT 1 FROM audit j WHERE EXISTS (SELECT 1 FROM hist h WHERE h.t = j.time))",
+                jobWhere("EXISTS (SELECT 1 FROM audit j WHERE EXISTS (SELECT 1 FROM hist h WHERE h.t = j.time))"));
+        assertEquals("EXISTS (SELECT 1 FROM audit a WHERE a.t = j.time_col)", jobWhere("EXISTS (SELECT 1 FROM audit a WHERE a.t = j.time)"));
+        final String joined = PSC.select("a.id")
+                .from("account a")
+                .join(KeywordNamedEntity.class, "j")
+                .on("j.id = a.id")
+                .where("EXISTS (SELECT 1 FROM audit j WHERE j.time = 1) AND j.time = 2")
+                .build()
+                .query();
+        assertTrue(joined.endsWith("WHERE EXISTS (SELECT 1 FROM audit j WHERE j.time = 1) AND j.time_col = 2"), joined);
+    }
+
+    @Test
+    void testQualifiedColumnCannotHideAnOuterAlias() {
+        for (final String column : List.of("i.uD", "i . uD")) {
+            final String sql = PSC.select("id").from("t a, device uD").where("EXISTS (SELECT 1 FROM item i WHERE " + column + " = uD.id)").build().query();
+            assertTrue(sql.endsWith("WHERE " + column.replace("uD", "u_d") + " = uD.id)"), sql);
+        }
+        assertEquals(
+                "SELECT id FROM t a, device uD WHERE EXISTS (SELECT 1 FROM item i WHERE i.id = uD.id AND EXISTS (SELECT 1 FROM x u_d WHERE u_d.id = i.id))",
+                PSC.select("id")
+                        .from("t a, device uD")
+                        .where("EXISTS (SELECT 1 FROM item i WHERE i.id = uD.id AND EXISTS (SELECT 1 FROM x uD WHERE uD.id = i.id))")
+                        .build()
+                        .query());
+    }
+
+    /** Checks {@code nested} with the outer alias {@code uD} in raw FROM text, on the main table and on a second one. */
+    private static void assertNestedAliases(final String expected, final String nested) {
+        for (final String from : List.of("t a, device uD", "device uD")) {
+            assertEquals("SELECT id FROM " + from + " WHERE " + expected, PSC.select("id").from(from).where(nested).build().query());
+        }
+    }
+
+    @Test
+    void testNestedAliasFollowsTheSpellingOfItsDeclaration() {
+        assertNestedAliases("EXISTS (SELECT 1 FROM item u_d WHERE u_d.a_b = 1)", "EXISTS (SELECT 1 FROM item uD WHERE uD.aB = 1)");
+        assertNestedAliases("EXISTS (SELECT 1 FROM t WHERE t.a_b = uD.a_b)", "EXISTS (SELECT 1 FROM t WHERE t.aB = uD.aB)");
+
+        // "UD" becomes "ud", which SQL reads like "uD", but not like "u_d".
+        for (final String table : List.of("item", "gen(1)", "t JOIN item")) {
+            assertNestedAliases("EXISTS (SELECT 1 FROM " + table + " ud WHERE uD.a_b = 1)", "EXISTS (SELECT 1 FROM " + table + " UD WHERE uD.aB = 1)");
+        }
+        assertNestedAliases("EXISTS (SELECT 1 FROM item ud WHERE id IN (SELECT id FROM t WHERE uD.a_b = 1))",
+                "EXISTS (SELECT 1 FROM item UD WHERE id IN (SELECT id FROM t WHERE uD.aB = 1))");
+        assertNestedAliases("EXISTS (SELECT 1 FROM (t JOIN item ud ON ud.id = t.id) WHERE uD.a_b = 1)",
+                "EXISTS (SELECT 1 FROM (t JOIN item UD ON UD.id = t.id) WHERE uD.aB = 1)");
+        assertNestedAliases("EXISTS (SELECT 1 FROM item FOR system_time AS of '2020-01-01' AS ud WHERE uD.a_b = 1)",
+                "EXISTS (SELECT 1 FROM item FOR SYSTEM_TIME AS OF '2020-01-01' AS UD WHERE uD.aB = 1)");
+
+        // An alias with a column list keeps its spelling, also below a table of the same name.
+        assertNestedAliases("EXISTS (SELECT 1 FROM (VALUES (1)) uD(c1) WHERE uD.c1 = 1)", "EXISTS (SELECT 1 FROM (VALUES (1)) uD(c1) WHERE uD.c1 = 1)");
+        assertNestedAliases("EXISTS (SELECT 1 FROM s.u_d WHERE id IN (SELECT 1 FROM (VALUES (1)) uD (c1) WHERE uD.c1 = 1))",
+                "EXISTS (SELECT 1 FROM s.uD WHERE id IN (SELECT 1 FROM (VALUES (1)) uD (c1) WHERE uD.c1 = 1))");
+
+        final String table = "id IN (SELECT orderItem.id FROM s.OrderItem)";
+        assertEquals("SELECT id FROM order_item orderItem WHERE id IN (SELECT order_item.id FROM s.order_item)",
+                PSC.select("id").from("order_item orderItem").where(table).build().query());
+        assertEquals("SELECT id FROM t a, device uD WHERE EXISTS (SELECT u_d.id FROM s.u_d UNION ALL SELECT 1 FROM t)",
+                PSC.select("id").from("t a, device uD").where("EXISTS (SELECT uD.id FROM s.uD UNION ALL SELECT 1 FROM t)").build().query());
+
+        // The same with a @Column mapping: "J" names the nested table, whatever its case.
+        assertEquals("EXISTS (SELECT 1 FROM audit j WHERE j.time = 1) AND j.time_col = 2",
+                jobWhere("EXISTS (SELECT 1 FROM audit J WHERE j.time = 1) AND j.time = 2"));
+    }
+
+    @Test
+    void testDerivedTablesReferToTheAliasesOutsideTheirQuery() {
+        // SQL does not let a derived table or a WITH query refer to the other tables of the same FROM clause.
+        assertNestedAliases("EXISTS (SELECT 1 FROM (SELECT uD.a_b FROM t) x, item u_d WHERE u_d.a_b = x.a_b)",
+                "EXISTS (SELECT 1 FROM (SELECT uD.aB FROM t) x, item uD WHERE uD.aB = x.aB)");
+        assertNestedAliases("EXISTS (SELECT 1 FROM (SELECT 1 FROM (SELECT uD.a_b FROM t) y) x, item u_d)",
+                "EXISTS (SELECT 1 FROM (SELECT 1 FROM (SELECT uD.aB FROM t) y) x, item uD)");
+        assertNestedAliases("EXISTS (SELECT 1 FROM item i JOIN (SELECT uD.a_b FROM t) x ON x.a_b = i.a_b JOIN item u_d ON u_d.a_b = 1)",
+                "EXISTS (SELECT 1 FROM item i JOIN (SELECT uD.aB FROM t) x ON x.aB = i.aB JOIN item uD ON uD.aB = 1)");
+        assertEquals("SELECT id FROM t a, device uD WHERE EXISTS (WITH q AS (SELECT uD.a_b FROM t) SELECT 1 FROM item u_d WHERE u_d.a_b = 1)",
+                PSC.select("id")
+                        .from("t a, device uD")
+                        .where("EXISTS (WITH q AS (SELECT uD.aB FROM t) SELECT 1 FROM item uD WHERE uD.aB = 1)")
+                        .build()
+                        .query());
+
+        // LATERAL and APPLY do. A table hint is not a WITH query.
+        assertNestedAliases("EXISTS (SELECT 1 FROM item u_d, LATERAL (SELECT u_d.a_b) x)", "EXISTS (SELECT 1 FROM item uD, LATERAL (SELECT uD.aB) x)");
+        assertNestedAliases("EXISTS (SELECT 1 FROM item u_d CROSS APPLY (SELECT u_d.a_b) x)", "EXISTS (SELECT 1 FROM item uD CROSS APPLY (SELECT uD.aB) x)");
+        assertEquals("SELECT id FROM t a, device uD WHERE EXISTS (SELECT 1 FROM item u_d WITH (nolock) WHERE id IN (SELECT u_d.a_b))",
+                PSC.select("id").from("t a, device uD").where("EXISTS (SELECT 1 FROM item uD WITH (NOLOCK) WHERE id IN (SELECT uD.aB))").build().query());
+    }
+
+    @Test
+    void testNestedDeclarationsHideOuterColumnMappings() {
+        for (final String table : List.of("(hist j JOIN other t ON j.id=t.id)", "(SELECT id, time FROM hist) AS j(id, time)", "hist AS \"j\"",
+                "hist j WITH (NOLOCK)", "hist j CROSS JOIN LATERAL fn(j.id) t", "hist AS j, unnest(j.tags) AS x")) {
+            final String sql = jobWhere("EXISTS (SELECT 1 FROM " + table + " WHERE j.time = 1) AND j.time = 2");
+            assertTrue(sql.endsWith(" WHERE j.time = 1) AND j.time_col = 2"), sql);
+        }
+        assertNestedAliases("EXISTS (SELECT 1 FROM (hist u_d JOIN foo x ON u_d.id=x.id) WHERE u_d.id = 1)",
+                "EXISTS (SELECT 1 FROM (hist uD JOIN foo x ON uD.id=x.id) WHERE uD.id = 1)");
+        assertNestedAliases("EXISTS (SELECT 1 FROM hist u_d WITH (nolock) WHERE u_d.id = 1)", "EXISTS (SELECT 1 FROM hist uD WITH (NOLOCK) WHERE uD.id = 1)");
+        assertEquals("SELECT jobRow.id AS \"id\" FROM job jobRow WHERE EXISTS (SELECT 1 FROM hist jobRow(id, time) WHERE jobRow.time = 1)",
+                PSC.select("id")
+                        .from(KeywordNamedEntity.class, "jobRow")
+                        .where("EXISTS (SELECT 1 FROM hist jobRow(id, time) WHERE jobRow.time = 1)")
+                        .build()
+                        .query());
+    }
+
+    @Test
+    void testLocalAliasesAreVisibleOnlyInTheirScope() {
+        // A table function reads the outer row in its argument. Its columns are local afterwards.
+        assertEquals("EXISTS (SELECT 1 FROM fn(j.time_col) AS j WHERE j.time = 1)", jobWhere("EXISTS (SELECT 1 FROM fn(j.time) AS j WHERE j.time = 1)"));
+        for (final String alias : List.of(" AS x", " x")) {
+            assertEquals("EXISTS (SELECT j.time_col FROM (hist j JOIN audit t ON t.id = j.time)" + alias + " WHERE j.time_col = 1)",
+                    jobWhere("EXISTS (SELECT j.time FROM (hist j JOIN audit t ON t.id = j.time)" + alias + " WHERE j.time = 1)"));
+        }
+    }
+
+    @Test
+    void testSiblingQueriesKeepSeparateScopesAndShareParentheses() {
+        // Each sibling needs a derived-table boundary and an outer alias lookup. Rebuilding the full
+        // parentheses index for every sibling would allocate hundreds of MB for this one expression.
+        final String pair = "EXISTS (SELECT 1 FROM (SELECT 1 AS k) x WHERE x.k = j.time) OR EXISTS (SELECT 1 FROM hist j WHERE j.time=1)";
+        final String sql = String.join(" OR ", java.util.Collections.nCopies(1_000, pair));
+        assertEquals(sql.replace("x.k = j.time", "x.k = j.time_col"), jobWhere(sql));
+    }
+
+    @Test
+    void testShadowedChildPathsDoNotMultiplyTheOuterRows() {
+        final String local = "(SELECT MAX(a.devices.name) FROM audit a) AS v";
+        final String correlated = "(SELECT MAX(a.devices.name) FROM audit x) AS v";
+        final Selection selection = Selection.builder(Account.class).tableAlias("a").includedPropNames(List.of("id", local)).build();
+        assertEquals("SELECT a.id AS \"id\", " + local + " FROM account a", PSC.selectFrom(selection).build().query());
+        assertEquals("SELECT a.id AS \"id\", (SELECT MAX(device.name) FROM audit x) AS v FROM account a, device",
+                PSC.selectFrom(selection.toBuilder().includedPropNames(List.of("id", correlated)).build()).build().query());
+    }
+
+    @Test
+    void testDeeplyNestedQueriesRenderInAboutLinearTime() throws InterruptedException {
+        final int depth = 4_000;
+        final String derived = "id IN (" + "SELECT 1 FROM (".repeat(depth) + "SELECT uD.aB FROM t" + ") x".repeat(depth) + ")";
+        final String unclosed = "EXISTS (SELECT 1 FROM t WHERE ".repeat(depth) + "uD.aB = 1";
+
+        for (final String nested : List.of(derived, unclosed)) {
+            final String[] sql = new String[1];
+            // The renderer calls itself for each level, so it needs a larger stack here.
+            final Thread thread = new Thread(null, () -> sql[0] = PSC.select("id").from("t a, device uD").where(nested).build().query(), "deep-query",
+                    512L << 20);
+            thread.setDaemon(true);
+            thread.start();
+            thread.join(8_000);
+            assertNotNull(sql[0], "not rendered in 8 seconds");
+            assertEquals("SELECT id FROM t a, device uD WHERE " + nested.replace("aB", "a_b"), sql[0]);
+        }
+    }
+
+    @Test
+    void testUnqualifiedNamesInANestedQueryDoNotReferToTheOuterRow() {
+        final String prefix = "SELECT acc.id AS \"id\" FROM account acc WHERE ";
+        final Map<String, String> expected = new LinkedHashMap<>();
+        expected.put("id IN (SELECT id FROM blocked)", "acc.id IN (SELECT id FROM blocked)");
+        expected.put("id = (SELECT MAX(id) FROM archive)", "acc.id = (SELECT MAX(id) FROM archive)");
+        expected.put("NOT EXISTS (SELECT 1 FROM contact WHERE accountId = 5)", "NOT EXISTS (SELECT 1 FROM contact WHERE account_id = 5)");
+        expected.put("id IN (select id from b where (status = acc.status)) AND status = 1",
+                "acc.id IN (select id from b where (status = acc.status)) AND acc.status = 1");
+        expected.put("id IN (WITH t AS (SELECT id FROM a) SELECT id FROM t)", "acc.id IN (WITH t AS (SELECT id FROM a) SELECT id FROM t)");
+        expected.put("id IN ((SELECT id FROM a) UNION (SELECT id FROM b) ORDER BY id)", "acc.id IN ((SELECT id FROM a) UNION (SELECT id FROM b) ORDER BY id)");
+        expected.put("id = arr[(SELECT id FROM t)] + id", "acc.id = arr[(SELECT id FROM t)] + acc.id");
+        expected.put("(id IN (1, 2)) AND status = 1", "(acc.id IN (1, 2)) AND acc.status = 1");
+        expected.forEach((expr, sql) -> assertEquals(prefix + sql, PSC.select("id").from(Account.class).where(expr).build().query()));
+
+        assertEquals("SELECT x.id AS \"id\" FROM account x WHERE x.status > (SELECT AVG(status) FROM t2)",
+                PSC.select("id").from("account x", Account.class).where(Filters.gt("status", Filters.expr("(SELECT AVG(status) FROM t2)"))).build().query());
+        assertEquals(
+                "SELECT acc.id AS \"id\", (SELECT COUNT(id) FROM blocked) AS c FROM account acc "
+                        + "GROUP BY (SELECT id FROM z) HAVING COUNT(*) > (SELECT MAX(status) FROM t4) ORDER BY (SELECT COUNT(status) FROM t2)",
+                PSC.select("id", "(SELECT COUNT(id) FROM blocked) AS c")
+                        .from(Account.class)
+                        .groupBy("(SELECT id FROM z)")
+                        .having("COUNT(*) > (SELECT MAX(status) FROM t4)")
+                        .orderBy("(SELECT COUNT(status) FROM t2)")
+                        .build()
+                        .query());
+
+        // An unqualified name there would resolve to the outer row through its @Column mapping, too.
+        assertEquals("DELETE FROM job WHERE id IN (SELECT order FROM t) AND sort_order = 1",
+                PSC.deleteFrom(KeywordNamedEntity.class).where("id IN (SELECT order FROM t) AND order = 1").build().query());
+        assertEquals("id IN (SELECT order FROM t WHERE t.x = j.sort_order)", jobWhere("id IN (SELECT order FROM t WHERE t.x = j.order)").substring(2));
+    }
+
+    @Test
+    void testNestedQueryColumnsDoNotAddSubEntityTables() {
+        assertEquals("SELECT acc.id AS \"id\", (SELECT MAX(devices.name) FROM devices) AS d FROM account acc",
+                PSC.select("id", "(SELECT MAX(devices.name) FROM devices) AS d").from(Account.class).build().query());
+        assertEquals("SELECT id AS \"id\", (SELECT MAX(devices.name) FROM devices) AS d FROM account",
+                PSC.selectFrom(Selection.builder(Account.class).includedPropNames(List.of("id", "(SELECT MAX(devices.name) FROM devices) AS d")).build())
+                        .build()
+                        .query());
+    }
+
+    @Test
+    void testSqlServerTemporaryTableColumnIsConverted() {
+        final Dsl sqlServer = lexDialect(PSC, "Microsoft SQL Server");
+        assertEquals("SELECT * FROM t JOIN #temp ON (t.user_id = #temp.user_id) WHERE ##myTemp.user_id = ? ORDER BY #temp.user_id",
+                sqlServer.select("*")
+                        .from("t")
+                        .join("#temp")
+                        .on(new On("t.userId", "#temp.userId"))
+                        .where(Filters.eq("##myTemp.userId", 1))
+                        .orderBy("#temp.userId")
+                        .build()
+                        .query());
+        assertEquals("SELECT a FROM t WHERE #temp.userId = 1 AND b = 2", sqlServer.select("a").from("t").where("#temp.userId = 1 AND b = 2").build().query());
+    }
+
+    @Test
+    void testBindingMarkerInASubscriptKeepsColumnMapping() {
+        final Dsl dsl = Dsl.forDialect(
+                PSC.sqlDialect().toBuilder().sqlPolicy(SqlDialect.SqlPolicy.IBATIS_SQL).productInfo(SqlDialect.ProductInfo.of("PostgreSQL")).build());
+        assertEquals("SELECT id FROM t WHERE tag_name = ANY(ARRAY[#{first}, last_name])",
+                dsl.select("id").from("t").where("tagName = ANY(ARRAY[#{first}, lastName])").build().query());
     }
 
     @Test

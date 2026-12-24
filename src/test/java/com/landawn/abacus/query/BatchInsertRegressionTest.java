@@ -210,15 +210,6 @@ public class BatchInsertRegressionTest {
     }
 
     @Test
-    void testProtectedConversionReturnsIndependentlyMutableMaps() {
-        final CompositeKey row = new CompositeKey(7, 0, "tenant");
-        final List<Map<String, Object>> result = AbstractQueryBuilder.toInsertPropsList(List.of(row, row));
-        result.getFirst().clear();
-        assertEquals(Map.of("localId", 0L, "label", "tenant"), result.getLast());
-        assertEquals("tenant", row.label);
-    }
-
-    @Test
     void testReadOnlyBatchRowsDistinguishNullValuesFromAbsentKeys() {
         final Map<String, Object> row = new LinkedHashMap<>();
         row.put("id", 1);

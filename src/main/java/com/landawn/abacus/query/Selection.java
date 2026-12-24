@@ -432,9 +432,11 @@ public final class Selection {
          * {@code "a"} and {@code "AS a"} qualify a column as {@code a.id}. A {@code null} or empty
          * string means no alias. A non-empty alias is validated when the selection is rendered and
          * must name one identifier after a single optional {@code AS}. Additional identifiers, column
-         * lists and table references cannot be used as column qualifiers. A bracketed identifier such as
-         * {@code AS [acct]} is allowed. Blank aliases, single quotes, double quotes, backticks, embedded
-         * line breaks and SQL comment tokens are rejected. CR, LF and NEL are rejected even in padding.
+         * lists and table references cannot be used as column qualifiers. As with
+         * {@link Dsl#selectFrom(Class, String)}, a delimited identifier such as {@code "\"Acct\""} or
+         * {@code AS [acct]} is allowed and qualifies the columns with its delimiters. Blank aliases, unquoted reserved
+         * keywords, single-quoted text, embedded line breaks and SQL comment tokens are rejected. CR, LF and NEL are
+         * rejected even in padding.
          *
          * <p><b>Usage Example</b></p>
          * <pre>{@code

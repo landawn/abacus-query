@@ -77,13 +77,6 @@ package com.landawn.abacus.query.condition;
 public class IsNotInfinite extends IsNot {
 
     /**
-     * Shared SqlExpression instance representing INFINITE.
-     * This constant mirrors {@link IsInfinite#INFINITE} for symmetry, allowing code in this class
-     * to reference its own constant rather than reaching into the positive counterpart.
-     */
-    static final SqlExpression INFINITE = IsInfinite.INFINITE;
-
-    /**
      * Default constructor for serialization frameworks like Kryo.
      * This constructor creates an uninitialized IsNotInfinite instance and should not be used
      * directly in application code. It exists solely for serialization/deserialization purposes.
@@ -112,7 +105,7 @@ public class IsNotInfinite extends IsNot {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      */
     public IsNotInfinite(final String propName) {
-        super(propName, INFINITE, true);
+        super(propName, IsInfinite.INFINITE, true);
     }
 
 }

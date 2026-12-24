@@ -21,25 +21,23 @@ import static com.landawn.abacus.query.QueryUtil.isWhitespaceOrSpaceChar;
 import static com.landawn.abacus.query.QueryUtil.stripControlAndSpacePadding;
 import static com.landawn.abacus.util.SK._SPACE;
 
+import java.nio.CharBuffer;
 import java.sql.Timestamp;
 import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicReferenceArray;
@@ -68,11 +66,13 @@ import com.landawn.abacus.query.condition.AbstractCondition;
 import com.landawn.abacus.query.condition.Clause;
 import com.landawn.abacus.query.condition.Condition;
 import com.landawn.abacus.query.condition.Criteria;
+import com.landawn.abacus.query.condition.GroupBy;
 import com.landawn.abacus.query.condition.Join;
 import com.landawn.abacus.query.condition.Limit;
 import com.landawn.abacus.query.condition.NamedProperty;
 import com.landawn.abacus.query.condition.On;
 import com.landawn.abacus.query.condition.Operator;
+import com.landawn.abacus.query.condition.OrderBy;
 import com.landawn.abacus.query.condition.SqlExpression;
 import com.landawn.abacus.query.condition.SubQuery;
 import com.landawn.abacus.query.condition.Using;
@@ -131,6 +131,18 @@ import com.landawn.abacus.util.u.Optional;
  * would read the same row. In the ORDER BY of a compound query (after a set operation), which may only name result
  * columns, the expanded columns are the first SELECT's result labels ({@code "profile.name"}); a sub-entity property
  * of which that SELECT labels only some columns is rejected with {@link IllegalArgumentException}.</p>
+ * <p>A single sort key may qualify or parenthesize a sub-entity and include {@code ASC} or {@code DESC}.
+ * To expand several keys, pass them separately. A raw comma-separated list, {@code COLLATE} or {@code NULLS}
+ * modifier cannot expand a sub-entity and requires scalar columns or result labels.</p>
+ * <p>A sub-entity cannot be given a single result alias, even in a comma-separated projection.
+ * Conditions created with {@link Filters#orderBy(String...)} or {@link Filters#groupBy(String...)} keep their keys
+ * as SQL expressions and cannot expand sub-entities. Use a scalar path such as {@code devices.name} or a
+ * result label defined by the SELECT list.</p>
+ *
+ * <p>Raw predicates and sort keys reject leading clauses, including {@code FETCH FIRST} and {@code FETCH NEXT}.
+ * A mapped property may start a comparison even when its name is a keyword, e.g. {@code on = true}
+ * when {@code on} maps to {@code flag_on}. This also applies to an adjacent literal ({@code on LIKE'x%'})
+ * or array subscript ({@code where[1]}).</p>
  *
  * <p>Where a nonblank SQL fragment is required, a string made entirely of ASCII controls, whitespace,
  * or Unicode space characters (including nonbreaking spaces) counts as blank. Each supplied table reference
@@ -139,45 +151,24 @@ import com.landawn.abacus.util.u.Optional;
  * to qualify columns must supply one identifier after an optional {@code AS}. Supply additional
  * table references and column lists through the raw FROM overloads.</p>
  *
- * <p>Raw SQL fragments follow the lexical limitations documented by {@link SqlParser}; in particular,
- * the general tokenizer closes top-level block comments at the first closing delimiter. Expression rendering
- * preserves complete nested blocks so an inner comment cannot hide a later predicate. PostgreSQL, SQL Server,
- * DB2 and H2 builders also recognize nested blocks when scanning raw fragments for clause boundaries or
- * renaming child parameters. When composing complete
- * FROM, JOIN, set-operation, or subquery fragments, a trailing line comment is terminated with a line feed
- * so it cannot hide a following clause or closing parenthesis. {@link #append(String)} remains a verbatim
- * escape hatch. Set-operation operands and builder-backed subqueries reject semicolons outside quoted
- * text and comments, including a final statement terminator. Complete-fragment boundary checks consider
- * both ordinary SQL strings and backslash-escaped strings. In the statement-terminator check a PostgreSQL
- * {@code E'...'} string retains its escapes only for a PostgreSQL target (the dialect-agnostic default reads it both
- * ways), since other databases read {@code E} as a name followed by an ordinary string. Outside the PostgreSQL and
- * MySQL families (the default included) a builder's trailing line comment terminator and SQL comment guard read it
- * both ways, and a raw predicate is emitted as written from an {@code E'...'} string that the two readings end
- * differently when the text also holds a comment opener, so {@code where("id IN (SELECT E'\\' FROM u) -- '")} ends in
- * a line feed there.
- * For PostgreSQL, H2 and the dialect-agnostic default they also read dollar-quoted strings ({@code $$...$$} and
- * {@code $tag$...$tag$}; only {@code $$...$$} on H2) as quoted text, as do the comment guard and the trailing
- * line comment terminator, so the comment in {@code $$'$$ -- c} is found; outside the MySQL family, a raw
- * expression renders a dollar-quoted string that starts a word as written. The unterminated-block-comment check
- * and the conditions, which render without a dialect, read dollar-quoted strings both ways for every dialect,
- * MySQL included (where {@code $$} can be a name), as that check also reads nesting block comments for every
- * dialect.
- * An explicit PostgreSQL dialect treats {@code #} as an operator in expressions and JOIN clauses. Dialect-neutral
- * parsing, including {@link ParsedSql#parse(String)}, can read the same character as a line comment.
- * Explicit MySQL/MariaDB dialects use backslash escapes, require whitespace or a control character after
- * {@code --} to start a comment, and treat {@code #} as a comment except in a <code>#{...}</code> marker.</p>
+ * <p>Raw SQL fragments are trusted input and follow the lexical limitations documented by {@link SqlParser}. The builder
+ * scans them only to find clause boundaries, comments and quotes:</p>
+ * <ul>
+ *   <li>A trailing line comment in a complete FROM, JOIN, set-operation or subquery fragment is ended with a line feed,
+ *       so it cannot hide what follows. {@link #append(String)} is a verbatim escape hatch.</li>
+ *   <li>A raw predicate with an unterminated block comment is rejected.</li>
+ *   <li>Set-operation operands and builder-backed subqueries reject any semicolon outside quoted text and comments,
+ *       including a final one.</li>
+ *   <li>Quotes, comments and dollar-quoted strings are read by the rules of the configured product. Where a reading stays
+ *       uncertain, above all without a configured product, the safety checks try each plausible reading and act on the
+ *       least favorable one: they reject the text, end a possible trailing comment, or infer no table alias.</li>
+ * </ul>
  *
- * <p>Raw predicates with an unterminated block comment are rejected before tokenization so a
- * later predicate cannot disappear with the comment. The trailing-line-comment check also accounts
- * for nested block comments. Use an explicit dialect when the meaning of {@code ##} matters. The dialect-agnostic
- * default does not read H2's {@code //} line comments: it reads {@code //} as PostgreSQL's operator, so a trailing
- * {@code //} comment is neither ended with a line feed nor skipped when a table alias is inferred
- * ({@code from("acct a // b")} infers alias {@code b}); use an explicit H2 dialect for fragments with {@code //} comments.
- * By default the builder protects a following clause against a possible MySQL comment, while
- * preserving global temporary tables in recognized table positions.</p>
+ * <p>Configure an explicit dialect when a fragment uses {@code #}, {@code ##}, {@code //}, {@code $$...$$} or
+ * {@code E'...'}. In particular, the dialect-agnostic default does not read H2's {@code //} comments:
+ * {@code from("acct a // b")} infers the alias {@code b}.</p>
  *
- * <p>Raw SQL is trusted input. The builder recognizes Oracle alternative quotes, but some database
- * modes and literals, including MySQL's {@code NO_BACKSLASH_ESCAPES} and CockroachDB byte strings,
+ * <p>Some database modes and literals, including MySQL's {@code NO_BACKSLASH_ESCAPES} and CockroachDB byte strings,
  * require additional care. Prefer binding data as values.</p>
  *
  * <p><b>Usage Examples:</b></p>
@@ -231,12 +222,6 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
     /** Constant for the {@code ALL} select modifier (the SQL default; opposite of {@code DISTINCT}). */
     protected static final String ALL = SK.ALL;
-
-    /** Constant for the {@code TOP} select modifier (e.g. {@code TOP 10}). */
-    protected static final String TOP = SK.TOP;
-
-    /** Constant for the {@code UNIQUE} select modifier. */
-    protected static final String UNIQUE = SK.UNIQUE;
 
     /** Constant for the {@code DISTINCT} select modifier (opposite of {@code ALL}). */
     protected static final String DISTINCT = SK.DISTINCT;
@@ -328,14 +313,31 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     /** Char array for " ROWS". */
     protected static final char[] _SPACE_ROWS = (SK.SPACE + SK.ROWS).toCharArray();
 
-    /** Internal clause-state marker distinguishing {@code OFFSET n ROWS} from limit-style {@code OFFSET n}. */
-    private static final String OFFSET_ROWS_SLOT = "OFFSET ROWS syntax";
+    // The clauses in SQL order; the clause at index i owns bit i of _claimedSlots. FETCH FIRST also stands for FETCH NEXT:
+    // the two are one row limit in two spellings.
+    private static final String[] CLAUSE_ORDER = { SK.WHERE, SK.GROUP_BY, SK.HAVING, SK.ORDER_BY, SK.LIMIT, SK.OFFSET, SK.FETCH_FIRST, SK.FOR_UPDATE };
+
+    private static final int ORDER_BY_SLOT = 1 << 3;
+    private static final int LIMIT_SLOT = 1 << 4;
+    private static final int OFFSET_SLOT = 1 << 5;
+    private static final int FETCH_SLOT = 1 << 6;
+    private static final int FOR_UPDATE_SLOT = 1 << 7;
+
+    /** Set in addition to {@link #OFFSET_SLOT} when the offset was written as {@code OFFSET n ROWS}, not as limit-style {@code OFFSET n}. */
+    private static final int OFFSET_ROWS_SLOT = 1 << 8;
 
     /**
-     * Internal clause-state marker recording that a condition-only builder has emitted its bare predicate: that output
-     * is meant to be spliced after a {@code WHERE} keyword, so a later {@code WHERE} clause would be malformed.
+     * Records that a condition-only builder has emitted its bare predicate: that output is meant to be spliced after a
+     * {@code WHERE} keyword, so a later {@code WHERE} clause would be malformed.
      */
-    private static final String CONDITION_ONLY_PREDICATE_SLOT = "condition-only predicate";
+    private static final int CONDITION_ONLY_PREDICATE_SLOT = 1 << 9;
+
+    /** The first words of the clauses and connectors that a predicate or sort key must not begin with. */
+    private static final String[] CLAUSE_START_WORDS = { "WHERE", "GROUP", "HAVING", "ORDER", "FOR", "ON", "USING", "JOIN", "INNER", "LEFT", "RIGHT", "FULL",
+            "CROSS", "NATURAL", "UNION", "FETCH" };
+
+    /** Further first words of clauses, which can also be column names. */
+    private static final String[] COLUMN_LIKE_CLAUSE_START_WORDS = { "LIMIT", "OFFSET", "INTERSECT", "EXCEPT", "MINUS" };
 
     /** Char array for " AND ". */
     protected static final char[] _SPACE_AND_SPACE = (SK.SPACE + SK.AND + SK.SPACE).toCharArray();
@@ -389,49 +391,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      */
     protected static final Set<String> sqlKeyWords = QueryUtil.sqlKeywords();
 
-    // Keep the protected Map descriptors for already compiled subclasses. Weak keys avoid pinning
-    // application class loaders. Only cold lookups publish here, after all user code has returned.
-    /** @deprecated Treat this cache as read-only. Use {@link #getSubEntityPropNames(Class)}. */
-    @Deprecated
-    protected static final Map<Class<?>, ImmutableSet<String>> subEntityPropNamesPool = weakClassMap();
-
-    /** @deprecated Treat this cache as read-only. Use {@link #loadPropNamesByClass(Class)}. */
-    @Deprecated
-    protected static final Map<Class<?>, Set<String>[]> defaultPropNamesPool = weakClassMap();
-
-    /** @deprecated Treat this cache as read-only. Use {@link #getTableName(Class, NamingPolicy)}. */
-    @Deprecated
-    protected static final Map<Class<?>, String[]> classTableNameMap = weakClassMap();
-
-    /** @deprecated Treat this cache as read-only. Use {@link #tableAlias(Class)}. */
-    @Deprecated
-    protected static final Map<Class<?>, String> classTableAliasMap = weakClassMap();
-
-    /** @deprecated Read-only compatibility view of full projections with double-quoted labels. */
-    @Deprecated
-    protected static final Map<NamingPolicy, Map<Class<?>, String>> fullSelectPartsPool = projectionMaps();
-
-    /** @deprecated Read-only compatibility view of full projections with backtick-quoted labels. */
-    @Deprecated
-    protected static final Map<NamingPolicy, Map<Class<?>, String>> fullSelectPartsPoolForBacktick = projectionMaps();
-
-    private static <T> Map<Class<?>, T> weakClassMap() {
-        return Collections.synchronizedMap(new WeakHashMap<>());
-    }
-
-    private static Map<NamingPolicy, Map<Class<?>, String>> projectionMaps() {
-        final Map<NamingPolicy, Map<Class<?>, String>> maps = new EnumMap<>(NamingPolicy.class);
-        for (final NamingPolicy policy : NamingPolicy.values()) {
-            maps.put(policy, weakClassMap());
-        }
-        return maps;
-    }
-
     // Only JDK values belong directly on arbitrary classes. Property sets share QueryUtil's loader-aware metadata.
-    @SuppressWarnings("deprecation")
-    private static final ClassValue<String[]> TABLE_NAMES = perClass(classTableNameMap, AbstractQueryBuilder::computeTableNames);
-    @SuppressWarnings("deprecation")
-    private static final ClassValue<String> TABLE_ALIASES = perClass(classTableAliasMap, type -> {
+    private static final ClassValue<String[]> TABLE_NAMES = perClass(AbstractQueryBuilder::computeTableNames);
+    private static final ClassValue<String> TABLE_ALIASES = perClass(type -> {
         final String alias = QueryUtil.tableAliasDeclaration(type);
         return alias == null ? "" : alias;
     });
@@ -446,26 +408,21 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         }
     };
 
-    private static <T> T cachedPropertyNames(final Class<?> type, final AtomicReference<T> slot, final Map<Class<?>, T> published,
-            final Function<Class<?>, T> compute) {
-        T value = slot.get();
-        if (value == null) {
-            // Do not hold a cache lock while ParserUtil resolves related entities.
-            final T candidate = compute.apply(type);
-            final T existing = published.putIfAbsent(type, candidate);
-            value = existing == null ? candidate : existing;
-            slot.compareAndSet(null, value);
+    private static <T> T cachedPropertyNames(final Class<?> type, final AtomicReference<T> slot, final Function<Class<?>, T> compute) {
+        final T value = slot.get();
+        if (value != null) {
+            return value;
         }
-        return value;
+        // Do not hold a cache lock while ParserUtil resolves related entities. The first published value wins a race.
+        slot.compareAndSet(null, compute.apply(type));
+        return slot.get();
     }
 
-    private static <T> ClassValue<T> perClass(final Map<Class<?>, T> published, final Function<Class<?>, T> compute) {
+    private static <T> ClassValue<T> perClass(final Function<Class<?>, T> compute) {
         return new ClassValue<>() {
             @Override
             protected T computeValue(final Class<?> type) {
-                final T value = compute.apply(type);
-                final T existing = published.putIfAbsent(type, value);
-                return existing == null ? value : existing;
+                return compute.apply(type);
             }
         };
     }
@@ -645,6 +602,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      */
     private String _primaryTableNameQualifier; //NOSONAR
 
+    /** The mapping of an alias that only raw FROM or JOIN text declares. Its identity marks such an alias, so it must not be a shared empty map. */
+    private static final Map<String, ColumnInfo> RAW_ALIAS_MAPPING = Collections.unmodifiableMap(new HashMap<>());
+
     /** Property-to-column mappings registered per table alias (FROM and JOIN aliases). */
     protected Map<String, Map<String, ColumnInfo>> _aliasPropColumnNameMap; //NOSONAR
 
@@ -745,14 +705,14 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      */
     protected boolean _setListStarted = false; //NOSONAR
 
-    /** Renders a named-parameter token into the SQL buffer under the {@code NAMED_SQL} policy. */
+    /** Renders one named-parameter token, into an empty buffer rather than the statement's, under the {@code NAMED_SQL} policy. */
     protected final BiConsumer<StringBuilder, String> _handlerForNamedParameter; //NOSONAR
 
     /** The SQL tokenizer configured by the dialect, used to validate raw SQL fragments and sub-queries. */
     protected final SqlParser.Tokenizer _tokenizer; //NOSONAR
 
-    /** Keywords of the clauses already appended, tracked for clause-order validation. */
-    protected final Set<String> calledOpSet = new HashSet<>(8); //NOSONAR
+    /** The clause slots already claimed in the current query segment, one bit each (see {@link #CLAUSE_ORDER}). */
+    private int _claimedSlots = 0;
 
     /**
      * Constructs a new AbstractQueryBuilder with the specified SQL dialect.
@@ -764,14 +724,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *                   MySQL/MariaDB and to double quote otherwise, and the product info selects the dialect-specific
      *                   pagination syntax used by {@link #limit(int)}, {@link #limit(int, int)} and {@link #offset(int)}.
      *                   The dialect also scopes named-parameter rendering and tokenizer configuration to this builder.
-     * @throws IllegalArgumentException if the dialect's naming policy is {@link NamingPolicy#KEBAB_CASE}
      */
     protected AbstractQueryBuilder(final SqlDialect sqlDialect) {
-        // Same rule as the Dsl constructor, repeated here so a subclass calling super(kebabDialect) cannot bypass it.
-        // Checked before the builder counter and the pooled StringBuilder are taken, so a rejection leaks neither.
-        N.checkArgument(sqlDialect == null || sqlDialect.namingPolicy() != NamingPolicy.KEBAB_CASE,
-                "NamingPolicy.KEBAB_CASE is not supported for SQL rendering: hyphenated names such as 'first-name' are not valid unquoted SQL identifiers");
-
         final int activeBuilderCount = activeStringBuilderCounter.incrementAndGet();
 
         // Report each threshold (513, 1025, then every power of two above 1024) once, the first time the count reaches it.
@@ -934,17 +888,6 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     }
 
     /**
-     * Checks whether this builder generates named SQL with {@code :name}-style parameters, i.e. uses the
-     * {@link SqlPolicy#NAMED_SQL} policy. Returns {@code false} for the iBATIS {@code #{name}} policy
-     * ({@link SqlPolicy#IBATIS_SQL}).
-     *
-     * @return {@code true} if this builder uses the {@link SqlPolicy#NAMED_SQL} policy, {@code false} otherwise
-     */
-    protected boolean isNamedSql() {
-        return _sqlPolicy == SqlPolicy.NAMED_SQL;
-    }
-
-    /**
      * Gets the table name for the specified entity class based on the naming policy.
      * If the entity class declares a table name (a {@link Table} annotation with a name attribute, or a JPA
      * {@code javax.persistence}/{@code jakarta.persistence} {@code @Table} annotation), that name is used as-is.
@@ -1007,7 +950,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         has a line break, a malformed {@code AS} prefix or invalid identifier quotes
      */
     protected static String tableAlias(final String alias, final Class<?> entityClass) {
-        if (!isBlankOrSpaceOnly(alias)) {
+        if (!QueryUtil.isBlankOrControlOrSpaceOnly(alias)) {
             return alias;
         }
 
@@ -1119,15 +1062,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @throws IllegalArgumentException if {@code entityClass} is {@code null} or is not a valid entity bean class
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      */
-    @SuppressWarnings("deprecation")
     protected static Set<String>[] loadPropNamesByClass(final Class<?> entityClass) {
         N.checkArgNotNull(entityClass, cs.entityClass);
 
-        return cachedPropertyNames(entityClass, QueryUtil.propertyNamesSlot(entityClass), defaultPropNamesPool, AbstractQueryBuilder::computePropertyNames);
-    }
-
-    private static Set<String> toFieldSet(final String[] fields) {
-        return N.isEmpty(fields) ? N.emptySet() : N.toSet(fields);
+        return cachedPropertyNames(entityClass, QueryUtil.propertyNamesSlot(entityClass), AbstractQueryBuilder::computePropertyNames);
     }
 
     private static Set<String>[] computePropertyNames(final Class<?> entityClass) {
@@ -1145,8 +1083,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         Set<String> expanded = entityPropNames;
 
         final Table tableAnno = entityClass.getAnnotation(Table.class);
-        final Set<String> columnFields = tableAnno == null ? N.emptySet() : toFieldSet(tableAnno.columnFields());
-        final Set<String> nonColumnFields = tableAnno == null ? N.emptySet() : toFieldSet(tableAnno.nonColumnFields());
+        final Set<String> columnFields = QueryUtil.fieldSet(tableAnno, Table::columnFields);
+        final Set<String> nonColumnFields = QueryUtil.fieldSet(tableAnno, Table::nonColumnFields);
         final BeanInfo entityInfo = ParserUtil.getBeanInfo(entityClass);
 
         for (final String subEntityPropName : subEntityPropNames) {
@@ -1165,8 +1103,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             }
 
             final Table subTableAnno = subEntityClass.getAnnotation(Table.class);
-            final Set<String> subColumnFields = subTableAnno == null ? N.emptySet() : toFieldSet(subTableAnno.columnFields());
-            final Set<String> subNonColumnFields = subTableAnno == null ? N.emptySet() : toFieldSet(subTableAnno.nonColumnFields());
+            final Set<String> subColumnFields = QueryUtil.fieldSet(subTableAnno, Table::columnFields);
+            final Set<String> subNonColumnFields = QueryUtil.fieldSet(subTableAnno, Table::nonColumnFields);
 
             for (final PropInfo subPropInfo : ParserUtil.getBeanInfo(subEntityClass).propInfoList) {
                 if (!subPropInfo.isSubEntity && !QueryUtil.isNonColumn(subColumnFields, subNonColumnFields, subPropInfo)) {
@@ -1259,11 +1197,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @throws IllegalArgumentException if {@code entityClass} is {@code null} or is not a valid entity bean class
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      */
-    @SuppressWarnings("deprecation")
     protected static ImmutableSet<String> getSubEntityPropNames(final Class<?> entityClass) {
         N.checkArgNotNull(entityClass, cs.entityClass);
 
-        return cachedPropertyNames(entityClass, QueryUtil.subEntityNamesSlot(entityClass), subEntityPropNamesPool, AbstractQueryBuilder::computeSubEntityNames);
+        return cachedPropertyNames(entityClass, QueryUtil.subEntityNamesSlot(entityClass), AbstractQueryBuilder::computeSubEntityNames);
     }
 
     private static ImmutableSet<String> computeSubEntityNames(final Class<?> entityClass) {
@@ -1273,8 +1210,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         }
         final Set<String> subEntityPropNameSet = N.newLinkedHashSet(entityInfo.subEntityPropNameList);
         final Table table = entityClass.getAnnotation(Table.class);
-        final Set<String> columnFields = table == null ? N.emptySet() : toFieldSet(table.columnFields());
-        final Set<String> nonColumnFields = table == null ? N.emptySet() : toFieldSet(table.nonColumnFields());
+        final Set<String> columnFields = QueryUtil.fieldSet(table, Table::columnFields);
+        final Set<String> nonColumnFields = QueryUtil.fieldSet(table, Table::nonColumnFields);
 
         // Filter roots before either projection expansion or FROM-table discovery. Removing a
         // root after expansion cannot remove its child.column entries or the extra Cartesian table.
@@ -1298,35 +1235,13 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @param selectPropNames selected names and expressions
      * @param namingPolicy naming convention used to identify mapped columns
      * @param tableAlias the qualifier for the entity's own columns, or {@code null} or empty for none
-     * @param sqlDialect rendering rules for expressions that reference a sub-entity
+     * @param dialect rendering rules for expressions that reference a sub-entity
+     * @param splitAlias whether an inline {@code AS} alias is split off a selected expression before its columns are read
      * @return the ordered mapping from property paths to the entity classes supplying their columns
      */
     static Map<String, Class<?>> listedSubEntityProps(final Class<?> entityClass, final BeanInfo entityInfo, final Collection<String> subEntityPropNames,
-            final Collection<String> selectPropNames, final NamingPolicy namingPolicy, final String tableAlias, final SqlDialect sqlDialect) {
-        // Protected builder state can contain a custom collection with specialized contains semantics.
-        return listedSubEntityProps(entityClass, entityInfo, subEntityPropNames, selectPropNames, namingPolicy, tableAlias,
-                hasStandardMembership(selectPropNames), sqlDialect, true);
-    }
-
-    private static final Class<?> ARRAY_VIEW = Arrays.asList(new String[0]).getClass();
-    private static final Class<?> SINGLETON_LIST = Collections.singletonList("").getClass();
-    private static final Class<?> LIST_12 = List.of("").getClass();
-    private static final Class<?> LIST_N = List.of("a", "b", "c").getClass();
-    private static final Class<?> SET_12 = Set.of("").getClass();
-    private static final Class<?> SET_N = Set.of("a", "b", "c").getClass();
-
-    private static boolean hasStandardMembership(final Collection<String> names) {
-        if (names == null) {
-            return false;
-        }
-        final Class<?> cls = names.getClass();
-        return cls == ArrayList.class || cls == ARRAY_VIEW || cls == SINGLETON_LIST || cls == LIST_12 || cls == LIST_N || cls == SET_12 || cls == SET_N
-                || cls == HashSet.class || cls == LinkedHashSet.class;
-    }
-
-    private static Map<String, Class<?>> listedSubEntityProps(final Class<?> entityClass, final BeanInfo entityInfo,
-            final Collection<String> subEntityPropNames, final Collection<String> selectPropNames, final NamingPolicy namingPolicy, final String tableAlias,
-            final boolean standardMembership, final SqlDialect dialect, final boolean splitAlias) {
+            final Collection<String> selectPropNames, final NamingPolicy namingPolicy, final String tableAlias, final SqlDialect dialect,
+            final boolean splitAlias) {
         final Map<String, Class<?>> res = new LinkedHashMap<>();
         if (N.isEmpty(subEntityPropNames) || N.isEmpty(selectPropNames)) {
             return res;
@@ -1336,14 +1251,6 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         // roots in metadata order so the order of FROM tables is independent of projection order.
         final SelectedSubEntities selected = indexSelectedSubEntityRoots(entityClass, entityInfo, selectPropNames, namingPolicy,
                 tableReferenceQualifier(tableAlias), dialect, splitAlias);
-        if (!standardMembership) {
-            for (final String name : subEntityPropNames) {
-                if (!selected.direct.contains(name) && selectPropNames.contains(name) && !isMappedSelectItem(entityClass, name, name, namingPolicy)) {
-                    selected.direct.add(name);
-                }
-            }
-        }
-
         selected.collect(entityClass, entityInfo, subEntityPropNames, "", res);
         return res;
     }
@@ -1421,8 +1328,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 if (path != null) {
                     indexSelectedPath(selectedRoots, path, entityClass, namingPolicy, tableAlias);
                 } else {
-                    visitExpressionColumns(item, dialect, word -> indexSelectedPath(selectedRoots, word, entityClass, namingPolicy, tableAlias),
-                            word -> !selectedPath(word, entityClass, namingPolicy, tableAlias).isEmpty(), splitAlias);
+                    visitExpressionColumns(item, dialect, namingPolicy, word -> indexSelectedPath(selectedRoots, word, entityClass, namingPolicy, tableAlias),
+                            word -> !selectedPath(word, entityClass, namingPolicy, tableAlias).isEmpty(), word -> hasQualifier(word, tableAlias), splitAlias);
                 }
             } else if (!item.isEmpty()) {
                 final PropInfo propInfo = entityInfo.getPropInfo(item);
@@ -1551,7 +1458,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      */
     private static String addTableRef(final TableReferences tableRefs, final Class<?> entityClass, final String tableAlias, final NamingPolicy namingPolicy) {
         final String tableName = getTableName(entityClass, namingPolicy);
-        checkTableNameNotBlank(tableName, "tableName");
+        checkSqlFragmentNotBlank(tableName, "tableName");
 
         checkNoUnterminatedBlockComment("tableName", tableName);
 
@@ -1596,7 +1503,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * {@code Dsl} entry points normalize its declaration when they snapshot the selection.
      */
     private static String fromReferenceAlias(final String alias, final Class<?> entityClass) {
-        return isBlankOrSpaceOnly(alias) ? tableAlias(entityClass) : QueryUtil.normalizeTableAlias(alias);
+        return QueryUtil.isBlankOrControlOrSpaceOnly(alias) ? tableAlias(entityClass) : QueryUtil.normalizeTableAlias(alias);
     }
 
     /**
@@ -1630,66 +1537,6 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     }
 
     /**
-     * Creates a map with property names as keys and {@link Filters#QME} (question-mark expression) as values.
-     * <p>This is useful for building INSERT/UPDATE column-to-placeholder maps that the builder will
-     * later render as {@code ?} (or as {@code :name} / {@code #{name}} when named/iBATIS SQL is used).</p>
-     *
-     * <p>This is an internal helper available to subclasses; it is not part of the public API.</p>
-     *
-     * <p><b>Usage Examples:</b></p>
-     * <pre>{@code
-     * // Within a subclass of AbstractQueryBuilder:
-     * Map<String, SqlExpression> params = namedPlaceholders("firstName", "lastName");
-     * }</pre>
-     *
-     * @param propNames the property names (must not be {@code null})
-     * @return a map with property names mapped to {@code Filters.QME}
-     * @throws IllegalArgumentException if {@code propNames} is {@code null}
-     */
-    @Beta
-    protected static Map<String, SqlExpression> namedPlaceholders(final String... propNames) {
-        N.checkArgNotNull(propNames, cs.propNames);
-
-        final Map<String, SqlExpression> m = N.newLinkedHashMap(propNames.length);
-
-        for (final String propName : propNames) {
-            m.put(propName, Filters.QME);
-        }
-
-        return m;
-    }
-
-    /**
-     * Creates a map with property names as keys and {@link Filters#QME} (question-mark expression) as values.
-     * <p>This is useful for building INSERT/UPDATE column-to-placeholder maps that the builder will
-     * later render as {@code ?} (or as {@code :name} / {@code #{name}} when named/iBATIS SQL is used).</p>
-     *
-     * <p>This is an internal helper available to subclasses; it is not part of the public API.</p>
-     *
-     * <p><b>Usage Examples:</b></p>
-     * <pre>{@code
-     * // Within a subclass of AbstractQueryBuilder:
-     * Map<String, SqlExpression> params = namedPlaceholders(Arrays.asList("firstName", "lastName"));
-     * }</pre>
-     *
-     * @param propNames the collection of property names (must not be {@code null})
-     * @return a map with property names mapped to {@code Filters.QME}
-     * @throws IllegalArgumentException if {@code propNames} is {@code null}
-     */
-    @Beta
-    protected static Map<String, SqlExpression> namedPlaceholders(final Collection<String> propNames) {
-        N.checkArgNotNull(propNames, cs.propNames);
-
-        final Map<String, SqlExpression> m = N.newLinkedHashMap(propNames.size());
-
-        for (final String propName : propNames) {
-            m.put(propName, Filters.QME);
-        }
-
-        return m;
-    }
-
-    /**
      * Validates that a raw SQL fragment contains something other than ASCII controls, whitespace or Unicode spaces.
      *
      * @param value the SQL fragment to validate
@@ -1701,18 +1548,6 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             throw new IllegalArgumentException(
                     argName + (Strings.isBlank(value) ? " must not be null, empty, or blank" : " must not consist only of control or space characters"));
         }
-    }
-
-    /**
-     * Rejects a table name that would be empty after removing control and space padding.
-     *
-     * @param tableName the table name to validate
-     * @param argName the argument name used in the exception message
-     * @throws IllegalArgumentException if {@code tableName} is {@code null}, empty, or blank, or consists only of control
-     *         or space characters
-     */
-    static void checkTableNameNotBlank(final String tableName, final String argName) {
-        checkSqlFragmentNotBlank(tableName, argName);
     }
 
     /**
@@ -2207,7 +2042,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     public This into(final String tableName) {
         checkCanAppendInto();
         // Also rejects a control- or space-character-only name, which would render no table.
-        checkTableNameNotBlank(tableName, "tableName");
+        checkSqlFragmentNotBlank(tableName, "tableName");
 
         // Like from(...): not trim(), which keeps Unicode-space padding such as U+00A0 glued to the emitted name.
         final String normalizedTableName = stripControlAndSpacePadding(tableName);
@@ -2672,6 +2507,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * Rejects a plain {@code INSERT} column that, under the installed entity mapping, names a sub-entity property or one of
      * its {@code root.prop} paths. The column list would render the sub-entity's table-qualified columns (a root expands to
      * all of them) while {@code VALUES} keeps one value per staged name, and those columns are not the target table's.
+     * A self-referencing root ({@code parent.id}) is rejected too: a plain INSERT has no self join that could supply it.
      *
      * @param insertColumnNames the staged {@code insert(...)} property names or value keys
      * @throws IllegalArgumentException if a column names a sub-entity property or one of its {@code root.prop} paths
@@ -2682,7 +2518,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         }
 
         for (final String columnName : insertColumnNames) {
-            if (columnName != null && (expandsAsSubEntityProperty(columnName, false) || isSubEntityPropPath(stripSelectItemPadding(columnName)))) {
+            if (columnName != null
+                    && (expandsAsSubEntityProperty(columnName, false) || subEntityPathRoot(stripSelectItemPadding(columnName), _entityInfo) != null)) {
                 throw new IllegalArgumentException("INSERT cannot target the sub-entity property '" + columnName
                         + "': its columns belong to the sub-entity's table. Insert plain columns of the target table instead");
             }
@@ -3059,7 +2896,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         // boundaries. Only dialects with bracket-quoted identifiers skip the entire bracket pair.
         final boolean mysql = _dialectFamily == DialectFamily.MYSQL;
         if (mysql && ch == '"') {
-            return quotedRegionEnd(str, index, true, true);
+            return quotedRegionEnd(str, index, true, true, true, true);
         }
 
         if (ch == '/' && str.startsWith("/*", index) && supportsNestedComments(_dialectFamily, _sqlite)) {
@@ -3098,29 +2935,29 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     }
 
     private static boolean isSubEntityPropPath(final String column, final BeanInfo info) {
+        final PropInfo root = subEntityPathRoot(column, info);
+        if (root == null) {
+            return false;
+        }
+
+        // Self-referencing sub-entities are not expanded into FROM/column mappings and may legitimately appear via explicit self-joins.
+        final Class<?> propEntityClass = root.type.isCollection() ? root.type.elementType().javaType() : root.clazz;
+        return !isSelfReferencingSubEntity(info.clazz, propEntityClass);
+    }
+
+    /** Returns the active sub-entity property that a {@code root.prop} path starts with, or {@code null} if it starts with none. */
+    private static PropInfo subEntityPathRoot(final String column, final BeanInfo info) {
         int rootEnd = column.indexOf(SK._PERIOD);
         while (rootEnd > 0 && isWhitespaceOrSpaceChar(column.charAt(rootEnd - 1))) {
             rootEnd--;
         }
 
         if (rootEnd <= 0) {
-            return false;
+            return null;
         }
 
-        // Check filtered active sub-entity names and exclude self-referencing sub-entities, which
-        // are not expanded into FROM/column mappings and may legitimately appear via explicit self-joins.
         final String rootName = column.substring(0, rootEnd);
-        if (!getSubEntityPropNames(info.clazz).contains(rootName)) {
-            return false;
-        }
-
-        final PropInfo propInfo = info.getPropInfo(rootName);
-        if (propInfo == null) {
-            return false;
-        }
-
-        final Class<?> propEntityClass = propInfo.type.isCollection() ? propInfo.type.elementType().javaType() : propInfo.clazz;
-        return !isSelfReferencingSubEntity(info.clazz, propEntityClass);
+        return getSubEntityPropNames(info.clazz).contains(rootName) ? info.getPropInfo(rootName) : null;
     }
 
     /**
@@ -3319,7 +3156,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      */
     public This into(final String tableName, final Class<?> entityClass) {
         checkCanAppendInto();
-        checkTableNameNotBlank(tableName, "tableName");
+        checkSqlFragmentNotBlank(tableName, "tableName");
         final String normalizedTableName = stripControlAndSpacePadding(tableName);
 
         // Like into(Class) and from(String, Class): a non-bean class has no mapping to install, so it is not silently dropped.
@@ -3384,13 +3221,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
         // The statement is checked before the argument's unterminated block comment, as selectModifier (which every path
         // below ends in) does.
-        if (_op != OperationType.QUERY || _isForConditionOnly) {
-            throw new IllegalStateException("selectModifier() is only valid for SELECT queries");
-        }
-
-        if (Strings.isNotEmpty(_selectModifier)) {
-            throw new IllegalStateException("selectModifier has already been set and cannot be set again");
-        }
+        checkCanSetSelectModifier();
 
         // An unclosed "/*" is most likely a typo: as comment-only text it would silently become a plain DISTINCT, and
         // otherwise it comments out the closing parenthesis and the select list. Reject it, as Criteria.Builder does.
@@ -3455,13 +3286,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * // Output: SELECT TOP 10 * FROM account
      * }</pre>
      *
-     * <p>The text is emitted verbatim and is <b>not</b> trimmed, so {@code selectModifier(" DISTINCT ")} renders
-     * {@code "SELECT  DISTINCT  id FROM t"} with the padding kept. This differs from
-     * {@link com.landawn.abacus.query.condition.Criteria.Builder#selectModifier(String)}, whose value is stripped
-     * (and an all-blank one is normalized to "no modifier" instead of rejected). The one exception is H2, which also
-     * reads {@code //} as a line comment: a {@code DISTINCT ON (...)} modifier whose list ends inside a {@code //}
-     * comment is rendered as {@link #distinctOn(String)} renders that list, so the comment cannot swallow the closing
-     * parenthesis.</p>
+     * <p>The text is emitted without its leading and trailing control and space characters, and is otherwise verbatim,
+     * with two exceptions. The line break after a modifier that contains {@code //} is kept, because it may end a comment. On
+     * H2, which reads {@code //} as a line comment, a {@code DISTINCT ON (...)} modifier whose list ends inside such a comment
+     * is rendered as {@link #distinctOn(String)} renders that list, so the comment cannot swallow the closing parenthesis.</p>
      *
      * @param selectModifier modifiers like {@code ALL}, {@code DISTINCT}, {@code DISTINCTROW},
      *                       {@code TOP}, etc.; may be {@code null} or empty (no-op)
@@ -3480,13 +3308,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             return self();
         }
 
-        if (_op != OperationType.QUERY || _isForConditionOnly) {
-            throw new IllegalStateException("selectModifier() is only valid for SELECT queries");
-        }
-
-        if (Strings.isNotEmpty(_selectModifier)) {
-            throw new IllegalStateException("selectModifier has already been set and cannot be set again");
-        }
+        checkCanSetSelectModifier();
 
         // Checked after the builder-state checks, like the unterminated block comment below.
         checkSqlFragmentNotBlank(selectModifier, "selectModifier");
@@ -3494,8 +3316,14 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         // An open "/*" would comment out the select list and every clause after it (appendSqlFragment only ends line comments).
         checkNoUnterminatedBlockComment("selectModifier", selectModifier);
 
+        // Stripping can remove the line break that ended a trailing line comment ("DISTINCT -- x\n"); rendering ends it again.
         // On H2 a DISTINCT ON list ending in a '//' comment would comment out its own ')': see h2SelectModifier.
-        final String modifier = h2SelectModifier(selectModifier);
+        final String stripped = stripControlAndSpacePadding(selectModifier);
+        // The default dialect may be used on H2, where "//" starts a line comment that rendering does not know of. Keep the
+        // line break that ends it.
+        final boolean keepLineBreak = !_h2 && stripped.contains("//")
+                && QueryUtil.containsLineBreak(selectModifier, selectModifier.lastIndexOf(stripped) + stripped.length(), selectModifier.length());
+        final String modifier = keepLineBreak ? stripped + '\n' : h2SelectModifier(stripped);
 
         // Insert into the buffer only if the current segment's SELECT keyword has already been emitted;
         // otherwise the modifier is emitted by appendOperationBeforeFrom() when from(...) runs. A raw
@@ -3514,7 +3342,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             // (3) splicing a context opener (e.g. $tag$, [, --) ahead of an existing marker, or a marker after
             //     an earlier UNION segment's context opener, must still satisfy hasAmbiguousMyBatisMarker.
             if (insertion.indexOf('}') >= 0) {
-                checkDoesNotCloseOpenMyBatisMarker(_sb.subSequence(0, _selectKeywordEndIdx), insertion, "selectModifier");
+                checkDoesNotCloseOpenMyBatisMarker(CharBuffer.wrap(_sb, 0, _selectKeywordEndIdx), insertion, "selectModifier");
             }
             if (QueryUtil.unclosedMyBatisMarkerState(insertion) == 1 && _sb.indexOf("}", _selectKeywordEndIdx) >= 0) {
                 throw new IllegalArgumentException(QueryUtil.ambiguousMyBatisMarkerMessage("selectModifier", selectModifier));
@@ -3545,6 +3373,16 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         return self();
     }
 
+    private void checkCanSetSelectModifier() {
+        if (_op != OperationType.QUERY || _isForConditionOnly) {
+            throw new IllegalStateException("selectModifier() is only valid for SELECT queries");
+        }
+
+        if (Strings.isNotEmpty(_selectModifier)) {
+            throw new IllegalStateException("selectModifier has already been set and cannot be set again");
+        }
+    }
+
     /**
      * Sets the FROM clause with multiple table names.
      *
@@ -3563,13 +3401,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         an element consisting only of comments or control and space characters,
      *         or an element that contains an unterminated block comment or an ambiguous MyBatis marker,
      *         if an {@code INSERT ... SELECT} projection names a sub-entity property (see {@link #into(String)}),
-     *         or if a staged column expression or inline alias
-     *         contains an unterminated quote, a column contains a SQL comment token, or its explicit
-     *         {@code AS} alias contains a single quote, double quote, backtick, line break or SQL comment token,
-     *         or if a staged {@link Selection} table alias contains H2's {@code //} comment token,
-     *         or if a selected column is qualified with an included sub-entity's {@code @Table} alias that contains a line break or a
-     *         SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block
-     *         comment, or ends inside a line comment)
+     *         or if the staged select list is rejected (see {@link #from(String)})
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      */
     public This from(final String... tableNames) {
@@ -3603,13 +3435,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         an element consisting only of comments or control and space characters,
      *         or an element that contains an unterminated block comment or an ambiguous MyBatis marker,
      *         if an {@code INSERT ... SELECT} projection names a sub-entity property (see {@link #into(String)}),
-     *         or if a staged column expression or inline alias
-     *         contains an unterminated quote, a column contains a SQL comment token, or its explicit
-     *         {@code AS} alias contains a single quote, double quote, backtick, line break or SQL comment token,
-     *         or if a staged {@link Selection} table alias contains H2's {@code //} comment token,
-     *         or if a selected column is qualified with an included sub-entity's {@code @Table} alias that contains a line break or a
-     *         SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block
-     *         comment, or ends inside a line comment)
+     *         or if the staged select list is rejected (see {@link #from(String)})
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      */
     public This from(final Collection<String> tableNames) {
@@ -3699,7 +3525,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         or if a staged column expression or inline alias
      *         contains an unterminated quote, a column contains a SQL comment token, or its explicit
      *         {@code AS} alias contains a single quote, double quote, backtick, line break or SQL comment token,
-     *         or if a staged {@link Selection} table alias contains H2's {@code //} comment token,
+     *         or if a staged {@link Selection} table alias contains a SQL comment token under this builder's dialect,
      *         or if a selected column is qualified with an included sub-entity's {@code @Table} alias that contains a line break or a
      *         SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block
      *         comment, or ends inside a line comment)
@@ -3708,32 +3534,29 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     public This from(final String expr) {
         checkCanAppendFrom();
         // Also rejects a control- or space-character-only expression, which stripping would empty, leaving no table.
-        checkTableNameNotBlank(expr, cs.expr);
+        checkSqlFragmentNotBlank(expr, cs.expr);
         // Not trim(), which keeps Unicode-space padding such as U+00A0 in the emitted FROM text.
-        final String trimmedExpr = stripControlAndSpacePadding(expr);
+        return appendFromExpression(stripControlAndSpacePadding(expr), tableReferenceRejection(cs.expr, expr));
+    }
 
+    /**
+     * Appends a FROM body whose outer padding is already stripped. {@link Dsl#selectCountFrom(String)} validates its
+     * argument before it borrows a pooled buffer and calls this method directly on a fresh builder.
+     *
+     * @param expr the stripped FROM body
+     * @param rejection the message to throw once the staged projection has been checked, or {@code null}
+     */
+    final This appendFromExpression(final String expr, final String rejection) {
         // Only the first table reference supplies the primary table/alias used while rendering entity
         // properties. A raw FROM body may contain quoted commas or an inline JOIN; a character-only comma
         // scan either split quoted identifiers (for example, "accounts,archive") or handed the whole JOIN
         // to the alias scanner, which then mistook the final predicate token for the primary table alias.
-        final int separatorIdx = findFirstTopLevelFromSeparator(trimmedExpr);
-        final String localTableName = separatorIdx >= 0 ? trimmedExpr.substring(0, separatorIdx) : trimmedExpr;
+        final int separatorIdx = findFirstTopLevelFromSeparator(expr);
+        final String primaryTable = separatorIdx >= 0 ? expr.substring(0, separatorIdx) : expr;
 
         // trim() only here: a no-break space before the separator stays in the emitted FROM text, where it may glue to the
         // alias (see appendOperationBeforeFrom), so it must stay visible to the alias inference.
-        return appendFromClause(localTableName.trim(), trimmedExpr, tableReferenceRejection(cs.expr, expr));
-    }
-
-    /**
-     * Package-private fast path for {@link Dsl#selectCountFrom(String)}, which has already validated
-     * {@code tableName} (with argument name {@code "tableName"}) before borrowing a pooled buffer.
-     */
-    final This fromValidatedCountTable(final String tableName) {
-        checkCanAppendFrom();
-        final String trimmedExpr = stripControlAndSpacePadding(tableName);
-        final int separatorIdx = findFirstTopLevelFromSeparator(trimmedExpr);
-        final String localTableName = separatorIdx >= 0 ? trimmedExpr.substring(0, separatorIdx) : trimmedExpr;
-        return appendFromClause(localTableName.trim(), trimmedExpr, null);
+        return appendFromClause(primaryTable.trim(), expr, rejection);
     }
 
     /**
@@ -3781,14 +3604,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *                                  before the child is finalized when already open), or if renaming colliding named
      *                                  parameters fails due to ambiguous quoted text under the default dialect,
      *                                  if an {@code INSERT ... SELECT} projection
-     *                                  names a sub-entity property (see {@link #into(String)}), or if a staged column expression or inline alias
-     *                                  contains an unterminated quote, a column contains a SQL comment token, or its explicit
-     *                                  {@code AS} alias contains a single quote, double quote, backtick, line break or SQL comment token,
-     *                                  or if a staged {@link Selection} table alias contains H2's
-     *                                  {@code //} comment token,
-     *                                  or if a selected column is qualified with an included sub-entity's {@code @Table} alias that contains a line break or a
-     *                                  SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block
-     *                                  comment, or ends inside a line comment)
+     *                                  names a sub-entity property (see {@link #into(String)}), or if the staged select list is rejected
+     *                                  (see {@link #from(String)})
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
      */
@@ -3798,7 +3615,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         N.checkArgument(sqlBuilder != this, "A builder cannot use itself as a derived table");
         sqlBuilder.assertNotClosed();
         checkChildSqlPolicy(sqlBuilder._sqlPolicy, sqlBuilder._hasGeneratedParameterPlaceholder, "A derived-table child");
-        checkTableNameNotBlank(alias, "alias");
+        checkSqlFragmentNotBlank(alias, "alias");
 
         // Strip control and Unicode-space padding, not just trim(): "a\u00A0" emitted verbatim is the identifier "a\u00A0" on
         // MySQL/PostgreSQL/SQLite, so the emitted alias must be the stripped text (an alias containing such a character
@@ -3818,9 +3635,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             // so a parent-side rejection (including an alias that opens a block comment) leaves the child reusable.
             String rejection = unterminatedBlockCommentRejection("alias", alias);
             if (rejection == null && !hasDerivedTableAlias(primaryAlias)) {
-                rejection = "A derived table requires an alias before any additional table references: " + alias;
+                rejection = "alias must start with one identifier (after an optional AS) that is not a reserved SQL keyword: " + alias;
             }
-            appendSelectListAndFromClause(primaryTableReference, "", rejection);
+            final String laterTableReferences = separatorIdx > 0 ? derivedTableReference.substring(separatorIdx) : "";
+            appendSelectListAndFromClause(primaryTableReference, "", laterTableReferences, rejection);
             // Reject an alias that would close an open MyBatis marker in the parent before finalizing/consuming the child.
             checkDoesNotCloseOpenMyBatisMarker(_sb, normalizedAlias, "alias");
             if (completesAmbiguousMyBatisMarker(" ", normalizedAlias)) {
@@ -3837,7 +3655,6 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             }
             // Like from(String), terminate a trailing line comment in the alias ("u -- note") so it cannot swallow later clauses.
             appendSqlFragment(normalizedAlias);
-            _tableName = "(" + query + ")";
         });
     }
 
@@ -3889,7 +3706,11 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     /** Scans for the first top-level FROM separator under one lexical reading. */
     private int findFirstTopLevelFromSeparator(final String fromClause, final LexicalReading reading, final FragmentScan scan) {
         int depth = 0;
-        FailedJoinModifierLookahead failedLookaheads = null;
+        // Start of the run of join-modifier words (GLOBAL, ANY LEFT, ...) right before the current token, and of the first
+        // word in it that starts a JOIN by itself (LEFT). The whole run starts the JOIN only if a JOIN keyword ends it;
+        // otherwise its first word is an ordinary alias.
+        int modifierStart = -1;
+        int definiteStart = -1;
         // Ends of the last top-level INDEX/KEY keyword, and of a FOR keyword right after one, seen by this scan (never
         // one inside a quoted region or comment), or -1.
         int indexKeywordEnd = -1;
@@ -3901,12 +3722,58 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
         for (int i = 0, len = fromClause.length(); i < len; i++) {
             final int next = skipScannedQuotedOrComment(fromClause, i, reading, scan);
+            final char ch = fromClause.charAt(i);
 
-            if (next != i) {
-                if (!isScannedCommentStart(fromClause.charAt(i))) {
-                    lastTokenEnd = next; // a quoted string or identifier
+            if (next != i && isScannedCommentStart(ch)) {
+                i = next - 1;
+                continue;
+            }
+
+            if (next == i && isWhitespaceOrSpaceChar(ch)) {
+                continue;
+            }
+
+            if (next == i && depth == 0 && i > 0 && isJoinBoundary(fromClause, i)) {
+                final boolean definite = isJoinStartWordAt(fromClause, i);
+
+                if (definite && isSqlWordAt(fromClause, i, SK.JOIN)) {
+                    // MySQL index hint "{USE|IGNORE|FORCE} {INDEX|KEY} FOR JOIN (index_list)": that JOIN belongs to the hint
+                    // and starts no table reference (taking it as one made FOR the primary alias).
+                    if (!isIndexHintJoin(fromClause, i, indexHintForKeywordEnd, lastTokenEnd, reading, scan)) {
+                        return modifierStart >= 0 ? modifierStart : i;
+                    }
+                } else if (definite || isLeadingJoinModifierAt(fromClause, i)) {
+                    if (modifierStart < 0 || !isInnerJoinModifierAt(fromClause, i)) { // the word does not continue a run
+                        if (definiteStart >= 0) {
+                            return definiteStart;
+                        }
+
+                        if (definite) {
+                            return i;
+                        }
+
+                        modifierStart = i;
+                    } else if (definite && definiteStart < 0) {
+                        definiteStart = i;
+                    }
+
+                    while (i + 1 < len && isAliasIdentifierChar(fromClause.charAt(i + 1))) {
+                        i++;
+                    }
+
+                    lastTokenEnd = i + 1;
+                    continue;
                 }
+            }
 
+            if (definiteStart >= 0) {
+                return definiteStart;
+            }
+
+            modifierStart = -1;
+
+            if (next != i) { // a quoted string or identifier
+                lastTokenEnd = next;
                 i = next - 1;
                 continue;
             }
@@ -3917,11 +3784,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 continue;
             }
 
-            final char ch = fromClause.charAt(i);
-
-            if (ch == '(') {
+            if (ch == '(' || ch == '[') { // a '[' that quotes a name was skipped above, so this one opens an array or subscript
                 depth++;
-            } else if (ch == ')') {
+            } else if (ch == ')' || ch == ']') {
                 if (depth > 0) {
                     depth--;
                 }
@@ -3930,23 +3795,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                     return i;
                 }
 
-                final int lookaheadStart = topLevelJoinLookaheadStart(fromClause, i);
-
-                if (lookaheadStart == 0) {
-                    // MySQL index hint "{USE|IGNORE|FORCE} {INDEX|KEY} FOR JOIN (index_list)": that JOIN belongs to the hint
-                    // and starts no table reference (taking it as one made FOR the primary alias).
-                    if (!isIndexHintJoin(fromClause, i, indexHintForKeywordEnd, lastTokenEnd, reading, scan)) {
-                        return i;
-                    }
-                } else if (lookaheadStart > 0) {
-                    if (lookaheadStart < len) {
-                        failedLookaheads = failedLookaheads == null ? new FailedJoinModifierLookahead() : failedLookaheads;
-
-                        if (isFollowedByJoinKeyword(fromClause, lookaheadStart, failedLookaheads, reading, scan)) {
-                            return i;
-                        }
-                    }
-                } else if (i > 0 && lastTokenEnd < i) { // a word that follows whitespace or a comment
+                if (i > 0 && lastTokenEnd < i) { // a word that follows whitespace or a comment
                     if (isSqlWordAt(fromClause, i, "INDEX") || isSqlWordAt(fromClause, i, "KEY")) {
                         indexKeywordEnd = i + (Character.toUpperCase(ch) == 'I' ? 5 : 3);
                     } else if (indexKeywordEnd >= 0 && lastTokenEnd == indexKeywordEnd && isSqlWordAt(fromClause, i, "FOR")) {
@@ -3955,12 +3804,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 }
             }
 
-            if (!isWhitespaceOrSpaceChar(ch)) {
-                lastTokenEnd = i + 1;
-            }
+            lastTokenEnd = i + 1;
         }
 
-        return -1;
+        return definiteStart;
     }
 
     /** Whether a region that {@link #skipScannedQuotedOrComment} skipped from a character {@code ch} is a comment (not quoted text). */
@@ -3993,39 +3840,28 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         return next >= 0 && next < fromClause.length() && fromClause.charAt(next) == '(';
     }
 
-    /**
-     * Identifies a JOIN-family word after whitespace, a delimited name, a closed group or a block comment.
-     * Returns zero for a definite JOIN start, the end of a leading modifier that needs lookahead, or -1 otherwise.
-     * The caller is responsible for the nesting-depth check and for confirming a modifier's following JOIN.
-     */
-    private static int topLevelJoinLookaheadStart(final String sql, final int index) {
-        if (index <= 0 || !isJoinBoundary(sql, index)) {
-            return -1;
-        }
-
-        if (isSqlWordAt(sql, index, SK.JOIN) || isSqlWordAt(sql, index, "INNER") || isSqlWordAt(sql, index, "LEFT") || isSqlWordAt(sql, index, "RIGHT")
+    /** Reports whether a word that by itself starts a JOIN ({@code JOIN}, {@code LEFT}, {@code NATURAL}, ...) is at {@code index}. */
+    private static boolean isJoinStartWordAt(final String sql, final int index) {
+        return isSqlWordAt(sql, index, SK.JOIN) || isSqlWordAt(sql, index, "INNER") || isSqlWordAt(sql, index, "LEFT") || isSqlWordAt(sql, index, "RIGHT")
                 || isSqlWordAt(sql, index, "FULL") || isSqlWordAt(sql, index, "CROSS") || isSqlWordAt(sql, index, "NATURAL") || isSqlWordAt(sql, index, "OUTER")
-                || isSqlWordAt(sql, index, "STRAIGHT_JOIN")) {
-            return 0;
-        }
+                || isSqlWordAt(sql, index, "STRAIGHT_JOIN");
+    }
 
-        // Leading join modifiers of other dialects: ASOF/SEMI/ANTI/ANY/ALL/GLOBAL/LOCAL/ARRAY (ClickHouse, DuckDB) and
-        // POSITIONAL (DuckDB) or PASTE (ClickHouse and DuckDB). Several are not reserved words and are legal table aliases ("account semi"),
-        // so treat them as a JOIN start only when a JOIN keyword actually follows; otherwise "account a ANY LEFT
-        // JOIN ..." would end the primary table reference at LEFT and take ANY as its alias. Accepted trade-off: such
-        // a word used as the primary table's own alias right before a JOIN ("account global JOIN b ...") is read as
-        // a join modifier, so no alias is inferred and entity columns are emitted unqualified.
+    /** Reports whether one of the {@link #LEADING_JOIN_MODIFIERS} is at {@code index}. */
+    private static boolean isLeadingJoinModifierAt(final String sql, final int index) {
         for (final String modifier : LEADING_JOIN_MODIFIERS) {
             if (isSqlWordAt(sql, index, modifier)) {
-                return index + modifier.length();
+                return true;
             }
         }
 
-        return -1;
+        return false;
     }
 
     /**
-     * Dialect-specific words that may start a JOIN, but only when a JOIN keyword follows; see {@link #topLevelJoinLookaheadStart(String, int)}.
+     * Words of other dialects that may start a JOIN, but only when a JOIN keyword follows: ClickHouse's and DuckDB's
+     * {@code ASOF}/{@code SEMI}/{@code ANTI}/{@code ANY}/{@code ALL}/{@code GLOBAL}/{@code LOCAL}/{@code ARRAY}/{@code PASTE}
+     * and DuckDB's {@code POSITIONAL}.
      * Deliberate trade-off: several are non-reserved words, so a table alias literally named like one of them and
      * directly followed by a JOIN ({@code account global JOIN b ...}) is read as a join modifier, not as the primary
      * table's alias; the entity columns are then left unqualified (a loud "ambiguous column" error at worst, never a
@@ -4045,142 +3881,6 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * Keeping them separate avoids testing the 7 shared modifiers twice in {@link #isJoinModifierWordAt(String, int)}.
      */
     private static final String[] LEADING_ONLY_JOIN_MODIFIERS = { "ARRAY", "POSITIONAL", "PASTE" };
-
-    /** Reports whether only JOIN-modifier words (and dialect-aware trivia) separate {@code index} from a {@code JOIN} keyword. */
-    private boolean isFollowedByJoinKeyword(final String sql, int index, final FailedJoinModifierLookahead failedLookaheads, final LexicalReading reading,
-            final FragmentScan scan) {
-        while (true) {
-            // Offsets advance strictly. A repeated offset belongs to an earlier failed scan; if this scan
-            // succeeds, its caller immediately returns the separator and discards this reading's entire memo.
-            if (!failedLookaheads.add(index)) {
-                return false;
-            }
-
-            index = skipAliasTrivia(sql, index, failedLookaheads, reading, scan);
-
-            if (index < 0 || index >= sql.length()) {
-                return false;
-            }
-
-            if (isSqlWordAt(sql, index, SK.JOIN)) {
-                return true;
-            }
-
-            boolean matched = false;
-
-            for (final String modifier : INNER_JOIN_MODIFIERS) {
-                if (isSqlWordAt(sql, index, modifier)) {
-                    index += modifier.length();
-                    matched = true;
-                    break;
-                }
-            }
-
-            if (!matched) {
-                return false;
-            }
-        }
-    }
-
-    /**
-     * Actual modifier-end offsets (and comment boundaries) visited by lookaheads in one lexical scan. An interval is not sufficient:
-     * a word inside skipped comment trivia can be visible under the outer scanner's different dialect rules.
-     * A primitive set avoids one boxed integer and hash node per word, and grows with visited offsets rather
-     * than SQL length. A lone candidate needs no backing array.
-     *
-     * <p>The comment boundaries that {@link AbstractQueryBuilder#skipAliasTrivia(String, int, FailedJoinModifierLookahead, LexicalReading, FragmentScan)} passes are
-     * recorded as well, and the end of the last line comment it scanned is cached: lookaheads that start at words
-     * inside text the trivia skip reads as a comment ({@code --x} on MySQL, {@code #x} on SQL Server) otherwise each
-     * rescanned that comment, and the trivia after it, to the end of the line.</p>
-     */
-    private static final class FailedJoinModifierLookahead {
-        private int firstOffset;
-        private int size;
-        private int[] offsets;
-        /** Start and end of the last line comment scanned; {@code [start, end)} holds no line break under the active line-end convention. */
-        private int lineCommentStart;
-        private int lineCommentEnd;
-
-        /**
-         * Returns the end (the line break, or the SQL length) of the line comment that starts at {@code commentStart}
-         * and whose text is scanned from {@code index}.
-         */
-        int lineCommentEnd(final String sql, final int commentStart, int index, final boolean lineFeedOnly) {
-            // No line break lies in [lineCommentStart, lineCommentEnd), so a comment starting inside it ends where it does.
-            if (commentStart >= lineCommentStart && commentStart < lineCommentEnd) {
-                return lineCommentEnd;
-            }
-
-            final int len = sql.length();
-
-            while (index < len) {
-                final char c = sql.charAt(index);
-                if (c == '\n' || (!lineFeedOnly && c == '\r')) {
-                    break;
-                }
-                index++;
-            }
-
-            lineCommentStart = commentStart;
-            lineCommentEnd = index;
-
-            return index;
-        }
-
-        /** Records a positive modifier-end or comment-boundary offset, returning false when a previous lookahead visited it. */
-        boolean add(final int offset) {
-            if (firstOffset == 0) {
-                firstOffset = offset;
-                size = 1;
-                return true;
-            }
-
-            if (offset == firstOffset) {
-                return false;
-            }
-
-            if (offsets == null) {
-                offsets = new int[16];
-                offsets[slot(firstOffset, offsets)] = firstOffset;
-            }
-
-            int slot = slot(offset, offsets);
-
-            if (offsets[slot] == offset) {
-                return false;
-            }
-
-            if (size >= offsets.length / 2) {
-                final int[] grown = new int[Math.multiplyExact(offsets.length, 2)];
-
-                for (final int previous : offsets) {
-                    if (previous != 0) {
-                        grown[slot(previous, grown)] = previous;
-                    }
-                }
-
-                offsets = grown;
-                slot = slot(offset, offsets);
-            }
-
-            offsets[slot] = offset;
-            size++;
-            return true;
-        }
-
-        /** Finds the existing key or an empty slot in a power-of-two, at-most-half-full table. */
-        private static int slot(final int offset, final int[] table) {
-            final int hash = offset * 0x9E3779B9;
-            final int mask = table.length - 1;
-            int slot = (hash ^ (hash >>> 16)) & mask;
-
-            while (table[slot] != 0 && table[slot] != offset) {
-                slot = (slot + 1) & mask;
-            }
-
-            return slot;
-        }
-    }
 
     private static boolean isJoinBoundary(final String sql, final int index) {
         final char previous = sql.charAt(index - 1);
@@ -4709,10 +4409,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 continue;
             }
 
-            if (ch == '(') {
+            if (ch == '(' || ch == '[') { // a '[' that quotes a name was skipped above, so this one opens an array or subscript
                 depth++;
                 unconditionedJoinModifier = false;
-            } else if (ch == ')') {
+            } else if (ch == ')' || ch == ']') {
                 if (depth > 0) {
                     depth--;
                 }
@@ -4764,8 +4464,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                     }
                 }
             } else if (!isAliasIdentifierChar(ch)) {
-                // Any other token between a modifier and JOIN (e.g. the '[' of PostgreSQL's ARRAY[1]) means the modifier
-                // word was not one: its JOIN owes a connector again.
+                // Any other token between a modifier and JOIN means the modifier word was not one: its JOIN owes a
+                // connector again.
                 unconditionedJoinModifier = false;
             }
 
@@ -4816,7 +4516,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             // Align with ParsedSql's named-parameter grammar so '#' immediately following :name (e.g. ":status#comment"
             // or ":#{join}") is not swallowed into the parameter token and remains visible to the '#' comment/marker scanner.
             final int firstCp = sql.codePointAt(index + 1);
-            if (!ParsedSql.isNamedParameterIdentifierStart(firstCp)) {
+            if (!SqlParser.isParameterIdentifierStart(firstCp)) {
                 return index;
             }
 
@@ -4841,12 +4541,21 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         return index;
     }
 
-    /** Reports whether a word that may sit before {@code JOIN} as a join modifier ({@code LEFT}, {@code OUTER}, {@code ANY}, ...) is at {@code index}. */
-    private static boolean isJoinModifierWordAt(final String sql, final int index) {
+    /** Reports whether one of the {@link #INNER_JOIN_MODIFIERS} is at {@code index}. */
+    private static boolean isInnerJoinModifierAt(final String sql, final int index) {
         for (final String modifier : INNER_JOIN_MODIFIERS) {
             if (isSqlWordAt(sql, index, modifier)) {
                 return true;
             }
+        }
+
+        return false;
+    }
+
+    /** Reports whether a word that may sit before {@code JOIN} as a join modifier ({@code LEFT}, {@code OUTER}, {@code ANY}, ...) is at {@code index}. */
+    private static boolean isJoinModifierWordAt(final String sql, final int index) {
+        if (isInnerJoinModifierAt(sql, index)) {
+            return true;
         }
 
         for (final String modifier : LEADING_ONLY_JOIN_MODIFIERS) {
@@ -4949,9 +4658,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             if (isWhitespaceOrSpaceChar(ch)) {
                 continue;
             }
-            if (ch == '(') {
+            if (ch == '(' || ch == '[') { // as in remainingJoinConnectors
                 depth++;
-            } else if (ch == ')') {
+            } else if (ch == ')' || ch == ']') {
                 if (depth > 0) {
                     depth--;
                 }
@@ -5018,7 +4727,6 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         // Dialect-plan bits: backslash reading, hash-pair comment reading, dollar-quote reading, default dialect.
         private static final LexicalReading[][] DIALECT_PLANS = createDialectPlans();
         private static final LexicalReading[][] TRAILING_PLANS = createTrailingPlans();
-        private static final Map<LexicalReading[], Variants> PLAN_VARIANTS = createPlanVariants();
 
         private static LexicalReading[] createValues() {
             final LexicalReading[] values = new LexicalReading[64];
@@ -5077,59 +4785,6 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             return plans;
         }
 
-        private static Map<LexicalReading[], Variants> createPlanVariants() {
-            final Map<LexicalReading[], Variants> variants = new HashMap<>();
-
-            for (final LexicalReading[] readings : new LexicalReading[][] { MYSQL_ONLY, STANDARD_ONLY, HASH_PAIR_COMMENT_ONLY, DOLLAR_QUOTES_ONLY,
-                    DOLLAR_QUOTES_WITH_BACKSLASH_ESCAPES }) {
-                variants.put(readings, new Variants(readings));
-            }
-
-            for (final LexicalReading[] readings : DIALECT_PLANS) {
-                variants.put(readings, new Variants(readings));
-            }
-
-            for (final LexicalReading[] readings : TRAILING_PLANS) {
-                variants.put(readings, new Variants(readings));
-            }
-
-            return Collections.unmodifiableMap(variants);
-        }
-
-        private static final class Variants {
-            private final LexicalReading[] lineFeedOnly;
-            private final LexicalReading[][] failClosed;
-
-            Variants(final LexicalReading[] readings) {
-                lineFeedOnly = new LexicalReading[readings.length];
-                final List<LexicalReading> ansiReadings = new ArrayList<>(readings.length * 2);
-
-                for (int i = 0; i < readings.length; i++) {
-                    final LexicalReading reading = readings[i];
-                    lineFeedOnly[i] = reading.withLineFeedOnlyLineComments();
-                    ansiReadings.add(reading);
-
-                    if (reading.doubleQuotedBackslashEscapes()) {
-                        ansiReadings.add(reading.withDoubleQuotedBackslashEscapes(false));
-                    }
-                }
-
-                final LexicalReading[] ansi = ansiReadings.size() == readings.length ? readings : ansiReadings.toArray(new LexicalReading[0]);
-                final LexicalReading[] bothLineEndings = withBothLineEndings(readings);
-                failClosed = new LexicalReading[][] { readings, ansi, bothLineEndings, ansi == readings ? bothLineEndings : withBothLineEndings(ansi) };
-            }
-
-            private static LexicalReading[] withBothLineEndings(final LexicalReading[] readings) {
-                final LexicalReading[] result = Arrays.copyOf(readings, readings.length * 2);
-
-                for (int i = 0; i < readings.length; i++) {
-                    result[readings.length + i] = readings[i].withLineFeedOnlyLineComments();
-                }
-
-                return result;
-            }
-        }
-
         private int flags() {
             return (backslashEscapes ? 1 : 0) | (hashPairTokens ? 2 : 0) | (doubleQuotedBackslashEscapes ? 4 : 0) | (lineFeedOnlyLineComments ? 8 : 0)
                     | (dollarQuotes ? 16 : 0) | (plainEscapeStrings ? 32 : 0);
@@ -5164,13 +4819,6 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
     /** Returns {@code readings} with only {@code '\n'} ending a line comment (see {@link LexicalReading#lineFeedOnlyLineComments()}). */
     private static LexicalReading[] withLineFeedOnlyLineComments(final LexicalReading[] readings) {
-        final LexicalReading.Variants variants = LexicalReading.PLAN_VARIANTS.get(readings);
-
-        if (variants != null) {
-            return variants.lineFeedOnly;
-        }
-
-        // Derived or otherwise unregistered plans remain composable without adding arbitrary arrays to the cache.
         final LexicalReading[] result = new LexicalReading[readings.length];
 
         for (int i = 0; i < readings.length; i++) {
@@ -5200,11 +4848,6 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             return readings;
         }
 
-        final LexicalReading.Variants variants = LexicalReading.PLAN_VARIANTS.get(readings);
-        if (variants != null) {
-            return variants.failClosed[2];
-        }
-
         final LexicalReading[] lineFeedOnly = withLineFeedOnlyLineComments(readings);
         final LexicalReading[] result = Arrays.copyOf(readings, readings.length + lineFeedOnly.length);
         System.arraycopy(lineFeedOnly, 0, result, readings.length, lineFeedOnly.length);
@@ -5226,12 +4869,6 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
         if (!ansiQuoteVariants && !lineFeedOnlyVariants) {
             return readings;
-        }
-
-        final LexicalReading.Variants variants = LexicalReading.PLAN_VARIANTS.get(readings);
-
-        if (variants != null) {
-            return variants.failClosed[(ansiQuoteVariants ? 1 : 0) | (lineFeedOnlyVariants ? 2 : 0)];
         }
 
         final List<LexicalReading> result = new ArrayList<>(readings.length * 4);
@@ -5585,13 +5222,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         (see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)}), if {@code entityClass} is not a valid entity bean class,
      *         or if, for an {@code INSERT ... SELECT} ({@code select(...).into(...)}), a select item names a sub-entity property
      *         of {@code entityClass} or one of its {@code root.prop} paths (see {@link #into(String)}),
-     *         or if a staged column expression or inline alias
-     *         contains an unterminated quote, a column contains a SQL comment token, or its explicit
-     *         {@code AS} alias contains a single quote, double quote, backtick, line break or SQL comment token,
-     *         or if a staged {@link Selection} table alias contains H2's {@code //} comment token,
-     *         or if a selected column is qualified with an included sub-entity's {@code @Table} alias that contains a line break or a
-     *         SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block
-     *         comment, or ends inside a line comment)
+     *         or if the staged select list is rejected (see {@link #from(String)})
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      */
     public This from(final String expr, final Class<?> entityClass) {
@@ -5659,13 +5290,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         line break, malformed {@code AS} prefix, invalid identifier quotes, a SQL comment token, an unquoted reserved SQL keyword,
      *         or multiple tokens beyond optional table or index hints, if, for an {@code INSERT ... SELECT} ({@code select(...).into(...)}), a select
      *         item names a sub-entity property of {@code entityClass} or one of its {@code root.prop} paths (see
-     *         {@link #into(String)}), or if a staged column expression or inline alias
-     *         contains an unterminated quote, a column contains a SQL comment token, or its explicit
-     *         {@code AS} alias contains a single quote, double quote, backtick, line break or SQL comment token,
-     *         or if a staged {@link Selection} table alias contains H2's {@code //} comment token,
-     *         or if a selected column is qualified with an included sub-entity's {@code @Table} alias that contains a line break or a
-     *         SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block
-     *         comment, or ends inside a line comment)
+     *         {@link #into(String)}), or if the staged select list is rejected (see {@link #from(String)})
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      */
     public This from(final Class<?> entityClass) {
@@ -5698,20 +5323,14 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         contains a line break, malformed {@code AS} prefix, invalid identifier quotes, a SQL comment token, an unquoted reserved SQL keyword,
      *         or multiple tokens beyond optional table or index hints, if, for an {@code INSERT ... SELECT} ({@code select(...).into(...)}),
      *         a select item names a sub-entity property of {@code entityClass} or one of its {@code root.prop} paths (see
-     *         {@link #into(String)}), or if a staged column expression or inline alias
-     *         contains an unterminated quote, a column contains a SQL comment token, or its explicit
-     *         {@code AS} alias contains a single quote, double quote, backtick, line break or SQL comment token,
-     *         or if a staged {@link Selection} table alias contains H2's {@code //} comment token,
-     *         or if a selected column is qualified with an included sub-entity's {@code @Table} alias that contains a line break or a
-     *         SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block
-     *         comment, or ends inside a line comment)
+     *         {@link #into(String)}), or if the staged select list is rejected (see {@link #from(String)})
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      */
     public This from(final Class<?> entityClass, final String alias) {
         checkCanAppendFrom();
         N.checkArgNotNull(entityClass, cs.entityClass);
         checkEntityTableAlias(entityClass, alias);
-        final String normalizedAlias = isBlankOrSpaceOnly(alias) ? null : validateEntityFromOrJoinAlias(entityClass, alias);
+        final String normalizedAlias = QueryUtil.isBlankOrControlOrSpaceOnly(alias) ? null : validateEntityFromOrJoinAlias(entityClass, alias);
 
         return mutateAtomically(false, () -> {
             final String tableName = getTableName(entityClass, _namingPolicy);
@@ -5760,6 +5379,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
     /** Validates the alias and returns the identifier that qualifies columns, without its optional AS keyword. */
     static String checkEntityTableQualifierShape(final Class<?> entityClass, final String alias) {
+        if (QueryUtil.isBlankOrControlOrSpaceOnly(alias)) {
+            throw new IllegalArgumentException("Table alias for '" + entityClass.getSimpleName() + "' must not be blank");
+        }
         final String qualifier = QueryUtil.tableQualifier(QueryUtil.normalizeTableAlias(alias));
         if (checkedEntityAliasEnd(entityClass, alias, qualifier) != qualifier.length()) {
             throw invalidEntityAlias(entityClass, alias);
@@ -5810,7 +5432,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     }
 
     /**
-     * Validates an entity's mapped table name before it is emitted: {@link #checkTableNameNotBlank(String, String)}, then
+     * Validates an entity's mapped table name before it is emitted: {@link #checkSqlFragmentNotBlank(String, String)}, then
      * {@link #unterminatedBlockCommentRejection(String, String)}, then
      * {@link #checkEntityTableNameDoesNotEndInLineComment(String)} under this builder's dialect.
      *
@@ -5820,7 +5442,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         dialect
      */
     private void checkEntityMappedTableName(final String tableName) {
-        checkTableNameNotBlank(tableName, "tableName");
+        checkSqlFragmentNotBlank(tableName, "tableName");
         final String tableNameRejection = unterminatedBlockCommentRejection("tableName", tableName);
 
         if (tableNameRejection != null) {
@@ -5882,25 +5504,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 return false;
             }
         }
-        if (_dialectFamily == DialectFamily.MYSQL) {
-            // Under MySQL ANSI_QUOTES, \" ends a double-quoted identifier rather than escaping ".
-            if (qualifier.contains("\\\"")) {
-                final LexicalReading ansiQuotes = LexicalReading.VALUES[1];
-                if (!isTrailingTableOrIndexHint(qualifier, end, ansiQuotes, scan)
-                        || alternative != null && !isTrailingTableOrIndexHint(qualifier, end, ansiQuotes, alternative)) {
-                    return false;
-                }
-            }
-            // Under MySQL NO_BACKSLASH_ESCAPES, \' ends even an E'...' string (MySQL has no PostgreSQL E-string).
-            if (qualifier.contains("\\'")) {
-                final LexicalReading noBackslash = LexicalReading.VALUES[34];
-                if (!isTrailingTableOrIndexHint(qualifier, end, noBackslash, scan)
-                        || alternative != null && !isTrailingTableOrIndexHint(qualifier, end, noBackslash, alternative)) {
-                    return false;
-                }
-            }
-        }
-        return true;
+        // Under MySQL NO_BACKSLASH_ESCAPES, \' ends even an E'...' string (MySQL has no PostgreSQL E-string).
+        return _dialectFamily != DialectFamily.MYSQL || !qualifier.contains("\\'")
+                || isTrailingTableOrIndexHint(qualifier, end, LexicalReading.VALUES[34], scan);
     }
 
     /**
@@ -6020,7 +5626,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             // Like selectFrom(Selection): resolve the sub-entity tables with the candidate @Table alias first, and validate
             // that alias only when a listed sub-entity table makes the fallback apply (otherwise the caller renders the
             // FROM clause without it).
-            listedSubEntities = listedSubEntityProps(entityClass, entityInfo, subEntityPropNames, selectPropNames, _namingPolicy, declaration, true, sqlDialect,
+            listedSubEntities = listedSubEntityProps(entityClass, entityInfo, subEntityPropNames, selectPropNames, _namingPolicy, declaration, sqlDialect,
                     true);
 
             if (listedSubEntities.isEmpty()) {
@@ -6033,8 +5639,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         final String fromAlias = Strings.isEmpty(declaration) ? declaration : validateEntityFromOrJoinAlias(entityClass, declaration);
 
         if (listedSubEntities == null || !fromAlias.equals(declaration)) {
-            listedSubEntities = listedSubEntityProps(entityClass, entityInfo, subEntityPropNames, selectPropNames, _namingPolicy, fromAlias, true, sqlDialect,
-                    true);
+            listedSubEntities = listedSubEntityProps(entityClass, entityInfo, subEntityPropNames, selectPropNames, _namingPolicy, fromAlias, sqlDialect, true);
         }
 
         // Return early whenever no sub-entity table is actually listed (not only on the @Table alias fallback path),
@@ -6135,8 +5740,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                     if (path != null) {
                         addSiblingPath(source, path, owners, additional);
                     } else {
-                        visitExpressionColumns(text, dialect, word -> addSiblingPath(source, word, owners, additional),
-                                word -> word.indexOf('.') != word.lastIndexOf('.'), true);
+                        visitExpressionColumns(text, dialect, namingPolicy, word -> addSiblingPath(source, word, owners, additional),
+                                word -> word.indexOf('.') != word.lastIndexOf('.'), word -> true, true);
                     }
                 }
             }
@@ -6238,15 +5843,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @throws IllegalStateException if this builder is closed, if the current operation is not {@code QUERY}, no columns have been set by
      *                               {@code select()}, or {@code from(...)} was already called for this query segment
      * @throws IllegalArgumentException if {@code entityClass} is {@code null}, if {@code tableNames} is {@code null} or empty or contains a
-     *         {@code null}, empty, or blank element, an element consisting only of comments or control or space characters, or an element that contains an unterminated block comment,
-     *         if, for an {@code INSERT ... SELECT} ({@code select(...).into(...)}), a select item names a sub-entity property of
-     *         {@code entityClass} or one of its {@code root.prop} paths (see {@link #into(String)}), or if a staged column expression or inline alias
-     *         contains an unterminated quote, a column contains a SQL comment token, or its explicit
-     *         {@code AS} alias contains a single quote, double quote, backtick, line break or SQL comment token,
-     *         or if a staged {@link Selection} table alias contains H2's {@code //} comment token,
-     *         or if a selected column is qualified with an included sub-entity's {@code @Table} alias that contains a line break or a
-     *         SQL comment token (or with an unaliased sub-entity's mapped table name that is blank, contains an unterminated block
-     *         comment, or ends inside a line comment)
+     *         {@code null}, empty, or blank element, an element consisting only of comments or control or space characters, or an element that contains an
+     *         unterminated block comment or an ambiguous MyBatis marker, or if the staged select list is rejected (see {@link #from(String)}),
+     *         with sub-entity properties resolved against {@code entityClass}
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      */
     protected This from(final Class<?> entityClass, final Collection<String> tableNames) {
@@ -6282,64 +5881,6 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     }
 
     /**
-     * Compatibility bridge for subclasses compiled against the former two-string protected helper.
-     * A legacy helper call supplies a primary table reference followed by a complete FROM body that
-     * begins with that same reference; such calls retain their original behavior. Otherwise the two
-     * arguments are treated as two table expressions, matching the public {@link #from(String...)} API.
-     * New subclass code should call the public FROM overloads rather than this internal bridge.
-     *
-     * @param tableName the legacy primary table reference, or the first table expression
-     * @param fromClause the legacy complete FROM body, or the second table expression
-     * @return this builder instance for method chaining
-     * @throws IllegalStateException if this builder is closed, is not a SELECT with a staged projection, or already has a FROM clause
-     * @throws IllegalArgumentException if either table reference is null or blank outside the legacy primary-table form, if a table reference
-     *         contains an unterminated block comment, or if a staged projection is invalid
-     * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
-     * @deprecated retained for source and binary compatibility with subclasses; use a public {@code from(...)} overload
-     */
-    @Deprecated
-    protected This from(final String tableName, final String fromClause) {
-        checkCanAppendFrom();
-        if (isLegacyPrimaryTableAndFromClause(tableName, fromClause, sqlDialect)) {
-            return appendFromClause(stripControlAndSpacePadding(tableName), stripControlAndSpacePadding(fromClause),
-                    tableReferenceRejection("fromClause", fromClause));
-        }
-
-        return from(Arrays.asList(tableName, fromClause));
-    }
-
-    /**
-     * Returns whether the pair has the shape accepted by the former protected helper: the complete
-     * FROM body starts with the supplied primary table reference (which itself must contain a real
-     * table token and no unterminated block comment) and then ends or continues at a SQL token
-     * boundary. The boundary check avoids mistaking two tables such as {@code users} and
-     * {@code users_archive} for a legacy helper call.
-     */
-    private static boolean isLegacyPrimaryTableAndFromClause(final String tableName, final String fromClause, final SqlDialect dialect) {
-        if (isBlankOrSpaceOnly(tableName) || isBlankOrSpaceOnly(fromClause)) {
-            return false;
-        }
-
-        if (QueryUtil.hasUnterminatedBlockComment(tableName) || !hasTableReferenceToken(tableName, dialect)) {
-            return false;
-        }
-
-        final String primary = stripControlAndSpacePadding(tableName);
-        final String body = stripControlAndSpacePadding(fromClause);
-
-        if (!body.regionMatches(true, 0, primary, 0, primary.length())) {
-            return false;
-        }
-
-        if (body.length() == primary.length()) {
-            return true;
-        }
-
-        final char boundary = body.charAt(primary.length());
-        return isWhitespaceOrSpaceChar(boundary) || boundary == ',' || boundary == ';';
-    }
-
-    /**
      * Sets the FROM clause using a separate primary table name and a complete FROM-body expression.
      * <p>{@code tableName} is parsed to extract the optional alias and used to set the builder's
      * {@code _tableName}/{@code _tableAlias} state, while {@code fromClause} is appended verbatim
@@ -6352,7 +5893,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @return this builder instance for method chaining
      */
     private This appendFromClause(final String tableName, final String fromClause, final String fromClauseRejection) {
-        return mutateAtomically(false, () -> appendSelectListAndFromClause(tableName, fromClause, fromClauseRejection));
+        return mutateAtomically(false, () -> appendSelectListAndFromClause(tableName, fromClause, fromClause, fromClauseRejection));
     }
 
     /**
@@ -6376,7 +5917,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     }
 
     /** Throws the {@link #unterminatedBlockCommentRejection(String, String)} message, if any, as an {@link IllegalArgumentException}. */
-    private static void checkNoUnterminatedBlockComment(final String argName, final String sqlFragment) {
+    static void checkNoUnterminatedBlockComment(final String argName, final String sqlFragment) {
         final String rejection = unterminatedBlockCommentRejection(argName, sqlFragment);
 
         if (rejection != null) {
@@ -6386,8 +5927,13 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
     /** Delay the error until after the staged projection has been checked, before consuming a derived-table child. */
     private String tableReferenceRejection(final String argName, final String fragment) {
+        return tableReferenceRejection(argName, fragment, sqlDialect);
+    }
+
+    /** Returns the message for a table reference that opens an unterminated block comment or holds only comments, or {@code null}. */
+    static String tableReferenceRejection(final String argName, final String fragment, final SqlDialect dialect) {
         final String rejection = unterminatedBlockCommentRejection(argName, fragment);
-        if (rejection != null || hasTableReferenceToken(fragment, sqlDialect)) {
+        if (rejection != null || hasTableReferenceToken(fragment, dialect)) {
             return rejection;
         }
         return argName + " must contain more than comments: " + fragment;
@@ -6401,6 +5947,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *
      * @param tableName the primary table name (with optional alias) used for column resolution
      * @param fromClause the full text emitted after {@code FROM}
+     * @param tableReferences the raw table references whose aliases later clauses can use
      * @param fromClauseRejection the message of the {@code IllegalArgumentException} to throw instead of emitting
      *        {@code fromClause}, or {@code null}
      * @throws IllegalArgumentException if {@code fromClauseRejection} is not {@code null}, after the staged select list
@@ -6412,9 +5959,11 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         {@code appendColumnName}, for a staged {@link Selection} list too)
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      */
-    private void appendSelectListAndFromClause(final String tableName, final String fromClause, final String fromClauseRejection) {
+    private void appendSelectListAndFromClause(final String tableName, final String fromClause, final String tableReferences,
+            final String fromClauseRejection) {
         final boolean pendingInsert = !_sb.isEmpty() && !_hasSetOperation && isInsertStatementPrefix();
         appendOperationBeforeFrom(tableName);
+        registerRespelledTableAliases(tableReferences);
         final int projectionStart = _sb.length();
         if (pendingInsert) {
             checkInsertSelectSourceColumns();
@@ -6446,7 +5995,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
                 _sb.append(fullSelectParts());
             } else {
-                checkSelectedTableRefs(_propOrColumnNames, hasStandardMembership(_propOrColumnNames));
+                checkSelectedTableRefs(_propOrColumnNames);
 
                 int i = 0;
                 for (final String columnName : _propOrColumnNames) {
@@ -6458,9 +6007,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 }
             }
         } else if (N.notEmpty(_propOrColumnNameAliases)) {
-            // Check exact LinkedHashMap ownership here because LinkedHashMap$LinkedKeySet.contains delegates to
-            // the map's overridable containsKey (a LinkedHashMap subclass can customize membership semantics).
-            checkSelectedTableRefs(_propOrColumnNameAliases.keySet(), _propOrColumnNameAliases.getClass() == LinkedHashMap.class);
+            checkSelectedTableRefs(_propOrColumnNameAliases.keySet());
 
             int i = 0;
             for (final Map.Entry<String, String> entry : _propOrColumnNameAliases.entrySet()) {
@@ -6588,7 +6135,6 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * SQL Server and contains an open string on PostgreSQL. Recheck only mappings with potential
      * quote openers. Checking the combined SQL could let one column close another column's quote.
      */
-    @SuppressWarnings("deprecation")
     private String fullSelectParts() {
         final AtomicReferenceArray<String[]> cache = FULL_SELECTS.get(_entityClass);
         final int slot = 2 * _namingPolicy.ordinal() + (_identifierQuote == SK._BACKTICK ? 1 : 0);
@@ -6628,23 +6174,16 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             quoted.set(0, sql);
             entry = quoted.toArray(String[]::new);
         }
-        if (cache.compareAndSet(slot, null, entry)) {
-            final Map<NamingPolicy, Map<Class<?>, String>> projections = _identifierQuote == SK._BACKTICK ? fullSelectPartsPoolForBacktick
-                    : fullSelectPartsPool;
-            final Map<Class<?>, String> published = projections.get(_namingPolicy);
-            if (published != null) {
-                published.put(_entityClass, sql);
-            }
-        }
+        cache.compareAndSet(slot, null, entry);
         return sql;
     }
 
-    private void checkSelectedTableRefs(final Collection<String> projection, final boolean standardMembership) {
+    private void checkSelectedTableRefs(final Collection<String> projection) {
         if (_entityInfo != null && !_entityInfo.subEntityPropNameList.isEmpty()) {
             // Result aliases change the labels, never the source row. Validate mapped paths before
             // rendering either form of projection, including paths inside aggregate expressions.
             checkSubEntityTableRefs(_entityClass, listedSubEntityProps(_entityClass, _entityInfo, _entityInfo.subEntityPropNameList, projection, _namingPolicy,
-                    _tableAlias, standardMembership, sqlDialect, N.isEmpty(_propOrColumnNameAliases)), _namingPolicy);
+                    _tableAlias, sqlDialect, N.isEmpty(_propOrColumnNameAliases)), _namingPolicy);
         }
     }
 
@@ -6726,17 +6265,11 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     }
 
     /**
-     * Reports whether {@code sql} ends inside an unterminated {@code --} or {@code #} line comment.
-     * Quoted text and block comments are skipped; an existing trailing line feed terminates the comment
-     * (a lone carriage return does not, because MySQL, MariaDB and SQLite end line comments only at {@code '\n'}).
-     * Both standard strings and backslash-escaped strings are considered, with {@code E'...'} always
-     * honoring escapes (the builder's instance check {@link #endsInsideLineComment(String)}, which its fragment appenders
-     * and raw predicates use, also reads it as a name before an ordinary string for a target outside the PostgreSQL
-     * and MySQL families; this dialect-less variant, used by condition renderers, does not), as are both readings of a {@code ##} pair (an operator token, or a {@code '#'} whose second
-     * character opens a hash comment) and PostgreSQL dollar-quoted strings read as quoted text or not ({@code $$'$$ -- c}
-     * ends in a comment only when they are). Adding a line feed after a complete fragment is harmless if only one reading
-     * sees a trailing comment, and protects either reading from swallowing subsequently appended SQL.
-     * This dialect-agnostic variant always reads {@code [...]} as a bracket-quoted identifier.
+     * Reports whether {@code sql} ends inside an open {@code --} or {@code #} line comment, i.e. whether SQL appended to it
+     * would be swallowed. This dialect-less variant tries every plausible reading (string escapes, {@code ##}, dollar quotes)
+     * and answers {@code true} if any of them ends in a comment, since an extra line feed is harmless. {@code E'...'} always
+     * honors escapes and {@code [...]} is always a quoted identifier here; the instance method
+     * {@link #endsInsideLineComment(String)} applies the target's rules. Only {@code '\n'} ends a comment.
      *
      * @param sql the non-{@code null} SQL fragment to inspect
      * @param sqlServerTempIdentifiers whether all SQL Server temporary-table names are identifiers; when {@code false},
@@ -6945,7 +6478,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 final int end = SqlParser.dollarQuoteEnd(sql, i, h2LineComments);
                 next = end < 0 ? len : end == 0 ? i : end;
             } else if (ch == '"' && reading.doubleQuotedBackslashEscapes()) {
-                final int end = quotedRegionEnd(sql, i, reading.backslashEscapes(), true);
+                final int end = quotedRegionEnd(sql, i, reading.backslashEscapes(), true, true, true);
                 next = end < 0 ? len : end;
             } else if (ch == '\'' && reading.plainEscapeStrings()) {
                 final int end = quotedRegionEnd(sql, i, reading.backslashEscapes(), false, allowEscapedBracket, false);
@@ -7140,6 +6673,92 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         // names in later clauses through the joined entity and prefixed them with the primary table's alias.
         putWithMutationUndo(_aliasPropColumnNameMap, alias,
                 Beans.isBeanClass(entityClass) ? propToColumnInfoMap(entityClass, _namingPolicy) : _propColumnNameMap);
+    }
+
+    /** Sets the table text of an UPDATE or DELETE, which can declare an alias ({@code "account uD"}). */
+    final void setTargetTable(final String target) {
+        _tableName = target;
+        registerRespelledTableAliases(target);
+    }
+
+    /**
+     * Registers, without any column mapping, the aliases that a raw FROM or JOIN text declares and that the naming policy
+     * would respell ({@code "device uD"} becomes {@code u_d}), so that a later {@code uD.accountId} still names the declared
+     * alias. Each top-level reference is read as {@code name [AS] alias} or {@code (...) [AS] alias}; the qualifier of any
+     * other form follows the naming policy. An alias that is already registered keeps its mapping.
+     * A joined alias can also hide the original table name of an aliased entity during sub-entity validation.
+     */
+    private void registerRespelledTableAliases(final String tableReferences) {
+        final boolean checkTableName = Strings.isNotEmpty(_tableAlias) && _entityInfo != null && N.notEmpty(_entityInfo.subEntityPropNameList);
+        if (isPlainNameOrQualifiedName(tableReferences) || !checkTableName
+                && (_namingPolicy == NamingPolicy.NO_CHANGE || _namingPolicy == NamingPolicy.SNAKE_CASE && !containsRespelledWord(tableReferences))) {
+            return;
+        }
+
+        boolean inName = false; // the current reference's name or closing parenthesis was the last token
+        boolean aliasMayFollow = false; // white space or a closing parenthesis has ended the name
+        boolean done = false; // the current reference has been read; skip to the next one
+        int depth = 0;
+
+        // Behind FROM or JOIN the tokenizer reads "#tmp" as a name; without the keyword it can take it for a MySQL comment.
+        for (final String token : _tokenizer.tokenize("FROM " + tableReferences)) {
+            if ("(".equals(token)) {
+                depth++;
+            } else if (")".equals(token)) {
+                depth--;
+                aliasMayFollow = depth == 0;
+            } else if (depth > 0) {
+                continue;
+            } else if (",".equals(token) || "FROM".equalsIgnoreCase(token) || "JOIN".equalsIgnoreCase(token) || "STRAIGHT_JOIN".equalsIgnoreCase(token)
+                    || "APPLY".equalsIgnoreCase(token)) {
+                inName = aliasMayFollow = done = false;
+            } else if (done) {
+                continue;
+            } else if (Strings.isBlank(token)) {
+                aliasMayFollow |= inName;
+            } else if (".".equals(token)) { // "schema . table"
+                inName = aliasMayFollow = false;
+            } else if (!aliasMayFollow) {
+                inName = !"LATERAL".equalsIgnoreCase(token) && !"ONLY".equalsIgnoreCase(token);
+            } else if (!"AS".equalsIgnoreCase(token)) {
+                done = true;
+
+                if (!token.equals(_tableAlias) && !isReservedTableAliasWord(token)
+                        && (checkTableName && token.equalsIgnoreCase(_tableName) || !token.equals(normalizeColumnName(token, _namingPolicy)))) {
+                    if (_aliasPropColumnNameMap == null) {
+                        _aliasPropColumnNameMap = new HashMap<>();
+                    }
+
+                    if (!_aliasPropColumnNameMap.containsKey(token)) {
+                        putWithMutationUndo(_aliasPropColumnNameMap, token, RAW_ALIAS_MAPPING);
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * A cheap filter in front of the tokenizer: whether snake case may respell a word of {@code text}, other than a keyword such
+     * as {@code JOIN} or {@code ON}. It respells words with an upper-case letter or a double underscore.
+     */
+    private static boolean containsRespelledWord(final String text) {
+        final int len = text.length();
+
+        for (int i = 0; i < len; i++) {
+            final int start = i;
+            boolean respelled = false;
+
+            while (i < len && isAliasIdentifierChar(text.charAt(i))) {
+                respelled |= Character.isUpperCase(text.charAt(i)) || text.charAt(i) == '_' && i > start && text.charAt(i - 1) == '_';
+                i++;
+            }
+
+            if (respelled && !QueryUtil.sqlKeywords().contains(text.substring(start, i).toUpperCase(Locale.ROOT))) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -7737,7 +7356,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     }
 
     /**
-     * Dialect-aware {@link #skipAliasTrivia(String, int, FailedJoinModifierLookahead, LexicalReading, FragmentScan)}: skips whitespace and the comments this builder's dialect
+     * Skips whitespace and the comments this builder's dialect
      * recognizes under {@code reading}, returning {@code -1} for an unterminated block comment. The default
      * dialect also checks a reading where a {@code ##} pair begins a MySQL comment.
      */
@@ -7771,75 +7390,6 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             }
 
             break;
-        }
-
-        return index;
-    }
-
-    /**
-     * Skips whitespace and SQL comments for the JOIN-modifier lookahead under {@code reading} and {@code scan},
-     * returning {@code -1} for an unterminated block comment. It also returns {@code -1} at a comment boundary that an
-     * earlier lookahead of the same scan already passed (recorded in {@code visited}, see
-     * {@link FailedJoinModifierLookahead}): the skip, and the lookahead after it, continue from there exactly as that
-     * lookahead did, and it failed.
-     *
-     * @param sqlFragment the FROM body
-     * @param index the offset to skip from, already recorded in {@code visited} by the caller
-     * @param visited the offsets visited by the lookaheads of the current scan
-     * @param reading string and comment conventions in effect
-     * @param scan per-fragment state shared across the lexical readings
-     */
-    private int skipAliasTrivia(final String sqlFragment, int index, final FailedJoinModifierLookahead visited, final LexicalReading reading,
-            final FragmentScan scan) {
-        final int len = sqlFragment.length();
-        int lastRecorded = index;
-
-        while (index < len) {
-            final char ch = sqlFragment.charAt(index);
-
-            if (isWhitespaceOrSpaceChar(ch)) {
-                index++;
-                continue;
-            }
-
-            // Deliberately treats "--" as a line comment even without following whitespace (e.g. "--x" on MySQL);
-            // see FailedJoinModifierLookahead, which memoizes visited boundaries so repeated lookaheads stay O(n).
-            final boolean dashComment = ch == '-' && index < len - 1 && sqlFragment.charAt(index + 1) == '-';
-            // PostgreSQL has no '#' line comments; MySQL (and DEFAULT's "##"-as-comment reading) starts a hash
-            // comment on every '#' except a #{...} MyBatis binding marker (covering "##", "#>", "#-", etc.).
-            final boolean mysqlHash = _dialectFamily == DialectFamily.MYSQL
-                    || _dialectFamily == DialectFamily.DEFAULT && hashPairOpensComment(sqlFragment, index, reading, scan.hashIdentifiers());
-            final boolean hashComment = !dashComment && ch == '#' && !isPostgres()
-                    && (mysqlHash ? !isMyBatisBindingMarker(sqlFragment, index) : isAliasScannerHashCommentStart(sqlFragment, index));
-            final boolean blockComment = !dashComment && !hashComment && ch == '/' && index < len - 1 && sqlFragment.charAt(index + 1) == '*';
-            final boolean h2LineComment = _h2 && !dashComment && !hashComment && !blockComment && ch == '/' && index < len - 1
-                    && sqlFragment.charAt(index + 1) == '/';
-
-            if (!dashComment && !hashComment && !blockComment && !h2LineComment) {
-                break;
-            }
-
-            if (index != lastRecorded && !visited.add(index)) {
-                return -1;
-            }
-
-            if (blockComment) {
-                final int close = aliasBlockCommentClose(sqlFragment, index);
-                if (close < 0) {
-                    return -1;
-                }
-                index = close + 2;
-            } else {
-                // Honor the active reading's line-end convention (lone '\r' does not end a MySQL/SQLite line comment).
-                // A hash comment's text starts right after the '#'; "--" and H2 "//" start after two characters.
-                index = visited.lineCommentEnd(sqlFragment, index, dashComment || h2LineComment ? index + 2 : index + 1, reading.lineFeedOnlyLineComments());
-            }
-
-            if (!visited.add(index)) {
-                return -1;
-            }
-
-            lastRecorded = index;
         }
 
         return index;
@@ -7920,6 +7470,12 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * // Output: SELECT * FROM users u JOIN orders o ON u.id = o.user_id
      * }</pre>
      *
+     * <p>A table alias declared in the text, here or in {@code from(String)}, keeps its spelling as a qualifier in the clauses
+     * that follow, whatever the naming policy. The select list is rendered by {@code from(...)}, before the JOINs, so under a
+     * converting policy it can refer to an alias such as {@code uD} only if the FROM text declares it. An alias that does not
+     * directly follow its table, as in {@code "orders WITH (NOLOCK) uD"}, or a qualifier written with spaces
+     * ({@code "uD . id"}) is not recognized. A nested query should not declare an alias again that the policy would change.</p>
+     *
      * @param joinExpr the full join expression, including the {@code ON} clause if present, e.g. {@code "orders o ON u.id = o.user_id"} (must not be {@code null}, empty, or blank)
      * @return this SqlBuilder instance for method chaining
      * @throws IllegalStateException if this builder is closed, if the current SELECT segment has no {@code FROM} clause yet, a later SQL clause or a completed
@@ -7954,7 +7510,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      */
     private This appendJoinExpr(final char[] joinKeyword, final String joinExpr, final boolean joinConditionAllowed) {
         checkCanAppendJoin();
-        checkTableNameNotBlank(joinExpr, "joinExpr");
+        checkSqlFragmentNotBlank(joinExpr, "joinExpr");
 
         // A CROSS or NATURAL JOIN takes no connector itself, but a nested qualified JOIN in its fragment
         // ("b JOIN c ON c.id = b.id") owes one, which the fragment or a following on(...)/using(...) supplies.
@@ -7986,6 +7542,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             throw new IllegalArgumentException("joinExpr must not contain a top-level comma after a JOIN that still owes its ON/USING connector: " + joinExpr);
         }
 
+        registerRespelledTableAliases(joinExpr);
         _sb.append(joinKeyword);
 
         appendSqlFragment(joinExpr);
@@ -8216,7 +7773,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
         // As in from(Class, String), a blank or space-only alias (including Unicode no-break spaces) is no alias
         // (it used to be emitted as padding: "JOIN child   ON ...").
-        final boolean hasAlias = !isBlankOrSpaceOnly(alias);
+        final boolean hasAlias = !QueryUtil.isBlankOrControlOrSpaceOnly(alias);
         // Validate that a non-blank alias is a single valid identifier (plus optional hint) before touching builder state.
         final String normalizedAlias = hasAlias ? validateEntityFromOrJoinAlias(entityClass, alias) : null;
 
@@ -8814,18 +8371,22 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         {@code ON}/{@code USING} connector, or if a completed set-operation operand or a later clause (WHERE,
      *         GROUP BY, HAVING, ORDER BY, pagination, FOR UPDATE) has already been emitted
      * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only or contains an unterminated block comment,
+     *         or begins with a clause or join connector ({@code "WHERE a = 1"}) instead of a predicate ({@code LIMIT}, {@code OFFSET},
+     *         {@code INTERSECT}, {@code EXCEPT} and {@code MINUS} are accepted, because they can be column names),
      *         or holds a MyBatis <code>#{...}</code> marker whose body hides a quote or comment delimiter, or an escaped <code>\#{</code>
      *         (see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)}),
      *         or on MySQL, MariaDB or the default dialect contains an executable comment whose body includes a quote
      *         (even a balanced literal), a comment opener or a semicolon (see {@link QueryUtil#hasExecutableCommentHidingDelimiter(String)}),
      *         or leaves a quoted literal or identifier open under every reading of this builder's dialect,
      *         or on SQL Server contains a temporary-table identifier ({@code #name}) together with a SQL comment token,
-     *         or introduces an unsatisfiable top-level comma or >16 executable-comment versions after an unpaid JOIN
+     *         or opens a JOIN that a top-level comma ends before its {@code ON}/{@code USING} connector,
+     *         or holds a JOIN in executable comments of more than 16 distinct server versions
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      */
     public This on(final String expr) {
         checkCanAppendJoinCondition();
         checkSqlFragmentNotBlank(expr, "expr");
+        checkNotClauseLed(expr, SK.ON);
 
         return mutateAtomically(false, () -> {
             _sb.append(_SPACE_ON_SPACE);
@@ -8866,14 +8427,16 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         {@code ON}/{@code USING} connector, or if a completed set-operation operand or a later clause (WHERE,
      *         GROUP BY, HAVING, ORDER BY, pagination, FOR UPDATE) has already been emitted
      * @throws IllegalArgumentException if {@code exprs} is {@code null} or empty, or contains a {@code null}, empty, blank, or comment-only
-     *                                  element, an element with an unterminated block comment, with an ambiguous MyBatis <code>#{...}</code> marker
+     *                                  element, an element that begins with a clause or join connector ({@code "ON a.id = b.id"}),
+     *                                  with an unterminated block comment, with an ambiguous MyBatis <code>#{...}</code> marker
      *                                  (see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)}) or with a quoted literal or identifier left open under
      *                                  every reading of this builder's dialect, or on MySQL, MariaDB or the default dialect an executable
      *                                  comment containing a quote (even a balanced literal), a comment opener or a semicolon
      *                                  (see {@link QueryUtil#hasExecutableCommentHidingDelimiter(String)}),
      *                                  or, on a SQL Server dialect, an element that contains a temporary-table identifier
      *                                  ({@code #name}) together with a SQL comment token,
-     *                                  or introduces an unsatisfiable top-level comma or >16 executable-comment versions after an unpaid JOIN
+     *                                  or opens a JOIN that a top-level comma ends before its {@code ON}/{@code USING} connector,
+     *                                  or holds a JOIN in executable comments of more than 16 distinct server versions
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      */
     public This on(final String... exprs) {
@@ -8881,6 +8444,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         // A rendering hook can change the caller's array while the earlier predicates are being written.
         final String[] snapshot = exprs == null ? null : exprs.clone();
         checkSqlFragmentsNotBlank(snapshot, cs.exprs);
+
+        for (final String expr : snapshot) {
+            checkNotClauseLed(expr, SK.ON);
+        }
 
         return mutateAtomically(false, () -> {
             _sb.append(_SPACE_ON_SPACE);
@@ -8926,13 +8493,15 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         {@code ON}/{@code USING} connector, or if a completed set-operation operand or a later clause (WHERE,
      *         GROUP BY, HAVING, ORDER BY, pagination, FOR UPDATE) has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if {@code condition} is {@code null}, if an explicit {@link On}/{@link Using}
+     * @throws IllegalArgumentException if {@code condition} opens a JOIN that a top-level comma ends before its
+     *                                  {@code ON}/{@code USING} connector, or holds a JOIN in executable comments of more than 16 distinct
+     *                                  server versions; if {@code condition} is {@code null}, if an explicit {@link On}/{@link Using}
      *                                  is uninitialized or has an invalid operator, or if any other condition has a {@code null} operator or is/contains a {@link Criteria},
      *                                  standalone {@link SubQuery}, SQL clause, JOIN, {@code ON}/{@code USING} connector,
      *                                  quantified-subquery operand, or {@link SqlExpression} with no SQL tokens or an unterminated block comment. An empty
      *                                  {@link com.landawn.abacus.query.condition.Junction} is accepted and renders its Boolean identity (for example {@code ON 1 = 1}).
      *                                  A {@link Using} connector is rendered like {@link #using(String)}, so it is also rejected when a
-     *                                  column maps to a qualified name, which {@code USING (...)} does not accept;
+     *                                  column names a sub-entity property or maps to a qualified name, which {@code USING (...)} does not accept;
      *         or if a raw expression on MySQL, MariaDB or the default dialect contains an executable comment whose
      *         body includes a quote (even a balanced literal), a comment opener or a semicolon
      *         (see {@link QueryUtil#hasExecutableCommentHidingDelimiter(String)}),
@@ -9013,7 +8582,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *                                  outside MySQL/MariaDB, an unquoted non-whitespace control, an unsupported Unicode identifier,
      *                                  an empty quoted identifier ({@code ""}, {@code []} or two backticks) outside SQLite,
      *                                  or (on PostgreSQL) an improperly delimited identifier,
-     *                                  names a self-referencing or empty sub-entity property,
+     *                                  names a sub-entity property,
      *                                  or renders a qualified column name (a dot outside a quoted identifier), which
      *                                  {@code USING (...)} does not accept
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
@@ -9031,6 +8600,15 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
         final String trimmedExpr = stripSelectItemPadding(expr);
         final boolean enclosedInSingleParenGroup = checkUsingList(trimmedExpr, true);
+        if (enclosedInSingleParenGroup || trimmedExpr.indexOf(',') >= 0) {
+            // The list is rendered as one raw expression, which would emit a sub-entity name as a column of no table.
+            final String list = enclosedInSingleParenGroup ? trimmedExpr.substring(1, trimmedExpr.length() - 1) : trimmedExpr;
+            for (final String column : splitTopLevelSelectItems(List.of(list))) {
+                checkUsingColumnIsNotSubEntity(column);
+            }
+        } else {
+            checkUsingColumnIsNotSubEntity(trimmedExpr);
+        }
 
         return mutateAtomically(false, () -> {
             appendUsingClause(() -> {
@@ -9047,24 +8625,11 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         });
     }
 
-    /** Returns {@code true} if {@code expr} consists only of nested balanced empty parentheses such as {@code "( )"} or {@code "(( ))"}. */
-    private static boolean isEmptyParenthesizedUsingList(final String expr) {
-        int left = 0;
-        int right = expr.length() - 1;
-        while (left < right && expr.charAt(left) == SK._PARENTHESIS_L && expr.charAt(right) == SK._PARENTHESIS_R) {
-            left++;
-            right--;
-            while (left <= right && isWhitespaceOrSpaceChar(expr.charAt(left))) {
-                left++;
-            }
-            while (right >= left && isWhitespaceOrSpaceChar(expr.charAt(right))) {
-                right--;
-            }
-            if (left > right) {
-                return true;
-            }
+    /** A sub-entity property stands for several columns qualified with the sub-entity's table, which USING cannot take. */
+    private void checkUsingColumnIsNotSubEntity(final String column) {
+        if (expandsAsSubEntityProperty(column, false)) {
+            throw new IllegalArgumentException("USING column '" + column.trim() + "' names a sub-entity. Use a scalar property instead");
         }
-        return false;
     }
 
     /**
@@ -9075,10 +8640,6 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     private boolean checkUsingList(final String expr, final boolean allowOuterParentheses) {
         Using.checkBalancedQuotes(expr);
         final boolean list = expr.indexOf(',') >= 0 || expr.indexOf('(') >= 0 || expr.indexOf(')') >= 0;
-        if (list && isEmptyParenthesizedUsingList(expr)) {
-            throw new IllegalArgumentException("USING column list must not be empty: " + expr);
-        }
-
         final int len = expr.length();
         final boolean enclosed = list && allowOuterParentheses && expr.charAt(0) == '(' && expr.charAt(len - 1) == ')';
         final int end = enclosed ? len - 1 : len;
@@ -9288,7 +8849,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *                                  outside MySQL/MariaDB, an unquoted non-whitespace control, an unsupported Unicode identifier,
      *                                  an empty quoted identifier ({@code ""}, {@code []} or two backticks) outside SQLite,
      *                                  or (on PostgreSQL) an improperly delimited identifier,
-     *                                  names a self-referencing or empty sub-entity property, or renders
+     *                                  names a sub-entity property, or renders
      *                                  a qualified column name (a dot outside a quoted identifier), which
      *                                  {@code USING (...)} does not accept
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
@@ -9333,7 +8894,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *                                  outside MySQL/MariaDB, an unquoted non-whitespace control, an unsupported Unicode identifier,
      *                                  an empty quoted identifier ({@code ""}, {@code []} or two backticks) outside SQLite,
      *                                  or (on PostgreSQL) an improperly delimited identifier,
-     *                                  names a self-referencing or empty sub-entity property, or renders
+     *                                  names a sub-entity property, or renders
      *                                  a qualified column name (a dot outside a quoted identifier), which
      *                                  {@code USING (...)} does not accept
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
@@ -9379,6 +8940,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                     _sb.append(_COMMA_SPACE);
                 }
                 final String column = columns.get(i);
+                checkUsingColumnIsNotSubEntity(column);
                 appendColumnName(stripPadding ? stripSelectItemPadding(column) : column);
             }
             _sb.append(SK._PARENTHESIS_R);
@@ -9484,6 +9046,12 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * // Output: SELECT * FROM users WHERE age > 18
      * }</pre>
      *
+     * <p>Names are resolved against this statement's tables. Inside a nested {@code (SELECT ...)}, write
+     * {@code acc.firstName} to refer to a mapped column of the outer row. An unqualified name takes the naming
+     * policy alone. A local declaration of {@code acc} hides the outer mapping until that query closes, including
+     * in its own correlated subqueries. This includes aliases in joined tables and aliases with column lists.
+     * Use distinct aliases for queries with WITH clauses or set operations.</p>
+     *
      * @param expr the WHERE condition expression (must not be {@code null}, empty, blank, or comment-only)
      * @return this SqlBuilder instance for method chaining
      * @throws IllegalStateException if this builder is closed, if {@code WHERE} has already been set on this builder
@@ -9494,6 +9062,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         (GROUP BY, HAVING, ORDER BY, pagination, FOR UPDATE) has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
      * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only or contains an unterminated block comment,
+     *         or begins with a clause or join connector ({@code "WHERE a = 1"}) instead of a predicate ({@code LIMIT}, {@code OFFSET},
+     *         {@code INTERSECT}, {@code EXCEPT} and {@code MINUS} are accepted, because they can be column names),
      *         or holds a MyBatis <code>#{...}</code> marker whose body hides a quote or comment delimiter, or an escaped <code>\#{</code>
      *         (see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)}),
      *         or on MySQL, MariaDB or the default dialect contains an executable comment whose body includes a quote
@@ -9511,6 +9081,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
         return mutateAtomically(false, () -> {
             checkIfAlreadyCalled(SK.WHERE);
+            checkNotClauseLed(expr, SK.WHERE);
 
             _sb.append(_SPACE_WHERE_SPACE);
 
@@ -9594,7 +9165,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination,
      *         FOR UPDATE) has already been emitted
      * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, or blank,
-     *         contains an empty comma-separated item, an unterminated quote, or a SQL comment token,
+     *         contains an empty comma-separated item, an unterminated quote, or a SQL comment token, is more than one word and
+     *         begins a clause ({@code "ORDER BY id"}),
      *         or names a self-referencing or empty sub-entity property
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      */
@@ -9626,7 +9198,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES, UPDATE, or DELETE statement, if the current SELECT segment has no {@code FROM} clause yet or a
      *         completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination,
      *         FOR UPDATE) has already been emitted
-     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote, or is more than
+     *         one word and begins a clause ({@code "ORDER BY id"}),
      *         if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
      *         element, an element containing a SQL comment token, a duplicate element, or names a self-referencing or empty sub-entity property
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
@@ -9660,7 +9233,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES, UPDATE, or DELETE statement, if the current SELECT segment has no {@code FROM} clause yet or a
      *         completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination,
      *         FOR UPDATE) has already been emitted
-     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote, or is more than
+     *         one word and begins a clause ({@code "ORDER BY id"}),
      *         if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
      *         element, an element containing a SQL comment token, a duplicate element, or names a self-referencing or empty sub-entity property
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
@@ -9694,7 +9268,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination,
      *         FOR UPDATE) has already been emitted
      * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, or blank,
-     *         contains an empty comma-separated item, an unterminated quote, or a SQL comment token,
+     *         contains an empty comma-separated item, an unterminated quote, or a SQL comment token, is more than one word and
+     *         begins a clause ({@code "ORDER BY id"}),
      *         or names a self-referencing or empty sub-entity property
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      */
@@ -9726,7 +9301,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES, UPDATE, or DELETE statement, if the current SELECT segment has no {@code FROM} clause yet or a
      *         completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination,
      *         FOR UPDATE) has already been emitted
-     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote, or is more than
+     *         one word and begins a clause ({@code "ORDER BY id"}),
      *         if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
      *         element, an element containing a SQL comment token, a duplicate element, or names a self-referencing or empty sub-entity property
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
@@ -9760,7 +9336,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES, UPDATE, or DELETE statement, if the current SELECT segment has no {@code FROM} clause yet or a
      *         completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination,
      *         FOR UPDATE) has already been emitted
-     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote, or is more than
+     *         one word and begins a clause ({@code "ORDER BY id"}),
      *         if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
      *         element, an element containing a SQL comment token, a duplicate element, or names a self-referencing or empty sub-entity property
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
@@ -9782,6 +9359,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * // Output: SELECT category, COUNT(*) FROM products GROUP BY category
      * }</pre>
      *
+     * <p>A sub-entity key such as {@code a.devices DESC} expands with the same direction on every column.
+     * Pass sub-entity keys separately. Use scalar paths for {@code NULLS} and {@code COLLATE} modifiers.</p>
+     *
      * @param propOrColumnName the property or column name to group by (must not be {@code null}, empty, or blank)
      * @return this SqlBuilder instance for method chaining
      * @throws IllegalStateException if this builder is closed, if {@code GROUP BY} has already been set on this builder,
@@ -9790,7 +9370,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination,
      *         FOR UPDATE) has already been emitted
      * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, or blank,
-     *         contains an empty comma-separated item, an unterminated quote, or a SQL comment token,
+     *         contains an empty comma-separated item, an unterminated quote, or a SQL comment token, is more than one word and
+     *         begins a clause ({@code "ORDER BY id"}),
      *         or names a self-referencing or empty sub-entity property
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      */
@@ -9819,7 +9400,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES, UPDATE, or DELETE statement, if the current SELECT segment has no {@code FROM} clause yet or a
      *         completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination,
      *         FOR UPDATE) has already been emitted
-     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote, or is more than
+     *         one word and begins a clause ({@code "ORDER BY id"}),
      *         if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
      *         element, an element containing a SQL comment token, a duplicate element, or names a self-referencing or empty sub-entity property
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
@@ -9843,7 +9425,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * // Output: SELECT category, COUNT(*) FROM products GROUP BY category DESC
      * }</pre>
      *
-     * @param expr the column or expression to group by
+     * @param expr the column or expression to group by. A sub-entity key may be qualified or parenthesized,
+     *        and must omit an inline direction when a direction is passed separately.
      * @param direction the sort direction (appended after every column when {@code expr} names a sub-entity
      *        property, which expands to the list of the sub-entity's columns)
      * @return this SqlBuilder instance for method chaining
@@ -9853,7 +9436,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination,
      *         FOR UPDATE) has already been emitted
      * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, or blank,
-     *         contains an empty comma-separated item, an unterminated quote, or a SQL comment token,
+     *         contains an empty comma-separated item, an unterminated quote, or a SQL comment token, is more than one word and
+     *         begins a clause ({@code "ORDER BY id"}),
      *         if {@code direction} is {@code null}, or if {@code expr} names a self-referencing or empty sub-entity property
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      */
@@ -9884,7 +9468,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES, UPDATE, or DELETE statement, if the current SELECT segment has no {@code FROM} clause yet or a
      *         completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination,
      *         FOR UPDATE) has already been emitted
-     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote, or is more than
+     *         one word and begins a clause ({@code "ORDER BY id"}),
      *         if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
      *         element, an element containing a SQL comment token, a duplicate element, or names a self-referencing or empty sub-entity property
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
@@ -9919,7 +9504,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES, UPDATE, or DELETE statement, if the current SELECT segment has no {@code FROM} clause yet or a
      *         completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination,
      *         FOR UPDATE) has already been emitted
-     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote, or is more than
+     *         one word and begins a clause ({@code "ORDER BY id"}),
      *         if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
      *         element, an element containing a SQL comment token or a duplicate element, names a self-referencing or empty sub-entity property,
      *         or if {@code direction} is {@code null}
@@ -9961,7 +9547,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES, UPDATE, or DELETE statement, if the current SELECT segment has no {@code FROM} clause yet or a
      *         completed set-operation operand has already been emitted, or if a later clause (HAVING, ORDER BY, pagination,
      *         FOR UPDATE) has already been emitted
-     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote, or is more than
+     *         one word and begins a clause ({@code "ORDER BY id"}),
      *         if {@code groupings} is null or empty, any key is duplicated (including two distinct keys that are
      *         equal after trimming surrounding whitespace, such as {@code "a"} and {@code "a "}), non-string, null, blank or contains
      *         a SQL comment token, any value is null or not a {@link SortDirection}, or a key names a self-referencing or empty sub-entity property
@@ -9992,6 +9579,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         completed set-operation operand has already been emitted, or if a later clause (ORDER BY, pagination,
      *         FOR UPDATE) has already been emitted
      * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only or contains an unterminated block comment,
+     *         or begins with a clause or join connector ({@code "WHERE a = 1"}) instead of a predicate ({@code LIMIT}, {@code OFFSET},
+     *         {@code INTERSECT}, {@code EXCEPT} and {@code MINUS} are accepted, because they can be column names),
      *         or holds a MyBatis <code>#{...}</code> marker whose body hides a quote or comment delimiter, or an escaped <code>\#{</code>
      *         (see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)}),
      *         or on MySQL, MariaDB or the default dialect contains an executable comment whose body includes a quote
@@ -10006,6 +9595,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
         return mutateAtomically(false, () -> {
             checkIfAlreadyCalled(SK.HAVING);
+            checkNotClauseLed(expr, SK.HAVING);
 
             _sb.append(_SPACE_HAVING_SPACE);
 
@@ -10084,7 +9674,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         {@code FROM} clause yet, or if pagination or {@code FOR UPDATE} has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
      * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, or blank,
-     *         contains an empty comma-separated item, an unterminated quote, or a SQL comment token,
+     *         contains an empty comma-separated item, an unterminated quote, or a SQL comment token, is more than one word and
+     *         begins a clause ({@code "ORDER BY id"}),
      *         or names a self-referencing, empty, or partially labelled compound-query sub-entity property;
      *         or if a staged UPDATE column is null or blank, contains a SQL comment token, or leaves a quote open,
      *         or the UPDATE/DELETE target table name contains an unterminated block comment.
@@ -10116,7 +9707,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES statement or an UPDATE statement that has no SET columns, if the current SELECT segment has no
      *         {@code FROM} clause yet, or if pagination or {@code FOR UPDATE} has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote, or is more than
+     *         one word and begins a clause ({@code "ORDER BY id"}),
      *         if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
      *         element, an element containing a SQL comment token, a duplicate element, or names a self-referencing, empty, or partially labelled
      *         compound-query sub-entity property;
@@ -10151,7 +9743,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES statement or an UPDATE statement that has no SET columns, if the current SELECT segment has no
      *         {@code FROM} clause yet, or if pagination or {@code FOR UPDATE} has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote, or is more than
+     *         one word and begins a clause ({@code "ORDER BY id"}),
      *         if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
      *         element, an element containing a SQL comment token, a duplicate element, or names a self-referencing, empty, or partially labelled
      *         compound-query sub-entity property;
@@ -10186,7 +9779,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         {@code FROM} clause yet, or if pagination or {@code FOR UPDATE} has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
      * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, or blank,
-     *         contains an empty comma-separated item, an unterminated quote, or a SQL comment token,
+     *         contains an empty comma-separated item, an unterminated quote, or a SQL comment token, is more than one word and
+     *         begins a clause ({@code "ORDER BY id"}),
      *         or names a self-referencing, empty, or partially labelled compound-query sub-entity property;
      *         or if a staged UPDATE column is null or blank, contains a SQL comment token, or leaves a quote open,
      *         or the UPDATE/DELETE target table name contains an unterminated block comment.
@@ -10218,7 +9812,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES statement or an UPDATE statement that has no SET columns, if the current SELECT segment has no
      *         {@code FROM} clause yet, or if pagination or {@code FOR UPDATE} has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote, or is more than
+     *         one word and begins a clause ({@code "ORDER BY id"}),
      *         if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
      *         element, an element containing a SQL comment token, a duplicate element, or names a self-referencing, empty, or partially labelled
      *         compound-query sub-entity property;
@@ -10253,7 +9848,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES statement or an UPDATE statement that has no SET columns, if the current SELECT segment has no
      *         {@code FROM} clause yet, or if pagination or {@code FOR UPDATE} has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote, or is more than
+     *         one word and begins a clause ({@code "ORDER BY id"}),
      *         if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
      *         element, an element containing a SQL comment token, a duplicate element, or names a self-referencing, empty, or partially labelled
      *         compound-query sub-entity property;
@@ -10279,6 +9875,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * // Output: SELECT * FROM users ORDER BY name
      * }</pre>
      *
+     * <p>A sub-entity key such as {@code a.devices DESC} expands with the same direction on every column.
+     * Pass sub-entity keys separately. Use scalar paths for {@code NULLS} and {@code COLLATE} modifiers.</p>
+     *
      * @param propOrColumnName the property or column name to order by (must not be {@code null}, empty, or blank)
      * @return this SqlBuilder instance for method chaining
      * @throws IllegalStateException if this builder is closed, if {@code ORDER BY} has already been set on this builder,
@@ -10287,7 +9886,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         {@code FROM} clause yet, or if pagination or {@code FOR UPDATE} has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
      * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, or blank,
-     *         contains an empty comma-separated item, an unterminated quote, or a SQL comment token,
+     *         contains an empty comma-separated item, an unterminated quote, or a SQL comment token, is more than one word and
+     *         begins a clause ({@code "ORDER BY id"}),
      *         or names a self-referencing, empty, or partially labelled compound-query sub-entity property;
      *         or if a staged UPDATE column is null or blank, contains a SQL comment token, or leaves a quote open,
      *         or the UPDATE/DELETE target table name contains an unterminated block comment.
@@ -10319,7 +9919,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES statement or an UPDATE statement that has no SET columns, if the current SELECT segment has no
      *         {@code FROM} clause yet, or if pagination or {@code FOR UPDATE} has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote, or is more than
+     *         one word and begins a clause ({@code "ORDER BY id"}),
      *         if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
      *         element, an element containing a SQL comment token, a duplicate element, or names a self-referencing, empty, or partially labelled
      *         compound-query sub-entity property;
@@ -10344,7 +9945,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * // Output: SELECT * FROM users ORDER BY name DESC
      * }</pre>
      *
-     * @param expr the column or expression to order by
+     * @param expr the column or expression to order by. A sub-entity key may be qualified or parenthesized,
+     *        and must omit an inline direction when a direction is passed separately.
      * @param direction the sort direction (appended after every column when {@code expr} names a sub-entity
      *        property, which expands to the list of the sub-entity's columns)
      * @return this SqlBuilder instance for method chaining
@@ -10354,7 +9956,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         {@code FROM} clause yet, or if pagination or {@code FOR UPDATE} has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
      * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, or blank,
-     *         contains an empty comma-separated item, an unterminated quote, or a SQL comment token,
+     *         contains an empty comma-separated item, an unterminated quote, or a SQL comment token, is more than one word and
+     *         begins a clause ({@code "ORDER BY id"}),
      *         if {@code direction} is {@code null}, or if {@code expr} names a self-referencing, empty, or partially labelled compound-query sub-entity property;
      *         or if a staged UPDATE column is null or blank, contains a SQL comment token, or leaves a quote open,
      *         or the UPDATE/DELETE target table name contains an unterminated block comment.
@@ -10388,7 +9991,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES statement or an UPDATE statement that has no SET columns, if the current SELECT segment has no
      *         {@code FROM} clause yet, or if pagination or {@code FOR UPDATE} has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote, or is more than
+     *         one word and begins a clause ({@code "ORDER BY id"}),
      *         if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
      *         element, an element containing a SQL comment token, a duplicate element, or names a self-referencing, empty, or partially labelled
      *         compound-query sub-entity property;
@@ -10424,7 +10028,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES statement or an UPDATE statement that has no SET columns, if the current SELECT segment has no
      *         {@code FROM} clause yet, or if pagination or {@code FOR UPDATE} has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote, or is more than
+     *         one word and begins a clause ({@code "ORDER BY id"}),
      *         if {@code propOrColumnNames} is {@code null} or empty, contains a {@code null}, empty, or blank
      *         element, an element containing a SQL comment token or a duplicate element, names a self-referencing, empty, or partially labelled
      *         compound-query sub-entity property, or if {@code direction} is {@code null};
@@ -10466,7 +10071,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         INSERT VALUES statement or an UPDATE statement that has no SET columns, if the current SELECT segment has no
      *         {@code FROM} clause yet, or if pagination or {@code FOR UPDATE} has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote,
+     * @throws IllegalArgumentException if a key contains an empty comma-separated item or an unterminated quote, or is more than
+     *         one word and begins a clause ({@code "ORDER BY id"}),
      *         if {@code orders} is null or empty, any key is duplicated (including two distinct keys that are
      *         equal after trimming surrounding whitespace, such as {@code "a"} and {@code " a"}), non-string, null, blank or contains
      *         a SQL comment token, any value is null or not a {@link SortDirection}, or a key names a self-referencing, empty,
@@ -10483,6 +10089,175 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     private void beginSortClause(final String clause) {
         checkIfAlreadyCalled(clause);
         _sb.append(SK.ORDER_BY.equals(clause) ? _SPACE_ORDER_BY_SPACE : _SPACE_GROUP_BY_SPACE);
+    }
+
+    private void appendSortKey(final String clause, final String key, final SortDirection direction) {
+        if (key != null && _entityInfo != null && N.notEmpty(_entityInfo.subEntityPropNameList)) {
+            // The normal property lookup expands bare roots. Resolve a qualified or parenthesized root
+            // before it falls through to expression rendering as a nonexistent scalar column.
+            if (key.indexOf(',') >= 0) {
+                checkSortKeysAreNotSubEntities(key);
+            } else if (key.indexOf('.') < 0 && isPlainNameOrQualifiedName(key)) {
+                // A matching result label names one scalar even when the entity also has that child.
+                if (!_hasSetOperation && expandsAsSubEntityProperty(key, false) && isSelectListLabel(key)) {
+                    checkColumnNameFragment(key);
+                    appendStringExpr(key, true);
+                    appendSortDirection(direction);
+                    return;
+                }
+            } else {
+                final SubEntityKey root = subEntityKey(key, _entityInfo, _tableAlias, true);
+                if (root != null && (root.path().indexOf('.') >= 0 || !isSelectListLabel(root.path()))) {
+                    checkColumnNameFragment(key);
+                    final String suffix = stripSelectItemPadding(key.substring(root.end()));
+                    if (suffix.isEmpty()) {
+                        appendColumnName(root.property(), direction);
+                    } else if (direction == null && (SK.ASC.equalsIgnoreCase(suffix) || SK.DESC.equalsIgnoreCase(suffix))) {
+                        appendColumnName(root.property(), SK.ASC.equalsIgnoreCase(suffix) ? SortDirection.ASC : SortDirection.DESC);
+                    } else {
+                        throw new IllegalArgumentException("Cannot apply '" + suffix + "' to sub-entity '" + root.path() + "'. Use scalar sort keys");
+                    }
+                    return;
+                }
+            }
+        }
+        appendColumnName(key, direction);
+
+        // Last, so that a key with an open quote or a comment is reported as such. The caller rolls the key back.
+        if (mayBeginClause(key, true)) {
+            final boolean orderBy = SK.ORDER_BY.equals(clause);
+            final SqlExpression operand = SqlExpression.of(key);
+            checkedSortOperand(orderBy ? new OrderBy(operand) : new GroupBy(operand), orderBy ? Operator.ORDER_BY : Operator.GROUP_BY);
+        }
+    }
+
+    /**
+     * Rejects raw predicate text that brings its own clause or connector keyword ({@code "WHERE a = 1"}), as the Condition overloads
+     * do. Text that starts with a column-like word such as {@code offset} is accepted: the Condition overloads read
+     * {@code "offset + 1 = 2"} as a clause, but as raw text it is an ordinary predicate.
+     */
+    private void checkNotClauseLed(final String expr, final String clause) {
+        if (mayBeginClause(expr, false)) {
+            validatePredicateCondition(SqlExpression.of(expr), clause);
+        }
+    }
+
+    /**
+     * A cheap filter in front of the classification of {@link AbstractCondition}: whether the first word after white space
+     * and comments of any dialect also starts a clause or connector. It may still be a column ({@code "offset DESC"}), as a word
+     * with nothing after it ({@code "offset"}) always is.
+     *
+     * @param columnLikeWords whether words that are also usual column names count
+     */
+    private boolean mayBeginClause(final String text, final boolean columnLikeWords) {
+        final int len = text.length();
+        boolean nested = true; // not every dialect nests comments, so retry without; only once, to stay linear
+        int start = 0;
+
+        while (start < len) {
+            final char ch = text.charAt(start);
+
+            if (QueryUtil.isControlOrSpaceChar(ch)) {
+                start++;
+            } else if (text.startsWith("/*", start)) {
+                int close = nested ? QueryUtil.nestedBlockCommentEnd(text, start + 2) : -1;
+                if (close < 0) {
+                    nested = false;
+                    close = text.indexOf("*/", start + 2);
+                }
+                start = close < 0 ? len : close + 2;
+            } else if (ch == '#' || text.startsWith("--", start) || text.startsWith("//", start)) {
+                start = SqlParser.lineCommentEnd(text, start + 1);
+            } else {
+                break;
+            }
+        }
+
+        int end = start;
+        while (end < len && isAliasIdentifierChar(text.charAt(end))) {
+            end++;
+        }
+
+        int next = end;
+        while (next < len && QueryUtil.isControlOrSpaceChar(text.charAt(next))) {
+            next++;
+        }
+
+        if (next == len) {
+            return false;
+        }
+
+        if (!matchesAnyKeyword(text, start, end, CLAUSE_START_WORDS)
+                && !(columnLikeWords && matchesAnyKeyword(text, start, end, COLUMN_LIKE_CLAUSE_START_WORDS))) {
+            return false;
+        }
+
+        // A mapped property may itself be called "on" or "where". A comparison or a calculation uses that property,
+        // whereas "WHERE x = 1" still brings its own clause, even if the entity has a property called where.
+        return _propColumnNameMap == null || !_propColumnNameMap.containsKey(text.substring(start, end))
+                || !(next == end && text.charAt(next) == '[' || continuesMappedExpression(text, next));
+    }
+
+    /**
+     * Whether an operator follows at {@code next}, so that the word in front of it is an operand. After a clause keyword an operand
+     * follows. A symbol that can also start an operand ({@code -}, {@code +}, {@code ~}) counts as an operator, because the entity
+     * has a property with the name in front of it.
+     */
+    private static boolean continuesMappedExpression(final String text, final int next) {
+        final String token = operatorToken(text, next);
+        return switch (token) {
+            case "", "IS", "ISNULL", "NOTNULL", "IN", "LIKE", "ILIKE", "BETWEEN", "REGEXP", "RLIKE", "GLOB", "MATCH", "COLLATE", "AND", "OR", "XOR" -> true;
+            case "NOT" -> switch (upperTokenAfter(text, next)) {
+                case "IN", "LIKE", "ILIKE", "BETWEEN", "REGEXP", "RLIKE", "GLOB", "MATCH", "SIMILAR" -> true;
+                default -> false;
+            };
+            // These words are also usual column and function names: "WHERE member = 1", "WHERE MOD(id, 2) = 1".
+            case "SIMILAR" -> "TO".equals(upperTokenAfter(text, next));
+            case "SOUNDS" -> "LIKE".equals(upperTokenAfter(text, next));
+            case "MEMBER" -> "OF".equals(upperTokenAfter(text, next));
+            case "AT" -> "TIME".equals(upperTokenAfter(text, next));
+            case "DIV", "MOD" -> {
+                final String divisor = upperTokenAfter(text, next);
+                yield !"(".equals(divisor) && !isOperatorSymbol(divisor);
+            }
+            // The jsonb operator of "tags ? 'a'", which JDBC writes as "??". Before anything else it is a parameter: "WHERE ? = id".
+            case "?" -> {
+                final String operand = upperTokenAfter(text, next);
+                yield operand.startsWith("'") || operand.startsWith("?");
+            }
+            default -> token.startsWith("::") || isOperatorSymbol(token); // "::int" is one token
+        };
+    }
+
+    private static String upperTokenAfter(final String text, final int index) {
+        return operatorToken(text, SqlParser.nextTokenEndIndex(text, index));
+    }
+
+    private static String operatorToken(final String text, final int start) {
+        // The tokenizer keeps LIKE'x' together. The quote ends the operator even without a space.
+        final String token = SqlParser.nextToken(text, start);
+        final int quote = token.indexOf('\'');
+        return (quote > 0 ? token.substring(0, quote) : token).toUpperCase(Locale.ROOT);
+    }
+
+    /** Whether {@code token} holds only operator characters. A single {@code !} negates the operand after it. */
+    private static boolean isOperatorSymbol(final String token) {
+        for (int i = 0, len = token.length(); i < len; i++) {
+            if ("=<>!~@#&|^*/%+-:?".indexOf(token.charAt(i)) < 0) {
+                return false;
+            }
+        }
+        return !token.isEmpty() && !"!".equals(token) && !"?".equals(token) && !":".equals(token);
+    }
+
+    private static boolean matchesAnyKeyword(final String text, final int start, final int end, final String[] keywords) {
+        for (final String keyword : keywords) {
+            if (keyword.length() == end - start && SqlParser.matchesAsciiKeyword(text, start, end, keyword)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private This appendSortColumn(final String clause, final String column, final SortDirection direction) {
@@ -10504,7 +10279,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
         return mutateAtomically(false, () -> {
             beginSortClause(clause);
-            appendColumnName(column, direction);
+            appendSortKey(clause, column, direction);
         });
     }
 
@@ -10534,7 +10309,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 if (i > 0) {
                     _sb.append(_COMMA_SPACE);
                 }
-                appendColumnName(columns[i], direction);
+                appendSortKey(clause, columns[i], direction);
             }
             // Checked only after the clause-state and per-key validation above (the atomic mutation discards the
             // rendered keys), so a closed builder, a misplaced clause or a comment token keeps its own error.
@@ -10599,7 +10374,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 if (i++ > 0) {
                     _sb.append(_COMMA_SPACE);
                 }
-                appendColumnName(entry.getKey(), entry.getValue());
+                appendSortKey(clause, entry.getKey(), entry.getValue());
             }
             // Map keys are distinct, yet "a" and " a" name the same column; reject them like the list overloads.
             if (snapshot.size() > 1) {
@@ -10661,7 +10436,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      */
     public This limit(final int count) {
         // Report the "closed builder" state first: the lifecycle error takes precedence over argument
-        // validation, and calledOpSet survives build(), so a closed builder that had offset(...) would
+        // validation, and the claimed slots survive build(), so a closed builder that had offset(...) would
         // otherwise report a misleading pagination-ordering error instead of the closed error every
         // sibling clause method reports.
         assertNotClosed();
@@ -10672,7 +10447,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         // claims BOTH slots, so without this guard a duplicate limit(...) on a limit-style dialect would
         // report an ordering error instead of the accurate "already set" error that checkIfAlreadyCalled
         // produces -- and that a FETCH-style dialect already reports for the very same mistake.
-        if (!usesFetchPagination() && !calledOpSet.contains(SK.LIMIT) && calledOpSet.contains(SK.OFFSET)) {
+        if (!usesFetchPagination() && (_claimedSlots & (LIMIT_SLOT | OFFSET_SLOT)) == OFFSET_SLOT) {
             // The statement and position errors (no FROM yet, after FOR UPDATE, ...) take precedence over this
             // dialect advice, as in offset(int) and offsetRows(int).
             checkClauseCanBeAppended(SK.LIMIT);
@@ -10702,69 +10477,12 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      */
     private void appendLimitClause(final int count) {
         if (usesFetchPagination()) {
-            // Validate LIMIT and both FETCH slots before init(true) and before mutating calledOpSet so a
-            // rejection never poisons calledOpSet with SK.LIMIT (nor performs duplicate init/placement checks).
-            checkClauseAvailable(SK.LIMIT);
-            checkFetchSlotsAvailable();
-            init(true);
-            calledOpSet.add(SK.LIMIT);
-            appendFetchFirst(String.valueOf(count));
+            appendFetchTokens(String.valueOf(count), null);
         } else {
             checkIfAlreadyCalled(SK.LIMIT);
             _sb.append(_SPACE_LIMIT_SPACE);
             _sb.append(count);
         }
-    }
-
-    /** Validates both FETCH slots before any pagination slot is added to {@link #calledOpSet}. */
-    private void checkFetchSlotsAvailable() {
-        checkClauseAvailable(SK.FETCH_FIRST);
-        checkClauseAvailable(SK.FETCH_NEXT);
-    }
-
-    /**
-     * Emits a count-only restriction in the dialect's FETCH pagination syntax and consumes the related
-     * clause slots. Oracle/DB2 render {@code FETCH FIRST count ROWS ONLY}; SQL Server renders
-     * {@code OFFSET 0 ROWS FETCH NEXT count ROWS ONLY}, omitting the {@code OFFSET 0 ROWS} prefix when
-     * an {@code OFFSET} clause was already emitted. The caller must have validated {@code LIMIT} and
-     * {@code FETCH} availability and consumed {@code LIMIT}.
-     *
-     * @param countToken the row count as an integer literal
-     */
-    private void appendFetchFirst(final String countToken) {
-        calledOpSet.add(SK.FETCH_FIRST);
-        calledOpSet.add(SK.FETCH_NEXT);
-
-        if (_dialectFamily == DialectFamily.SQL_SERVER) {
-            if (calledOpSet.add(SK.OFFSET)) {
-                calledOpSet.add(OFFSET_ROWS_SLOT);
-                _sb.append(" OFFSET 0 ROWS");
-            }
-
-            _sb.append(" FETCH NEXT ").append(countToken).append(" ROWS ONLY");
-        } else {
-            calledOpSet.add(SK.OFFSET);
-
-            _sb.append(" FETCH FIRST ").append(countToken).append(" ROWS ONLY");
-        }
-    }
-
-    /**
-     * Emits a count-plus-offset restriction in the dialect's FETCH pagination syntax
-     * ({@code OFFSET offset ROWS FETCH NEXT count ROWS ONLY}) and consumes the FETCH slots.
-     * The caller must have validated {@code LIMIT}, {@code OFFSET}, and {@code FETCH} availability
-     * and consumed {@code LIMIT} and {@code OFFSET}.
-     *
-     * @param countToken the row count as an integer literal
-     * @param offsetToken the offset as an integer literal
-     */
-    private void appendOffsetFetchNext(final String countToken, final String offsetToken) {
-        calledOpSet.add(SK.FETCH_FIRST);
-        calledOpSet.add(SK.FETCH_NEXT);
-
-        _sb.append(_SPACE_OFFSET_SPACE).append(offsetToken).append(_SPACE_ROWS);
-
-        _sb.append(" FETCH NEXT ").append(countToken).append(" ROWS ONLY");
     }
 
     /**
@@ -10817,23 +10535,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         checkFetchRowCount(count);
 
         if (usesFetchPagination()) {
-            // Validate LIMIT, OFFSET, and both FETCH slots before mutating calledOpSet.
-            checkClauseAvailable(SK.LIMIT);
-            checkClauseAvailable(SK.OFFSET);
-            checkFetchSlotsAvailable();
-            init(true);
-            calledOpSet.add(SK.LIMIT);
-            calledOpSet.add(SK.OFFSET);
-            appendOffsetFetchNext(String.valueOf(count), String.valueOf(offset));
+            appendFetchTokens(String.valueOf(count), String.valueOf(offset));
         } else {
-            claimClauseSlots(SK.LIMIT, SK.OFFSET);
-            _sb.append(_SPACE_LIMIT_SPACE);
-
-            _sb.append(count);
-
-            _sb.append(_SPACE_OFFSET_SPACE);
-
-            _sb.append(offset);
+            claimLimitAndOffset();
+            _sb.append(_SPACE_LIMIT_SPACE).append(count).append(_SPACE_OFFSET_SPACE).append(offset);
         }
 
         return self();
@@ -10845,7 +10550,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * via {@link #appendFetchTokens(String, String)} ({@code OFFSET ... FETCH NEXT}), and MySQL, MariaDB and
      * SQLite always use {@code LIMIT}. On dialects supporting both forms, unresolved SELECT limits—and resolved
      * {@code FETCH} limits following an already-emitted {@code OFFSET ... ROWS}—retain {@code FETCH} (claiming
-     * the {@code FETCH_FIRST}/{@code FETCH_NEXT} slots as well, plus {@code OFFSET} when no offset was given),
+     * the FETCH slot as well, plus {@code OFFSET} when no offset was given),
      * while {@code UPDATE} and {@code DELETE} use {@code LIMIT}.
      * A zero offset is omitted on UPDATE and DELETE just as it is for an int-sized limit.
      * Shared by the {@link Criteria} and standalone-{@link Limit} branches of {@link #append(Condition)}.
@@ -10861,7 +10566,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         greater than zero
      */
     private void appendLimit(final Limit limit, final String expression, final String offset) {
-        final boolean fetchAfterOffsetRows = expression != null && expression.startsWith("FETCH ") && calledOpSet.contains(OFFSET_ROWS_SLOT);
+        final boolean fetchAfterOffsetRows = expression != null && expression.startsWith("FETCH ") && (_claimedSlots & OFFSET_ROWS_SLOT) != 0;
 
         if (expression == null || limit.isResolved() && !fetchAfterOffsetRows) {
             if (offset != null) {
@@ -10880,52 +10585,26 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             return;
         }
 
-        // A supplied offset must claim its own slot, even when the count cannot be represented as an int.
-        // A second OFFSET then gets the same duplicate-clause error as its numeric counterpart.
         final boolean keepFetch = fetchForm && !usesLimitOnlyPagination()
                 && (usesFetchPagination() || _op != OperationType.UPDATE && _op != OperationType.DELETE);
-        if (offset != null) {
-            if (keepFetch) {
-                checkClauseAvailable(SK.LIMIT);
-                checkClauseAvailable(SK.OFFSET);
-                checkFetchSlotsAvailable();
-                init(true);
-                calledOpSet.add(SK.LIMIT);
-                calledOpSet.add(SK.OFFSET);
-                calledOpSet.add(SK.FETCH_FIRST);
-                calledOpSet.add(SK.FETCH_NEXT);
-            } else {
-                claimClauseSlots(SK.LIMIT, SK.OFFSET);
-            }
-        } else {
-            if (!usesFetchPagination() && !calledOpSet.contains(SK.LIMIT) && calledOpSet.contains(SK.OFFSET) && !fetchAfterOffsetRows) {
-                // Position errors take precedence over the dialect-ordering advice, as in limit(int).
-                checkClauseCanBeAppended(keepFetch ? SK.FETCH_FIRST : SK.LIMIT);
-                throw new IllegalStateException("'" + SK.LIMIT + "' must be added before '" + SK.OFFSET + "' for this SQL dialect");
-            }
 
-            if (keepFetch) {
-                // Validate LIMIT and FETCH before reserving any slot (checking LIMIT first matches appendLimitClause
-                // and limit(int, int)). Once FETCH is written a later OFFSET cannot precede it.
-                checkClauseAvailable(SK.LIMIT);
-                checkFetchSlotsAvailable();
-                init(true);
-                calledOpSet.add(SK.LIMIT);
-                calledOpSet.add(SK.OFFSET);
-                calledOpSet.add(SK.FETCH_FIRST);
-                calledOpSet.add(SK.FETCH_NEXT);
-            } else {
-                checkIfAlreadyCalled(SK.LIMIT);
-            }
+        if (offset == null && !usesFetchPagination() && (_claimedSlots & (LIMIT_SLOT | OFFSET_SLOT)) == OFFSET_SLOT && !fetchAfterOffsetRows) {
+            // Position errors take precedence over the dialect-ordering advice, as in limit(int).
+            checkClauseCanBeAppended(keepFetch ? SK.FETCH_FIRST : SK.LIMIT);
+            throw new IllegalStateException("'" + SK.LIMIT + "' must be added before '" + SK.OFFSET + "' for this SQL dialect");
         }
 
+        // A supplied offset must claim its own slot, even when the count cannot be represented as an int.
+        // A second OFFSET then gets the same duplicate-clause error as its numeric counterpart.
         if (keepFetch) {
+            claimFetchPagination(offset != null);
             _sb.append(_SPACE).append(expression);
+        } else if (offset != null) {
+            claimLimitAndOffset();
+            _sb.append(_SPACE_LIMIT_SPACE).append(count).append(_SPACE_OFFSET_SPACE).append(offset);
         } else {
+            checkIfAlreadyCalled(SK.LIMIT);
             _sb.append(_SPACE_LIMIT_SPACE).append(count);
-            if (offset != null) {
-                _sb.append(_SPACE_OFFSET_SPACE).append(offset);
-            }
         }
     }
 
@@ -10935,8 +10614,32 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     }
 
     /**
-     * Claims the appropriate pagination slots and renders count/optional-offset FETCH tokens.
+     * Claims every pagination slot for a FETCH form, after checking that LIMIT, FETCH and (when the text carries its own
+     * offset) OFFSET are free, so that a rejected call changes nothing. OFFSET is claimed in any case: once FETCH is
+     * written, a later OFFSET cannot precede it.
      *
+     * @throws IllegalStateException if a required slot has already been claimed or cannot be emitted at the builder's
+     *         current position
+     */
+    private void claimFetchPagination(final boolean withOffset) {
+        checkClauseAvailable(SK.LIMIT);
+        if (withOffset) {
+            checkClauseAvailable(SK.OFFSET);
+        }
+        checkClauseAvailable(SK.FETCH_FIRST);
+
+        init(true);
+        _claimedSlots |= LIMIT_SLOT | OFFSET_SLOT | FETCH_SLOT;
+    }
+
+    /**
+     * Claims the pagination slots and renders a count with an optional offset in the dialect's FETCH syntax:
+     * {@code OFFSET offset ROWS FETCH NEXT count ROWS ONLY}, or without an offset {@code FETCH FIRST count ROWS ONLY}.
+     * SQL Server has no FETCH without OFFSET, so there a count alone follows the offset already written, or else
+     * {@code OFFSET 0 ROWS}.
+     *
+     * @param countToken the row count as an integer literal
+     * @param offsetToken the offset as an integer literal, or {@code null}
      * @throws IllegalStateException if the {@code LIMIT}, {@code OFFSET} (when {@code offsetToken} is present), or
      *         FETCH slots have already been set or cannot be emitted at the builder's current position
      * @throws IllegalArgumentException if {@code countToken} is zero on SQL Server (checked before any slot is claimed)
@@ -10947,21 +10650,17 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             checkFetchRowCount(0);
         }
 
-        if (offsetToken == null) {
-            checkClauseAvailable(SK.LIMIT);
-            checkFetchSlotsAvailable();
-            init(true);
-            calledOpSet.add(SK.LIMIT);
-            appendFetchFirst(countToken);
-        } else {
-            checkClauseAvailable(SK.LIMIT);
-            checkClauseAvailable(SK.OFFSET);
-            checkFetchSlotsAvailable();
-            init(true);
-            calledOpSet.add(SK.LIMIT);
-            calledOpSet.add(SK.OFFSET);
-            appendOffsetFetchNext(countToken, offsetToken);
+        final boolean sqlServer = _dialectFamily == DialectFamily.SQL_SERVER;
+        final boolean offsetWritten = (_claimedSlots & OFFSET_SLOT) != 0;
+        claimFetchPagination(offsetToken != null);
+
+        if (offsetToken != null) {
+            _sb.append(_SPACE_OFFSET_SPACE).append(offsetToken).append(_SPACE_ROWS);
+        } else if (sqlServer && !offsetWritten) {
+            _sb.append(" OFFSET 0 ROWS");
         }
+
+        _sb.append(sqlServer || offsetToken != null ? " FETCH NEXT " : " FETCH FIRST ").append(countToken).append(" ROWS ONLY");
     }
 
     /**
@@ -11002,7 +10701,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         // The statement and position errors (DELETE, no FROM yet, ...) take precedence over the LIMIT-only dialect advice below.
         checkClauseCanBeAppended(SK.OFFSET);
 
-        if (usesLimitOnlyPagination() && !calledOpSet.contains(SK.LIMIT)) {
+        if (usesLimitOnlyPagination() && (_claimedSlots & LIMIT_SLOT) == 0) {
             throw new IllegalStateException("'" + SK.OFFSET + "' requires a preceding '" + SK.LIMIT + "' for this SQL dialect; use limit(count, offset)");
         }
 
@@ -11011,7 +10710,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         _sb.append(_SPACE_OFFSET_SPACE).append(offset);
 
         if (usesFetchPagination()) {
-            calledOpSet.add(OFFSET_ROWS_SLOT);
+            _claimedSlots |= OFFSET_ROWS_SLOT;
             _sb.append(_SPACE_ROWS);
         }
 
@@ -11060,7 +10759,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         }
 
         checkIfAlreadyCalled(SK.OFFSET);
-        calledOpSet.add(OFFSET_ROWS_SLOT);
+        _claimedSlots |= OFFSET_ROWS_SLOT;
 
         _sb.append(_SPACE_OFFSET_SPACE).append(offset).append(_SPACE_ROWS);
 
@@ -11150,17 +10849,14 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         N.checkArgNotNegative(count, cs.count);
         checkFetchRowCount(count);
         checkExplicitFetchSlotsAvailable(slot);
-        calledOpSet.add(SK.LIMIT);
-        calledOpSet.add(SK.FETCH_FIRST);
-        calledOpSet.add(SK.FETCH_NEXT);
-        final boolean needsOffset = calledOpSet.add(SK.OFFSET);
+        final boolean offsetWritten = (_claimedSlots & OFFSET_SLOT) != 0;
+        _claimedSlots |= LIMIT_SLOT | OFFSET_SLOT | FETCH_SLOT;
 
         if (usesLimitOnlyPagination()) {
             _sb.append(_SPACE_LIMIT_SPACE).append(count);
         } else {
             final boolean sqlServer = _dialectFamily == DialectFamily.SQL_SERVER;
-            if (sqlServer && needsOffset) {
-                calledOpSet.add(OFFSET_ROWS_SLOT);
+            if (sqlServer && !offsetWritten) {
                 _sb.append(" OFFSET 0 ROWS");
             }
             _sb.append(sqlServer || SK.FETCH_NEXT.equals(slot) ? " FETCH NEXT " : " FETCH FIRST ").append(count).append(" ROWS ONLY");
@@ -11263,15 +10959,15 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     private void checkExplicitFetchSlotsAvailable(final String requestedFetchSlot) {
         checkClauseCanBeAppended(requestedFetchSlot);
 
-        if (calledOpSet.contains(SK.FETCH_FIRST) || calledOpSet.contains(SK.FETCH_NEXT)) {
+        if ((_claimedSlots & FETCH_SLOT) != 0) {
             throw new IllegalStateException("A FETCH row-limit clause has already been set and cannot be set again");
         }
 
-        if (calledOpSet.contains(SK.LIMIT)) {
+        if ((_claimedSlots & LIMIT_SLOT) != 0) {
             throw new IllegalStateException("'" + SK.LIMIT + "' has already been set and cannot be combined with '" + requestedFetchSlot + "'");
         }
 
-        if (calledOpSet.contains(SK.OFFSET) && !calledOpSet.contains(OFFSET_ROWS_SLOT)) {
+        if ((_claimedSlots & (OFFSET_SLOT | OFFSET_ROWS_SLOT)) == OFFSET_SLOT) {
             throw new IllegalStateException("'" + requestedFetchSlot + "' requires OFFSET ROWS syntax; use offsetRows(...) before FETCH");
         }
 
@@ -11310,8 +11006,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * {@link #appendColumnName(String)} or {@link #appendCondition(Condition)} running inside them), so with
      * {@code mayRewritePrefix == false} the checkpoint records only the buffer length and restores with
      * {@code setLength} (no copy of the SQL built so far per call). The one mutation that splices into the prefix (a
-     * {@link Criteria} with a select modifier, see {@link #append(Condition)}) passes {@code true}, and a custom
-     * named-parameter handler under {@code NAMED_SQL}, which is handed the live buffer, also forces the full copy.
+     * {@link Criteria} with a select modifier, see {@link #append(Condition)}) passes {@code true}. A custom named-parameter
+     * handler needs no copy: it renders into a buffer of its own (see {@link #appendNamedParameter(String)}).
      *
      * @param mayRewritePrefix whether the mutation may change buffer text before the current end
      * @param mutation the structured-clause rendering operation; must not be {@code null}
@@ -11325,16 +11021,12 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         assertNotClosed();
         N.checkArgNotNull(mutation, cs.mutation);
 
-        // The handler is invoked (with the live buffer) only under NAMED_SQL; the dialect ignores it under every other
-        // policy, so a shared dialect carrying a handler must not cost a PSC builder a full copy per clause call.
-        final boolean copySql = mayRewritePrefix
-                || _sqlPolicy == SqlPolicy.NAMED_SQL && _handlerForNamedParameter != SqlDialect.DEFAULT_NAMED_PARAMETER_HANDLER;
-        // Protected callbacks, subclasses and arbitrary token handlers retain the complete state snapshot.
+        // Protected callbacks and subclasses retain the complete state snapshot.
         // Small named-parameter histories are cheaper to copy than to journal a potentially large
         // incoming clause. Empty collections already have allocation-free snapshots. A snapshot
         // here must not suppress an enclosing checkpoint's journal: its successful writes still
         // need to be undone if that enclosing mutation fails later.
-        final boolean journalState = !copySql && getClass() == SqlBuilder.class && shouldJournalMutation();
+        final boolean journalState = !mayRewritePrefix && getClass() == SqlBuilder.class && shouldJournalMutation();
         final MutationJournal journal = journalState ? mutationJournal() : null;
         // Each nested call has its own rollback state. Keep scalar fields and references in the
         // call frame so that a successful clause needs no heap object for the checkpoint itself.
@@ -11342,15 +11034,12 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         final JournaledStateSnapshot state = journalState ? null : JournaledStateSnapshot.capture(this);
         final boolean nested = _openMutationCheckpoints > 0;
         final int sqlLength = _sb.length();
-        final String sql = copySql ? _sb.toString() : null;
-        // An exact SqlBuilder only appends bindings. A protected mutation, subclass or custom
-        // handler can also change earlier entries, so it needs a full snapshot.
+        final String sql = mayRewritePrefix ? _sb.toString() : null;
+        // An exact SqlBuilder only appends bindings. A protected mutation or subclass can also
+        // change earlier entries, so it needs a full snapshot.
         final int parameterSize = _parameters.size();
-        final Object[] parameters = copySql || getClass() != SqlBuilder.class ? JournaledStateSnapshot.snapshot(_parameters) : null;
-        // For built-in SqlBuilder, snapshot calledOpSet into a stack-local bitmask over the 11 fixed internal slots
-        // (falling back to an array snapshot only for subclasses or unexpected custom entries).
-        final int calledOpsMask = getClass() == SqlBuilder.class ? snapshotCalledOpsMask() : -1;
-        final Object[] calledOperations = calledOpsMask >= 0 ? null : JournaledStateSnapshot.snapshot(calledOpSet);
+        final Object[] parameters = mayRewritePrefix || getClass() != SqlBuilder.class ? JournaledStateSnapshot.snapshot(_parameters) : null;
+        final int claimedSlots = _claimedSlots;
         final OperationType operation = _op;
         final Class<?> entityClass = _entityClass;
         final BeanInfo entityInfo = _entityInfo;
@@ -11402,11 +11091,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             } else {
                 state.restoreJournaledState(this);
             }
-            if (calledOpsMask >= 0) {
-                restoreCalledOpsMask(calledOpsMask);
-            } else {
-                JournaledStateSnapshot.restore(calledOpSet, calledOperations);
-            }
+            _claimedSlots = claimedSlots;
             _op = operation;
             _entityClass = entityClass;
             _entityInfo = entityInfo;
@@ -11898,14 +11583,14 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     /**
      * Validates and records that the given clause keyword has been emitted, and throws if it was
      * already recorded or would be emitted outside SQL clause order. Validation is performed before
-     * mutating the recorded-clause set, so a rejected call does not poison the builder.
+     * the slot is claimed, so a rejected call does not poison the builder.
      * Used by clause methods (e.g. {@code WHERE}, {@code GROUP BY}, {@code HAVING}, {@code ORDER BY},
      * {@code LIMIT}, {@code OFFSET}) that may appear at most once per query segment (a set operation starts a new segment).
      * Recording {@code ORDER BY} in a statement that contains a set operation also clears the table alias, so the sort
      * keys of the combined result are not qualified with the alias of the last operand's {@code FROM}, and resolves a sort
      * key equal to a result-column label of the first {@code SELECT} ({@code ... AS label}) to that label.
      *
-     * @param op the clause keyword that is being emitted (e.g. {@link SK#WHERE}, {@link SK#GROUP_BY})
+     * @param op the clause keyword that is being emitted: one of the keywords {@link #isClauseAppended(String)} accepts
      * @throws IllegalStateException if the builder is closed, a preceding qualified JOIN has not been
      *                               completed, {@code op} is not valid for the current statement type or
      *                               dialect (any clause on an INSERT VALUES statement, GROUP BY/HAVING or
@@ -11918,7 +11603,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *                               is requested after a later one, {@code op} has already been recorded, or
      *                               the statement prefix cannot be rendered (see {@link #init(boolean)});
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
-     * @throws IllegalArgumentException if a staged UPDATE column is null or blank, contains a SQL comment token, or leaves a quote open,
+     * @throws IllegalArgumentException if {@code op} is not a tracked clause keyword; or if a staged UPDATE column is null or blank,
+     *         contains a SQL comment token, or leaves a quote open,
      *         or the UPDATE/DELETE target table name contains an unterminated block comment.
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
@@ -11929,7 +11615,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         // UPDATE and DELETE prefixes are emitted lazily. Initialize only after every side-effect-free
         // placement/duplicate check, and reserve the slot only after initialization succeeds.
         init(true);
-        calledOpSet.add(op);
+        _claimedSlots |= clauseSlot(op);
 
         // ORDER BY after a set operation sorts the combined result: the alias of the last operand's
         // FROM (e.g. unionSelect(...).from(entityClass, alias)) must not qualify its columns.
@@ -12270,7 +11956,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * {@code orderByCarriedByCriteria} marks a pagination slot pre-validated on behalf of a {@link Criteria}
      * that carries its own ORDER BY: that ORDER BY renders before the criteria's LIMIT, so it satisfies
      * SQL Server's OFFSET/FETCH prerequisite even though this side-effect-free pre-validation has not yet
-     * recorded it in {@code calledOpSet}.
+     * claimed its slot.
      *
      * @throws IllegalStateException if the builder is closed, a preceding qualified JOIN has not been completed,
      *         {@code op} is not valid for the current statement type or dialect, a SELECT clause is requested
@@ -12305,7 +11991,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         // this dialect, while OFFSET and the explicit FETCH methods arrive under their own slots.
         // Oracle and DB2 also use FETCH syntax but do not share this SQL Server-only restriction.
         if (_dialectFamily == DialectFamily.SQL_SERVER && (SK.LIMIT.equals(op) || SK.OFFSET.equals(op) || SK.FETCH_FIRST.equals(op) || SK.FETCH_NEXT.equals(op))
-                && !calledOpSet.contains(SK.ORDER_BY) && !orderByCarriedByCriteria) {
+                && (_claimedSlots & ORDER_BY_SLOT) == 0 && !orderByCarriedByCriteria) {
             throw new IllegalStateException("SQL Server OFFSET/FETCH pagination requires an ORDER BY clause");
         }
 
@@ -12318,7 +12004,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             throw new IllegalStateException("'" + SK.FOR_UPDATE + "' is not supported by this SQL dialect");
         }
 
-        if (SK.WHERE.equals(op) && calledOpSet.contains(CONDITION_ONLY_PREDICATE_SLOT)) {
+        if ((_claimedSlots & CONDITION_ONLY_PREDICATE_SLOT) != 0 && SK.WHERE.equals(op)) {
             throw new IllegalStateException(
                     "'" + SK.WHERE + "' cannot follow the predicate rendered by a condition-only builder; combine predicates with Filters.and(...)/or(...)");
         }
@@ -12353,89 +12039,58 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         } else if (SK.ORDER_BY.equals(op)) {
             return firstCalledClause(4);
         } else if (SK.LIMIT.equals(op) || SK.OFFSET.equals(op) || SK.FETCH_FIRST.equals(op) || SK.FETCH_NEXT.equals(op)) {
-            return calledOpSet.contains(SK.FOR_UPDATE) ? SK.FOR_UPDATE : null;
-        }
-
-        return null;
-    }
-
-    // One shared order avoids allocating a varargs array at every clause check. Pagination
-    // retains its dialect-specific rules; this order only identifies an already-emitted later clause.
-    private static final String[] CLAUSE_ORDER = { SK.WHERE, SK.GROUP_BY, SK.HAVING, SK.ORDER_BY, SK.LIMIT, SK.OFFSET, SK.FETCH_FIRST, SK.FETCH_NEXT,
-            SK.FOR_UPDATE };
-
-    private static final String[] CALLED_OP_SLOTS = { SK.WHERE, SK.GROUP_BY, SK.HAVING, SK.ORDER_BY, SK.LIMIT, SK.OFFSET, SK.FETCH_FIRST, SK.FETCH_NEXT,
-            SK.FOR_UPDATE, OFFSET_ROWS_SLOT, CONDITION_ONLY_PREDICATE_SLOT };
-
-    /** Encodes {@link #calledOpSet} as a bitmask over {@link #CALLED_OP_SLOTS}, or {@code -1} if it holds an unknown entry. */
-    private int snapshotCalledOpsMask() {
-        final int size = calledOpSet.size();
-        if (size == 0) {
-            return 0;
-        }
-        int mask = 0;
-        int matched = 0;
-        for (int i = 0; i < CALLED_OP_SLOTS.length; i++) {
-            if (calledOpSet.contains(CALLED_OP_SLOTS[i])) {
-                mask |= 1 << i;
-                if (++matched == size) {
-                    return mask;
-                }
-            }
-        }
-        return -1;
-    }
-
-    /** Restores {@link #calledOpSet} from a bitmask produced by {@link #snapshotCalledOpsMask()}. */
-    private void restoreCalledOpsMask(final int mask) {
-        if (mask == 0) {
-            if (!calledOpSet.isEmpty()) {
-                calledOpSet.clear();
-            }
-            return;
-        }
-        calledOpSet.clear();
-        for (int i = 0; i < CALLED_OP_SLOTS.length; i++) {
-            if ((mask & (1 << i)) != 0) {
-                calledOpSet.add(CALLED_OP_SLOTS[i]);
-            }
-        }
-    }
-
-    /** Returns the first recorded clause at or after the given index in SQL clause order. */
-    private String firstCalledClause(final int firstIndex) {
-        if (calledOpSet.isEmpty()) {
-            return null;
-        }
-
-        for (int i = firstIndex; i < CLAUSE_ORDER.length; i++) {
-            final String clause = CLAUSE_ORDER[i];
-            if (calledOpSet.contains(clause)) {
-                return clause;
-            }
+            return (_claimedSlots & FOR_UPDATE_SLOT) != 0 ? SK.FOR_UPDATE : null;
         }
 
         return null;
     }
 
     /**
-     * Atomically reserves two clause slots that must be emitted together (e.g. {@code LIMIT} and {@code OFFSET}).
-     * Both slots are validated before either is added, avoiding varargs array allocation and ensuring a rejected
-     * combined clause does not leave the builder in a partially changed state.
+     * Returns whether the current query segment already has the given clause. {@code FETCH FIRST} and {@code FETCH NEXT}
+     * count as the same clause, and a FETCH form also counts as {@code LIMIT} and {@code OFFSET}, which cannot follow it.
      *
-     * @param firstOp the first clause keyword to reserve
-     * @param secondOp the second clause keyword to reserve
+     * @param clause a clause keyword: {@link SK#WHERE}, {@link SK#GROUP_BY}, {@link SK#HAVING}, {@link SK#ORDER_BY},
+     *        {@link SK#LIMIT}, {@link SK#OFFSET}, {@link SK#FETCH_FIRST}, {@link SK#FETCH_NEXT} or {@link SK#FOR_UPDATE}
+     * @return {@code true} if the clause has been appended
+     * @throws IllegalArgumentException if {@code clause} is not one of these keywords
+     */
+    protected final boolean isClauseAppended(final String clause) {
+        return (_claimedSlots & clauseSlot(clause)) != 0;
+    }
+
+    private static int clauseSlot(final String clause) {
+        for (int i = 0; i < CLAUSE_ORDER.length; i++) {
+            if (CLAUSE_ORDER[i].equals(clause)) {
+                return 1 << i;
+            }
+        }
+
+        if (SK.FETCH_NEXT.equals(clause)) {
+            return FETCH_SLOT;
+        }
+
+        throw new IllegalArgumentException("Not a tracked clause keyword: " + clause);
+    }
+
+    /** Returns the first claimed clause at or after the given index in SQL clause order. */
+    private String firstCalledClause(final int firstIndex) {
+        final int index = Integer.numberOfTrailingZeros(_claimedSlots >>> firstIndex) + firstIndex;
+        return index < CLAUSE_ORDER.length ? CLAUSE_ORDER[index] : null;
+    }
+
+    /**
+     * Claims LIMIT and OFFSET together, after checking that both are free, so that a rejected call changes nothing.
+     *
      * @throws IllegalStateException if either requested clause has already been emitted or cannot be
      *                               emitted at the builder's current structural position, or if the
      *                               statement prefix cannot be rendered (see {@link #init(boolean)})
      */
-    private void claimClauseSlots(final String firstOp, final String secondOp) {
-        checkClauseAvailable(firstOp);
-        checkClauseAvailable(secondOp);
+    private void claimLimitAndOffset() {
+        checkClauseAvailable(SK.LIMIT);
+        checkClauseAvailable(SK.OFFSET);
 
         init(true);
-        calledOpSet.add(firstOp);
-        calledOpSet.add(secondOp);
+        _claimedSlots |= LIMIT_SLOT | OFFSET_SLOT;
     }
 
     /**
@@ -12500,7 +12155,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *                                  (standalone or carried by a Criteria) holds a raw expression, such as the sort keys of
      *                                  {@code Filters.orderBy(...)}, containing a {@code //} line comment outside quoted text (as
      *                                  {@link #orderBy(String)} rejects a SQL comment token in a sort key), or if such a raw
-     *                                  sort list renders a comma-separated item of nothing but comments under this builder's dialect;
+     *                                  sort list renders a comma-separated item of nothing but comments under this builder's dialect,
+     *                                  or if a {@code GROUP BY} or {@code ORDER BY} key of such a clause names a sub-entity property,
+     *                                  which only {@link #groupBy(String)} and {@link #orderBy(String)} expand;
      *         or if a {@link Limit} (standalone or carried by a Criteria) has a row count of {@code 0} on SQL Server;
      *         or if a raw expression on MySQL, MariaDB or the default dialect contains an executable comment whose
      *         body includes a quote (even a balanced literal), a comment opener or a semicolon
@@ -12599,6 +12256,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             if (!joins.isEmpty()) {
                 for (final Join join : joins) {
                     final List<String> entities = join.joinEntities();
+                    entities.forEach(this::registerRespelledTableAliases);
                     _sb.append(_SPACE).append(join.operator()).append(_SPACE);
 
                     if (entities.size() == 1) {
@@ -12692,7 +12350,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             }
 
             init(true);
-            calledOpSet.add(CONDITION_ONLY_PREDICATE_SLOT);
+            _claimedSlots |= CONDITION_ONLY_PREDICATE_SLOT;
             appendCondition(condition);
         } else {
             final Condition predicate = validatePredicateCondition(condition, SK.WHERE);
@@ -12786,8 +12444,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * dialect-agnostic default). The caller's mutation checkpoint removes the rendered text.
      *
      * @param sortCondition the clause's condition
-     * @throws IllegalArgumentException if interpreting comments under the configured dialect leaves an empty item
-     *         or a sort direction without its key
+     * @throws IllegalArgumentException if a key names a sub-entity property, or if interpreting comments under the
+     *         configured dialect leaves an empty item or a sort direction without its key
      */
     private void appendSortClauseCondition(final Condition sortCondition) {
         final int renderStart = _sb.length();
@@ -12798,6 +12456,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         }
 
         final String source = expression.literal();
+        checkSortKeysAreNotSubEntities(source);
         final boolean checkHash = source.indexOf('#') >= 0 && _dialectFamily != DialectFamily.SQL_SERVER && !isPostgres();
         final boolean hasComma = _sb.indexOf(",", renderStart) >= 0;
         if (!hasComma && !checkHash) {
@@ -12819,6 +12478,178 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             final DialectComments comments = dialectComments(rendered);
             QueryUtil.checkRenderedSortItems(source, comments == null ? rendered : comments.checked(), _dialectFamily == DialectFamily.MYSQL);
         }
+    }
+
+    /**
+     * Rejects a sort or grouping key that names a sub-entity property. An {@code OrderBy}/{@code GroupBy} condition keeps its
+     * keys as one raw expression, so the name would be emitted as a column that exists in no table, whereas
+     * {@link #orderBy(String)} and {@link #groupBy(String)} expand it to the sub-entity's columns. A key that the select
+     * list uses as a result label ({@code COUNT(*) AS devices}) refers to that label and stays valid.
+     */
+    private void checkSortKeysAreNotSubEntities(final String sortSpec) {
+        if (_entityInfo == null || N.isEmpty(_entityInfo.subEntityPropNameList)) {
+            return;
+        }
+
+        for (final String item : splitTopLevelSelectItems(List.of(sortSpec))) {
+            final SubEntityKey key = subEntityKey(item, _entityInfo, _tableAlias, true);
+            if (key != null && (key.path().indexOf('.') >= 0 || !isSelectListLabel(key.path()))) {
+                throw new IllegalArgumentException("Sort or grouping key '" + key.path()
+                        + "' names a sub-entity. Use a scalar property path, or orderBy(String)/groupBy(String), instead");
+            }
+        }
+    }
+
+    private record SubEntityKey(String path, String property, int end) {
+    }
+
+    /**
+     * Recognizes a single sub-entity root, allowing grouping, comments and the alias or name of the current table as a qualifier.
+     * A path below the root, another table's column or a calculation is a different expression.
+     */
+    private SubEntityKey subEntityKey(final String text, final BeanInfo info, final String tableAlias, final boolean sort) {
+        final LexicalReading reading = syntaxReadings(text, false, false)[0];
+        final FragmentScan scan = scanContext(text);
+        final int len = text.length();
+        int start = skipAliasTrivia(text, 0, reading, scan);
+        int depth = 0;
+        while (start >= 0 && start < len && text.charAt(start) == '(') {
+            depth++;
+            start = skipAliasTrivia(text, start + 1, reading, scan);
+        }
+
+        int end = start < 0 ? -1 : QueryUtil.unquotedAliasEnd(text, start);
+        if (end < 0) {
+            return null;
+        }
+        int next = skipAliasTrivia(text, end, reading, scan);
+        String qualifier = null;
+        if (next >= 0 && next < len && text.charAt(next) == '.') {
+            qualifier = text.substring(start, end);
+            start = skipAliasTrivia(text, next + 1, reading, scan);
+            end = start < 0 ? -1 : QueryUtil.unquotedAliasEnd(text, start);
+            if (end < 0) {
+                return null;
+            }
+            next = skipAliasTrivia(text, end, reading, scan);
+        }
+
+        while (depth > 0 && next >= 0 && next < len && text.charAt(next) == ')') {
+            depth--;
+            next = skipAliasTrivia(text, next + 1, reading, scan);
+        }
+        if (depth != 0 || next < 0 || next != len && !(sort && (isSqlWordAt(text, next, SK.ASC) || isSqlWordAt(text, next, SK.DESC)
+                || isSqlWordAt(text, next, "NULLS") || isSqlWordAt(text, next, "COLLATE")))) {
+            return null;
+        }
+
+        final String name = text.substring(start, end);
+        final PropInfo prop = info.getPropInfo(name);
+        if (prop == null || !prop.isSubEntity) {
+            return null;
+        }
+        if (qualifier == null) {
+            return new SubEntityKey(name, prop.name, next);
+        }
+
+        final String key = qualifier + '.' + name;
+        if (qualifier.equalsIgnoreCase(tableAlias)) {
+            return new SubEntityKey(key, prop.name, next);
+        }
+        // In "account a JOIN other account", the unquoted qualifier account belongs to the joined table.
+        if (isJoinedColumn(key, tableAlias)) {
+            return null;
+        }
+        return info.getPropInfo(key) == prop ? new SubEntityKey(key, prop.name, next) : null;
+    }
+
+    private boolean isJoinedColumn(final String path, final String tableAlias) {
+        final int dot = path.indexOf(SK._PERIOD);
+        if (dot <= 0 || _aliasPropColumnNameMap == null) {
+            return false;
+        }
+        final String qualifier = path.substring(0, dot);
+        if (!qualifier.equalsIgnoreCase(tableAlias)) {
+            for (final String alias : _aliasPropColumnNameMap.keySet()) {
+                if (qualifier.equalsIgnoreCase(alias)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private void checkAliasedSubEntity(final String expression, final BeanInfo info, final String tableAlias) {
+        final SubEntityKey key = subEntityKey(implicitSelectLabel(expression), info, tableAlias, false);
+        if (key != null) {
+            throw new IllegalArgumentException("SELECT cannot alias the sub-entity property '" + key.path() + "': it expands to several columns");
+        }
+    }
+
+    /** Only the first SELECT supplies a compound result's labels. Its staged projection has already been cleared. */
+    private boolean isSelectListLabel(final String name) {
+        if (_hasSetOperation) {
+            // checkIfAlreadyCalled(ORDER_BY) reuses the first operand's original ColumnInfo objects only
+            // for fallback mappings. Reuse that distinction instead of parsing the projection for every key.
+            final Map<String, ColumnInfo> original = _firstOperand == null ? null : _firstOperand.columns();
+            if (_propColumnNameMap != null && _propColumnNameMap != original) {
+                for (final Map.Entry<String, ColumnInfo> column : _propColumnNameMap.entrySet()) {
+                    if (name.equalsIgnoreCase(column.getKey()) && (original == null || column.getValue() != original.get(column.getKey()))) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+        if (_propOrColumnNameAliases != null) {
+            for (final String label : _propOrColumnNameAliases.values()) {
+                if (name.equalsIgnoreCase(label)) {
+                    return true;
+                }
+            }
+        }
+
+        if (_multiSelects != null) {
+            for (final Selection selection : _multiSelects) {
+                if (containsResultLabel(selection.includedPropNames(), name)) {
+                    return true;
+                }
+            }
+        }
+
+        return containsResultLabel(_propOrColumnNames, name);
+    }
+
+    private boolean containsResultLabel(final Collection<String> selectItems, final String name) {
+        if (N.isEmpty(selectItems)) {
+            return false;
+        }
+
+        for (final String item : splitTopLevelSelectItems(selectItems)) {
+            if (item == null) {
+                continue;
+            }
+
+            final TopLevelAlias alias = findTopLevelAlias(item, true);
+            if (alias != null) {
+                if (name.equalsIgnoreCase(unquoteResultColumnLabel(item.substring(alias.aliasStart(), alias.aliasEnd())))) {
+                    return true;
+                }
+                continue;
+            }
+
+            // An alias without AS ("count(*) device"), or the column of another table ("o.device").
+            final String text = stripSelectItemPadding(item);
+            final int start = text.length() - name.length();
+            if (start > 0 && text.regionMatches(true, start, name, 0, name.length())) {
+                final char previous = text.charAt(start - 1);
+                if (previous == SK._PERIOD ? !text.substring(0, start - 1).equals(_tableAlias) : !isAliasIdentifierChar(previous)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /** Reuses the input for validation when rendering preserved every character of the fragment. */
@@ -13069,7 +12900,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 final String emitted = _sb.substring(operandStart);
                 if (checkClose) {
                     // Reject any raw or structured operand whose emitted SQL closes an open MyBatis #{ marker before the set operator.
-                    checkDoesNotCloseOpenMyBatisMarker(_sb.subSequence(0, prefixEnd), emitted, "A set-operation operand");
+                    // A view, not a copy: every bound operand under IBATIS_SQL gets here, and a copy would make chained operands quadratic.
+                    checkDoesNotCloseOpenMyBatisMarker(CharBuffer.wrap(_sb, 0, prefixEnd), emitted, "A set-operation operand");
                 }
                 if (recheckQuery) {
                     checkSetOperationSubQuery(emitted, operator.toString(), _renderedNamedParameterTokens);
@@ -13117,8 +12949,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             // Reject misplaced or duplicate offsets before any Criteria clauses are emitted.
             checkClauseCanBeAppended(SK.OFFSET, hasOrderBy);
             checkClauseSlotAvailable(SK.OFFSET);
-        } else if (!usesFetchPagination() && calledOpSet.contains(SK.OFFSET)
-                && !(expression != null && expression.startsWith("FETCH ") && calledOpSet.contains(OFFSET_ROWS_SLOT))) {
+        } else if (!usesFetchPagination() && (_claimedSlots & OFFSET_SLOT) != 0
+                && !(expression != null && expression.startsWith("FETCH ") && (_claimedSlots & OFFSET_ROWS_SLOT) != 0)) {
             throw new IllegalStateException("'" + SK.LIMIT + "' must be added before '" + SK.OFFSET + "' for this SQL dialect");
         }
     }
@@ -13162,7 +12994,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @throws IllegalStateException if {@code op} has already been set
      */
     private void checkClauseSlotAvailable(final String op) {
-        if (calledOpSet.contains(op)) {
+        if (isClauseAppended(op)) {
             throw new IllegalStateException("'" + op + "' has already been set and cannot be set again");
         }
     }
@@ -13345,12 +13177,11 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
     /** Returns whether this builder is completely unused and safe to serve as a fresh structured-subquery builder. */
     final boolean isFreshUnusedBuilder() {
-        return _op == null && _sb.isEmpty() && _parameters.isEmpty() && calledOpSet.isEmpty() && hasNoNamedParameterState()
-                && !_hasGeneratedParameterPlaceholder && _propOrColumnNames == null && _propOrColumnNameAliases == null && _multiSelects == null
-                && _props == null && _propsList == null && _selectModifier == null && _tableName == null && _tableAlias == null && _entityClass == null
-                && _entityInfo == null && _propColumnNameMap == null && _aliasPropColumnNameMap == null && !_isForConditionOnly && !_hasFromBeenSet
-                && !_joinConditionAllowed && _owedJoinConnectors == 0 && _selectKeywordEndIdx < 0 && !_hasSetOperation && !_hasCompletedSetOperation
-                && !_setListStarted;
+        return _op == null && _sb.isEmpty() && _parameters.isEmpty() && _claimedSlots == 0 && hasNoNamedParameterState() && !_hasGeneratedParameterPlaceholder
+                && _propOrColumnNames == null && _propOrColumnNameAliases == null && _multiSelects == null && _props == null && _propsList == null
+                && _selectModifier == null && _tableName == null && _tableAlias == null && _entityClass == null && _entityInfo == null
+                && _propColumnNameMap == null && _aliasPropColumnNameMap == null && !_isForConditionOnly && !_hasFromBeenSet && !_joinConditionAllowed
+                && _owedJoinConnectors == 0 && _selectKeywordEndIdx < 0 && !_hasSetOperation && !_hasCompletedSetOperation && !_setListStarted;
     }
 
     /** Returns whether {@code other} has an identical dialect configuration for structured subquery composition. */
@@ -14177,7 +14008,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         _propOrColumnNameAliases = null;
         _multiSelects = null;
 
-        calledOpSet.clear();
+        _claimedSlots = 0;
         _hasFromBeenSet = false;
         _tableAlias = null;
         _aliasPropColumnNameMap = null;
@@ -14304,8 +14135,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @return {@code true} if one of those clauses has been emitted
      */
     private boolean hasCompoundResultClause() {
-        return calledOpSet.contains(SK.ORDER_BY) || calledOpSet.contains(SK.LIMIT) || calledOpSet.contains(SK.OFFSET) || calledOpSet.contains(SK.FETCH_FIRST)
-                || calledOpSet.contains(SK.FETCH_NEXT) || calledOpSet.contains(SK.FOR_UPDATE);
+        return (_claimedSlots & (ORDER_BY_SLOT | LIMIT_SLOT | OFFSET_SLOT | FETCH_SLOT | FOR_UPDATE_SLOT)) != 0;
     }
 
     /**
@@ -14550,13 +14380,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             return sql;
         }
 
-        // The renames are planned first (the bookkeeping below) and then applied to the text in ONE simultaneous pass
-        // per string-literal reading (see rewriteChildPlaceholders). Rewriting the text once per renamed name rescanned
-        // the whole query and rebuilt its '#' classifier and subscript offsets every time: quadratic in the number of
-        // renamed names, and through the classifier's comma-list walk also in the number of '#' temporary tables.
-        // Each planned rename is keyed by the placeholder's ORIGINAL name in sql. When the bookkeeping renames a name it
-        // produced itself (a suffix that a later base claims again), both renames compose into one entry, so the single
-        // pass yields the text the former name-by-name rewrites produced.
+        // Plan all renames first, then apply them in one pass, so the query is scanned once per string-literal reading.
+        // Renames are keyed by the placeholder's original name; a name renamed twice becomes one entry.
         final Map<String, String> originalNameByCurrentName = new HashMap<>();
         // Default ":name" and "#{name}" tokens are determined by the name alone. Only a custom
         // renderer needs separate maps for the spelling before and after a chain of renames.
@@ -14569,7 +14394,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         if (custom) {
             // A token rendered by the child is data even when it starts with a comment delimiter.
             for (final Map.Entry<String, String> entry : childParameterTokens.entrySet()) {
-                if (childParameterNames.contains(entry.getKey()) && !isDefaultNamedParameterToken(entry.getValue(), 0, entry.getKey())) {
+                if (childParameterNames.contains(entry.getKey()) && !isDefaultNamedParameterToken(entry.getValue(), entry.getKey())) {
                     renames.dataTokens.add(entry.getValue());
                 }
             }
@@ -14665,7 +14490,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                     rewrite = !oldToken.equals(newToken);
 
                     childParameterTokens.remove(oldName);
-                    if (!isDefaultNamedParameterToken(newToken, 0, newName)) {
+                    if (!isDefaultNamedParameterToken(newToken, newName)) {
                         childParameterTokens.put(newName, newToken);
                     }
                 }
@@ -14707,7 +14532,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                     continue;
                 }
 
-                if (isDefaultNamedParameterToken(originalToken, 0, originalName)) {
+                if (isDefaultNamedParameterToken(originalToken, originalName)) {
                     renames.byName.put(originalName, finalToken);
                 } else {
                     // If a custom handler shares a token, apply the first planned rewrite to all its occurrences.
@@ -15129,12 +14954,14 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
         final StringBuilder sb = new StringBuilder(parameterName.length() + 8);
         handler.accept(sb, parameterName);
+        final String token = sb.toString();
 
-        if (isEmptyNamedParameterToken(sb, 0)) {
+        // Padding alone would record a binding without a placeholder.
+        if (QueryUtil.isBlankOrControlOrSpaceOnly(token)) {
             throw new IllegalStateException("The custom named-parameter handler emitted an empty token for: " + parameterName);
         }
 
-        return sb.toString();
+        return token;
     }
 
     /**
@@ -15156,27 +14983,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     }
 
     /**
-     * Boundary-scan variant with an explicit ordinary-string escape convention, optional MySQL
-     * comment rules, and an explicit bracket convention: {@code [...]} is a quoted identifier only when
-     * {@code bracketIdentifiers} is {@code true} (SQL Server, SQLite, and the dialect-agnostic default; a doubled {@code ]]} is read as an escaped {@code ]}, as SQL Server does); elsewhere,
-     * e.g. PostgreSQL, {@code [} opens an array subscript whose content (strings, comments) is scanned
-     * normally. When {@code sqlServerTempIdentifiers} is {@code true} (the caller classified this {@code '#'} as a
-     * temporary-table identifier candidate), a {@code #name}/{@code ##name} identifier is a data token rather than the
-     * start of a MySQL hash comment, so the scanner does not skip the rest of the line: otherwise a set-operation operand
-     * such as {@code "SELECT id FROM #tmp WHERE id = :id"} had everything after {@code #tmp} skipped and the
-     * named-parameter uniquify pass silently left a colliding {@code :id} in place.
-     * All callers supply non-null SQL and a valid character index.
-     */
-    private static int skipSqlQuotedOrComment(final String sql, final int start, final boolean sqlServerTempIdentifiers, final boolean backslashEscapes,
-            final boolean mysqlCommentRules, final boolean bracketIdentifiers) {
-        return skipSqlQuotedOrComment(sql, start, sqlServerTempIdentifiers, backslashEscapes, mysqlCommentRules, bracketIdentifiers, false);
-    }
-
-    /**
-     * {@link #skipSqlQuotedOrComment(String, int, boolean, boolean, boolean, boolean)} that additionally reads {@code //}
-     * as a line comment when {@code h2LineComments} is {@code true}: {@code //} is a line comment only in H2 (PostgreSQL,
-     * for one, allows it as a user-defined operator), so the dialect-aware scanners of an H2 builder set it and every
-     * other caller leaves it clear.
+     * {@link #skipSqlQuotedOrComment(String, int, boolean, boolean, boolean, boolean, boolean, boolean)} that reads a
+     * doubled {@code ]]} as an escaped {@code ]}.
      */
     private static int skipSqlQuotedOrComment(final String sql, final int start, final boolean sqlServerTempIdentifiers, final boolean backslashEscapes,
             final boolean mysqlCommentRules, final boolean bracketIdentifiers, final boolean h2LineComments) {
@@ -15184,9 +14992,19 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     }
 
     /**
-     * {@link #skipSqlQuotedOrComment(String, int, boolean, boolean, boolean, boolean, boolean)} with an explicit
-     * doubled-{@code ]]} bracket-escape flag ({@code false} for SQLite, which closes bracket-quoted identifiers at the
-     * first {@code ]}).
+     * Returns the index just past the quoted region or comment that starts at {@code start}, {@code sql.length()} if it is
+     * not closed, or {@code start} itself if none starts there.
+     *
+     * @param sql the text to scan
+     * @param start a valid index of {@code sql}
+     * @param sqlServerTempIdentifiers whether a {@code #name}/{@code ##name} here is a temporary-table name, not a hash comment
+     * @param backslashEscapes whether a backslash escapes the next character of an ordinary {@code '...'} string
+     * @param mysqlCommentRules whether {@code --} needs a following space or control character, and every {@code #} that opens no
+     *        MyBatis marker starts a comment
+     * @param bracketIdentifiers whether {@code [...]} is a quoted identifier; if not, {@code [} opens a subscript whose
+     *        content is scanned normally
+     * @param h2LineComments whether {@code //} starts a line comment (H2 only; it can be an operator in PostgreSQL)
+     * @param allowEscapedBracket whether {@code ]]} is an escaped {@code ]}; SQLite closes at the first {@code ]}
      */
     private static int skipSqlQuotedOrComment(final String sql, final int start, final boolean sqlServerTempIdentifiers, final boolean backslashEscapes,
             final boolean mysqlCommentRules, final boolean bracketIdentifiers, final boolean h2LineComments, final boolean allowEscapedBracket) {
@@ -15194,7 +15012,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         final char ch = sql.charAt(start);
 
         if (ch == '\'' || ch == '"' || ch == '`' || (ch == '[' && bracketIdentifiers)) {
-            final int end = quotedRegionEnd(sql, start, backslashEscapes, false, allowEscapedBracket);
+            final int end = quotedRegionEnd(sql, start, backslashEscapes, false, allowEscapedBracket, true);
             return end < 0 ? len : end;
         }
 
@@ -15387,29 +15205,16 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     /**
      * Returns the index just past the quoted string or identifier opened at {@code start} ({@code '}, {@code "},
      * {@code `} or a bracket-quoted {@code [}), or {@code -1} when it is not terminated. A doubled closing character
-     * ({@code ''}, {@code ""}, {@code ``}, {@code ]]}) is an escaped one. A backslash escapes the next character of a
-     * single-quoted string when {@code backslashEscapes} is set or the string has an {@code E} prefix, and of a
-     * double-quoted string only when {@code doubleQuotedBackslashEscapes} is set (MySQL's {@code "..."} string literal);
-     * otherwise quoted identifiers use doubling only.
-     */
-    private static int quotedRegionEnd(final String sql, final int start, final boolean backslashEscapes, final boolean doubleQuotedBackslashEscapes) {
-        return quotedRegionEnd(sql, start, backslashEscapes, doubleQuotedBackslashEscapes, true);
-    }
-
-    /**
-     * {@link #quotedRegionEnd(String, int, boolean, boolean)} with an explicit doubled-{@code ]]} bracket-escape flag:
-     * SQL Server escapes a literal {@code ]} inside {@code [...]} as {@code ]]}, whereas SQLite closes at the first
-     * {@code ]} with no escape sequence.
-     */
-    private static int quotedRegionEnd(final String sql, final int start, final boolean backslashEscapes, final boolean doubleQuotedBackslashEscapes,
-            final boolean allowEscapedBracket) {
-        return quotedRegionEnd(sql, start, backslashEscapes, doubleQuotedBackslashEscapes, allowEscapedBracket, true);
-    }
-
-    /**
-     * {@link #quotedRegionEnd(String, int, boolean, boolean, boolean)} with an explicit choice for the {@code E} prefix:
-     * when {@code escapeStringPrefix} is {@code false}, {@code E'\'} is a name followed by a complete ordinary literal, as
-     * on every server outside the PostgreSQL family (see {@link LexicalReading#withPlainEscapeStrings()}).
+     * ({@code ''}, {@code ""}, {@code ``}) is an escaped one.
+     *
+     * @param sql the text to scan
+     * @param start the index of the opening character
+     * @param backslashEscapes whether a backslash escapes the next character of an ordinary single-quoted string
+     * @param doubleQuotedBackslashEscapes the same for a double-quoted region (MySQL's {@code "..."} string literal)
+     * @param allowEscapedBracket whether {@code ]]} is an escaped {@code ]} (SQL Server); SQLite closes at the first {@code ]}
+     * @param escapeStringPrefix whether backslashes always escape in an {@code E'...'} string; {@code false} reads {@code E'\'}
+     *        as a name followed by a complete ordinary literal, as every server outside the PostgreSQL family does (see
+     *        {@link LexicalReading#withPlainEscapeStrings()})
      */
     private static int quotedRegionEnd(final String sql, final int start, final boolean backslashEscapes, final boolean doubleQuotedBackslashEscapes,
             final boolean allowEscapedBracket, final boolean escapeStringPrefix) {
@@ -15731,7 +15536,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
      * @throws IllegalArgumentException if a target or value expression contains an unterminated quote,
      *         if {@code props} is {@code null} or empty, contains a non-string, blank or
-     *         duplicate key, two keys targeting the same rendered column, a {@link NamedProperty} or quantified operand value,
+     *         duplicate key, a key that already holds an assignment ({@code "a = b"}), two keys targeting the same rendered column,
+     *         a {@link NamedProperty} or quantified operand value,
      *         a structured subquery with a known projection width other
      *         than one, or a key containing a SQL comment token,
      *         or a key naming a sub-entity property or sub-entity column path of the UPDATE's entity;
@@ -15771,7 +15577,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @throws IllegalStateException if this builder is closed, does not represent an UPDATE, or a post-SET clause has already been emitted;
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
      * @throws IllegalArgumentException if a target or value expression contains an unterminated quote,
-     *         if {@code propOrColumnName} is {@code null}, empty, or blank, or contains a SQL comment token;
+     *         if {@code propOrColumnName} is {@code null}, empty, or blank, or contains a SQL comment token
+     *         or an assignment ({@code "a = b"});
      *         or if a target is a sub-entity or one of its columns, a value is a {@link NamedProperty} or quantified operand,
      *         or a structured value subquery has a known column count other than one,
      *         or if a rendered value contains an invalid condition or incompatible subquery, or, under
@@ -15817,7 +15624,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
      * @throws IllegalArgumentException if a target or value expression contains an unterminated quote,
      *         if either property or column name is {@code null}, empty, or blank, contains a SQL
-     *         comment token, or if the same name or rendered column is given more than once;
+     *         comment token or an assignment ({@code "a = b"}), or if the same name or rendered column is given more than once;
      *         or if a target is a sub-entity or one of its columns, a value is a {@link NamedProperty} or quantified operand,
      *         or a structured value subquery has a known column count other than one,
      *         or if a rendered value contains an invalid condition or incompatible subquery, or, under
@@ -15871,7 +15678,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         or if a configured named-parameter handler emits an empty token under {@code NAMED_SQL}.
      * @throws IllegalArgumentException if a target or value expression contains an unterminated quote,
      *         if any property or column name is {@code null}, empty, or blank, contains a SQL
-     *         comment token, or if the same name or rendered column is given more than once;
+     *         comment token or an assignment ({@code "a = b"}), or if the same name or rendered column is given more than once;
      *         or if a target is a sub-entity or one of its columns, a value is a {@link NamedProperty} or quantified operand,
      *         or a structured value subquery has a known column count other than one,
      *         or if a rendered value contains an invalid condition or incompatible subquery, or, under
@@ -15994,6 +15801,11 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         checkSetTargetIsNotSubEntityProperty(propName);
         checkAssignmentValue(value);
 
+        // "status = ?" with a value would render "status = ? = ?", which binds one value for two placeholders.
+        if (containsSetAssignment(propName)) {
+            throw new IllegalArgumentException("A SET target with a value must be a column, not an assignment: " + propName);
+        }
+
         if (leadingComma) {
             _sb.append(_COMMA_SPACE);
         }
@@ -16076,6 +15888,14 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
      */
     private void validateAndAppendSetProperties(final Map<?, ?> props, final String argName, final Set<String> excludedPropNames) {
+        final Map<String, Object> snapshot = copyRetainedSetProperties(props, argName, excludedPropNames);
+
+        checkUpdateOperation();
+        checkSqlFragmentKeysNotBlank(snapshot, argName);
+        appendSetProperties(snapshot);
+    }
+
+    private static Map<String, Object> copyRetainedSetProperties(final Map<?, ?> props, final String argName, final Set<String> excludedPropNames) {
         final Map<String, Object> snapshot = QueryUtil.copyDistinctKeys(props, argName);
 
         if (N.notEmpty(excludedPropNames)) {
@@ -16085,9 +15905,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             N.checkArgument(!snapshot.isEmpty(), "No properties remain after exclusions are applied");
         }
 
-        checkUpdateOperation();
-        checkSqlFragmentKeysNotBlank(snapshot, argName);
-        appendSetProperties(snapshot);
+        return snapshot;
     }
 
     /**
@@ -16112,7 +15930,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         if {@code entity} is {@code null}; if {@code entity} is a {@code Collection} or array
      *         (use {@link #set(Collection)} for column lists); if a {@code String} {@code entity} is empty or blank or
      *         contains a SQL comment token; if a {@code Map} {@code entity} is empty, has duplicate or non-string keys, or has a {@code null}, empty, or blank
-     *         key or a key containing a SQL comment token; or if any other {@code entity} is not an instance of an entity
+     *         key or a key containing a SQL comment token or an assignment; or if any other {@code entity} is not an instance of an entity
      *         bean class or its bean has no updatable property;
      *         or if two properties target the same rendered column, a target is a sub-entity or one of its columns, a value is a {@link NamedProperty} or quantified operand,
      *         or a structured value subquery has a known column count other than one,
@@ -16155,7 +15973,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         if {@code entity} is {@code null}; if {@code entity} is a {@code Collection} or array
      *         (use {@link #set(Collection)} for column lists); if a {@code String} {@code entity} is empty or blank or
      *         contains a SQL comment token; if a {@code Map} {@code entity} has non-string or duplicate keys, a retained
-     *         key that is blank or contains a SQL comment token, or no entries left after exclusions; or if any other
+     *         key that is blank or contains a SQL comment token or an assignment, or no entries left after exclusions; or if any other
      *         {@code entity} is not an instance of an entity bean class or its bean has no updatable property remaining
      *         after exclusions are applied;
      *         or if two properties target the same rendered column, a target is a sub-entity or one of its columns, a value is a {@link NamedProperty} or quantified operand,
@@ -16171,6 +15989,19 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     public This set(final Object entity, final Set<String> excludedPropNames) {
         checkUpdateOperation();
         N.checkArgNotNull(entity, cs.entity);
+
+        // As in set(String) and set(String, Object): a subclass override of set(Collection) or set(Map) also sees a column
+        // name or map typed as Object. A bean or entity class names its own properties and is rendered directly.
+        if (getClass() != SqlBuilder.class) {
+            if (entity instanceof final String columnName) {
+                checkSqlFragmentNotBlank(columnName, cs.entity);
+                return set(columnName);
+            }
+
+            if (entity instanceof final Map<?, ?> props) {
+                return set(copyRetainedSetProperties(props, cs.entity, excludedPropNames));
+            }
+        }
 
         return mutateAtomically(false, () -> {
             if (entity instanceof final String columnName) {
@@ -16195,8 +16026,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             setEntityClass(entityClass);
             // Capture _entityInfo before invoking bean getters so a re-entrant getter cannot redirect metadata lookup.
             final BeanInfo entityInfo = _entityInfo;
-            // Read every value before rendering anything, as before; the distinct, non-blank entity property names need
-            // no map to stage the pairs.
+            // Read every value before rendering anything. The distinct, non-blank entity property names need no map to
+            // stage the pairs.
             final Object[] values = new Object[propNames.size()];
             int k = 0;
 
@@ -16293,9 +16124,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
         return mutateAtomically(false, () -> {
             setEntityClass(entityClass);
-            // QueryUtil supplies an immutable list, so validation and rendering can use it directly.
             checkUpdateOperation();
-            checkSqlFragmentsNotBlank(propNames, "propOrColumnNames");
             appendSetColumns(propNames);
         });
     }
@@ -16816,7 +16645,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         control or space characters or comments, or contains an unterminated block comment
      */
     private void checkTargetTableName() {
-        checkTableNameNotBlank(_tableName, "tableName");
+        checkSqlFragmentNotBlank(_tableName, "tableName");
         final String rejection = tableReferenceRejection("tableName", _tableName);
 
         if (rejection != null) {
@@ -17000,29 +16829,23 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     private void appendNamedParameter(final String parameterName) {
         if (_handlerForNamedParameter == SqlDialect.DEFAULT_NAMED_PARAMETER_HANDLER) {
             _sb.append(':').append(parameterName);
-            return;
-        }
-        final int start = _sb.length();
-        _handlerForNamedParameter.accept(_sb, parameterName);
-
-        if (isEmptyNamedParameterToken(_sb, start)) {
-            throw new IllegalStateException("The named-parameter handler emitted an empty token for: " + parameterName);
-        }
-
-        if (!isDefaultNamedParameterToken(_sb, start, parameterName)) {
-            putWithMutationUndo(writableRenderedNamedParameterTokens(), parameterName, _sb.substring(start));
+        } else {
+            _sb.append(renderAndRecordNamedParameterToken(parameterName));
         }
     }
 
-    // Padding alone would record a binding without a placeholder. Inspect just the newly appended
-    // span so a valid custom token keeps its original spelling and surrounding whitespace.
-    private static boolean isEmptyNamedParameterToken(final StringBuilder sb, final int start) {
-        for (int i = start, end = sb.length(); i < end; i++) {
-            if (!QueryUtil.isControlOrSpaceChar(sb.charAt(i))) {
-                return false;
-            }
+    /**
+     * Renders the token of a new parameter and records it if it is not the default one. The handler gets an empty buffer,
+     * not {@link #_sb}: it cannot damage earlier SQL, so a clause needs no copy of the whole statement to roll back.
+     */
+    private String renderAndRecordNamedParameterToken(final String parameterName) {
+        final String token = renderNamedParameterToken(_handlerForNamedParameter, parameterName);
+
+        if (!isDefaultNamedParameterToken(token, parameterName)) {
+            putWithMutationUndo(writableRenderedNamedParameterTokens(), parameterName, token);
         }
-        return true;
+
+        return token;
     }
 
     // A slice such as arr[1:?] must stay arr[1: :param] when a child switches from @name to :name.
@@ -17035,24 +16858,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         sb.append(token);
     }
 
-    /**
-     * Reports whether the text of {@code sb} from {@code start} to its end is the default token {@code ":" + parameterName},
-     * which {@link #_renderedNamedParameterTokens} does not store (compared in place, without a substring).
-     */
-    private static boolean isDefaultNamedParameterToken(final CharSequence sb, final int start, final String parameterName) {
-        final int nameLength = parameterName.length();
-
-        if (sb.length() - start != nameLength + 1 || sb.charAt(start) != ':') {
-            return false;
-        }
-
-        for (int i = 0; i < nameLength; i++) {
-            if (sb.charAt(start + 1 + i) != parameterName.charAt(i)) {
-                return false;
-            }
-        }
-
-        return true;
+    /** Whether {@code token} is the default {@code ":" + parameterName}, which {@link #_renderedNamedParameterTokens} does not store. */
+    private static boolean isDefaultNamedParameterToken(final String token, final String parameterName) {
+        return token.length() == parameterName.length() + 1 && token.charAt(0) == ':' && token.endsWith(parameterName);
     }
 
     /** Base name for the generated parameter names that replace the positional {@code ?} of a bound raw sub-query. */
@@ -17206,23 +17014,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 final String parameterName = nextNamedParameterName(RAW_SUB_QUERY_PARAMETER_NAME);
 
                 if (_sqlPolicy == SqlPolicy.NAMED_SQL) {
-                    if (_handlerForNamedParameter == SqlDialect.DEFAULT_NAMED_PARAMETER_HANDLER) {
-                        // A placeholder right after ':' (a PostgreSQL array slice "arr[1:?]" / "arr[?:?]") would fuse with
-                        // ":name" into "::name", which PostgreSQL and ParsedSql read as a type cast rather than a parameter.
-                        if (i > 0 && rawSql.charAt(i - 1) == ':') {
-                            sb.append(' ');
-                        }
-
-                        sb.append(':').append(parameterName);
-                    } else {
-                        final String token = renderNamedParameterToken(_handlerForNamedParameter, parameterName);
-
-                        if (!isDefaultNamedParameterToken(token, 0, parameterName)) {
-                            putWithMutationUndo(writableRenderedNamedParameterTokens(), parameterName, token);
-                        }
-
-                        appendNamedTokenAfterPrefix(sb, token);
-                    }
+                    appendNamedTokenAfterPrefix(sb, renderAndRecordNamedParameterToken(parameterName));
                 } else {
                     sb.append("#{").append(parameterName).append('}');
                 }
@@ -17231,8 +17023,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             last = i + 1;
 
             // A placeholder glued to a following identifier character ("a=?AND b=?") must not be rewritten into
-            // ":paramAND" / "1AND": separate the replacement from the identifier with a space. Same helper as the
-            // leading side above, so the two tests cannot drift apart.
+            // ":paramAND" / "1AND": separate the replacement from the identifier with a space.
             if (last < rawSql.length() && isIdentifierGlueChar(rawSql.codePointAt(last))) {
                 sb.append(' ');
             }
@@ -17662,8 +17453,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     }
 
     private static boolean isValidParameterCharacter(final int cp, final boolean first) {
-        return first ? ParsedSql.isNamedParameterIdentifierStart(cp)
-                : ParsedSql.isNamedParameterIdentifierPart(cp) && !ParsedSql.isInvisibleParameterCharacter(cp);
+        return first ? SqlParser.isParameterIdentifierStart(cp) : ParsedSql.isNamedParameterIdentifierPart(cp) && !ParsedSql.isInvisibleParameterCharacter(cp);
     }
 
     /**
@@ -17694,28 +17484,6 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             case IBATIS_SQL -> setParameterForIbatisNamedSql(propName, propValue);
             default -> throw new UnsupportedOperationException("SQL policy not supported: " + _sqlPolicy);
         }
-    }
-
-    /**
-     * Appends the values for an INSERT operation, in the iteration order of the map's key set.
-     *
-     * @param props a map of property names to values to be inserted; must not be {@code null}
-     * @throws IllegalStateException if this builder is closed; or under {@link SqlPolicy#NAMED_SQL} if the named-parameter handler emits an empty token
-     * @throws IllegalArgumentException if {@code props} is {@code null}; or, under {@link SqlPolicy#RAW_SQL}, if a value
-     *         is a {@code Float} or {@code Double} that is {@code NaN} or infinite, or another {@code Number} whose text is
-     *         not a valid numeric literal;
-     *         or if a value is a {@link NamedProperty}, a quantified operand or a structured subquery with a known
-     *         column count other than one,
-     *         or if a rendered condition contains an unsupported condition type, an unsafe column fragment, a comment-only raw expression,
-     *         an incompatible subquery parameter policy, or an invalid raw numeric literal; see {@link #appendCondition(Condition)}.
-     * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
-     * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception
-     */
-    protected void appendInsertProps(final Map<String, Object> props) {
-        assertNotClosed();
-        N.checkArgNotNull(props, cs.props);
-
-        appendInsertProps(props, props.keySet(), -1);
     }
 
     /**
@@ -17874,33 +17642,24 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     }
 
     /**
-     * Appends a string expression to the SQL string builder, normalizing column names according to the current naming policy.
-     * Simple alphanumeric column names are normalized directly; complex expressions are parsed and each identifier is normalized individually.
-     * Binding names and attributes inside a closed braced MyBatis marker ({@code #{...}} or {@code ${...}})
-     * remain unchanged by the naming policy; an unterminated marker is converted like ordinary SQL.
-     * Tokens are rendered exactly as {@code SqlExpression.toSql} renders them (see
-     * {@link QueryUtil#appendRawExpression}). When a name has a subscript or cast glued to it, only the name is
-     * converted. Outside the MySQL family, the text from the first token whose extent depends on whether a
-     * backslash escapes a quote ({@code 'C:\'}) is emitted as written, and a trailing line comment in that text
-     * is ended with a newline. The same holds from the first dollar-quoted string that a server without dollar
-     * quotes reads differently ({@code $$'$$ -- c}); any other dollar-quoted string that starts a word, in a subscript
-     * too, is emitted as written, its whitespace and words included. For PostgreSQL, H2 and the dialect-agnostic
-     * default, a trailing line comment after a dollar-quoted string is ended with a newline. On H2, which also reads {@code //} as a line comment, the text from the first such
-     * comment is likewise emitted as written (keeping any line break that ends the comment), and a trailing {@code //} comment without a line break is ended with a newline. On MySQL, which reads every
-     * {@code '#'} other than a <code>#{...}</code> binding marker as a line comment, a trailing such comment that the
-     * tokenizer kept as data ({@code status = 0 ## x}, a blank <code>#{}</code> or an unclosed <code>#{</code>) is ended
-     * with a newline as well. Hash comments keep their line breaks and identifier mapping resumes on the next line.
-     * MySQL/MariaDB and SQLite end a {@code --} comment only at {@code '\n'}, so there a {@code --} comment that runs past a
-     * lone {@code '\r'} ({@code z = 1 -- c\rAND 1 = 0}) is kept verbatim the same way, rather than ended at the {@code '\r'}.
-     * Outside the PostgreSQL and MySQL families, which read {@code E'\'} as a name before a complete literal, the text
-     * from the first {@code E'...'} string whose escape-string reading ends at a different quote is emitted as written
-     * (under the dialect-agnostic default only when the text may hold a comment; {@code (SELECT E'\' -- '}<i>newline</i>{@code )}
-     * keeps its line break), and a trailing comment in it is ended with a newline. A SQL Server expression containing a local or global temporary-table identifier ({@code #name} or
-     * {@code ##name}) is emitted verbatim after comment validation, because a dialect-neutral tokenizer
-     * otherwise has to interpret a context-free {@code #name} as a MySQL hash comment. Other comments are dropped, except
-     * MySQL/MariaDB executable comments ({@code /*!...*}{@code /}, {@code /*M!...*}{@code /}) and optimizer hints
-     * ({@code /*+...*}{@code /}), which are kept as written (MySQL runs {@code b = 2 AND} in
-     * {@code a = 1 AND /*!50001 b = 2 AND *}{@code / c = 3}); their body is not converted by the naming policy.
+     * Appends a raw SQL expression, converting each identifier with the property mapping and naming policy.
+     * A simple column name is converted directly. Any other text is tokenized and rendered as
+     * {@link QueryUtil#appendRawExpression} describes, so it reads the same as through {@code SqlExpression.toSql}.
+     * <ul>
+     * <li>The property mapping and table alias describe the tables of this statement. Inside a nested
+     * {@code (SELECT ...)} only a name qualified with a declared table alias ({@code acc.firstName}) uses them; any other
+     * name takes the naming policy alone, so {@code id IN (SELECT id FROM blocked)} does not refer to the outer row.</li>
+     * <li>A word that can only be a keyword at its position ({@code desc} in {@code name desc}, {@code end} after a
+     * {@code CASE} result) is not mapped, even if a property has that name.</li>
+     * <li>Literals, delimited identifiers and closed MyBatis markers are kept as written. So is a SQL Server expression
+     * that contains a {@code #name} temporary-table identifier, unless it is a single {@code #name.column}, whose column
+     * takes the naming policy.</li>
+     * <li>Comments are dropped, except MySQL executable comments, optimizer hints and comments this dialect reads
+     * differently from the tokenizer, which are kept.</li>
+     * <li>Text whose extent depends on a dialect-specific quote rule (backslash, {@code E'..'}, {@code $$..$$}) is copied as
+     * written from that point on.</li>
+     * <li>A line comment that would end the emitted text is closed with a newline, so it cannot swallow the next clause.</li>
+     * </ul>
      *
      * @param expr the string expression to append (must not be {@code null}, empty, or blank)
      * @param isFromAppendColumn {@code true} if the expression originates from an append-column call: a SQL comment token is rejected,
@@ -17963,7 +17722,12 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             if (mayOpenQuote(expr) && hasUnterminatedQuote(expr)) {
                 throw unterminatedExpressionQuote(expr);
             }
-            _sb.append(expr);
+            final int columnStart = expr.lastIndexOf(SK._PERIOD) + 1;
+            if (isTemporaryTableColumn(expr, columnStart)) {
+                _sb.append(expr, 0, columnStart).append(normalizeColumnName(expr.substring(columnStart), _namingPolicy));
+            } else {
+                _sb.append(expr);
+            }
             return;
         }
 
@@ -18043,9 +17807,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             final String inline = separateTrailingComment ? source.substring(0, lastSpan.start()) : source;
             verbatimFrom = appendExpressionPart(inline, tokenizeWithCommentSpans(inline, spans, words.size()), false);
             if (separateTrailingComment) {
-                final String head = inline;
                 if (_sb.length() > renderStart && !Character.isWhitespace(_sb.charAt(_sb.length() - 1))
-                        && (head.endsWith("*/") || !head.isEmpty() && Character.isWhitespace(head.charAt(head.length() - 1)))) {
+                        && (inline.endsWith("*/") || !inline.isEmpty() && Character.isWhitespace(inline.charAt(inline.length() - 1)))) {
                     _sb.append(_SPACE);
                 }
                 _sb.append(source, lastSpan.start(), lastSpan.end());
@@ -18133,9 +17896,45 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         }
     }
 
+    /** Whether {@code expr} is just {@code #temp.column} or {@code ##temp.column}, with the column at {@code columnStart}. */
+    private static boolean isTemporaryTableColumn(final String expr, final int columnStart) {
+        final int nameStart = expr.startsWith("##") ? 2 : 1;
+        return expr.charAt(0) == '#' && columnStart > nameStart + 1 && columnStart < expr.length()
+                && isSimpleColumnName(expr.substring(nameStart, columnStart - 1)) && isSimpleColumnName(expr.substring(columnStart));
+    }
+
     private int appendExpressionPart(final String source, final List<String> words, final boolean postgres) {
         return QueryUtil.appendRawExpression(_sb, source, words, _tokenizer, _dialectFamily == DialectFamily.MYSQL,
-                word -> normalizeColumnName(_propColumnNameMap, word), word -> normalizeColumnName(word, _namingPolicy), this::hasMappedPath, !postgres, false);
+                word -> normalizeColumnName(_propColumnNameMap, word), word -> normalizeColumnName(word, _namingPolicy), this::hasMappedPath,
+                this::hasTableAliasQualifier, !postgres, false);
+    }
+
+    /**
+     * Whether {@code name}, inside a nested query, is qualified with the alias of this builder's own table, or one declared by a
+     * join or selection.
+     *
+     * <p>The nested query may declare the same alias ({@code FROM item oI}). The naming policy respells that declaration to
+     * {@code o_i}, so an unconverted {@code oI.qty} would silently read the outer row. A local declaration also hides
+     * the mappings of an outer joined entity. An alias from raw FROM or JOIN text (see
+     * {@link #registerRespelledTableAliases(String)}) is also ignored if the nested query uses the word on its own.</p>
+     */
+    private boolean hasTableAliasQualifier(final String name, final QueryUtil.NestedNames nestedNames) {
+        if (hasQualifier(name, _tableAlias)) {
+            return true; // QueryUtil checks for a local declaration before applying the outer mapping.
+        }
+        if (_aliasPropColumnNameMap == null || _aliasPropColumnNameMap.isEmpty()) {
+            return false;
+        }
+
+        final String qualifier = name.substring(0, Math.max(0, aliasQualifierDot(name)));
+        final Map<String, ?> mapping = _aliasPropColumnNameMap.get(qualifier);
+
+        return (mapping != null || _aliasPropColumnNameMap.containsKey(qualifier)) && (mapping != RAW_ALIAS_MAPPING || !nestedNames.usesUnqualified(qualifier));
+    }
+
+    private static boolean hasQualifier(final String name, final String tableAlias) {
+        return Strings.isNotEmpty(tableAlias) && name.length() > tableAlias.length() && name.charAt(tableAlias.length()) == SK._PERIOD
+                && name.startsWith(tableAlias);
     }
 
     private boolean hasUnterminatedExpressionComment(final String text) {
@@ -18829,7 +18628,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
         final PropInfo propInfo = entityInfo.getPropInfo(stripped);
 
-        if (propInfo == null || !propInfo.isSubEntity) {
+        if (propInfo == null || !propInfo.isSubEntity || isJoinedColumn(stripped, _tableAlias)) {
             return false;
         }
 
@@ -19059,7 +18858,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 continue;
             }
 
-            final int next = skipSqlQuotedOrComment(expr, i, true, false, false, true);
+            final int next = skipSqlQuotedOrComment(expr, i, true, false, false, true, false);
 
             if (next != i) {
                 i = next - 1;
@@ -19115,7 +18914,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @throws IllegalStateException if this builder is closed
      * @throws IllegalArgumentException if {@code propName} is {@code null}; if it does not resolve to a mapped column or
      *         sub-entity property and is empty, blank, contains a SQL comment token, or leaves a quote open; or if, in a SELECT clause, it carries
-     *         an aliased wildcard, a second explicit alias, or a top-level {@code AS} alias that is blank, quoted, leaves a quote open, or contains a line break or an SQL comment token, or, with
+     *         an aliased wildcard, an aliased sub-entity property, a second explicit alias, or a top-level {@code AS} alias that is blank, quoted, leaves a quote open, or contains a line break or an SQL comment token, or, with
      *         {@code withClassAlias}, that is not a single token (contains a comma or whitespace); or if, without
      *         {@code propAlias}, it names a self-referencing sub-entity property of {@code entityClass} (one whose type is
      *         {@code entityClass} itself), whose columns cannot be qualified without an explicit self join, or a sub-entity
@@ -19183,7 +18982,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         if (Strings.isEmpty(propAlias) && entityInfo != null) {
             final PropInfo propInfo = entityInfo.getPropInfo(propName);
 
-            if (propInfo != null && propInfo.isSubEntity) {
+            if (propInfo != null && propInfo.isSubEntity && !isJoinedColumn(propName, tableAlias)) {
                 // A list such as "a.id, a.city" would leave a binary predicate with a stray comma
                 // and make the two sides of a row-value IN predicate disagree about tuple width.
                 if (_appendingPredicateColumn) {
@@ -19207,7 +19006,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                             + (entityClass == null ? propEntityClass.getSimpleName() : entityClass.getSimpleName()) + " has no selectable scalar columns");
                 }
 
-                if (!isForSelect && _hasSetOperation && calledOpSet.contains(SK.ORDER_BY)
+                if (!isForSelect && _hasSetOperation && (_claimedSlots & ORDER_BY_SLOT) != 0
                         && appendCompoundOrderByLabels(propInfo.name, subSelectPropNames, direction)) {
                     return;
                 }
@@ -19305,6 +19104,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             if (isForSelect && endsWithWildcard(propName)) {
                 throw new IllegalArgumentException("SELECT cannot alias a wildcard: " + propName);
             }
+            if (isForSelect && entityInfo != null && N.notEmpty(entityInfo.subEntityPropNameList)) {
+                checkAliasedSubEntity(propName, entityInfo, tableAlias);
+            }
             if (isForSelect && quotePropAlias && !withClassAlias && findTopLevelAlias(propName, true) != null) {
                 throw new IllegalArgumentException("SELECT cannot combine an inline alias with a map alias: " + propName);
             }
@@ -19328,6 +19130,16 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             final TopLevelAlias selectAlias = findTopLevelAlias(propName, true);
 
             if (selectAlias != null) {
+                // A comma-separated projection is rendered as one fragment. Validate each aliased
+                // item before the first AS separates the expression from the entire remaining suffix.
+                if (propName.indexOf(',') >= 0 && entityInfo != null && N.notEmpty(entityInfo.subEntityPropNameList)) {
+                    for (final String item : splitTopLevelSelectItems(List.of(propName))) {
+                        final TopLevelAlias alias = findTopLevelAlias(item, true);
+                        if (alias != null) {
+                            checkAliasedSubEntity(item.substring(0, alias.expressionEnd()), entityInfo, tableAlias);
+                        }
+                    }
+                }
                 // Not trim() (nor strip(), which keeps no-break spaces): padding such as U+3000, U+2003 or U+00A0 would
                 // otherwise stay in the emitted alias ("fn　") and so in the result-column label.
                 final String expression = stripSelectItemPadding(propName.substring(0, selectAlias.expressionEnd()));
@@ -19528,11 +19340,6 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
     private static boolean isNoBreakSpaceAt(final String str, final int index) {
         return index >= 0 && index < str.length() && isNoBreakSpace(str.charAt(index));
-    }
-
-    /** Whether {@code str} is {@code null}, empty, or contains only ASCII control, whitespace, or Unicode space characters. */
-    private static boolean isBlankOrSpaceOnly(final String str) {
-        return QueryUtil.isBlankOrControlOrSpaceOnly(str);
     }
 
     /**
@@ -20255,46 +20062,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         }
     }
 
-    /**
-     * Parses an entity (String, Map, or bean) for an INSERT operation and populates the builder's
-     * property names or property-value map. For bean entities, properties annotated as
-     * {@code @NonInsertable}, {@code @ReadOnly}, {@code @ReadOnlyId}, or {@code @Transient}, {@code null}
-     * values, and ID properties still holding their type's default value (for a composite ID, only when
-     * every ID component is still default) are skipped.
-     *
-     * @param instance the query builder instance to populate; must not be {@code null} or closed
-     * @param entity the entity to parse (a column name String, a Map of properties, or a bean object)
-     * @param excludedPropNames property names to exclude from the insert, or {@code null}
-     * @throws IllegalStateException if {@code instance} is closed
-     * @throws IllegalArgumentException if {@code instance} is {@code null}; if {@code entity} is a Map that is empty, has a
-     *                                  non-String, duplicate, or {@code null}/empty/blank key, or has no entries left after exclusions are applied;
-     *                                  if a String entity is empty or blank; or if {@code entity} is {@code null} or is not an
-     *                                  instance of an entity bean class, or is a bean whose every insertable property is
-     *                                  {@code null}, excluded, or a still-default ID
-     * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
-     * @throws RuntimeException if reading an entity property invokes a getter that throws, or reflective property access fails
-     */
-    protected static void parseInsertEntity(final AbstractQueryBuilder<?> instance, final Object entity, final Set<String> excludedPropNames) {
-        N.checkArgNotNull(instance, cs.instance);
-        instance.assertNotClosed();
-
-        if (entity instanceof String) {
-            checkSqlFragmentNotBlank((String) entity, "entity");
-            instance._propOrColumnNames = Collections.singletonList((String) entity);
-            instance._props = null;
-            instance._propsList = null;
-        } else if (entity instanceof final Map<?, ?> props) {
-            instance._props = insertMapValues(props, excludedPropNames);
-            instance._propOrColumnNames = null;
-            instance._propsList = null;
-        } else {
-            instance._props = insertBeanValues(entity, excludedPropNames);
-            instance._propOrColumnNames = null;
-            instance._propsList = null;
-        }
-    }
-
-    /** Takes the same validated, independently mutable snapshot on both single-row map INSERT paths. */
+    /** Takes a validated, independently mutable snapshot of a single-row map INSERT. */
     static Map<String, Object> insertMapValues(final Map<?, ?> entity, final Set<String> excludedPropNames) {
         final Map<String, Object> props = QueryUtil.copyDistinctKeys(entity, cs.entity);
         N.checkArgument(!props.isEmpty(), "entity map must not be empty");
@@ -20313,8 +20081,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * Reads the insertable values of a bean for a single-row INSERT: the non-{@code null} values of the properties that
      * {@link QueryUtil#insertPropNames(Object, Set)} returns. The default-ID rule needs no check here: that method already
      * leaves every ID property out exactly when all of them hold their type's default value, and keeps all of them
-     * (default-valued components of a composite ID included) otherwise. Shared by {@link #parseInsertEntity} and
-     * {@code Dsl.insert(Object, Set)}, which snapshots the values before it allocates a builder.
+     * (default-valued components of a composite ID included) otherwise. {@code Dsl.insert(Object, Set)} snapshots the
+     * values before it allocates a builder.
      *
      * @param entity the bean whose values to read
      * @param excludedPropNames property names to exclude, or {@code null}
@@ -20371,9 +20139,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *       assigned read-only component also retains non-null writable components of a composite ID.</li>
      * </ul>
      *
-     * @param propsList the collection of entities to convert
-     * @return a list of property-value maps suitable for batch insert
-     * @throws IllegalArgumentException if {@code propsList} is {@code null} or empty or every element is {@code null};
+     * @param snapshot the caller's private copy of the entities to convert
+     * @param first the first non-null element of {@code snapshot}
+     * @return the rows; several of them can share one column index and are read-only then
+     * @throws IllegalArgumentException if every element is {@code null};
      *         if a map is empty, has a duplicate key or a non-string or {@code null}, empty, or blank key, or does not share the same key
      *         set as the other map rows; if elements have mixed types (some {@code Map}, some bean); if the first
      *         non-null element is neither a {@code Map} nor an instance of an entity bean class; if bean rows do not
@@ -20381,18 +20150,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if reading an entity property invokes a getter that throws, or reflective property access fails
      */
-    protected static List<Map<String, Object>> toInsertPropsList(final Collection<?> propsList) {
-        N.checkArgNotEmpty(propsList, cs.propsList);
-        // The protected helper continues to return independent mutable maps. The DSL already owns
-        // a snapshot and can use compact, read-only rows until the statement has been rendered.
-        final List<?> snapshot = new ArrayList<>(propsList);
-        return toInsertPropsList(snapshot, N.firstNonNull(snapshot), false);
-    }
-
-    static List<Map<String, Object>> toInsertPropsList(final List<?> snapshot, final Optional<?> first, final boolean compact) {
+    static List<Map<String, Object>> toInsertPropsList(final List<?> snapshot, final Optional<?> first) {
         N.checkArgument(first.isPresent(), "All elements in propsList are null");
         if (first.get() instanceof Map) {
-            return mapInsertRows(snapshot, compact);
+            return mapInsertRows(snapshot);
         }
 
         final Class<?> entityClass = first.get().getClass();
@@ -20450,9 +20211,6 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         final boolean omitIds = !assignedId && hasWritableId && !hasAssignedNonInsertableId(snapshot, beanInfo, columns);
         columns.values().removeIf(i -> !nonNull[i] || omitIds && idColumn[i]);
         N.checkArgument(!columns.isEmpty(), "No insertable values remain after removing columns that are null/default in every batch row");
-        if (!compact) {
-            rows.replaceAll(row -> ((BatchRow) row).copy());
-        }
         return rows;
     }
 
@@ -20472,7 +20230,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         return false;
     }
 
-    private static List<Map<String, Object>> mapInsertRows(final List<?> snapshot, final boolean compact) {
+    private static List<Map<String, Object>> mapInsertRows(final List<?> snapshot) {
         final List<Map<String, Object>> rows = new ArrayList<>(snapshot.size());
         Map<String, Integer> columns = null;
         int[] lastSeen = null;
@@ -20491,7 +20249,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 if (rows.isEmpty()) {
                     N.checkArgument(!copy.isEmpty(), "Map at first non-null position in propsList must not be empty");
                     // The shared index costs more than copying a single remaining map.
-                    if (compact && snapshot.size() > 2) {
+                    if (snapshot.size() > 2) {
                         columns = Collections.unmodifiableMap(indexBatchColumns(copy.keySet()));
                         lastSeen = new int[columns.size()];
                     }
@@ -20586,13 +20344,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
 
         @Override
         public Set<Entry<String, Object>> entrySet() {
-            return Collections.unmodifiableMap(copy()).entrySet();
-        }
-
-        private Map<String, Object> copy() {
-            final Map<String, Object> result = LinkedHashMap.newLinkedHashMap(columns.size());
-            columns.forEach((name, index) -> result.put(name, values[index]));
-            return result;
+            final Map<String, Object> copy = LinkedHashMap.newLinkedHashMap(columns.size());
+            columns.forEach((name, index) -> copy.put(name, values[index]));
+            return Collections.unmodifiableMap(copy).entrySet();
         }
     }
 
@@ -20605,7 +20359,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @param multiSelects the list of selections to validate
      * @throws IllegalArgumentException if {@code multiSelects} is {@code null} or empty, contains a
      *         {@code null} selection, a {@code null}, empty, or blank included property name,
-     *         an unsafe (blank, quoted, comment-bearing, malformed, multi-token, or reserved-keyword) table alias, or an unsafe class alias
+     *         a table alias that is blank, a reserved keyword, or not a single plain or delimited identifier, or an unsafe class alias
      */
     protected static void checkMultiSelects(final List<Selection> multiSelects) {
         N.checkArgNotEmpty(multiSelects, cs.multiSelects);
@@ -20617,36 +20371,16 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                 checkSqlFragmentsNotBlank(selection.includedPropNames(), "selection.includedPropNames");
             }
 
-            // Validate the complete declaration and single-identifier shape before allocating a builder.
+            // The same shape rule as for from(Class, String), so a delimited alias is accepted here too. The dialect-aware
+            // comment check needs a builder and runs when the projection is rendered.
             if (Strings.isNotEmpty(selection.tableAlias())) {
-                validateTableAlias(selection.entityClass().getSimpleName(), selection.tableAlias());
                 checkEntityTableQualifierShape(selection.entityClass(), selection.tableAlias());
             }
 
             if (Strings.isNotEmpty(selection.classAlias())) {
-                Dsl.validateAlias("Column alias", selection.entityClass().getSimpleName(), selection.classAlias(), true);
+                Dsl.validateColumnAlias(selection.entityClass().getSimpleName(), selection.classAlias(), true);
             }
         }
-    }
-
-    /**
-     * Validates that a table alias is safe to prefix to rendered column names, using the character rules of
-     * {@code Dsl.validateColumnAlias(String, String)} (both delegate to {@code Dsl.validateAlias}) but reporting the
-     * failure as a table alias, and ignoring outer control and space padding, which the builder strips before
-     * rendering: it must be non-blank (an alias of only Unicode space or ASCII control characters counts as blank) and
-     * must not contain a quote character, a CR, LF or NEL anywhere, any other line break (VT, FF, U+2028, U+2029)
-     * inside the alias, or an SQL comment token.
-     *
-     * @param entityName the simple name of the entity the alias belongs to (used in the error message)
-     * @param tableAlias the table alias to validate
-     * @throws IllegalArgumentException if {@code tableAlias} is {@code null}, blank (including Unicode space and ASCII control
-     *                                  characters), contains a quote character
-     *                                  ({@code "}, {@code `}, or {@code '}), a CR, LF or NEL anywhere, another line
-     *                                  break inside the alias (not in its outer padding), or an SQL comment
-     *                                  token ({@code --}, {@code /*}, {@code *}{@code /}, or {@code #})
-     */
-    private static void validateTableAlias(final String entityName, final String tableAlias) {
-        Dsl.validateAlias("Table alias", entityName, tableAlias, true);
     }
 
     /**
@@ -20742,7 +20476,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         }
 
         // Selection owns its included-property snapshot; QueryUtil supplies the other internally owned projection.
-        return listedSubEntityProps(entityClass, entityInfo, subEntityPropNames, selectPropNames, namingPolicy, selection.tableAlias(), true, dialect, true);
+        return listedSubEntityProps(entityClass, entityInfo, subEntityPropNames, selectPropNames, namingPolicy, selection.tableAlias(), dialect, true);
     }
 
     /**
@@ -20813,8 +20547,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * Visit the identifiers the renderer converts. Plain tokenization would also see names inside dollar
      * quotes, function names and cast types, and miss columns inside array subscripts.
      */
-    private static void visitExpressionColumns(final String item, final SqlDialect dialect, final Consumer<String> column, final Predicate<String> mappedPath,
-            final boolean splitAlias) {
+    private static void visitExpressionColumns(final String item, final SqlDialect dialect, final NamingPolicy namingPolicy, final Consumer<String> column,
+            final Predicate<String> mappedPath, final Predicate<String> outerName, final boolean splitAlias) {
         final ProductTraits traits = ProductTraits.of(dialect.productInfo());
         if (traits.family == DialectFamily.SQL_SERVER && containsSqlServerTempIdentifier(item)) {
             // Matches appendStringExpr: SQL Server expressions containing #temp/##global identifiers are emitted
@@ -20849,7 +20583,9 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                     column.accept(word);
                 }
                 return word;
-            }, word -> word, mappedPath, !postgres, splitAlias);
+                // Discovery must use the same spelling and shadowing rules as rendering. A local path must
+                // never add the outer entity's child table to the generated FROM list.
+            }, word -> normalizeColumnName(word, namingPolicy), mappedPath, (name, nestedNames) -> outerName.test(name), !postgres, splitAlias);
         } finally {
             QueryUtil.recycleSqlBuffer(scratch);
         }
@@ -20891,11 +20627,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             }
             // Match dialectComments: H2 supports nested /* /* */ */ block comments, and MySQL escapes \" inside "..." strings.
             if (h2 && ch == '/' && i + 1 < len && expr.charAt(i + 1) == '*') {
-                final int blockEnd = afterNestedBlockComment(expr, i);
-                if (blockEnd < 0) {
-                    break;
-                }
-                i = blockEnd - 1;
+                i = afterNestedBlockComment(expr, i) - 1; // the end of the text for an unclosed comment
                 continue;
             }
             if (ch == '\'' || ch == '"' || ch == '`' || ch == '[' && bracketIds) {

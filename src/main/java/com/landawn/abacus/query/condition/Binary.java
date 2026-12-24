@@ -213,22 +213,13 @@ public class Binary extends ComposableCondition {
      *                  {@code FALSE} (the same literals {@code Filters.isTrue}/{@code Filters.isFalse} use), so it
      *                  is always rendered inline ({@code x IS TRUE}) and never bound as a parameter; consequently
      *                  {@code new Is("x", true)} equals {@code Filters.isTrue("x")}.
-     * @throws IllegalArgumentException if {@code operator} is {@code null} or is not one of the operators listed above (checked
-     *                                  first); if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated
-     *                                  block comment; if {@code propValue}, or an element of an {@code IN}/{@code NOT IN} membership list,
-     *                                  is a {@link NamedProperty} (use {@code Filters.expr("col")} for a column reference); or if, for an {@code IN}/{@code NOT IN}
-     *                                  operator, {@code propValue} is not a non-empty {@link Collection}, a non-empty
-     *                                  array, a {@link SqlExpression}, or a {@link SubQuery}; if {@code propValue} is
-     *                                  {@code null} for an operator other than {@code =}, {@code !=}, {@code <>}, {@code IS},
-     *                                  or {@code IS NOT}, or an {@code IN}/{@code NOT IN} element is {@code null}; if
-     *                                  {@code IS}/{@code IS NOT} receives a value other than {@code null}, a Boolean, or a
-     *                                  {@link SqlExpression}. A predicate or query clause cannot serve as a value. A {@link SqlExpression}
-     *                                  cannot start with a clause or connector, lack SQL tokens or include an unterminated block
-     *                                  comment. An {@link All}/{@link Any}/{@link Some} operand cannot be used
-     *                                  anywhere other than the direct RHS of a compatible scalar comparison; if a
-     *                                  scalar {@link SubQuery} has a known, non-wildcard projection with a column count other than one;
-     *                                  or if {@code propValue}, or an element of an {@code IN}/{@code NOT IN} membership
-     *                                  list, is a cyclic object array
+     * @throws IllegalArgumentException if {@code operator} is {@code null} or not one of the operators listed above (checked first); if
+     *         {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment; or if
+     *         {@code propValue}, or an element of an {@code IN}/{@code NOT IN} list, is not a value the operator accepts as described
+     *         above: a {@code null} where it is not allowed, an empty list, a {@link NamedProperty} (use {@code Filters.expr("col")} for
+     *         a column reference), a predicate, query clause or join connector, a misplaced {@link All}/{@link Any}/{@link Some}
+     *         operand, a {@link SqlExpression} that has no SQL token, starts with a clause or connector or has an unterminated block
+     *         comment, a {@link SubQuery} known to select more than one column, or a cyclic object array
      */
     public Binary(final String propName, final Operator operator, final Object propValue) {
         super(validateOperator(operator));
@@ -742,7 +733,7 @@ public class Binary extends ComposableCondition {
         // value and must retain its own equality/hash contract (notably order-independent Set equality).
         h = (h * 31) + operandHash(propValue, isCollectionOperator(op) ? 1 : 0);
 
-        return h == 0 ? 1 : h;
+        return h;
     }
 
     /**

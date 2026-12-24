@@ -424,6 +424,20 @@ public class CriteriaTest extends TestBase {
         }
 
         @Test
+        void testJoinArrayIsCopiedBeforeItsElementsAreChecked() {
+            final Join[] joins = new Join[2];
+            joins[0] = new Join("t", new On("a", "b")) {
+                @Override
+                public Operator operator() {
+                    joins[1] = null; // the caller's array changes between the check and the add
+                    return super.operator();
+                }
+            };
+            joins[1] = new Join("u", new On("c", "d"));
+            assertEquals(" JOIN t ON a = b JOIN u ON c = d", Criteria.builder().join(joins).build().toSql(NamingPolicy.NO_CHANGE));
+        }
+
+        @Test
         void testAddingToCustomPredicatesChecksTheirCurrentRoleBeforeChangingTheBuilder() {
             final String[] text = { "id > 0" };
             final SqlExpression custom = new SqlExpression(text[0]) {
@@ -668,24 +682,23 @@ public class CriteriaTest extends TestBase {
             // with nothing after "but got".
             IllegalArgumentException whereEx = assertThrows(IllegalArgumentException.class,
                     () -> Criteria.builder().where(Filters.expr("WHERE active = true")));
-            assertTrue(whereEx.getMessage().contains("expected WHERE or non-clause condition, but got SqlExpression \"WHERE active = true\""),
-                    "was: " + whereEx.getMessage());
+            assertTrue(whereEx.getMessage().contains("SqlExpression \"WHERE active = true\" cannot be nested inside a clause"), "was: " + whereEx.getMessage());
 
             IllegalArgumentException orderByEx = assertThrows(IllegalArgumentException.class, () -> Criteria.builder().where(Filters.expr("ORDER BY x")));
-            assertTrue(orderByEx.getMessage().contains("expected WHERE or non-clause condition, but got SqlExpression \"ORDER BY x\""),
-                    "was: " + orderByEx.getMessage());
-            assertFalse(orderByEx.getMessage().trim().endsWith("but got"));
+            assertTrue(orderByEx.getMessage().contains("SqlExpression \"ORDER BY x\" cannot be nested inside a clause"), "was: " + orderByEx.getMessage());
 
             assertThrows(IllegalArgumentException.class, () -> Criteria.builder().where("WHERE active = true"));
             assertThrows(IllegalArgumentException.class, () -> Criteria.builder().where(Filters.expr("ON users.id = orders.user_id")));
             assertThrows(IllegalArgumentException.class, () -> Criteria.builder().where(Filters.expr("   ")));
             assertThrows(IllegalArgumentException.class, () -> Criteria.builder().where("   "));
 
-            // the rejection of a raw expression that repeats the clause keyword says how to fix it
-            assertTrue(
-                    whereEx.getMessage()
-                            .endsWith("a raw expression must not begin with a clause keyword: pass only the clause body to the builder method for that clause"),
+            // the rejection of a raw expression that repeats the clause keyword says how to fix it, in every entry point
+            assertTrue(whereEx.getMessage().contains("a raw expression must not begin with a clause or join keyword; pass only the clause body"),
                     "was: " + whereEx.getMessage());
+            assertEquals(whereEx.getMessage(),
+                    assertThrows(IllegalArgumentException.class, () -> Criteria.builder().add(Filters.expr("WHERE active = true"))).getMessage());
+            assertEquals(whereEx.getMessage(), assertThrows(IllegalArgumentException.class, () -> Filters.where("WHERE active = true")).getMessage());
+            assertEquals(whereEx.getMessage(), assertThrows(IllegalArgumentException.class, () -> new Where(Filters.expr("WHERE active = true"))).getMessage());
         }
 
         @Test
@@ -735,7 +748,7 @@ public class CriteriaTest extends TestBase {
             IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                     () -> invokeCheckCondition(Criteria.builder(), new FakeClauseCondition(Operator.WHERE)));
 
-            assertTrue(error.getMessage().contains("must be an instance of Clause"));
+            assertTrue(error.getMessage().contains("must be an instance of Where, but was: FakeClauseCondition"), error.getMessage());
         }
 
         @Test
@@ -2729,7 +2742,7 @@ public class CriteriaTest extends TestBase {
     @Nested
     class UncoveredPaths {
         @Test
-        void testHashCollapsesAZeroSumToOne() {
+        void testHashKeepsAZeroSum() {
             int criteriaPrefix = 17;
             criteriaPrefix = (criteriaPrefix * 31) + 0;
             final int neededWhere = -(criteriaPrefix * 31) - 31;
@@ -2747,7 +2760,7 @@ public class CriteriaTest extends TestBase {
             final Criteria criteria = Criteria.builder().where(equal).build();
             assertNull(criteria.selectModifier());
             assertEquals(1, criteria.conditions().size());
-            assertEquals(1, criteria.hashCode());
+            assertEquals(0, criteria.hashCode());
         }
 
         @Test
@@ -2755,7 +2768,7 @@ public class CriteriaTest extends TestBase {
             final IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                     () -> Criteria.builder().where(new FakeClauseCondition(Operator.WHERE)));
 
-            assertEquals("Invalid condition for where: operator WHERE requires a Clause", error.getMessage());
+            assertEquals("Condition with operator 'WHERE' must be an instance of Where, but was: FakeClauseCondition", error.getMessage());
         }
 
         @Test
@@ -2868,7 +2881,7 @@ public class CriteriaTest extends TestBase {
             assertTrue(fakeJoin.getMessage().contains("Join"), fakeJoin.getMessage());
 
             final IllegalArgumentException blankAdd = assertThrows(IllegalArgumentException.class, () -> Criteria.builder().add(Filters.expr("   ")));
-            assertTrue(blankAdd.getMessage().contains("add"), blankAdd.getMessage());
+            assertTrue(blankAdd.getMessage().contains("no SQL tokens"), blankAdd.getMessage());
         }
 
         private static Equal equalWithHash(final int target) {
@@ -3027,7 +3040,7 @@ public class CriteriaTest extends TestBase {
     }
 
     @Test
-    void testAddAnonymousConditionFormatsTypeNameInRequireConditionType() {
+    void testAddAnonymousConditionReportsItsClassName() {
         final Map<Operator, String> routed = new java.util.LinkedHashMap<>();
         routed.put(Operator.WHERE, "Where");
         routed.put(Operator.GROUP_BY, "GroupBy");
@@ -3053,7 +3066,8 @@ public class CriteriaTest extends TestBase {
             assertTrue(anonymousCondition.getClass().getSimpleName().isEmpty());
 
             final IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> Criteria.builder().add(anonymousCondition));
-            assertEquals("Invalid condition for operator " + op + ": expected " + entry.getValue() + " but was " + anonymousCondition.getClass().getName(),
+            assertEquals(
+                    "Condition with operator '" + op + "' must be an instance of " + entry.getValue() + ", but was: " + anonymousCondition.getClass().getName(),
                     error.getMessage());
         }
     }
@@ -3332,10 +3346,10 @@ public class CriteriaTest extends TestBase {
             assertEquals(havingExpr, havingText, text);
         }
 
-        assertEquals("Invalid condition for where: empty predicates are not supported",
+        assertEquals("Condition SqlExpression \"-- x\" has no SQL tokens (blank or comment-only) and cannot be wrapped in a clause",
                 assertThrows(IllegalArgumentException.class, () -> Criteria.builder().where("-- x")).getMessage());
         assertTrue(assertThrows(IllegalArgumentException.class, () -> Criteria.builder().having("ORDER BY x")).getMessage()
-                .startsWith("Invalid condition for having:"));
+                .startsWith("Condition SqlExpression \"ORDER BY x\" cannot be nested inside a clause"));
 
         // Accepted text is unchanged, and the String form still replaces an accumulated WHERE.
         assertEquals(" WHERE a > 1", Criteria.builder().add(Filters.eq("b", 2)).where("a > 1").build().toSql(NamingPolicy.NO_CHANGE));
@@ -3460,7 +3474,8 @@ public class CriteriaTest extends TestBase {
             }
         };
         final IllegalArgumentException customOpEx = assertThrows(IllegalArgumentException.class, () -> Criteria.builder().where(customOpExpr));
-        assertFalse(customOpEx.getMessage().contains("a raw expression must not begin with a clause keyword"), customOpEx.getMessage());
+        assertEquals("Condition " + customOpExpr.getClass().getName() + " \"a = 1\" with operator 'ANY' cannot be nested inside a clause",
+                customOpEx.getMessage());
 
         // NC-F6: clear* methods on Criteria.Builder support toBuilder() workflows and clear pending WHERE state.
         final Criteria full = Criteria.builder()

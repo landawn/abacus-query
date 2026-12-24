@@ -263,58 +263,55 @@ public class UsingTest extends TestBase {
 
     @Test
     void testCreateUsingCondition_Array() {
-        Condition condition = Using.createUsingCondition("customer_id", "order_date");
-        assertNotNull(condition);
+        assertEquals("(customer_id, order_date)", new Using("customer_id", "order_date").condition().toString());
     }
 
     @Test
     void testCreateUsingCondition_Collection() {
-        Set<String> columns = new HashSet<>(Arrays.asList("company_id", "branch_id"));
-        Condition condition = Using.createUsingCondition(columns);
-        assertNotNull(condition);
+        assertEquals("(company_id, branch_id)", new Using(Arrays.asList("company_id", "branch_id")).condition().toString());
     }
 
     @Test
     void testCreateUsingCondition_ThrowsOnEmptyArray() {
         assertThrows(IllegalArgumentException.class, () -> {
-            Using.createUsingCondition(new String[0]);
+            new Using(new String[0]);
         });
     }
 
     @Test
     void testCreateUsingCondition_ThrowsOnEmptyCollection() {
         assertThrows(IllegalArgumentException.class, () -> {
-            Using.createUsingCondition(Arrays.asList());
+            new Using(Arrays.asList());
         });
     }
 
     @Test
     void testCreateUsingCondition_ThrowsOnEmptyElementInArray() {
-        assertThrows(IllegalArgumentException.class, () -> Using.createUsingCondition("id", ""));
+        assertThrows(IllegalArgumentException.class, () -> new Using("id", ""));
     }
 
     @Test
     void testCreateUsingCondition_ThrowsOnNullArray() {
         assertThrows(IllegalArgumentException.class, () -> {
-            Using.createUsingCondition((String[]) null);
+            new Using((String[]) null);
         });
     }
 
     @Test
     void testCreateUsingCondition_ThrowsOnNullCollection() {
         assertThrows(IllegalArgumentException.class, () -> {
-            Using.createUsingCondition((List<String>) null);
+            new Using((List<String>) null);
         });
     }
 
     @Test
     void testCreateUsingCondition_ThrowsOnNullElementInCollection() {
-        assertThrows(IllegalArgumentException.class, () -> Using.createUsingCondition(Arrays.asList("id", null)));
+        assertThrows(IllegalArgumentException.class, () -> new Using(Arrays.asList("id", null)));
     }
 
     @Test
     void testCreateUsingCondition_ThrowsOnQualifiedColumnName() {
-        assertThrows(IllegalArgumentException.class, () -> Using.createUsingCondition("orders.customer_id"));
+        assertThrows(IllegalArgumentException.class, () -> new Using("orders.customer_id"));
     }
 
     @Test
@@ -330,14 +327,14 @@ public class UsingTest extends TestBase {
         List<String> emptyList = new ArrayList<>();
 
         assertThrows(IllegalArgumentException.class, () -> {
-            Using.createUsingCondition(emptyList);
+            new Using(emptyList);
         });
     }
 
     @Test
     void testCreateUsingConditionWithEmptyVarArgs() {
         assertThrows(IllegalArgumentException.class, () -> {
-            Using.createUsingCondition();
+            new Using(new String[0]);
         });
     }
 
@@ -562,7 +559,7 @@ public class UsingTest extends TestBase {
     void testUsingSnapshotPathRejectsCommentTokensInLiveCollection() {
         for (final String bad : List.of("#c", "a /* c */", "a -- c")) {
             assertThrows(IllegalArgumentException.class, () -> new Using(List.of("id", bad)), bad);
-            assertThrows(IllegalArgumentException.class, () -> Using.createUsingCondition(List.of("id", bad)), bad);
+            assertThrows(IllegalArgumentException.class, () -> new Using(List.of("id", bad)), bad);
         }
     }
 
@@ -687,7 +684,7 @@ public class UsingTest extends TestBase {
         // SQL keywords and truth literals keep their spelling under SNAKE_CASE while ordinary columns still convert.
         assertEquals("USING (CURRENT_DATE)", new Using("CURRENT_DATE").toSql(NamingPolicy.SNAKE_CASE));
         assertEquals("USING (ORDER, SELECT)", new Using("ORDER", "SELECT").toSql(NamingPolicy.SNAKE_CASE));
-        assertEquals("USING ( SELECT )", new Using(" SELECT ").toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("USING (SELECT)", new Using(" SELECT ").toSql(NamingPolicy.SNAKE_CASE));
         assertEquals("USING (TrUe, user_id)", new Using("TrUe", "userId").toSql(NamingPolicy.SNAKE_CASE));
 
         // Uninitialized default-constructed Using (Kryo/serialization path).
@@ -743,16 +740,15 @@ public class UsingTest extends TestBase {
     @Test
     void testUsingKeepsEmptyQuotedColumnNameForSqlite() {
         for (final String name : List.of("\"\"", "[]", "``", " \"\" ", "\t[]")) {
-            assertEquals(List.of(name), new Using(name).columnNames());
-            assertEquals(List.of("a", name), new Using(List.of("a", name)).columnNames());
+            assertEquals(List.of(name.strip()), new Using(name).columnNames());
+            assertEquals(List.of("a", name.strip()), new Using(List.of("a", name)).columnNames());
         }
 
         // A delimited name holding only an escaped delimiter is not empty.
         assertEquals("USING (\"\"\"\", [x])", new Using("\"\"\"\"", "[x]").toString());
     }
 
-    // Using keeps surrounding whitespace in columnNames() and toString(), but a query builder renders the bare names,
-    // so on(new Using(...)) and using(Collection) give the same SQL for the same columns.
+    // Using drops surrounding whitespace, so columnNames(), toString(), equals and the query builders agree.
     @Test
     void testBuilderRendersUsingColumnsWithoutPadding() {
         final com.landawn.abacus.query.Dsl psc = com.landawn.abacus.query.Dsl.PSC;
@@ -767,8 +763,15 @@ public class UsingTest extends TestBase {
 
         assertEquals("SELECT * FROM x JOIN y USING (a, b)",
                 com.landawn.abacus.query.Dsl.PSC.select("*").from("x").join("y").on(new Using("  a  ", "b")).build().query());
-        assertEquals(List.of("  a  ", "b"), new Using("  a  ", "b").columnNames());
-        assertEquals("USING ( a , b)", new Using("  a  ", "b").toString());
+        assertEquals(List.of("a", "b"), new Using("  a  ", "b").columnNames());
+        assertEquals("USING (a, b)", new Using("  a  ", "b").toString());
+        assertEquals(new Using("a", "b"), new Using(List.of("\ta", "b ")));
+        assertEquals(new Using("a", "b").hashCode(), new Using(List.of("\ta", "b ")).hashCode());
+    }
+
+    @Test
+    void testDelimitedNameIsNotConverted() {
+        assertEquals("USING ([?]]xY], x_y)", new Using("[?]]xY]", "xY").toSql(NamingPolicy.SNAKE_CASE));
     }
 
     @Test

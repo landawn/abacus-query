@@ -237,7 +237,7 @@ public abstract class Cell extends AbstractCondition {
         h = (h * 31) + ((op == null) ? 0 : op.hashCode());
         h = (h * 31) + ((cond == null) ? 0 : cond.hashCode());
 
-        return h == 0 ? 1 : h;
+        return h;
     }
 
     /**

@@ -24,14 +24,13 @@ import com.landawn.abacus.annotation.Internal;
  * throughout the Abacus Query framework.
  *
  * <p>This utility class centralizes the textual identifiers that appear in error messages
- * and diagnostics, ensuring that the parameter name reported when a validation fails
- * matches the actual method-parameter name in the source code, and reducing the risk
- * of typos when the same name is referenced across many call sites.</p>
+ * and diagnostics, reducing the risk of typos when the same name is referenced across
+ * many call sites.</p>
  *
- * <p><b>Contract:</b> each constant's name and its string value are identical, and both must equal
- * the declared name of the method parameter it validates. When a parameter is renamed, update its
- * validation calls to use the constant matching the new name, adding one if needed. Keep the old
- * constant while other parameters still use that name.</p>
+ * <p><b>Contract:</b> each constant's value equals its name. A validation call names the parameter of the
+ * public method as its caller sees it; a private or shared helper reports that name, not the name of its
+ * own parameter. When a public parameter is renamed, update its validation calls to use the constant
+ * matching the new name, adding one if needed.</p>
  *
  * <p>The constants are primarily used in:</p>
  * <ul>

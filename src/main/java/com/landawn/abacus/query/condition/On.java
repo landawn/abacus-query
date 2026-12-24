@@ -214,10 +214,11 @@ public class On extends Cell {
      * @param leftPropName the column name from the first table (can include table name/alias)
      * @param rightPropName the column name from the second table (can include table name/alias). Treated as a
      *            column expression rather than a string literal. A SQL Server {@code #temp} column reference
-     *            (such as {@code #temp.id}) is accepted here but renders only through a SQL Server query builder:
-     *            the dialect-neutral {@link #toString()} reads it as a {@code #} line comment and drops it
-     *            ({@code new On("a.id", "#temp.id").toString()} returns {@code "ON a.id = "}), and the other
-     *            query builders reject it. On the left side, {@code toString()} keeps the reference as written.
+     *            (such as {@code #temp.id}) is accepted, but is meaningful only in a SQL Server query builder. The
+     *            dialect-neutral {@link #toString()} reads it as a {@code #} line comment
+     *            ({@code new On("a.id", "#temp.id").toString()} returns {@code "ON a.id = "}); a PostgreSQL builder reads
+     *            {@code #} as an operator and emits the text, and the other builders reject it. On the left side,
+     *            {@code toString()} keeps the reference as written.
      * @throws IllegalArgumentException if {@code leftPropName} or {@code rightPropName} is {@code null}, empty, or blank,
      *                                  consists only of SQL comments, contains an unterminated block comment, an ambiguous MyBatis
      *                                  {@code #{...}} marker, or a MySQL executable comment hiding a delimiter, or starts with a

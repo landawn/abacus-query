@@ -456,7 +456,7 @@ public abstract class AbstractBetween extends ComposableCondition {
         h = (h * 31) + operandHash(minValue, 0);
         h = (h * 31) + operandHash(maxValue, 0);
 
-        return h == 0 ? 1 : h;
+        return h;
     }
 
     /**

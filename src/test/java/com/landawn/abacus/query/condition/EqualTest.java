@@ -422,9 +422,9 @@ public class EqualTest extends TestBase {
 
         // The memoized hash is still Arrays.deepHashCode (checked on a depth small enough to expand).
         final Object[] small = diamond(4, 1, new int[] { 5, 6 });
-        assertEquals(java.util.Arrays.deepHashCode(small), ConditionValues.hash(small, 0));
-        assertEquals(java.util.Arrays.deepHashCode(small), ConditionValues.hash(new Equal("x", small).propValue(), 0));
-        assertTrue(ConditionValues.same(small, diamond(4, 1, new int[] { 5, 6 }), 0));
+        assertEquals(java.util.Arrays.deepHashCode(small), ConditionValues.hash(small, 0, false));
+        assertEquals(java.util.Arrays.deepHashCode(small), ConditionValues.hash(new Equal("x", small).propValue(), 0, false));
+        assertTrue(ConditionValues.same(small, diamond(4, 1, new int[] { 5, 6 }), 0, false));
     }
 
     @Test
@@ -449,17 +449,17 @@ public class EqualTest extends TestBase {
             bytes[size - 1] = 1;
             final Object[] shared = { bytes, null, bytes };
             final Object[] distinct = { bytes.clone(), null, bytes.clone() };
-            assertEquals(java.util.Arrays.deepHashCode(shared), ConditionValues.hash(shared, 0));
-            assertEquals(ConditionValues.hash(shared, 0), ConditionValues.hash(distinct, 0));
-            assertTrue(ConditionValues.same(shared, distinct, 0));
-            assertTrue(ConditionValues.same(distinct, shared, 0));
+            assertEquals(java.util.Arrays.deepHashCode(shared), ConditionValues.hash(shared, 0, false));
+            assertEquals(ConditionValues.hash(shared, 0, false), ConditionValues.hash(distinct, 0, false));
+            assertTrue(ConditionValues.same(shared, distinct, 0, false));
+            assertTrue(ConditionValues.same(distinct, shared, 0, false));
             final Object[] nested = { bytes, shared, distinct };
-            assertEquals(java.util.Arrays.deepHashCode(nested), ConditionValues.hash(nested, 0));
-            assertTrue(ConditionValues.same(nested, new Object[] { bytes.clone(), distinct, shared }, 0));
+            assertEquals(java.util.Arrays.deepHashCode(nested), ConditionValues.hash(nested, 0, false));
+            assertTrue(ConditionValues.same(nested, new Object[] { bytes.clone(), distinct, shared }, 0, false));
             ((byte[]) distinct[2])[size - 1]++;
-            assertFalse(ConditionValues.same(shared, distinct, 0));
-            assertFalse(ConditionValues.same(distinct, shared, 0));
-            assertFalse(ConditionValues.same(nested, new Object[] { bytes.clone(), distinct, shared }, 0));
+            assertFalse(ConditionValues.same(shared, distinct, 0, false));
+            assertFalse(ConditionValues.same(distinct, shared, 0, false));
+            assertFalse(ConditionValues.same(nested, new Object[] { bytes.clone(), distinct, shared }, 0, false));
         }
     }
 
@@ -478,7 +478,7 @@ public class EqualTest extends TestBase {
             final Equal right = new Equal("a", distinct);
             assertTrue(ConditionValues.copyArray(shared).shared());
             assertFalse(ConditionValues.copyArray(distinct).shared());
-            assertEquals(java.util.Arrays.deepHashCode(distinct), ConditionValues.hash(distinct, 0));
+            assertEquals(java.util.Arrays.deepHashCode(distinct), ConditionValues.hash(distinct, 0, false));
             assertEquals(left.hashCode(), right.hashCode());
             assertEquals(left, right);
             assertEquals(right, left);

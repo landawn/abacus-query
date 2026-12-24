@@ -24,6 +24,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import com.landawn.abacus.TestBase;
+import com.landawn.abacus.annotation.Table;
 import com.landawn.abacus.query.entity.Account;
 import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.ImmutableSet;
@@ -49,14 +50,130 @@ public class SelectionTest extends TestBase {
             assertEquals("SELECT " + alias + ".first_name AS \"firstName\" FROM account " + alias,
                     PSC.selectFrom(first.toBuilder().tableAlias(alias).build()).build().query());
         }
-        for (final String alias : List.of("AS \"a\"", "AS\n a", "AS /*skip*/ a", "AS -- a", "AS AS a", "AS AS", "a AS", "AS (id)", "AS .a", "AS a AS b",
-                "a AS b", "(id)", "AS [a]]", "AS []", "a.b", "AS a b", "AS a;", "a,b", "AS a(id)", "[a]b", "a//x,b", "a//")) {
+        for (final String alias : List.of("AS\n a", "AS 'a'", "\"a", "\"\"", "\"a\nb\"", "AS /*skip*/ a", "AS -- a", "AS AS a", "AS AS", "a AS", "AS (id)",
+                "AS .a", "AS a AS b", "a AS b", "(id)", "AS [a]]", "AS []", "a.b", "AS a b", "AS a;", "a,b", "AS a(id)", "[a]b", "a//x,b", "a//")) {
             assertThrows(IllegalArgumentException.class, () -> PSC.selectFrom(first.toBuilder().tableAlias(alias).build()), alias);
         }
 
         final int activeBefore = AbstractQueryBuilder.activeStringBuilderCounter.get();
         assertThrows(IllegalArgumentException.class, () -> PSC.select(first.toBuilder().tableAlias("AS a b").build()));
         assertEquals(activeBefore, AbstractQueryBuilder.activeStringBuilderCounter.get());
+    }
+
+    @Table(name = "nested_ref_parent")
+    public static class NestedRefParent {
+        private long id;
+        private NestedRefChild child;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public NestedRefChild getChild() {
+            return child;
+        }
+
+        public void setChild(final NestedRefChild child) {
+            this.child = child;
+        }
+    }
+
+    @Table(name = "nested_ref_child")
+    public static class NestedRefChild {
+        private long id;
+        private String childName;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public String getChildName() {
+            return childName;
+        }
+
+        public void setChildName(final String childName) {
+            this.childName = childName;
+        }
+    }
+
+    // A nested query in the select list can use a sub-entity's column, so FROM must list the sub-entity's table.
+    @Test
+    public void testSubEntityPathInsideNestedQueryAddsItsTable() {
+        final String nested = "(SELECT max(x.id) FROM x WHERE x.name = a.child.childName) AS m";
+        final Selection parent = Selection.builder(NestedRefParent.class).tableAlias("a").includedPropNames(List.of("id", nested)).build();
+        assertEquals("SELECT a.id AS \"id\", (SELECT max(x.id) FROM x WHERE x.name = nested_ref_child.child_name) AS m"
+                + " FROM nested_ref_parent a, nested_ref_child", PSC.selectFrom(parent).build().query());
+
+        final Selection first = Selection.builder(NestedRefParent.class).tableAlias("a").includedPropNames(List.of("id")).build();
+        final Selection sibling = Selection.builder(NestedRefChild.class).tableAlias("d").includedPropNames(List.of("id", nested)).build();
+        final String sql = PSC.selectFrom(List.of(first, sibling)).build().query();
+        assertTrue(sql.endsWith(" FROM nested_ref_parent a, nested_ref_child, nested_ref_child d"), sql);
+    }
+
+    // A delimited alias follows the same rule in every overload, whether it is explicit or the @Table fallback.
+    @Test
+    void testDelimitedTableAliasMatchesTheClassOverloads() {
+        for (final String alias : List.of("\"Acc\"", "`Acc`", "[Acc]", "AS \"Acc\"", "\"a,b\"", "\"a--b\"")) {
+            final Selection selection = Selection.builder(QuotedAliasChild.class).tableAlias(alias).build();
+            final String expected = PSC.selectFrom(QuotedAliasChild.class, alias).where(Filters.eq("id", 1)).build().query();
+            assertEquals(expected, PSC.selectFrom(selection).where(Filters.eq("id", 1)).build().query());
+            assertEquals(expected, PSC.select(selection).from("child " + alias).where(Filters.eq("id", 1)).build().query());
+        }
+        assertEquals("SELECT \"Acc\".id AS \"id\" FROM child \"Acc\" WHERE \"Acc\".id = ?",
+                PSC.selectFrom(Selection.builder(QuotedAliasChild.class).tableAlias("\"Acc\"").build()).where(Filters.eq("id", 1)).build().query());
+
+        final String expected = "SELECT \"Usr\".id AS \"id\", child.id AS \"child.id\" FROM parent \"Usr\", child WHERE \"Usr\".id = ?";
+        assertEquals(expected, PSC.selectFrom(QuotedAliasParent.class, true).where(Filters.eq("id", 1)).build().query());
+        assertEquals(expected,
+                PSC.selectFrom(Selection.builder(QuotedAliasParent.class).includeSubEntityProperties(true).build()).where(Filters.eq("id", 1)).build().query());
+
+        // The comment check depends on the dialect and runs when the projection is rendered. It must release the builder.
+        final int activeBefore = AbstractQueryBuilder.activeStringBuilderCounter.get();
+        assertThrows(IllegalArgumentException.class, () -> PSC.selectFrom(Selection.builder(QuotedAliasChild.class).tableAlias("#a").build()));
+        assertEquals(activeBefore, AbstractQueryBuilder.activeStringBuilderCounter.get());
+    }
+
+    @Table(name = "parent", alias = "\"Usr\"")
+    public static class QuotedAliasParent {
+        private long id;
+        private QuotedAliasChild child;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public QuotedAliasChild getChild() {
+            return child;
+        }
+
+        public void setChild(final QuotedAliasChild child) {
+            this.child = child;
+        }
+    }
+
+    @Table(name = "child")
+    public static class QuotedAliasChild {
+        private long id;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
     }
 
     // Validate the complete alias declaration, including any text before the identifier.

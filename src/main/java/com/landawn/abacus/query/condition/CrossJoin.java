@@ -87,7 +87,7 @@ public class CrossJoin extends Join {
      * }</pre>
      *
      * @param joinEntity the table or entity to join with. Can include alias (e.g., "orders o").
-     * @throws IllegalArgumentException if {@code joinEntity} is {@code null}, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level {@code ON}/{@code USING} connector
+     * @throws IllegalArgumentException if {@code joinEntity} is not a valid table reference, as defined in the {@linkplain Join class description}
      */
     public CrossJoin(final String joinEntity) {
         super(Operator.CROSS_JOIN, joinEntity);
@@ -110,7 +110,8 @@ public class CrossJoin extends Join {
      * }</pre>
      *
      * @param joinEntities the collection of tables or entities to join with.
-     * @throws IllegalArgumentException if {@code joinEntities} is {@code null} or empty, or contains {@code null}, empty, blank, or comment-only elements, an element containing an unterminated block comment, or an element containing a top-level {@code ON}/{@code USING} connector
+     * @throws IllegalArgumentException if {@code joinEntities} is {@code null} or empty or holds an element that is not a valid table
+     *         reference, as defined in the {@linkplain Join class description}
      */
     public CrossJoin(final Collection<String> joinEntities) {
         super(Operator.CROSS_JOIN, joinEntities, null);

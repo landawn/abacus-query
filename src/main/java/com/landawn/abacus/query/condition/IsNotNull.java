@@ -59,13 +59,6 @@ package com.landawn.abacus.query.condition;
 public class IsNotNull extends IsNot {
 
     /**
-     * Shared SqlExpression instance representing NULL.
-     * This constant mirrors {@link IsNull#NULL} for symmetry, allowing code in this class
-     * to reference its own constant rather than reaching into the positive counterpart.
-     */
-    static final SqlExpression NULL = IsNull.NULL;
-
-    /**
      * Default constructor for serialization frameworks like Kryo.
      * This constructor creates an uninitialized IsNotNull instance and should not be used
      * directly in application code. It exists solely for serialization/deserialization purposes.
@@ -95,7 +88,7 @@ public class IsNotNull extends IsNot {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      */
     public IsNotNull(final String propName) {
-        super(propName, NULL, true);
+        super(propName, IsNull.NULL, true);
     }
 
 }

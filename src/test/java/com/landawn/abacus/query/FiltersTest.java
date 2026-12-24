@@ -3108,7 +3108,9 @@ public class FiltersTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> Filters.in("c", (char[]) null));
             assertThrows(IllegalArgumentException.class, () -> Filters.in("by", (byte[]) null));
             assertThrows(IllegalArgumentException.class, () -> Filters.in("s", (short[]) null));
-            assertThrows(IllegalArgumentException.class, () -> Filters.in("i", (int[]) null));
+            // A null primitive array is reported like an empty one.
+            assertEquals(assertThrows(IllegalArgumentException.class, () -> Filters.in("i", new int[0])).getMessage(),
+                    assertThrows(IllegalArgumentException.class, () -> Filters.in("i", (int[]) null)).getMessage());
             assertThrows(IllegalArgumentException.class, () -> Filters.in("l", (long[]) null));
             assertThrows(IllegalArgumentException.class, () -> Filters.in("f", (float[]) null));
             assertThrows(IllegalArgumentException.class, () -> Filters.in("d", (double[]) null));
@@ -4450,17 +4452,48 @@ public class FiltersTest extends TestBase {
     }
 
     @Test
-    public void testBinaryWithoutValueReportsInvalidPropNameBeforeRejectedOperator() {
-        final String nameMessage = assertThrows(IllegalArgumentException.class, () -> Filters.binary(" ", Operator.EQUAL)).getMessage();
-
-        for (final Operator operator : List.of(Operator.IN, Operator.NOT_IN, Operator.IS, Operator.IS_NOT)) {
-            assertEquals(nameMessage, assertThrows(IllegalArgumentException.class, () -> Filters.binary(" ", operator)).getMessage(), operator.name());
-            assertEquals(nameMessage, assertThrows(IllegalArgumentException.class, () -> Filters.binary(null, operator)).getMessage(), operator.name());
+    public void testBinaryWithoutValueReportsRejectedOperatorBeforeInvalidPropName() {
+        for (final Operator operator : Arrays.asList(Operator.IN, Operator.NOT_IN, Operator.IS, Operator.IS_NOT, Operator.WHERE, Operator.AND, null)) {
+            final String operatorMessage = assertThrows(IllegalArgumentException.class, () -> Filters.binary("x", operator)).getMessage();
+            assertEquals(operatorMessage, assertThrows(IllegalArgumentException.class, () -> Filters.binary(" ", operator)).getMessage());
+            assertEquals(operatorMessage, assertThrows(IllegalArgumentException.class, () -> Filters.binary(null, operator)).getMessage());
         }
 
-        // A valid name still reports the operator rejection.
+        // Same order as the overload with a value.
+        assertEquals(assertThrows(IllegalArgumentException.class, () -> Filters.binary(" ", null, 1)).getMessage(),
+                assertThrows(IllegalArgumentException.class, () -> Filters.binary(" ", null)).getMessage());
+        assertEquals(assertThrows(IllegalArgumentException.class, () -> Filters.binary(" ", Operator.EQUAL, 1)).getMessage(),
+                assertThrows(IllegalArgumentException.class, () -> Filters.binary(" ", Operator.EQUAL)).getMessage());
+
         assertTrue(assertThrows(IllegalArgumentException.class, () -> Filters.binary("x", Operator.IN)).getMessage().contains("Filters.in(...)"));
         assertTrue(assertThrows(IllegalArgumentException.class, () -> Filters.binary("x", Operator.IS_NOT)).getMessage().contains("Filters.is(...)"));
+    }
+
+    // on(...) used to report only the class name and "use a predicate", whatever was wrong with the text.
+    @Test
+    public void testOnNamesTheDefectOfARawExpression() {
+        final String openComment = assertThrows(IllegalArgumentException.class, () -> Filters.on("a = b /* x")).getMessage();
+        assertTrue(openComment.contains("SqlExpression \"a = b /* x\"") && openComment.endsWith("it contains an unterminated block comment"), openComment);
+
+        final String marker = assertThrows(IllegalArgumentException.class, () -> Filters.on(Filters.expr("a = #{b,jdbcTypeName='} AND c = 1 -- '")))
+                .getMessage();
+        assertTrue(marker.contains("it contains a MyBatis #{...} marker"), marker);
+
+        for (final String text : List.of("WHERE a = b", "ON a = b", "/* c */")) {
+            final String other = assertThrows(IllegalArgumentException.class, () -> Filters.on(text)).getMessage();
+            assertTrue(other.contains("\"" + text + "\"") && other.contains("use a predicate"), other);
+        }
+
+        final String join = assertThrows(IllegalArgumentException.class, () -> Filters.leftJoin("t", Filters.expr("a = b /* x"))).getMessage();
+        assertTrue(join.startsWith("Join condition") && join.endsWith("it contains an unterminated block comment"), join);
+
+        final On withoutOperand = new On(Filters.expr("a = b")) {
+            @Override
+            public Condition condition() {
+                return null;
+            }
+        };
+        assertThrows(IllegalArgumentException.class, () -> Filters.leftJoin("t", withoutOperand));
     }
 
     @Test
@@ -4518,12 +4551,6 @@ public class FiltersTest extends TestBase {
         final IllegalArgumentException entityIdRow0Bad = assertThrows(IllegalArgumentException.class,
                 () -> Filters.idToCond(Arrays.asList(EntityId.of(" ", Filters.expr("1")), null)));
         assertTrue(entityIdRow0Bad.getMessage().contains("null, empty, or blank"), entityIdRow0Bad.getMessage());
-
-        // FIL-F2: binary(propName, operator) checks propName first on ALL rejected operators including WHERE, AND, and null.
-        final String propMsg = assertThrows(IllegalArgumentException.class, () -> Filters.binary(" ", Operator.EQUAL)).getMessage();
-        assertEquals(propMsg, assertThrows(IllegalArgumentException.class, () -> Filters.binary(" ", Operator.WHERE)).getMessage());
-        assertEquals(propMsg, assertThrows(IllegalArgumentException.class, () -> Filters.binary(null, Operator.AND)).getMessage());
-        assertEquals(propMsg, assertThrows(IllegalArgumentException.class, () -> Filters.binary(" ", null)).getMessage());
 
         // FIL-F3: anyOfAllEqual(Collection) validates rows[0] bean metadata first and rejects mixed entity + Map rows before calling getters.
         final IllegalArgumentException nonBeanErr = assertThrows(IllegalArgumentException.class,

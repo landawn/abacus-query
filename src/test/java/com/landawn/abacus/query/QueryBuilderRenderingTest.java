@@ -284,25 +284,6 @@ class QueryBuilderRenderingTest {
     }
 
     @Test
-    @SuppressWarnings("deprecation")
-    void testProtectedCachesExposeThePublishedMetadataAndProjections() {
-        // Subclasses compiled against the earlier Map fields still need their original JVM descriptors.
-        final Class<?> type = AbstractQueryBuilderTest.WideSubEntityOwner.class;
-        assertSame(AbstractQueryBuilder.loadPropNamesByClass(type), AbstractQueryBuilder.defaultPropNamesPool.get(type));
-        assertSame(AbstractQueryBuilder.getSubEntityPropNames(type), AbstractQueryBuilder.subEntityPropNamesPool.get(type));
-        assertEquals(AbstractQueryBuilder.tableAlias(type), AbstractQueryBuilder.classTableAliasMap.get(type));
-        assertEquals(AbstractQueryBuilder.getTableName(type, null), AbstractQueryBuilder.classTableNameMap.get(type)[0]);
-
-        final Dsl mysql = Dsl.forDialect(PSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of("MySQL")).build());
-        final String standard = PSC.select(type).from(type).build().query();
-        final String backtick = mysql.select(type).from(type).build().query();
-        assertEquals(standard.substring(7, standard.indexOf(" FROM ")),
-                AbstractQueryBuilder.fullSelectPartsPool.get(PSC.sqlDialect().namingPolicy()).get(type));
-        assertEquals(backtick.substring(7, backtick.indexOf(" FROM ")),
-                AbstractQueryBuilder.fullSelectPartsPoolForBacktick.get(PSC.sqlDialect().namingPolicy()).get(type));
-    }
-
-    @Test
     void testWideProjectionsFindAliasedSubEntityColumnsInsideExpressions() {
         final List<String> items = new ArrayList<>(List.of("MAX(w.review.value) AS latest"));
         for (int i = 1; i < 32; i++) {

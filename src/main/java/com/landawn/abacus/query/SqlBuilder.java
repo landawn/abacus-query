@@ -139,7 +139,6 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
      *
      * @param sqlDialect the complete rendering and tokenizer configuration for this builder; a {@code null} dialect is
      *        treated as an all-defaults dialect (see {@link AbstractQueryBuilder#AbstractQueryBuilder(SqlDialect)})
-     * @throws IllegalArgumentException if the dialect's naming policy is {@link com.landawn.abacus.util.NamingPolicy#KEBAB_CASE}
      */
     protected SqlBuilder(final SqlDialect sqlDialect) {
         super(sqlDialect);
@@ -267,8 +266,6 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
             // (such as "[:a--b]") cannot swallow subsequent columns inside a joined SqlExpression.
             final List<String> columns = using.getClass() == Using.class ? using.columnNames() : null;
             if (columns != null && !columns.isEmpty()) {
-                // Using keeps surrounding whitespace in columnNames() ("  a  "); appendUsingColumns strips it from each
-                // name, so the same columns give "USING (a, b)" here as with using(Collection), not "USING (a , b)".
                 appendUsingColumns(columns, true);
             } else {
                 final Condition inner = N.checkArgNotNull(using.condition(), cs.cond);
@@ -281,9 +278,7 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
             final Operator op = N.checkArgNotNull(cell.operator(), cs.operator);
             final Condition inner = N.checkArgNotNull(cell.condition(), cs.condition);
 
-            if (!_sb.isEmpty() && _sb.charAt(_sb.length() - 1) != _SPACE && _sb.charAt(_sb.length() - 1) != _PARENTHESIS_L) {
-                _sb.append(_SPACE);
-            }
+            appendSpaceIfNeeded();
             _sb.append(op.toString()).append(_SPACE);
 
             appendCondition(inner);
@@ -359,7 +354,7 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
                     QueryUtil.appendBindings(_parameters, subSP.parameters());
                 } catch (final Throwable e) { // NOSONAR - also a checked exception thrown sneakily by a named-parameter handler,
                     // which would otherwise skip the release and leak the pooled buffer and the active-builder count.
-                    releaseFailedSubQueryBuilder(subBuilder, e);
+                    Dsl.releaseFailedBuilder(subBuilder, e);
                     throw e;
                 } finally {
                     subBuilder.clearStructuredNamingScope();
@@ -379,29 +374,19 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
         record Parent(Operator operator, List<Condition> operands, int next, int closingParens, Parent previous) {
         }
 
-        int rootClosingParens = 0;
-        Condition start = root;
-        // Peel any leading NOT chain without allocating a wrapper singleton list.
-        if (!(start instanceof Junction) && getClass() == SqlBuilder.class) {
-            while (start instanceof final Not not) {
-                final Operator notOp = N.checkArgNotNull(not.operator(), cs.operator);
-                final Condition inner = N.checkArgNotNull(not.condition(), cs.condition);
-                appendParenthesizedOperator(notOp);
-                rootClosingParens++;
-                start = inner;
-            }
-            if (!(start instanceof Junction)) {
-                appendCondition(start);
-                if (rootClosingParens > 0) {
-                    _sb.repeat(_PARENTHESIS_R, rootClosingParens);
-                }
-                return;
-            }
+        final boolean builtIn = getClass() == SqlBuilder.class;
+        Operator currentOp;
+        List<Condition> operands;
+
+        if (root instanceof final Junction junction) {
+            currentOp = N.checkArgNotNull(junction.operator(), cs.operator);
+            operands = junction.conditions();
+        } else {
+            // Walk a NOT root as a single operand. A single operand is never wrapped, so the operator is not rendered.
+            currentOp = Operator.AND;
+            operands = List.of(root);
         }
 
-        final Junction rootJunction = (Junction) start;
-        Operator currentOp = N.checkArgNotNull(rootJunction.operator(), cs.operator);
-        List<Condition> operands = rootJunction.conditions();
         Parent parent = null;
         int index = 0;
 
@@ -420,12 +405,11 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
 
                 Condition child = operands.get(index++);
                 int closingParens = wrap ? 1 : 0;
-                if (getClass() == SqlBuilder.class) {
+                if (builtIn) {
                     // Calling appendCondition for each NOT would re-enter this traversal for alternating NOT/AND trees.
                     while (child instanceof final Not not) {
-                        final Operator notOp = N.checkArgNotNull(not.operator(), cs.operator);
                         final Condition inner = N.checkArgNotNull(not.condition(), cs.condition);
-                        appendParenthesizedOperator(notOp);
+                        appendParenthesizedOperator(not.operator());
                         closingParens++;
                         child = inner;
                     }
@@ -450,9 +434,6 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
             }
 
             if (parent == null) {
-                if (rootClosingParens > 0) {
-                    _sb.repeat(_PARENTHESIS_R, rootClosingParens);
-                }
                 return;
             }
 
@@ -826,7 +807,6 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
      * @throws RuntimeException if a configured named-parameter handler or a raw value's custom string conversion throws an unchecked exception
      */
     private void appendParenthesizedCondition(final Operator operator, final Condition inner) {
-        N.checkArgNotNull(operator, cs.operator);
         N.checkArgNotNull(inner, cs.condition);
         appendParenthesizedOperator(operator);
         appendCondition(inner);
@@ -835,13 +815,15 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
 
     private void appendParenthesizedOperator(final Operator operator) {
         N.checkArgNotNull(operator, cs.operator);
-        // Clause methods already leave a trailing space (for example, "WHERE "). Add one only when
-        // needed so NOT/EXISTS conditions do not acquire an observable double space.
-        if (!_sb.isEmpty() && _sb.charAt(_sb.length() - 1) != _SPACE && _sb.charAt(_sb.length() - 1) != SK._PARENTHESIS_L) {
+        appendSpaceIfNeeded();
+        _sb.append(operator.toString()).append(_SPACE).append(_PARENTHESIS_L);
+    }
+
+    /** Clause methods already leave a trailing space (for example, "WHERE "), which must not become a double space. */
+    private void appendSpaceIfNeeded() {
+        if (!_sb.isEmpty() && _sb.charAt(_sb.length() - 1) != _SPACE && _sb.charAt(_sb.length() - 1) != _PARENTHESIS_L) {
             _sb.append(_SPACE);
         }
-
-        _sb.append(operator.toString()).append(_SPACE).append(_PARENTHESIS_L);
     }
 
     /**
@@ -884,7 +866,7 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
         }
 
         final SqlBuilder subBuilder = createSubQueryBuilder(sqlDialect);
-        // Check null, identity, closed, and unused state outside try so releaseFailedSubQueryBuilder never closes 'this' or an external active builder.
+        // Check null, identity, closed, and unused state outside try so releaseFailedBuilder never closes 'this' or an external active builder.
         N.checkState(subBuilder != null, "createSubQueryBuilder(SqlDialect) must not return null");
         N.checkState(subBuilder != this, "createSubQueryBuilder(SqlDialect) must return a fresh SqlBuilder distinct from this");
         subBuilder.assertNotClosed();
@@ -902,22 +884,8 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
 
             return subBuilder.from(entityName);
         } catch (final Throwable e) { // NOSONAR - a sneakily thrown checked exception must release the builder too
-            releaseFailedSubQueryBuilder(subBuilder, e);
+            Dsl.releaseFailedBuilder(subBuilder, e);
             throw e;
-        }
-    }
-
-    /**
-     * Releases a structured sub-query builder that cannot be returned or built successfully. A
-     * cleanup failure is suppressed so the rendering failure remains the primary exception.
-     */
-    private static void releaseFailedSubQueryBuilder(final SqlBuilder subBuilder, final Throwable failure) {
-        try {
-            subBuilder.releaseResources();
-        } catch (final Throwable cleanupFailure) { // NOSONAR - the rendering failure stays the primary exception
-            if (cleanupFailure != failure) {
-                failure.addSuppressed(cleanupFailure);
-            }
         }
     }
 

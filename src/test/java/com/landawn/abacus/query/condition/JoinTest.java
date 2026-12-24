@@ -827,20 +827,6 @@ public class JoinTest extends TestBase {
         }
 
         @Test
-        void testHashCollapsesAZeroSumToOne() {
-            final String entity = "orders";
-            int prefix = 17;
-            prefix = (prefix * 31) + Operator.JOIN.hashCode();
-            prefix = (prefix * 31) + List.of(entity).hashCode();
-            final int needed = -(prefix * 31);
-            assertNotEquals(0, needed);
-
-            final Equal predicate = equalWithHash(needed);
-            assertEquals(needed, predicate.hashCode());
-            assertEquals(1, new Join(entity, predicate).hashCode());
-        }
-
-        @Test
         void testJoinHonorsOverriddenOperatorAndRejectsUninitializedJoinCondition() {
             assertThrows(IllegalArgumentException.class, () -> new Join("orders", new On()));
             assertThrows(IllegalArgumentException.class, () -> new Join("orders", new Using()));
@@ -868,14 +854,6 @@ public class JoinTest extends TestBase {
             assertEquals(join.hashCode(), sameJoin.hashCode());
             assertNotEquals(join, leftJoin);
             assertNotEquals(leftJoin, join);
-        }
-
-        private static Equal equalWithHash(final int target) {
-            final String propName = "age";
-            int prefix = 17;
-            prefix = (prefix * 31) + propName.hashCode();
-            prefix = (prefix * 31) + Operator.EQUAL.hashCode();
-            return new Equal(propName, target - (prefix * 31));
         }
     }
 
@@ -1112,6 +1090,22 @@ public class JoinTest extends TestBase {
         for (final String entity : List.of("t ON x", "t.on", "t using", "t On")) {
             assertThrows(IllegalArgumentException.class, () -> new CrossJoin(entity), entity);
         }
+    }
+
+    @Test
+    void testConnectorTextInsideAHashOrAtNameIsNoConnector() {
+        for (final String entity : List.of("a##ON", "@@on t", "##using")) {
+            assertEquals("JOIN " + entity, new Join(entity, ON_AB).toSql(NamingPolicy.NO_CHANGE).substring(0, 5 + entity.length()));
+        }
+        // A '#' line comment that a lone CR ends does not hide the connector behind it.
+        assertThrows(IllegalArgumentException.class, () -> new CrossJoin("t # c\r ON 1=1"));
+        assertThrows(IllegalArgumentException.class, () -> new CrossJoin("t # it's\r ON 1=1"));
+        // A comment or marker glued to the connector is no part of a name either.
+        for (final String entity : List.of("o ON#- c\n 1=1", "o ON#> c\n 1=1", "o USING#--- c\n(id)", "o ON#{x} = 1")) {
+            assertThrows(IllegalArgumentException.class, () -> new CrossJoin(entity), entity);
+        }
+        // A connector without a predicate never reaches the rendering checks.
+        assertThrows(IllegalArgumentException.class, () -> new Join("t", new On()));
     }
 
     @Test

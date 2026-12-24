@@ -1059,8 +1059,8 @@ public class SqlMapperTest extends TestBase {
             assertTrue(e.getMessage().contains("no/such/sql-mapper-file-xyz.xml"));
         }
 
-        // Only an XML 1.0 document lets the loader skip attribute-name validation: XML 1.1 Names are wider than what saveTo
-        // (an XML 1.0 serializer) can write, so a 1.1-only name is still rejected at load time instead of breaking saveTo later.
+        // XML 1.1 Names are wider than what saveTo (an XML 1.0 serializer) can write, so a 1.1-only name is rejected at load
+        // time instead of breaking saveTo later.
         @Test
         void testXml11DocumentAttributeNamesAreStillValidatedOnLoad() {
             for (String name : Arrays.asList("a\u2070", "\u2C00x", "\uD840\uDC00x")) {
@@ -1787,6 +1787,29 @@ public class SqlMapperTest extends TestBase {
             File target = new File(blocker, "nested/output.xml");
 
             assertThrows(com.landawn.abacus.exception.UncheckedIOException.class, () -> mapper.saveTo(target));
+        }
+
+        @Test
+        void testSaveToOverwritesInPlace() throws IOException {
+            final File file = new File(tempDir, "in-place.xml");
+            final SqlMapper before = new SqlMapper();
+            before.add("q", "SELECT 1");
+            before.saveTo(file);
+            final SqlMapper after = new SqlMapper();
+            after.add("q", "SELECT 2");
+
+            // A second name of the same file still sees the new content: a rename over it would separate the two.
+            final java.nio.file.Path link = new File(tempDir, "in-place-link.xml").toPath();
+            java.nio.file.Files.createLink(link, file.toPath());
+            after.saveTo(file);
+            assertEquals(after, SqlMapper.loadFrom(file));
+            assertEquals(after, SqlMapper.loadFrom(link.toFile()));
+            assertEquals(2, tempDir.list((dir, name) -> name.startsWith("in-place")).length);
+
+            // An invalid definition is found before the file is opened.
+            after.add("bad", "SELECT '\u0001'");
+            assertThrows(IllegalStateException.class, () -> after.saveTo(file));
+            assertEquals("SELECT 2", SqlMapper.loadFrom(file).get("q").originalSql());
         }
 
         @Test

@@ -106,6 +106,23 @@ import com.landawn.abacus.util.Strings;
  * Raw SQL strings such as the column argument of {@link #equal(String, Object)} receive only blank
  * and comment checks. Supply trusted SQL fragments in those positions.</p>
  *
+ * <p><b>Operand rules.</b> The comparison, range, {@code LIKE}, arithmetic and bitwise helpers reject an operand with an
+ * {@link IllegalArgumentException} if it is</p>
+ * <ul>
+ *   <li>a {@link NamedProperty} (use {@link #of(String)} for a column reference);</li>
+ *   <li>a {@code SqlExpression} that is blank or comment-only, has an unterminated block comment, or is otherwise not a
+ *       valid scalar as described above;</li>
+ *   <li>an uninitialized {@link Condition}, a clause, a {@link Criteria} or a join connector;</li>
+ *   <li>a {@link SubQuery} known to select more than one column, or one with an invalid entity class;</li>
+ *   <li>an {@link All}/{@link Any}/{@link Some} operand, unless it is valid and stands on the right side of
+ *       {@code =}, {@code !=}, {@code >}, {@code >=}, {@code <} or {@code <=};</li>
+ *   <li>a {@code NaN} or infinite {@link Float}/{@link Double}, or another {@link Number} whose text is not a numeric literal;</li>
+ *   <li>a {@link Condition} whose rendering rejects one of its own values for these reasons.</li>
+ * </ul>
+ * <p>Rendering an operand can also throw an {@link UnsupportedOperationException} (a structured subquery reads bean metadata that
+ * uses the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property), or any unchecked exception thrown by a
+ * custom condition renderer or by a value's string conversion.</p>
+ *
  * <p>When a helper appends generated SQL after a raw operand, it terminates any trailing line comment
  * with a newline so the comment cannot consume an operator, separator, or closing parenthesis. The final
  * operand of a comparison or arithmetic helper is terminated too, so SQL a caller appends to the returned
@@ -292,17 +309,9 @@ public class SqlExpression extends ComposableCondition {
      * @param expr the left-hand side of the equality
      * @param value the right-hand side value; may be {@code null} (renders as {@code IS NULL})
      * @return a SQL representation of the equality expression
-     * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
-     *             or if {@code value} is a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
-     *             an uninitialized or non-scalar {@link SubQuery}, an invalid quantified {@link All}/{@link Any}/{@link Some}
-     *             operand, a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
-     *             or a {@link Number} whose text is not a valid numeric literal,
-     *             or if {@code value} is a {@link Condition} whose rendering rejects one of its own values for the same reasons,
-     *             or a nested {@link SubQuery} has an invalid entity class
-     * @throws UnsupportedOperationException if a structured subquery inspects bean metadata that uses
-     *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
-     * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
+     * @throws IllegalArgumentException if {@code expr} is {@code null}, blank, comment-only, or contains an unterminated block comment, or if
+     *             {@code value} breaks an operand rule
+     *             (see the {@linkplain SqlExpression class description})
      */
     public static String equal(final String expr, final Object value) { //NOSONAR
         return link(Operator.EQUAL, expr, value);
@@ -321,17 +330,9 @@ public class SqlExpression extends ComposableCondition {
      * @param expr the left-hand side of the equality
      * @param value the right-hand side value; may be {@code null} (renders as {@code IS NULL})
      * @return a SQL representation of the equality expression
-     * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
-     *             or if {@code value} is a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
-     *             an uninitialized or non-scalar {@link SubQuery}, an invalid quantified {@link All}/{@link Any}/{@link Some}
-     *             operand, a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
-     *             or a {@link Number} whose text is not a valid numeric literal,
-     *             or if {@code value} is a {@link Condition} whose rendering rejects one of its own values for the same reasons,
-     *             or a nested {@link SubQuery} has an invalid entity class
-     * @throws UnsupportedOperationException if a structured subquery inspects bean metadata that uses
-     *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
-     * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
+     * @throws IllegalArgumentException if {@code expr} is {@code null}, blank, comment-only, or contains an unterminated block comment, or if
+     *             {@code value} breaks an operand rule
+     *             (see the {@linkplain SqlExpression class description})
      */
     @Beta
     public static String eq(final String expr, final Object value) {
@@ -357,17 +358,9 @@ public class SqlExpression extends ComposableCondition {
      * @param expr the left-hand side of the inequality
      * @param value the right-hand side value; may be {@code null} (renders as {@code IS NOT NULL})
      * @return a SQL representation of the not-equal expression
-     * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
-     *             or if {@code value} is a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
-     *             an uninitialized or non-scalar {@link SubQuery}, an invalid quantified {@link All}/{@link Any}/{@link Some}
-     *             operand, a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
-     *             or a {@link Number} whose text is not a valid numeric literal,
-     *             or if {@code value} is a {@link Condition} whose rendering rejects one of its own values for the same reasons,
-     *             or a nested {@link SubQuery} has an invalid entity class
-     * @throws UnsupportedOperationException if a structured subquery inspects bean metadata that uses
-     *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
-     * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
+     * @throws IllegalArgumentException if {@code expr} is {@code null}, blank, comment-only, or contains an unterminated block comment, or if
+     *             {@code value} breaks an operand rule
+     *             (see the {@linkplain SqlExpression class description})
      */
     public static String notEqual(final String expr, final Object value) {
         return link(Operator.NOT_EQUAL, expr, value);
@@ -386,17 +379,9 @@ public class SqlExpression extends ComposableCondition {
      * @param expr the left-hand side of the inequality
      * @param value the right-hand side value; may be {@code null} (renders as {@code IS NOT NULL})
      * @return a SQL representation of the not-equal expression
-     * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
-     *             or if {@code value} is a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
-     *             an uninitialized or non-scalar {@link SubQuery}, an invalid quantified {@link All}/{@link Any}/{@link Some}
-     *             operand, a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
-     *             or a {@link Number} whose text is not a valid numeric literal,
-     *             or if {@code value} is a {@link Condition} whose rendering rejects one of its own values for the same reasons,
-     *             or a nested {@link SubQuery} has an invalid entity class
-     * @throws UnsupportedOperationException if a structured subquery inspects bean metadata that uses
-     *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
-     * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
+     * @throws IllegalArgumentException if {@code expr} is {@code null}, blank, comment-only, or contains an unterminated block comment, or if
+     *             {@code value} breaks an operand rule
+     *             (see the {@linkplain SqlExpression class description})
      */
     @Beta
     public static String ne(final String expr, final Object value) {
@@ -418,17 +403,9 @@ public class SqlExpression extends ComposableCondition {
      * @param expr the left-hand side of the comparison
      * @param value the right-hand side value; must not be {@code null} (use {@link #isNull(String)} to test for {@code NULL})
      * @return a SQL representation of the greater-than expression
-     * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
-     *             or if {@code value} is {@code null}, a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
-     *             an uninitialized or non-scalar {@link SubQuery}, an invalid quantified {@link All}/{@link Any}/{@link Some}
-     *             operand, a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
-     *             or a {@link Number} whose text is not a valid numeric literal,
-     *             or if {@code value} is a {@link Condition} whose rendering rejects one of its own values for the same reasons,
-     *             or a nested {@link SubQuery} has an invalid entity class
-     * @throws UnsupportedOperationException if a structured subquery inspects bean metadata that uses
-     *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
-     * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
+     * @throws IllegalArgumentException if {@code expr} is {@code null}, blank, comment-only, or contains an unterminated block comment, or if
+     *             {@code value} is {@code null} or breaks an operand rule
+     *             (see the {@linkplain SqlExpression class description})
      */
     public static String greaterThan(final String expr, final Object value) {
         return link(Operator.GREATER_THAN, expr, value);
@@ -447,17 +424,9 @@ public class SqlExpression extends ComposableCondition {
      * @param expr the left-hand side of the comparison
      * @param value the right-hand side value; must not be {@code null} (use {@link #isNull(String)} to test for {@code NULL})
      * @return a SQL representation of the greater-than expression
-     * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
-     *             or if {@code value} is {@code null}, a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
-     *             an uninitialized or non-scalar {@link SubQuery}, an invalid quantified {@link All}/{@link Any}/{@link Some}
-     *             operand, a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
-     *             or a {@link Number} whose text is not a valid numeric literal,
-     *             or if {@code value} is a {@link Condition} whose rendering rejects one of its own values for the same reasons,
-     *             or a nested {@link SubQuery} has an invalid entity class
-     * @throws UnsupportedOperationException if a structured subquery inspects bean metadata that uses
-     *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
-     * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
+     * @throws IllegalArgumentException if {@code expr} is {@code null}, blank, comment-only, or contains an unterminated block comment, or if
+     *             {@code value} is {@code null} or breaks an operand rule
+     *             (see the {@linkplain SqlExpression class description})
      */
     @Beta
     public static String gt(final String expr, final Object value) {
@@ -476,17 +445,9 @@ public class SqlExpression extends ComposableCondition {
      * @param expr the left-hand side of the comparison
      * @param value the right-hand side value; must not be {@code null} (use {@link #isNull(String)} to test for {@code NULL})
      * @return a SQL representation of the greater-than-or-equal expression
-     * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
-     *             or if {@code value} is {@code null}, a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
-     *             an uninitialized or non-scalar {@link SubQuery}, an invalid quantified {@link All}/{@link Any}/{@link Some}
-     *             operand, a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
-     *             or a {@link Number} whose text is not a valid numeric literal,
-     *             or if {@code value} is a {@link Condition} whose rendering rejects one of its own values for the same reasons,
-     *             or a nested {@link SubQuery} has an invalid entity class
-     * @throws UnsupportedOperationException if a structured subquery inspects bean metadata that uses
-     *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
-     * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
+     * @throws IllegalArgumentException if {@code expr} is {@code null}, blank, comment-only, or contains an unterminated block comment, or if
+     *             {@code value} is {@code null} or breaks an operand rule
+     *             (see the {@linkplain SqlExpression class description})
      */
     public static String greaterThanOrEqual(final String expr, final Object value) {
         return link(Operator.GREATER_THAN_OR_EQUAL, expr, value);
@@ -505,17 +466,9 @@ public class SqlExpression extends ComposableCondition {
      * @param expr the left-hand side of the comparison
      * @param value the right-hand side value; must not be {@code null} (use {@link #isNull(String)} to test for {@code NULL})
      * @return a SQL representation of the greater-than-or-equal expression
-     * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
-     *             or if {@code value} is {@code null}, a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
-     *             an uninitialized or non-scalar {@link SubQuery}, an invalid quantified {@link All}/{@link Any}/{@link Some}
-     *             operand, a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
-     *             or a {@link Number} whose text is not a valid numeric literal,
-     *             or if {@code value} is a {@link Condition} whose rendering rejects one of its own values for the same reasons,
-     *             or a nested {@link SubQuery} has an invalid entity class
-     * @throws UnsupportedOperationException if a structured subquery inspects bean metadata that uses
-     *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
-     * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
+     * @throws IllegalArgumentException if {@code expr} is {@code null}, blank, comment-only, or contains an unterminated block comment, or if
+     *             {@code value} is {@code null} or breaks an operand rule
+     *             (see the {@linkplain SqlExpression class description})
      */
     @Beta
     public static String ge(final String expr, final Object value) {
@@ -534,17 +487,9 @@ public class SqlExpression extends ComposableCondition {
      * @param expr the left-hand side of the comparison
      * @param value the right-hand side value; must not be {@code null} (use {@link #isNull(String)} to test for {@code NULL})
      * @return a SQL representation of the less-than expression
-     * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
-     *             or if {@code value} is {@code null}, a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
-     *             an uninitialized or non-scalar {@link SubQuery}, an invalid quantified {@link All}/{@link Any}/{@link Some}
-     *             operand, a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
-     *             or a {@link Number} whose text is not a valid numeric literal,
-     *             or if {@code value} is a {@link Condition} whose rendering rejects one of its own values for the same reasons,
-     *             or a nested {@link SubQuery} has an invalid entity class
-     * @throws UnsupportedOperationException if a structured subquery inspects bean metadata that uses
-     *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
-     * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
+     * @throws IllegalArgumentException if {@code expr} is {@code null}, blank, comment-only, or contains an unterminated block comment, or if
+     *             {@code value} is {@code null} or breaks an operand rule
+     *             (see the {@linkplain SqlExpression class description})
      */
     public static String lessThan(final String expr, final Object value) {
         return link(Operator.LESS_THAN, expr, value);
@@ -563,17 +508,9 @@ public class SqlExpression extends ComposableCondition {
      * @param expr the left-hand side of the comparison
      * @param value the right-hand side value; must not be {@code null} (use {@link #isNull(String)} to test for {@code NULL})
      * @return a SQL representation of the less-than expression
-     * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
-     *             or if {@code value} is {@code null}, a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
-     *             an uninitialized or non-scalar {@link SubQuery}, an invalid quantified {@link All}/{@link Any}/{@link Some}
-     *             operand, a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
-     *             or a {@link Number} whose text is not a valid numeric literal,
-     *             or if {@code value} is a {@link Condition} whose rendering rejects one of its own values for the same reasons,
-     *             or a nested {@link SubQuery} has an invalid entity class
-     * @throws UnsupportedOperationException if a structured subquery inspects bean metadata that uses
-     *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
-     * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
+     * @throws IllegalArgumentException if {@code expr} is {@code null}, blank, comment-only, or contains an unterminated block comment, or if
+     *             {@code value} is {@code null} or breaks an operand rule
+     *             (see the {@linkplain SqlExpression class description})
      */
     @Beta
     public static String lt(final String expr, final Object value) {
@@ -592,17 +529,9 @@ public class SqlExpression extends ComposableCondition {
      * @param expr the left-hand side of the comparison
      * @param value the right-hand side value; must not be {@code null} (use {@link #isNull(String)} to test for {@code NULL})
      * @return a SQL representation of the less-than-or-equal expression
-     * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
-     *             or if {@code value} is {@code null}, a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
-     *             an uninitialized or non-scalar {@link SubQuery}, an invalid quantified {@link All}/{@link Any}/{@link Some}
-     *             operand, a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
-     *             or a {@link Number} whose text is not a valid numeric literal,
-     *             or if {@code value} is a {@link Condition} whose rendering rejects one of its own values for the same reasons,
-     *             or a nested {@link SubQuery} has an invalid entity class
-     * @throws UnsupportedOperationException if a structured subquery inspects bean metadata that uses
-     *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
-     * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
+     * @throws IllegalArgumentException if {@code expr} is {@code null}, blank, comment-only, or contains an unterminated block comment, or if
+     *             {@code value} is {@code null} or breaks an operand rule
+     *             (see the {@linkplain SqlExpression class description})
      */
     public static String lessThanOrEqual(final String expr, final Object value) {
         return link(Operator.LESS_THAN_OR_EQUAL, expr, value);
@@ -621,17 +550,9 @@ public class SqlExpression extends ComposableCondition {
      * @param expr the left-hand side of the comparison
      * @param value the right-hand side value; must not be {@code null} (use {@link #isNull(String)} to test for {@code NULL})
      * @return a SQL representation of the less-than-or-equal expression
-     * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
-     *             or if {@code value} is {@code null}, a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
-     *             an uninitialized or non-scalar {@link SubQuery}, an invalid quantified {@link All}/{@link Any}/{@link Some}
-     *             operand, a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
-     *             or a {@link Number} whose text is not a valid numeric literal,
-     *             or if {@code value} is a {@link Condition} whose rendering rejects one of its own values for the same reasons,
-     *             or a nested {@link SubQuery} has an invalid entity class
-     * @throws UnsupportedOperationException if a structured subquery inspects bean metadata that uses
-     *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
-     * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
+     * @throws IllegalArgumentException if {@code expr} is {@code null}, blank, comment-only, or contains an unterminated block comment, or if
+     *             {@code value} is {@code null} or breaks an operand rule
+     *             (see the {@linkplain SqlExpression class description})
      */
     @Beta
     public static String le(final String expr, final Object value) {
@@ -655,17 +576,9 @@ public class SqlExpression extends ComposableCondition {
      * @param minValue the minimum value (inclusive); must not be {@code null}
      * @param maxValue the maximum value (inclusive); must not be {@code null}
      * @return a SQL representation of the BETWEEN expression
-     * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
-     *             or if {@code minValue} or {@code maxValue} is {@code null}, a {@link NamedProperty}, a blank or comment-only
-     *             {@link SqlExpression}, an {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
-     *             an uninitialized or non-scalar {@link SubQuery}, a quantified {@link All}/{@link Any}/{@link Some} operand,
-     *             a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
-     *             or a {@link Number} whose text is not a valid numeric literal,
-     *             or if {@code minValue} or {@code maxValue} is a {@link Condition} whose rendering rejects one of its own values for the same reasons,
-     *             or a nested {@link SubQuery} has an invalid entity class
-     * @throws UnsupportedOperationException if a structured subquery inspects bean metadata that uses
-     *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
-     * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
+     * @throws IllegalArgumentException if {@code expr} is {@code null}, blank, comment-only, or contains an unterminated block comment, or if
+     *             {@code minValue} or {@code maxValue} is {@code null} or breaks an operand rule
+     *             (see the {@linkplain SqlExpression class description})
      */
     public static String between(final String expr, final Object minValue, final Object maxValue) {
         return link(Operator.BETWEEN, expr, minValue, maxValue);
@@ -690,17 +603,9 @@ public class SqlExpression extends ComposableCondition {
      * @param minValue the lower bound of the excluded range (inclusive); must not be {@code null}
      * @param maxValue the upper bound of the excluded range (inclusive); must not be {@code null}
      * @return a SQL representation of the NOT BETWEEN expression
-     * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
-     *             or if {@code minValue} or {@code maxValue} is {@code null}, a {@link NamedProperty}, a blank or comment-only
-     *             {@link SqlExpression}, an {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
-     *             an uninitialized or non-scalar {@link SubQuery}, a quantified {@link All}/{@link Any}/{@link Some} operand,
-     *             a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
-     *             or a {@link Number} whose text is not a valid numeric literal,
-     *             or if {@code minValue} or {@code maxValue} is a {@link Condition} whose rendering rejects one of its own values for the same reasons,
-     *             or a nested {@link SubQuery} has an invalid entity class
-     * @throws UnsupportedOperationException if a structured subquery inspects bean metadata that uses
-     *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
-     * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
+     * @throws IllegalArgumentException if {@code expr} is {@code null}, blank, comment-only, or contains an unterminated block comment, or if
+     *             {@code minValue} or {@code maxValue} is {@code null} or breaks an operand rule
+     *             (see the {@linkplain SqlExpression class description})
      */
     public static String notBetween(final String expr, final Object minValue, final Object maxValue) {
         return link(Operator.NOT_BETWEEN, expr, minValue, maxValue);
@@ -714,48 +619,21 @@ public class SqlExpression extends ComposableCondition {
      * <pre>{@code
      * String expr = SqlExpression.like("name", "John%");
      * // Returns: "name LIKE 'John%'"
-     * 
-     * String expr2 = SqlExpression.like("email", "%@gmail.com");
-     * // Returns: "email LIKE '%@gmail.com'"
-     * 
-     * String expr3 = SqlExpression.like("code", "A__");
+     *
+     * String expr2 = SqlExpression.like("code", "A__");
      * // Returns: "code LIKE 'A__'" (matches 'A' followed by exactly 2 characters)
-     * }</pre>
      *
-     * @param expr the expression to match
-     * @param value the pattern to match against (can include % and _ wildcards); must not be {@code null}
-     *              (use {@link #isNull(String)} to test for {@code NULL})
-     * @return a SQL representation of the LIKE expression
-     * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only,
-     *                                  or contains an unterminated block comment, or if {@code value} is {@code null}
-     */
-    public static String like(final String expr, final String value) {
-        return link(Operator.LIKE, expr, value);
-    }
-
-    /**
-     * Creates a LIKE expression for pattern matching against a dynamic pattern operand such as a
-     * {@link SqlExpression} or scalar {@link SubQuery}.
-     *
-     * <p><b>Usage Examples:</b></p>
-     * <pre>{@code
-     * String expr = SqlExpression.like("name", SqlExpression.of("CONCAT(prefix, '%')"));
+     * String expr3 = SqlExpression.like("name", SqlExpression.of("CONCAT(prefix, '%')"));
      * // Returns: "name LIKE CONCAT(prefix, '%')"
      * }</pre>
      *
      * @param expr the expression to match
-     * @param value the pattern operand (such as a {@link String}, {@link SqlExpression}, or scalar {@link SubQuery});
-     *              must not be {@code null}
+     * @param value the pattern to match against (such as a {@link String}, {@link SqlExpression}, or scalar {@link SubQuery});
+     *              must not be {@code null} (use {@link #isNull(String)} to test for {@code NULL})
      * @return a SQL representation of the LIKE expression
-     * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only,
-     *                                  or contains an unterminated block comment, or if {@code value} is {@code null},
-     *                                  a {@link NamedProperty}, a blank/comment-only/unterminated {@link SqlExpression},
-     *                                  an invalid or non-scalar {@link SubQuery}, an uninitialized {@link Condition}, a structural clause/{@link Criteria}/join connector,
-     *                                  a quantified subquery operand, a non-finite/non-numeric {@link Number}, a {@link Condition}
-     *                                  whose rendering rejects one of its own values, or a nested {@link SubQuery} with an invalid entity class
-     * @throws UnsupportedOperationException if a structured subquery inspects bean metadata that uses
-     *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
-     * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
+     * @throws IllegalArgumentException if {@code expr} is {@code null}, blank, comment-only, or contains an unterminated block comment, or if
+     *             {@code value} is {@code null} or breaks an operand rule
+     *             (see the {@linkplain SqlExpression class description})
      */
     public static String like(final String expr, final Object value) {
         return link(Operator.LIKE, expr, value);
@@ -770,44 +648,17 @@ public class SqlExpression extends ComposableCondition {
      * String expr = SqlExpression.notLike("name", "John%");
      * // Returns: "name NOT LIKE 'John%'"
      *
-     * String expr2 = SqlExpression.notLike("email", "%@gmail.com");
-     * // Returns: "email NOT LIKE '%@gmail.com'"
-     * }</pre>
-     *
-     * @param expr the expression to match
-     * @param value the pattern to exclude (can include % and _ wildcards); must not be {@code null}
-     *              (use {@link #isNotNull(String)} to test for non-{@code NULL})
-     * @return a SQL representation of the NOT LIKE expression
-     * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only,
-     *                                  or contains an unterminated block comment, or if {@code value} is {@code null}
-     */
-    public static String notLike(final String expr, final String value) {
-        return link(Operator.NOT_LIKE, expr, value);
-    }
-
-    /**
-     * Creates a NOT LIKE expression for pattern matching against a dynamic pattern operand such as a
-     * {@link SqlExpression} or scalar {@link SubQuery}.
-     *
-     * <p><b>Usage Examples:</b></p>
-     * <pre>{@code
-     * String expr = SqlExpression.notLike("name", SqlExpression.of("CONCAT(prefix, '%')"));
+     * String expr2 = SqlExpression.notLike("name", SqlExpression.of("CONCAT(prefix, '%')"));
      * // Returns: "name NOT LIKE CONCAT(prefix, '%')"
      * }</pre>
      *
      * @param expr the expression to match
-     * @param value the pattern operand to exclude (such as a {@link String}, {@link SqlExpression}, or scalar {@link SubQuery});
-     *              must not be {@code null}
+     * @param value the pattern to exclude (such as a {@link String}, {@link SqlExpression}, or scalar {@link SubQuery});
+     *              must not be {@code null} (use {@link #isNotNull(String)} to test for non-{@code NULL})
      * @return a SQL representation of the NOT LIKE expression
-     * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, blank, comment-only,
-     *                                  or contains an unterminated block comment, or if {@code value} is {@code null},
-     *                                  a {@link NamedProperty}, a blank/comment-only/unterminated {@link SqlExpression},
-     *                                  an invalid or non-scalar {@link SubQuery}, an uninitialized {@link Condition}, a structural clause/{@link Criteria}/join connector,
-     *                                  a quantified subquery operand, a non-finite/non-numeric {@link Number}, a {@link Condition}
-     *                                  whose rendering rejects one of its own values, or a nested {@link SubQuery} with an invalid entity class
-     * @throws UnsupportedOperationException if a structured subquery inspects bean metadata that uses
-     *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
-     * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
+     * @throws IllegalArgumentException if {@code expr} is {@code null}, blank, comment-only, or contains an unterminated block comment, or if
+     *             {@code value} is {@code null} or breaks an operand rule
+     *             (see the {@linkplain SqlExpression class description})
      */
     public static String notLike(final String expr, final Object value) {
         return link(Operator.NOT_LIKE, expr, value);
@@ -960,16 +811,7 @@ public class SqlExpression extends ComposableCondition {
      *
      * @param operands the values to add; a {@code null} or empty array yields an empty string
      * @return a SQL representation of the addition expression, or an empty string if no operands are supplied
-     * @throws IllegalArgumentException if any value is a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
-     *             an uninitialized or non-scalar {@link SubQuery}, a quantified {@link All}/{@link Any}/{@link Some} operand,
-     *             a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
-     *             or a {@link Number} whose text is not a valid numeric literal, or if any value is a {@link Condition}
-     *             whose rendering rejects one of its own values for the same reasons,
-     *             or a nested {@link SubQuery} has an invalid entity class
-     * @throws UnsupportedOperationException if a structured subquery inspects bean metadata that uses
-     *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
-     * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
+     * @throws IllegalArgumentException if any operand breaks an operand rule (see the {@linkplain SqlExpression class description})
      */
     public static String plus(final Object... operands) {
         return link(PLUS, operands);
@@ -991,16 +833,7 @@ public class SqlExpression extends ComposableCondition {
      *
      * @param operands the values to subtract; a {@code null} or empty array yields an empty string
      * @return a SQL representation of the subtraction expression, or an empty string if no operands are supplied
-     * @throws IllegalArgumentException if any value is a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
-     *             an uninitialized or non-scalar {@link SubQuery}, a quantified {@link All}/{@link Any}/{@link Some} operand,
-     *             a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
-     *             or a {@link Number} whose text is not a valid numeric literal, or if any value is a {@link Condition}
-     *             whose rendering rejects one of its own values for the same reasons,
-     *             or a nested {@link SubQuery} has an invalid entity class
-     * @throws UnsupportedOperationException if a structured subquery inspects bean metadata that uses
-     *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
-     * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
+     * @throws IllegalArgumentException if any operand breaks an operand rule (see the {@linkplain SqlExpression class description})
      */
     public static String subtract(final Object... operands) {
         return link(MINUS, operands);
@@ -1028,16 +861,7 @@ public class SqlExpression extends ComposableCondition {
      *
      * @param operands the values to subtract; a {@code null} or empty array yields an empty string
      * @return a SQL representation of the subtraction expression, or an empty string if no operands are supplied
-     * @throws IllegalArgumentException if any value is a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
-     *             an uninitialized or non-scalar {@link SubQuery}, a quantified {@link All}/{@link Any}/{@link Some} operand,
-     *             a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
-     *             or a {@link Number} whose text is not a valid numeric literal, or if any value is a {@link Condition}
-     *             whose rendering rejects one of its own values for the same reasons,
-     *             or a nested {@link SubQuery} has an invalid entity class
-     * @throws UnsupportedOperationException if a structured subquery inspects bean metadata that uses
-     *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
-     * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
+     * @throws IllegalArgumentException if any operand breaks an operand rule (see the {@linkplain SqlExpression class description})
      * @deprecated Use {@link #subtract(Object...)} instead to avoid confusion with the SQL {@code MINUS} set operation.
      */
     @Deprecated
@@ -1061,16 +885,7 @@ public class SqlExpression extends ComposableCondition {
      *
      * @param operands the values to multiply; a {@code null} or empty array yields an empty string
      * @return a SQL representation of the multiplication expression, or an empty string if no operands are supplied
-     * @throws IllegalArgumentException if any value is a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
-     *             an uninitialized or non-scalar {@link SubQuery}, a quantified {@link All}/{@link Any}/{@link Some} operand,
-     *             a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
-     *             or a {@link Number} whose text is not a valid numeric literal, or if any value is a {@link Condition}
-     *             whose rendering rejects one of its own values for the same reasons,
-     *             or a nested {@link SubQuery} has an invalid entity class
-     * @throws UnsupportedOperationException if a structured subquery inspects bean metadata that uses
-     *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
-     * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
+     * @throws IllegalArgumentException if any operand breaks an operand rule (see the {@linkplain SqlExpression class description})
      */
     public static String multiply(final Object... operands) {
         return link(ASTERISK, operands);
@@ -1092,16 +907,7 @@ public class SqlExpression extends ComposableCondition {
      *
      * @param operands the values to divide; a {@code null} or empty array yields an empty string
      * @return a SQL representation of the division expression, or an empty string if no operands are supplied
-     * @throws IllegalArgumentException if any value is a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
-     *             an uninitialized or non-scalar {@link SubQuery}, a quantified {@link All}/{@link Any}/{@link Some} operand,
-     *             a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
-     *             or a {@link Number} whose text is not a valid numeric literal, or if any value is a {@link Condition}
-     *             whose rendering rejects one of its own values for the same reasons,
-     *             or a nested {@link SubQuery} has an invalid entity class
-     * @throws UnsupportedOperationException if a structured subquery inspects bean metadata that uses
-     *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
-     * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
+     * @throws IllegalArgumentException if any operand breaks an operand rule (see the {@linkplain SqlExpression class description})
      */
     public static String divide(final Object... operands) {
         return link(SLASH, operands);
@@ -1123,16 +929,7 @@ public class SqlExpression extends ComposableCondition {
      *
      * @param operands the values for modulus operation; a {@code null} or empty array yields an empty string
      * @return a SQL representation of the modulus expression, or an empty string if no operands are supplied
-     * @throws IllegalArgumentException if any value is a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
-     *             an uninitialized or non-scalar {@link SubQuery}, a quantified {@link All}/{@link Any}/{@link Some} operand,
-     *             a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
-     *             or a {@link Number} whose text is not a valid numeric literal, or if any value is a {@link Condition}
-     *             whose rendering rejects one of its own values for the same reasons,
-     *             or a nested {@link SubQuery} has an invalid entity class
-     * @throws UnsupportedOperationException if a structured subquery inspects bean metadata that uses
-     *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
-     * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
+     * @throws IllegalArgumentException if any operand breaks an operand rule (see the {@linkplain SqlExpression class description})
      */
     public static String modulus(final Object... operands) {
         return link(PERCENT, operands);
@@ -1151,16 +948,7 @@ public class SqlExpression extends ComposableCondition {
      *
      * @param operands the values for left shift operation; a {@code null} or empty array yields an empty string
      * @return a SQL representation of the left shift expression, or an empty string if no operands are supplied
-     * @throws IllegalArgumentException if any value is a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
-     *             an uninitialized or non-scalar {@link SubQuery}, a quantified {@link All}/{@link Any}/{@link Some} operand,
-     *             a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
-     *             or a {@link Number} whose text is not a valid numeric literal, or if any value is a {@link Condition}
-     *             whose rendering rejects one of its own values for the same reasons,
-     *             or a nested {@link SubQuery} has an invalid entity class
-     * @throws UnsupportedOperationException if a structured subquery inspects bean metadata that uses
-     *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
-     * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
+     * @throws IllegalArgumentException if any operand breaks an operand rule (see the {@linkplain SqlExpression class description})
      */
     public static String leftShift(final Object... operands) {
         return link(LEFT_SHIFT, operands);
@@ -1179,16 +967,7 @@ public class SqlExpression extends ComposableCondition {
      *
      * @param operands the values for right shift operation; a {@code null} or empty array yields an empty string
      * @return a SQL representation of the right shift expression, or an empty string if no operands are supplied
-     * @throws IllegalArgumentException if any value is a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
-     *             an uninitialized or non-scalar {@link SubQuery}, a quantified {@link All}/{@link Any}/{@link Some} operand,
-     *             a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
-     *             or a {@link Number} whose text is not a valid numeric literal, or if any value is a {@link Condition}
-     *             whose rendering rejects one of its own values for the same reasons,
-     *             or a nested {@link SubQuery} has an invalid entity class
-     * @throws UnsupportedOperationException if a structured subquery inspects bean metadata that uses
-     *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
-     * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
+     * @throws IllegalArgumentException if any operand breaks an operand rule (see the {@linkplain SqlExpression class description})
      */
     public static String rightShift(final Object... operands) {
         return link(RIGHT_SHIFT, operands);
@@ -1209,16 +988,7 @@ public class SqlExpression extends ComposableCondition {
      *
      * @param operands the values for bitwise AND operation; a {@code null} or empty array yields an empty string
      * @return a SQL representation of the bitwise AND expression, or an empty string if no operands are supplied
-     * @throws IllegalArgumentException if any value is a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
-     *             an uninitialized or non-scalar {@link SubQuery}, a quantified {@link All}/{@link Any}/{@link Some} operand,
-     *             a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
-     *             or a {@link Number} whose text is not a valid numeric literal, or if any value is a {@link Condition}
-     *             whose rendering rejects one of its own values for the same reasons,
-     *             or a nested {@link SubQuery} has an invalid entity class
-     * @throws UnsupportedOperationException if a structured subquery inspects bean metadata that uses
-     *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
-     * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
+     * @throws IllegalArgumentException if any operand breaks an operand rule (see the {@linkplain SqlExpression class description})
      */
     public static String bitwiseAnd(final Object... operands) {
         return link(AMPERSAND, operands);
@@ -1236,16 +1006,7 @@ public class SqlExpression extends ComposableCondition {
      *
      * @param operands the values for bitwise OR operation; a {@code null} or empty array yields an empty string
      * @return a SQL representation of the bitwise OR expression, or an empty string if no operands are supplied
-     * @throws IllegalArgumentException if any value is a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
-     *             an uninitialized or non-scalar {@link SubQuery}, a quantified {@link All}/{@link Any}/{@link Some} operand,
-     *             a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
-     *             or a {@link Number} whose text is not a valid numeric literal, or if any value is a {@link Condition}
-     *             whose rendering rejects one of its own values for the same reasons,
-     *             or a nested {@link SubQuery} has an invalid entity class
-     * @throws UnsupportedOperationException if a structured subquery inspects bean metadata that uses
-     *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
-     * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
+     * @throws IllegalArgumentException if any operand breaks an operand rule (see the {@linkplain SqlExpression class description})
      */
     public static String bitwiseOr(final Object... operands) {
         return link(VERTICAL_BAR, operands);
@@ -1265,16 +1026,7 @@ public class SqlExpression extends ComposableCondition {
      *
      * @param operands the values for bitwise XOR operation; a {@code null} or empty array yields an empty string
      * @return a SQL representation of the bitwise XOR expression, or an empty string if no operands are supplied
-     * @throws IllegalArgumentException if any value is a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized {@link Condition},
-     *             an uninitialized or non-scalar {@link SubQuery}, a quantified {@link All}/{@link Any}/{@link Some} operand,
-     *             a structural clause/{@link Criteria}/join connector, a {@link Float} or {@link Double} that is {@code NaN} or infinite,
-     *             or a {@link Number} whose text is not a valid numeric literal, or if any value is a {@link Condition}
-     *             whose rendering rejects one of its own values for the same reasons,
-     *             or a nested {@link SubQuery} has an invalid entity class
-     * @throws UnsupportedOperationException if a structured subquery inspects bean metadata that uses
-     *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
-     * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
+     * @throws IllegalArgumentException if any operand breaks an operand rule (see the {@linkplain SqlExpression class description})
      */
     public static String bitwiseXor(final Object... operands) {
         return link(CIRCUMFLEX, operands);
@@ -1290,14 +1042,20 @@ public class SqlExpression extends ComposableCondition {
      *                                  or contains an unterminated block comment
      */
     private static void checkExpr(final String expr) {
-        switch (sqlFragmentProblem(expr)) {
-            case BLANK_SQL_FRAGMENT -> throw new IllegalArgumentException("expr must not be null or blank");
-            case COMMENT_ONLY_SQL_FRAGMENT -> throw new IllegalArgumentException("expr must not consist only of SQL comments: " + expr);
-            case UNTERMINATED_COMMENT_SQL_FRAGMENT -> throw new IllegalArgumentException(
-                    "expr must not contain " + unterminatedBlockCommentDefect(expr) + ": " + expr);
-            default -> {
-                // valid
-            }
+        checkExpr(expr, -1);
+    }
+
+    private static void checkExpr(final String expr, final int index) {
+        final int problem = sqlFragmentProblem(expr);
+
+        if (problem != 0) {
+            final String label = index < 0 ? "expr" : "exprs[" + index + "]";
+
+            throw new IllegalArgumentException(switch (problem) {
+                case BLANK_SQL_FRAGMENT -> label + " must not be null or blank";
+                case COMMENT_ONLY_SQL_FRAGMENT -> label + " must not consist only of SQL comments: " + expr;
+                default -> label + " must not contain " + unterminatedBlockCommentDefect(expr) + ": " + expr;
+            });
         }
     }
 
@@ -1397,19 +1155,8 @@ public class SqlExpression extends ComposableCondition {
      * @param value the right-hand side value; may be {@code null} only for {@link Operator#EQUAL},
      *              {@link Operator#NOT_EQUAL} and {@link Operator#NOT_EQUAL_ANSI}
      * @return a SQL representation of the linked expression
-     * @throws IllegalArgumentException if {@code operator} is {@code null}; if {@code literal} is {@code null}, empty, blank, comment-only,
-     *             or contains an unterminated block comment; if {@code value} is {@code null} for any other operator than
-     *             {@link Operator#EQUAL}, {@link Operator#NOT_EQUAL} or {@link Operator#NOT_EQUAL_ANSI};
-     *             or if {@code value} is a {@link NamedProperty}, a blank or comment-only {@link SqlExpression}, an
-     *             {@link SqlExpression} containing an unterminated block comment, an uninitialized or non-scalar {@link SubQuery},
-     *             a structural clause/{@link Criteria}/join connector, a quantified subquery operand with a non-comparison operator,
-     *             or a {@link Float} or {@link Double} that is {@code NaN} or infinite,
-     *             or a {@link Number} whose text is not a valid numeric literal,
-     *             or if {@code value} is a {@link Condition} whose rendering rejects one of its own values for the same reasons,
-     *             or a nested {@link SubQuery} has an invalid entity class
-     * @throws UnsupportedOperationException if a structured subquery inspects bean metadata that uses
-     *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
-     * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
+     * @throws IllegalArgumentException if {@code operator} is {@code null}, {@code literal} is not a usable SQL fragment, or {@code value}
+     *             is {@code null} for another operator or breaks an operand rule (see the class description)
      */
     static String link(final Operator operator, final String literal, final Object value) {
         N.checkArgNotNull(operator, cs.operator);
@@ -1441,17 +1188,8 @@ public class SqlExpression extends ComposableCondition {
      * @param min the non-null lower bound value
      * @param max the non-null upper bound value
      * @return the rendered SQL fragment
-     * @throws IllegalArgumentException if {@code operator} is {@code null}; if {@code literal} is {@code null}, empty, blank, comment-only,
-     *             or contains an unterminated block comment; if {@code min} or {@code max} is {@code null};
-     *             or if {@code min} or {@code max} is a {@link NamedProperty}, a blank or comment-only {@link SqlExpression},
-     *             an {@link SqlExpression} containing an unterminated block comment, an uninitialized or non-scalar {@link SubQuery},
-     *             a structural clause/{@link Criteria}/join connector, a quantified subquery operand, or a {@code NaN} or infinite {@link Float}/{@link Double},
-     *             or a {@link Number} whose text is not a valid numeric literal,
-     *             or if {@code min} or {@code max} is a {@link Condition} whose rendering rejects one of its own values for the same reasons,
-     *             or a nested {@link SubQuery} has an invalid entity class
-     * @throws UnsupportedOperationException if a structured subquery inspects bean metadata that uses
-     *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
-     * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
+     * @throws IllegalArgumentException if {@code operator} is {@code null}, {@code literal} is not a usable SQL fragment, or {@code min}
+     *             or {@code max} is {@code null} or breaks an operand rule (see the class description)
      */
     static String link(final Operator operator, final String literal, final Object min, final Object max) {
         N.checkArgNotNull(operator, cs.operator);
@@ -1486,19 +1224,8 @@ public class SqlExpression extends ComposableCondition {
         long capacity = (long) literals.length * 3 + (opToken == null ? 0 : (long) (literals.length - 1) * (opToken.length() + 2));
 
         for (int i = 0; i < literals.length; i++) {
-            final String elem = literals[i];
-
-            switch (sqlFragmentProblem(elem)) {
-                case BLANK_SQL_FRAGMENT -> throw new IllegalArgumentException("exprs[" + i + "] must not be null or blank");
-                case COMMENT_ONLY_SQL_FRAGMENT -> throw new IllegalArgumentException("exprs[" + i + "] must not consist only of SQL comments: " + elem);
-                case UNTERMINATED_COMMENT_SQL_FRAGMENT -> throw new IllegalArgumentException(
-                        "exprs[" + i + "] must not contain " + unterminatedBlockCommentDefect(elem) + ": " + elem);
-                default -> {
-                    // valid
-                }
-            }
-
-            capacity += elem.length();
+            checkExpr(literals[i], i);
+            capacity += literals[i].length();
         }
 
         final StringBuilder sb = new StringBuilder(capacity > Integer.MAX_VALUE - 8 ? 64 : (int) capacity);
@@ -1532,16 +1259,7 @@ public class SqlExpression extends ComposableCondition {
      * @param linkedSymbol the non-null operator symbol to use for linking (e.g. {@code "+"}, {@code "*"}, {@code "&"})
      * @param objects the objects to link; a {@code null} or empty array yields an empty string
      * @return the joined SQL expression string, or an empty string if no objects are supplied
-     * @throws IllegalArgumentException if {@code linkedSymbol} is {@code null}, or if any object is a {@link NamedProperty},
-     *             a blank or comment-only {@link SqlExpression}, an {@link SqlExpression} containing an unterminated block comment,
-     *             an uninitialized or non-scalar {@link SubQuery}, a structural clause/{@link Criteria}/join connector,
-     *             a quantified subquery operand, or a {@link Float} or {@link Double} that is {@code NaN} or infinite,
-     *             or a {@link Number} whose text is not a valid numeric literal, or if any object is a {@link Condition}
-     *             whose rendering rejects one of its own values for the same reasons,
-     *             or a nested {@link SubQuery} has an invalid entity class
-     * @throws UnsupportedOperationException if a structured subquery inspects bean metadata that uses
-     *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
-     * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception
+     * @throws IllegalArgumentException if {@code linkedSymbol} is {@code null}, or if any object breaks an operand rule (see the class description)
      */
     static String link(final String linkedSymbol, final Object... objects) {
         N.checkArgNotNull(linkedSymbol, "linkedSymbol");
@@ -1554,8 +1272,7 @@ public class SqlExpression extends ComposableCondition {
             return renderOperand(objects[0], "operands[0]", false);
         }
 
-        final long estimatedCapacity = objects.length * (16L + linkedSymbol.length());
-        final StringBuilder sb = new StringBuilder(estimatedCapacity > Integer.MAX_VALUE - 8 ? 64 : (int) estimatedCapacity);
+        final StringBuilder sb = new StringBuilder(safeCapacity(objects.length, 16 + linkedSymbol.length(), 64));
 
         for (int i = 0; i < objects.length; i++) {
             if (i > 0) {
@@ -2153,7 +1870,7 @@ public class SqlExpression extends ComposableCondition {
      *                                  or contains an unterminated block comment
      */
     public static String substr(final String expr, final int fromIndex) {
-        return function(SUBSTR, expr, fromIndex);
+        return function(SUBSTR, expr, String.valueOf(fromIndex));
     }
 
     /**
@@ -2174,7 +1891,7 @@ public class SqlExpression extends ComposableCondition {
      *                                  or contains an unterminated block comment
      */
     public static String substr(final String expr, final int fromIndex, final int length) {
-        return function(SUBSTR, expr, fromIndex, length);
+        return function(SUBSTR, expr, String.valueOf(fromIndex), String.valueOf(length));
     }
 
     /**
@@ -2252,7 +1969,7 @@ public class SqlExpression extends ComposableCondition {
      *                                  or contains an unterminated block comment
      */
     public static String lpad(final String expr, final int length, final String padExpr) {
-        return function(LPAD, expr, length, padExpr);
+        return function(LPAD, expr, String.valueOf(length), padExpr);
     }
 
     /**
@@ -2273,7 +1990,7 @@ public class SqlExpression extends ComposableCondition {
      *                                  or contains an unterminated block comment
      */
     public static String rpad(final String expr, final int length, final String padExpr) {
-        return function(RPAD, expr, length, padExpr);
+        return function(RPAD, expr, String.valueOf(length), padExpr);
     }
 
     /**
@@ -2341,46 +2058,20 @@ public class SqlExpression extends ComposableCondition {
         // SqlExpression carries no bind parameters.
     }
 
-    private static String function(final String functionName, final String arg) {
-        checkFunctionArg(functionName, 1, arg);
+    private static String function(final String functionName, final String... args) {
+        final StringBuilder sb = new StringBuilder(functionName).append(SK._PARENTHESIS_L);
 
-        return functionName + SK._PARENTHESIS_L + QueryUtil.terminateLineComment(arg) + SK._PARENTHESIS_R;
-    }
+        for (int i = 0; i < args.length; i++) {
+            checkFunctionArg(functionName, i + 1, args[i]);
 
-    private static String function(final String functionName, final String arg1, final String arg2) {
-        checkFunctionArg(functionName, 1, arg1);
-        checkFunctionArg(functionName, 2, arg2);
+            if (i > 0) {
+                sb.append(COMMA_SPACE);
+            }
 
-        return functionName + SK._PARENTHESIS_L + QueryUtil.terminateLineComment(arg1) + COMMA_SPACE + QueryUtil.terminateLineComment(arg2) + SK._PARENTHESIS_R;
-    }
+            sb.append(QueryUtil.terminateLineComment(args[i]));
+        }
 
-    private static String function(final String functionName, final String arg1, final String arg2, final String arg3) {
-        checkFunctionArg(functionName, 1, arg1);
-        checkFunctionArg(functionName, 2, arg2);
-        checkFunctionArg(functionName, 3, arg3);
-
-        return functionName + SK._PARENTHESIS_L + QueryUtil.terminateLineComment(arg1) + COMMA_SPACE + QueryUtil.terminateLineComment(arg2) + COMMA_SPACE
-                + QueryUtil.terminateLineComment(arg3) + SK._PARENTHESIS_R;
-    }
-
-    private static String function(final String functionName, final String arg1, final int arg2) {
-        checkFunctionArg(functionName, 1, arg1);
-
-        return functionName + SK._PARENTHESIS_L + QueryUtil.terminateLineComment(arg1) + COMMA_SPACE + arg2 + SK._PARENTHESIS_R;
-    }
-
-    private static String function(final String functionName, final String arg1, final int arg2, final int arg3) {
-        checkFunctionArg(functionName, 1, arg1);
-
-        return functionName + SK._PARENTHESIS_L + QueryUtil.terminateLineComment(arg1) + COMMA_SPACE + arg2 + COMMA_SPACE + arg3 + SK._PARENTHESIS_R;
-    }
-
-    private static String function(final String functionName, final String arg1, final int arg2, final String arg3) {
-        checkFunctionArg(functionName, 1, arg1);
-        checkFunctionArg(functionName, 3, arg3);
-
-        return functionName + SK._PARENTHESIS_L + QueryUtil.terminateLineComment(arg1) + COMMA_SPACE + arg2 + COMMA_SPACE + QueryUtil.terminateLineComment(arg3)
-                + SK._PARENTHESIS_R;
+        return sb.append(SK._PARENTHESIS_R).toString();
     }
 
     private static void checkFunctionArg(final String functionName, final int argNumber, final String arg) {
@@ -2456,69 +2147,69 @@ public class SqlExpression extends ComposableCondition {
     }
 
     /**
-     * Returns the string form of this expression, with the naming policy applied to any
-     * identifiers (column or property names) that can be detected within the literal.
-     * Function names, quoted strings (including prefixed literals such as {@code N'text'}), delimited
-     * identifiers ({@code "name"}, {@code `name`}, {@code [name]}, including the delimited part of a qualified
-     * name such as {@code t."firstName"}, whose unquoted qualifier is still converted), SQL
-     * variables (such as {@code @name}), parameter placeholders ({@code ?}, {@code :name},
-     * {@code #{name}}, {@code ${name}}), and numeric literals are left unchanged by the naming policy.
-     * When a token glues more than a name together, only its leading name is converted:
-     * {@code unitPrice::numeric(10, 2)} renders as {@code unit_price::numeric(10, 2)} under {@code SNAKE_CASE}
-     * (the cast type is kept, including a quoted one such as {@code ::"OrderStatus"}),
-     * {@code myTags[:tagIndex]} as {@code my_tags[:tagIndex]}, and {@code log_${month}} keeps its marker. The
-     * interior of an array subscript or constructor is rendered like a nested expression:
-     * {@code ARRAY[firstName, 2]} renders as {@code ARRAY[first_name, 2]}. If that interior contains a comment or
-     * {@code #} outside a string literal, it is copied unchanged. A column that follows a delimited qualifier is
-     * converted ({@code "T".firstName} renders as {@code "T".first_name}), and so is one that follows a glued marker
-     * and a dot (<code>log_${month}.createdAt</code> renders as <code>log_${month}.created_at</code>).
-     * A PostgreSQL dollar-quoted string ({@code $$...$$}, {@code $tag$...$tag$}) that starts a word is copied as written,
-     * whitespace and words included ({@code $$aB cD$$} stays {@code $$aB cD$$} under {@code SNAKE_CASE}), in a
-     * subscript or array constructor too ({@code ARRAY[$$a  b$$]}). From one whose text a
-     * server without dollar quotes reads differently, because it holds a quote character, a {@code [}, a {@code #} or a
-     * comment opener ({@code $$it's$$}), or that is never closed, the rest of the literal (in a subscript, at least the rest of
-     * the subscript) is copied exactly as written, as described below for a backslash before a quote.
-     * Bind names and MyBatis attributes inside a {@code #{...}} or {@code ${...}} marker are also
-     * protected when the marker contains whitespace; tokenization can still normalize whitespace
-     * runs. A marker without a closing <code>'}'</code> is not a binding and is converted like ordinary SQL. Recognized SQL
-     * keyword tokens are also left unchanged when written in their canonical upper-case form
-     * (for example {@code CURRENT_DATE}). Null and truth-value literals ({@code NULL}, {@code TRUE}, {@code FALSE},
-     * {@code UNKNOWN}) and {@code DEFAULT} stay unchanged in any case (for example {@code false} or {@code dEfAuLt}).
-     * Other lower-case tokens follow the naming policy as identifiers.
-     * An upper-case keyword outside that registry (such as {@code CASE}, {@code WHEN} or {@code INTERVAL})
-     * is converted like an identifier too; for a keyword without an underscore this changes only its letter case,
-     * which SQL ignores ({@code CASE WHEN isActive THEN 1 END} renders as {@code case when is_active then 1 end}
-     * under {@code SNAKE_CASE}). Leading and trailing underscore runs of an identifier are preserved and only the
-     * part between them is converted (see {@link QueryUtil#convertIdentifier(String, NamingPolicy)}),
-     * so {@code _firstName} renders as {@code _first_name} and {@code _1} stays {@code _1}.
-     * A literal that is not a single simple identifier is tokenized by
-     * {@link QueryUtil#tokenizeExpression(String)} and reassembled from its tokens. Runs of whitespace
-     * collapse to a single space. A line break between two string literals is kept, because adjacent
-     * literals are concatenated only across one. Complete nested block comments are preserved as written.
-     * MySQL/MariaDB executable comments ({@code /*!...*}{@code /}, {@code /*M!...*}{@code /}) and optimizer hints
-     * ({@code /*+...*}{@code /}) are kept as written, since a database runs them; predicate validation without a dialect
-     * rejects an executable comment whose body opens a quote or comment ({@link QueryUtil#hasExecutableCommentHidingDelimiter(String)}).
-     * Ordinary SQL comments are stripped. This includes
-     * MySQL-style {@code #} line comments: outside a {@code FROM}/{@code JOIN} temp-table position and
-     * the {@code #{...}}, {@code #>}, {@code #>>} and {@code #-} forms, a {@code #} and the rest of the
-     * line are dropped, so PostgreSQL's {@code #} bitwise-XOR operator cannot be used inside an
-     * expression literal. An expression whose whole text is consumed this way renders as the empty
-     * string. Standard predicate and scalar-value constructors reject unambiguous comment-only
-     * expressions, such as {@code -- comment} or {@code # comment}. A leading
-     * {@code #name} or {@code ##name} is retained during construction because it can reference a
-     * SQL Server temporary table; use a SQL Server query builder to render that form, since this
-     * dialect-neutral rendering still treats {@code #name} as a hash comment and converts the name in
-     * {@code ##name} like an identifier ({@code ##tmpTable} renders as {@code ##tmp_table} under {@code SNAKE_CASE}).
-     * The tokenizer reads a backslash before a quote as an escape, as MySQL does. In standard SQL the backslash
-     * is an ordinary character, and {@link #renderValue(Object)} renders the value {@code C:\} as {@code 'C:\'}.
-     * Where the two readings place a quote boundary differently, this rendering cannot tell which one applies. The
-     * first token whose extent depends on the reading, and all the text after it, is therefore copied exactly as
-     * written: no conversion, no comment stripping, no whitespace collapsing. Without this, a quoted value would
-     * be converted as an identifier, or a {@code --} inside a later string would be dropped as a comment.
-     * PostgreSQL {@code E'...'} strings honor backslash escapes under both readings and are not affected.
-     * A non-ASCII space glued inside a word (such as the ideographic space U+3000 or NBSP), which the tokenizer
-     * does not split at, is emitted as one plain space and the words around it are rendered separately; quoted
-     * text, markers, subscripts, tokens starting with {@code $} and verbatim text keep such characters as written.
+     * Returns the string form of this expression, with the naming policy applied to the identifiers (column or
+     * property names) that can be detected within the literal. A literal that is not a single simple identifier is split by
+     * {@link QueryUtil#tokenizeExpression(String)} and reassembled from its tokens.
+     *
+     * <p><b>Converted</b> (the examples use {@code SNAKE_CASE}):</p>
+     * <ul>
+     *   <li>unquoted identifiers. Leading and trailing underscore runs are preserved ({@code _firstName} renders as
+     *       {@code _first_name}; see {@link QueryUtil#convertIdentifier(String, NamingPolicy)});</li>
+     *   <li>the leading name of a token that glues more to it: {@code unitPrice::numeric(10, 2)} renders as
+     *       {@code unit_price::numeric(10, 2)} and {@code myTags[:tagIndex]} as {@code my_tags[:tagIndex]};</li>
+     *   <li>names inside an array subscript or constructor: {@code ARRAY[firstName, 2]} renders as {@code ARRAY[first_name, 2]}. An
+     *       interior with a comment or a {@code #} outside a string literal is copied unchanged, except that a closed
+     *       binding marker allows conversion to continue, e.g. <code>ARRAY[#{first}, lastName]</code> becomes
+     *       <code>ARRAY[#{first}, last_name]</code>;</li>
+     *   <li>a column after a delimited qualifier ({@code "T".firstName} renders as {@code "T".first_name}) or after a marker and a
+     *       dot (<code>log_${month}.createdAt</code> renders as <code>log_${month}.created_at</code>);</li>
+     *   <li>words that are not recognized keywords, which includes lower-case keywords and a few upper-case ones such as {@code CASE},
+     *       {@code WHEN} and {@code INTERVAL}. Without an underscore only their letter case changes, which SQL ignores:
+     *       {@code CASE WHEN isActive THEN 1 END} renders as {@code case when is_active then 1 end}.</li>
+     * </ul>
+     *
+     * <p><b>Kept as written:</b></p>
+     * <ul>
+     *   <li>function names, cast types (also quoted ones such as {@code ::"OrderStatus"}), numeric literals and SQL variables
+     *       ({@code @name});</li>
+     *   <li>string literals, including prefixed ones such as {@code N'text'}, and delimited identifiers ({@code "name"},
+     *       {@code `name`}, {@code [name]});</li>
+     *   <li>placeholders ({@code ?}, {@code :name}, {@code #{name}}, {@code ${name}}) with the names and MyBatis attributes in them.
+     *       A marker without a closing <code>'}'</code> is not a binding and is converted like ordinary SQL;</li>
+     *   <li>recognized keywords in upper case (such as {@code CURRENT_DATE}), and {@code NULL}, {@code TRUE}, {@code FALSE},
+     *       {@code UNKNOWN} and {@code DEFAULT} in any case;</li>
+     *   <li>PostgreSQL dollar-quoted strings that start a word ({@code $$aB cD$$}, {@code $tag$...$tag$}), in subscripts too;</li>
+     *   <li>nested block comments, MySQL/MariaDB executable comments ({@code /*!...*}{@code /}, {@code /*M!...*}{@code /}) and optimizer
+     *       hints ({@code /*+...*}{@code /}). Predicate validation without a dialect still rejects an executable comment whose body opens
+     *       a quote or comment ({@link QueryUtil#hasExecutableCommentHidingDelimiter(String)}).</li>
+     * </ul>
+     *
+     * <p><b>Normalized:</b></p>
+     * <ul>
+     *   <li>a run of whitespace becomes one space, except that a line break between two string literals is kept, because adjacent
+     *       literals are concatenated only across one;</li>
+     *   <li>a non-ASCII space inside a word (such as U+3000 or NBSP) becomes one space and the words around it are rendered
+     *       separately, except in quoted text, markers, subscripts, tokens starting with {@code $} and verbatim text;</li>
+     *   <li>ordinary comments are removed.</li>
+     * </ul>
+     *
+     * <p><b>Copied verbatim to the end of the literal</b> (no conversion, comment removal or whitespace change), because databases
+     * disagree on where the quoted text ends:</p>
+     * <ul>
+     *   <li>from the first token whose extent depends on whether a backslash escapes a quote, as in MySQL, or is an ordinary character,
+     *       as in standard SQL. {@link #renderValue(Object)} renders the value {@code C:\} as {@code 'C:\'}. PostgreSQL {@code E'...'}
+     *       strings are not affected;</li>
+     *   <li>from a dollar-quoted string that is never closed, or that a server without dollar quotes reads differently because it
+     *       holds a quote character, a {@code [}, a {@code #} or a comment opener ({@code $$it's$$}). In a subscript, at least the rest of
+     *       the subscript is copied.</li>
+     * </ul>
+     *
+     * <p><b>Limits:</b> outside a {@code FROM}/{@code JOIN} temp-table position and the {@code #{...}}, {@code #>}, {@code #>>} and
+     * {@code #-} forms, a {@code #} starts a line comment here, so the rest of the line is dropped. PostgreSQL's {@code #} (XOR) operator
+     * therefore cannot be used in an expression, and a SQL Server {@code #name} reference needs a SQL Server query builder. The name in
+     * {@code ##name} is converted like an identifier. An expression that is consumed entirely this way renders as the empty string.
+     * Predicate and scalar-value constructors reject a comment-only expression ({@code -- comment}, {@code # comment}), but accept a
+     * leading {@code #name} or {@code ##name}, which can reference a temporary table.</p>
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -2540,10 +2231,9 @@ public class SqlExpression extends ComposableCondition {
     @Override
     public String toSql(final NamingPolicy namingPolicy) {
         final NamingPolicy effectiveNamingPolicy = namingPolicy == null ? NamingPolicy.NO_CHANGE : namingPolicy;
-        // Dispatch through literal() for subclasses so overridden literals match validation and renderValue(),
-        // and bypass cachedParsedLiteral because a subclass override may be dynamic.
+        final String currentLiteral = literal();
+        // A subclass may override literal() with a dynamic value, so only the exact class uses cachedParsedLiteral.
         final boolean exact = getClass() == SqlExpression.class;
-        final String currentLiteral = exact ? literal : literal();
 
         if (currentLiteral == null) {
             return NULL_STRING;
@@ -2606,7 +2296,7 @@ public class SqlExpression extends ComposableCondition {
      */
     @Override
     public int hashCode() {
-        final String currentLiteral = getClass() == SqlExpression.class ? literal : literal();
+        final String currentLiteral = literal();
         return (currentLiteral == null) ? 0 : currentLiteral.hashCode();
     }
 
@@ -2635,9 +2325,6 @@ public class SqlExpression extends ComposableCondition {
             return false;
         }
 
-        final SqlExpression other = (SqlExpression) obj;
-        final String currentLiteral = getClass() == SqlExpression.class ? literal : literal();
-        final String otherLiteral = other.getClass() == SqlExpression.class ? other.literal : other.literal();
-        return N.equals(currentLiteral, otherLiteral);
+        return N.equals(literal(), ((SqlExpression) obj).literal());
     }
 }

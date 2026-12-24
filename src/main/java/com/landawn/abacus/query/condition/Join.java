@@ -25,7 +25,6 @@ import java.util.function.UnaryOperator;
 
 import com.landawn.abacus.annotation.Internal;
 import com.landawn.abacus.query.QueryUtil;
-import com.landawn.abacus.query.SqlParser;
 import com.landawn.abacus.query.cs;
 import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.N;
@@ -38,9 +37,14 @@ import com.landawn.abacus.util.Strings;
  * {@link On}, {@link Using}, or a predicate that the renderer prefixes with {@code ON}.
  *
  * <p>Supply the table reference and the condition separately. For example, pass
- * {@code "orders o"} and {@code new On("o.user_id", "u.id")}. A top-level {@code ON} or
- * {@code USING} in a table reference would introduce a second connector and is rejected.
- * Parenthesize a nested join to keep its connector within the table reference.</p>
+ * {@code "orders o"} and {@code new On("o.user_id", "u.id")}. A <i>valid table reference</i> is not
+ * {@code null}, blank or comment-only, and contains no unterminated block comment, no MyBatis {@code #{...}} marker whose
+ * body holds a quote, comment or escape character, no MySQL executable comment that hides a delimiter
+ * ({@link QueryUtil#hasExecutableCommentHidingDelimiter(String)}), and no top-level {@code ON} or {@code USING}, which would
+ * introduce a second connector. Parenthesize a nested join to keep its connector within the table reference.</p>
+ *
+ * <p>A join condition is an {@link On}, a {@link Using}, or a <i>valid predicate</i> as defined in
+ * {@link ComposableCondition}; an {@code On} or {@code Using} must not be nested inside another condition.</p>
  *
  * <p>Multiple table references form one parenthesized {@code CROSS JOIN} group.
  * The join condition applies to the entire group.</p>
@@ -121,10 +125,8 @@ public class Join extends AbstractCondition {
      *
      * @param operator the join operator; only {@link Operator#CROSS_JOIN} or {@link Operator#NATURAL_JOIN} succeeds here
      * @param joinEntity the table or entity to join with. Can include alias (e.g., "orders o").
-     * @throws IllegalArgumentException if {@code operator} is {@code null} or is not a JOIN operator; if {@code joinEntity} is
-     *                                  {@code null}, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level {@code ON}/{@code USING} connector; or if {@code operator} is any JOIN operator other than
-     *                                  {@link Operator#CROSS_JOIN} or {@link Operator#NATURAL_JOIN} (those require a non-{@code null}
-     *                                  {@code ON}/{@code USING} predicate)
+     * @throws IllegalArgumentException if {@code operator} is not {@link Operator#CROSS_JOIN} or {@link Operator#NATURAL_JOIN}, or
+     *         {@code joinEntity} is not a valid table reference, as defined in the {@linkplain Join class description}
      */
     protected Join(final Operator operator, final String joinEntity) {
         this(operator, joinEntity, null);
@@ -162,11 +164,8 @@ public class Join extends AbstractCondition {
      * @param joinEntity the table or entity to join with. Can include alias (e.g., "orders o").
      * @param joinCondition the join condition; must not be {@code null}. A plain predicate is rendered with an {@code ON} prefix; an explicit
      *            {@link On} or {@code @Beta} {@link Using} supplies its own keyword.
-     * @throws IllegalArgumentException if {@code joinEntity} is {@code null}, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level {@code ON}/{@code USING} connector; if {@code joinCondition} is {@code null};
-     *                                  or if {@code joinCondition} is or contains a
-     *                                  {@link Criteria}, a null operator, a SQL clause, an {@link SqlExpression} whose text begins with
-     *                                  {@code ON} or {@code USING}, a nested ON/USING connector, an {@code ANY}/{@code ALL}/{@code SOME}
-     *                                  quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
+     * @throws IllegalArgumentException if {@code joinEntity} is not a valid table reference or {@code joinCondition} is {@code null} or not a valid predicate,
+     *         as defined in the {@linkplain Join class description}
      */
     public Join(final String joinEntity, final Condition joinCondition) {
         this(Operator.JOIN, joinEntity, joinCondition);
@@ -192,13 +191,9 @@ public class Join extends AbstractCondition {
      * @param joinCondition the join condition. A plain predicate is rendered with an {@code ON} prefix; an explicit
      *            {@link On} or {@code @Beta} {@link Using} supplies its own keyword. Must be {@code null} for
      *            {@link Operator#CROSS_JOIN}/{@link Operator#NATURAL_JOIN} and non-{@code null} for every other JOIN operator.
-     * @throws IllegalArgumentException if {@code operator} is {@code null} or is not a JOIN operator; if {@code joinEntity} is {@code null}, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level {@code ON}/{@code USING} connector;
-     *                                  if {@code operator} is {@link Operator#CROSS_JOIN} or {@link Operator#NATURAL_JOIN} and
-     *                                  {@code joinCondition} is non-{@code null}; if {@code operator} is any other JOIN operator and
-     *                                  {@code joinCondition} is {@code null}; or if {@code joinCondition} is or contains a
-     *                                  {@link Criteria}, a null operator, a SQL clause, an {@link SqlExpression} whose text begins with
-     *                                  {@code ON} or {@code USING}, a nested ON/USING connector, an {@code ANY}/{@code ALL}/{@code SOME}
-     *                                  quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
+     * @throws IllegalArgumentException if {@code operator} is {@code null} or is not a JOIN operator, {@code joinEntity} is not a valid table reference, or
+     *         {@code joinCondition} is present for {@link Operator#CROSS_JOIN}/{@link Operator#NATURAL_JOIN}, missing for another
+     *         operator, or not a valid predicate, as defined in the {@linkplain Join class description}
      */
     protected Join(final Operator operator, final String joinEntity, final Condition joinCondition) {
         super(operator);
@@ -258,12 +253,9 @@ public class Join extends AbstractCondition {
      * @param joinEntities the collection of tables or entities to join with.
      * @param joinCondition the join condition; must not be {@code null}. A plain predicate is rendered with an {@code ON} prefix; an explicit
      *            {@link On} or {@code @Beta} {@link Using} supplies its own keyword.
-     * @throws IllegalArgumentException if {@code joinEntities} is {@code null} or empty, or contains {@code null}, empty, blank, or comment-only elements, an element containing an unterminated block comment, or an element containing a top-level {@code ON}/{@code USING} connector;
-     *                                  if {@code joinCondition} is {@code null};
-     *                                  or if {@code joinCondition} is or contains a {@link Criteria}, a null operator, a SQL clause,
-     *                                  an {@link SqlExpression} whose text begins
-     *                                  with {@code ON} or {@code USING}, a nested ON/USING connector, an {@code ANY}/{@code ALL}/{@code SOME}
-     *                                  quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
+     * @throws IllegalArgumentException if {@code joinEntities} is {@code null} or empty or holds an element that is not a valid table
+     *         reference, or {@code joinCondition} is {@code null} or not a valid predicate,
+     *         as defined in the {@linkplain Join class description}
      */
     public Join(final Collection<String> joinEntities, final Condition joinCondition) {
         this(Operator.JOIN, joinEntities, joinCondition);
@@ -289,16 +281,10 @@ public class Join extends AbstractCondition {
      * @param joinCondition the join condition. A plain predicate is rendered with an {@code ON} prefix; an explicit
      *            {@link On} or {@code @Beta} {@link Using} supplies its own keyword. Must be {@code null} for
      *            {@link Operator#CROSS_JOIN}/{@link Operator#NATURAL_JOIN} and non-{@code null} for every other JOIN operator.
-     * @throws IllegalArgumentException if {@code operator} is {@code null} or is not a JOIN operator; if {@code joinEntities} is
-     *                                  {@code null} or empty, or contains {@code null}, empty, blank, or comment-only elements, an element containing an unterminated block comment, or an element containing a top-level {@code ON}/{@code USING} connector;
-     *                                  if {@code operator} is {@link Operator#CROSS_JOIN} or {@link Operator#NATURAL_JOIN} and
-     *                                  {@code joinCondition} is non-{@code null}; if {@code operator} is any other JOIN operator and
-     *                                  {@code joinCondition} is {@code null}; or
-     *                                  if {@code joinCondition} is or contains a {@link Criteria}, a null operator,
-     *                                  a SQL clause, an {@link SqlExpression} whose text begins with {@code ON} or {@code USING},
-     *                                  a nested ON/USING connector, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery
-     *                                  operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted),
-     *                                  a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
+     * @throws IllegalArgumentException if {@code operator} is {@code null} or is not a JOIN operator, {@code joinEntities} is {@code null} or
+     *         empty or holds an element that is not a valid table reference, or
+     *         {@code joinCondition} is present for {@link Operator#CROSS_JOIN}/{@link Operator#NATURAL_JOIN}, missing for another
+     *         operator, or not a valid predicate, as defined in the {@linkplain Join class description}
      */
     protected Join(final Operator operator, final Collection<String> joinEntities, final Condition joinCondition) {
         this(operator, joinEntities, joinCondition, Join::validateJoinCondition);
@@ -331,10 +317,9 @@ public class Join extends AbstractCondition {
      * join, which takes none. Checked after the condition policy, so a qualified join without a predicate still reports
      * the missing predicate first.
      *
-     * <p>The scan is conservative: the tokenizer skips quoted text and comments, and parenthesized text (a derived table, or
-     * a nested join written in parentheses) is not top-level. A SQL Server {@code #temp} name is read as a name rather than
-     * as a MySQL hash comment, and a line comment ended by a lone {@code '\r'} ends there, so a connector visible under either
-     * reading is rejected, as the query builders reject it for a {@link Criteria} join entity. The body of a MySQL/MariaDB
+     * <p>The scan is conservative: quoted text, comments and parenthesized text (a derived table, or a nested join written in
+     * parentheses) are not top-level, but a connector that is visible under the lexical rules of any supported dialect is
+     * rejected, as the query builders reject it for a {@link Criteria} join entity. The body of a MySQL/MariaDB
      * executable comment ({@code /*! ... *}{@code /}, {@code /*M! ... *}{@code /}) is read as SQL too, since those servers run it.</p>
      *
      * @param joinEntity the validated join entity
@@ -349,26 +334,8 @@ public class Join extends AbstractCondition {
             return;
         }
 
-        // A non-tokenizer space glued to a keyword (e.g., NBSP or vertical tab between "o" and "ON") would otherwise hide it inside one token.
-        final String normalized = normalizeSpacesForTokenChecks(joinEntity);
-        final String text = "FROM " + normalized;
-        // The synthetic FROM context reads a leading #temp name as SQL Server does instead of as a MySQL hash comment.
-        checkJoinTokens(joinEntity, argName, text);
-        // A nested comment can contain a line comment opener after its first closer.
-        // Check the connector under both comment conventions.
-        final String nested = withoutNestedComments(text);
-        if (nested != text) {
-            checkJoinTokens(joinEntity, argName, nested);
-        }
-
-        // Also scan under dialect-aware lexical readings that SqlParser.tokenize(GENERAL) does not model:
-        // standard-SQL non-backslash quotes ("o\" ON ..."), dollar-quoted strings (fn($$'$$) ON ...),
-        // marker-led bracket-quoted aliases ([?:a--] ON ...), MySQL non-comment dashes (--x ON ...),
-        // H2 // line comments (// '\n ON ...), and lone-CR line-comment endings.
-        // Pass the raw joinEntity (not space-normalized) so Unicode spaces after '--' (e.g. "--\u00A0ON")
-        // are not converted into ASCII spaces that MySQL would treat as a line comment.
         // MySQL/MariaDB run the body of an executable comment ("/*! ON 1=1 */", "/*M! USING (x) */") as SQL, so read it
-        // through as well: every other reading skips it as a comment.
+        // as well: every reading of the whole text skips it as a comment.
         if (containsTopLevelJoinConnectorAcrossReadings(joinEntity)
                 || QueryUtil.matchesExecutableComment(joinEntity, Join::containsTopLevelJoinConnectorAcrossReadings)) {
             throw new IllegalArgumentException(argName + " must not contain a top-level ON or USING connector; pass the join predicate as the join"
@@ -498,7 +465,9 @@ public class Join extends AbstractCondition {
             return true;
         }
 
-        return false;
+        // A '#' line comment ended by a lone CR.
+        return hasHash && hasLoneCr && scanTopLevelJoinConnector(sql, quotes, QuoteMode.STANDARD, false, false, false, true, false, false, false, false, false,
+                false, hashIdentifiers);
     }
 
     private enum QuoteMode {
@@ -506,7 +475,7 @@ public class Join extends AbstractCondition {
     }
 
     // Scans for a depth-0 ON/USING keyword under one dialect reading. Unterminated quotes/comments return false
-    // because another reading (or checkJoinTokens) handles dialects where the construct closes or is not a delimiter.
+    // because another reading handles dialects where the construct closes or is not a delimiter.
     private static boolean scanTopLevelJoinConnector(final String sql, final QueryUtil.QuotedRegions quotes, final QuoteMode mode,
             final boolean nestedBlockComments, final boolean mysqlDashComments, final boolean h2SlashComments, final boolean hashComments,
             final boolean dollarQuotes, final boolean h2DollarQuotes, final boolean lfOnlyLineComments, final boolean allowArraySubscripts,
@@ -739,28 +708,11 @@ public class Join extends AbstractCondition {
         if (hashComments && sql.charAt(end) == '#' && startsMySqlHashComment(sql, end, hashIdentifiers)) {
             return true;
         }
-        return !isJoinKeywordCodePoint(sql.codePointAt(end));
-    }
-
-    private static void checkJoinTokens(final String joinEntity, final String argName, final String text) {
-        final List<String> tokens = SqlParser.tokenize(text);
-        int depth = 0;
-
-        for (int i = 1, size = tokens.size(); i < size; i++) {
-            final String token = tokens.get(i);
-
-            if ("(".equals(token)) {
-                depth++;
-            } else if (")".equals(token)) {
-                if (depth > 0) {
-                    depth--;
-                }
-            } else if (depth == 0 && isOnOrUsing(keywordPart(token)) && !"@".equals(tokens.get(i - 1))) {
-                // The tokenizer keeps ON"alias" together but separates the @ prefix of a SQL Server table variable.
-                throw new IllegalArgumentException(argName + " must not contain a top-level ON or USING connector; pass the join predicate as the join"
-                        + " condition (a nested join must be parenthesized): " + joinEntity);
-            }
+        // "ON#- c" and "ON#> c" are MySQL comments too, and "ON#{id}" is a marker: none of them continues a name.
+        if (sql.charAt(end) == '#' && end + 1 < sql.length() && "->{".indexOf(sql.charAt(end + 1)) >= 0) {
+            return true;
         }
+        return !isJoinKeywordCodePoint(sql.codePointAt(end));
     }
 
     private static void validateJoinOperator(final Operator operator) {
@@ -815,28 +767,11 @@ public class Join extends AbstractCondition {
      */
     @Internal
     public final Join snapshotForRendering(final UnaryOperator<String> prepare) {
-        if (validatedState && isExactBuiltInJoin() && isJoinOperator(operator) && joinEntities != null && !joinEntities.isEmpty()) {
-            final boolean conditionless = operator == Operator.CROSS_JOIN || operator == Operator.NATURAL_JOIN;
-            if (condition == null) {
-                if (conditionless) {
-                    return this;
-                }
-            } else if (!conditionless) {
-                if (condition.getClass() == Using.class) {
-                    if (condition.operator() == Operator.USING && ((Using) condition).condition() != null) {
-                        return this;
-                    }
-                } else {
-                    final Condition predicate = condition.getClass() == On.class ? (condition.operator() == Operator.ON ? ((On) condition).condition() : null)
-                            : condition;
-                    if (predicate != null && hasStablePredicateShape(predicate)) {
-                        if (prepare != null) {
-                            snapshotPredicate(predicate, "ON", prepare);
-                        }
-                        return this;
-                    }
-                }
+        if (hasFixedShape()) {
+            if (prepare != null && condition != null && condition.getClass() != Using.class) {
+                snapshotPredicate(joinPredicate(), "ON", prepare);
             }
+            return this;
         }
 
         // Both connectors already capture and validate their operands under the target dialect.
@@ -849,23 +784,8 @@ public class Join extends AbstractCondition {
      * against uninitialized/custom {@code Join} subclasses or mutated predicates.
      */
     final void validateCurrentState(final Operator capturedOperator) {
-        if (validatedState && isExactBuiltInJoin() && capturedOperator == operator && isJoinOperator(capturedOperator) && joinEntities != null
-                && !joinEntities.isEmpty()) {
-            final boolean conditionless = capturedOperator == Operator.CROSS_JOIN || capturedOperator == Operator.NATURAL_JOIN;
-            if (condition == null) {
-                if (conditionless) {
-                    return;
-                }
-            } else if (!conditionless) {
-                if (condition.getClass() == Using.class && condition.operator() == Operator.USING && ((Using) condition).condition() != null) {
-                    return;
-                }
-                final Condition predicate = condition.getClass() == On.class ? (condition.operator() == Operator.ON ? ((On) condition).condition() : null)
-                        : condition;
-                if (predicate != null && hasStablePredicateShape(predicate)) {
-                    return;
-                }
-            }
+        if (capturedOperator == operator && hasFixedShape()) {
+            return;
         }
 
         validateJoinOperator(capturedOperator);
@@ -876,6 +796,18 @@ public class Join extends AbstractCondition {
         for (final String entity : validatedEntities) {
             checkNoTopLevelJoinConnector(entity, "joinEntity in joinEntities");
         }
+    }
+
+    /**
+     * Whether this is a built-in join from a validating constructor whose condition cannot have changed since.
+     * The operator, the entities and the presence of a condition are final and were checked there.
+     */
+    private boolean hasFixedShape() {
+        return validatedState && isExactBuiltInJoin() && (condition == null || condition.getClass() == Using.class || hasStablePredicateShape(joinPredicate()));
+    }
+
+    private Condition joinPredicate() {
+        return condition.getClass() == On.class ? ((On) condition).condition() : condition;
     }
 
     private boolean isExactBuiltInJoin() {
@@ -951,8 +883,7 @@ public class Join extends AbstractCondition {
             }
 
             if (containsNonPredicateComponent(predicate)) {
-                throw new IllegalArgumentException("Join condition type " + joinCondition.getClass().getName()
-                        + " is not allowed: use a predicate without clause, quantified, ON, or USING operators (a blank expression is not a predicate)");
+                throw invalidPredicate(predicate == null ? joinCondition : predicate, "Join");
             }
         }
 
@@ -1236,7 +1167,7 @@ public class Join extends AbstractCondition {
         h = (h * 31) + ((entities == null || entities.isEmpty()) ? 0 : entities.hashCode());
         h = (h * 31) + ((cond == null) ? 0 : cond.hashCode());
 
-        return h == 0 ? 1 : h;
+        return h;
     }
 
     /**

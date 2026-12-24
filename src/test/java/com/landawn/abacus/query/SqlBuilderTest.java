@@ -2726,7 +2726,7 @@ public class SqlBuilderTest extends TestBase {
 
             final List<Selection> commentAlias = Arrays.asList(Selection.builder(Account.class).tableAlias("a--").build());
             final IllegalArgumentException comment = assertThrows(IllegalArgumentException.class, () -> PSC.select(commentAlias));
-            assertTrue(comment.getMessage().startsWith("Table alias for 'Account' must not be"), comment.getMessage());
+            assertTrue(comment.getMessage().startsWith("Table alias for 'Account' must be one identifier"), comment.getMessage());
 
             // The class alias keeps its column-alias wording and a safe table alias still renders.
             final List<Selection> badClassAlias = Arrays.asList(Selection.builder(Account.class).tableAlias("a").classAlias("x'y").build());
@@ -4166,7 +4166,7 @@ public class SqlBuilderTest extends TestBase {
             final SqlBuilder builder = PSC.select("*").from("users").offset(20);
 
             assertThrows(IllegalStateException.class, () -> builder.limit(10, 30));
-            assertFalse(builder.calledOpSet.contains("LIMIT"));
+            assertFalse(builder.isClauseAppended("LIMIT"));
             assertEquals("SELECT * FROM users OFFSET 20", builder.build().query());
         }
 
@@ -4192,7 +4192,6 @@ public class SqlBuilderTest extends TestBase {
             assertEquals("count(*)", AbstractQueryBuilder.COUNT_ALL);
             assertEquals("*", AbstractQueryBuilder.ASTERISK);
             assertEquals("DISTINCT", AbstractQueryBuilder.DISTINCT);
-            assertEquals("TOP", AbstractQueryBuilder.TOP);
 
             String sql = PSC.select(AbstractQueryBuilder.COUNT_ALL).from("users").build().query();
 
@@ -4225,6 +4224,26 @@ public class SqlBuilderTest extends TestBase {
             // The late-insert path (selectModifier after from) must be verbatim too.
             assertEquals("SELECT SQL_CALC_FOUND_ROWS * FROM account",
                     Dsl.PLC.select("*").from("account").selectModifier("SQL_CALC_FOUND_ROWS").build().query());
+        }
+
+        @Test
+        void testSelectModifierDropsOuterPaddingButStillEndsALineComment() {
+            assertEquals("SELECT DISTINCT id FROM t", PSC.select("id").selectModifier(" DISTINCT ").from("t").build().query());
+            assertEquals("SELECT DISTINCT id FROM t", PSC.select("id").from("t").selectModifier("\t DISTINCT \n").build().query());
+
+            // Stripping removes the line break that ended the comment; it has to be put back.
+            for (final String modifier : new String[] { "DISTINCT -- x\n", "DISTINCT -- x\r\n ", "DISTINCT -- x" }) {
+                final String staged = PSC.select("id").selectModifier(modifier).from("t").build().query();
+                assertTrue(staged.startsWith("SELECT DISTINCT -- x\n"), staged);
+                assertTrue(staged.endsWith("id FROM t"), staged);
+                final String late = PSC.select("id").from("t").selectModifier(modifier).build().query();
+                assertTrue(late.startsWith("SELECT DISTINCT -- x\n"), late);
+                assertTrue(late.endsWith("id FROM t"), late);
+            }
+
+            // "//" is a line comment on H2, which the default dialect does not know it is writing for.
+            assertEquals("SELECT DISTINCT // x\nid FROM t", PSC.select("id").selectModifier("DISTINCT // x\n").from("t").build().query().replace("\n ", "\n"));
+            assertEquals("SELECT DISTINCT // x\nid FROM t", PSC.select("id").from("t").selectModifier("DISTINCT // x\n").build().query().replace("\n ", "\n"));
         }
 
         // Collection-based select
@@ -4550,12 +4569,6 @@ public class SqlBuilderTest extends TestBase {
         }
 
         @Test
-        void testIsNamedSql() {
-            assertFalse(PSC.select("*").from("account").isNamedSql());
-            assertTrue(NSC.select("*").from("account").isNamedSql());
-        }
-
-        @Test
         void testLoadPropNamesByClass() {
             Set<String>[] propNames = AbstractQueryBuilder.loadPropNamesByClass(Account.class);
 
@@ -4624,20 +4637,6 @@ public class SqlBuilderTest extends TestBase {
                 final String assignment = "`metric\\` = 1";
                 assertSetExpression(mysql, assignment, assignment);
             }
-        }
-
-        @Test
-        void testNamed() {
-            Map<String, SqlExpression> result = AbstractQueryBuilder.namedPlaceholders("firstName", "lastName");
-            assertEquals(2, result.size());
-            assertEquals(Filters.QME, result.get("firstName"));
-            assertEquals(Filters.QME, result.get("lastName"));
-
-            List<String> propList = Arrays.asList("email", "status");
-            result = AbstractQueryBuilder.namedPlaceholders(propList);
-            assertEquals(2, result.size());
-            assertEquals(Filters.QME, result.get("email"));
-            assertEquals(Filters.QME, result.get("status"));
         }
 
         @Test
@@ -5162,12 +5161,6 @@ public class SqlBuilderTest extends TestBase {
                     "SELECT id FROM users WHERE (status = :status) AND (id IN (SELECT user_id FROM orders WHERE status = :status_2)) AND (status = :status_3)",
                     sp.query());
             assertEquals(Arrays.asList("ACTIVE", "SHIPPED", "PENDING"), sp.parameters());
-        }
-
-        @Test
-        void testNamedPlaceholdersNullThrowsIllegalArgumentException() {
-            assertThrows(IllegalArgumentException.class, () -> AbstractQueryBuilder.namedPlaceholders((String[]) null));
-            assertThrows(IllegalArgumentException.class, () -> AbstractQueryBuilder.namedPlaceholders((Collection<String>) null));
         }
 
         @Test

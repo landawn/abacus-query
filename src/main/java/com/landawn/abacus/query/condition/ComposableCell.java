@@ -81,39 +81,12 @@ public abstract class ComposableCell extends ComposableCondition {
      * }</pre>
      *
      * @param operator the operator to apply to the condition (must not be {@code null})
-     * @param condition the condition to wrap (must not be {@code null}); for an {@code ALL},
-     *                  {@code ANY}, or {@code SOME} operator this must be a {@link SubQuery} whose
-     *                  known, non-wildcard structured projection contains exactly one column;
-     *                  raw SQL and wildcard projection arity are left to the database
-     * @throws IllegalArgumentException if {@code operator} or {@code condition} is {@code null}, or if a quantified
-     *                                  operator does not wrap a {@link SubQuery}, or its known, non-wildcard projection
-     *                                  contains a number of columns other than one
+     * @param condition the condition to wrap (must not be {@code null})
+     * @throws IllegalArgumentException if {@code operator} or {@code condition} is {@code null}
      */
     protected ComposableCell(final Operator operator, final Condition condition) {
         super(operator);
-        this.condition = validateWrappedCondition(operator, condition);
-    }
-
-    /**
-     * Validates the condition a {@code ComposableCell} is about to wrap: it must be non-{@code null}, and for a
-     * quantified {@code ALL}/{@code ANY}/{@code SOME} operator it must additionally be a {@link SubQuery} whose
-     * known, non-wildcard structured projection selects exactly one column.
-     *
-     * @param operator the operator this cell applies to the wrapped condition (may be {@code null})
-     * @param condition the condition to wrap
-     * @return the validated condition
-     * @throws IllegalArgumentException if {@code condition} is {@code null}, or if {@code operator} is
-     *         {@code ALL}, {@code ANY}, or {@code SOME} and {@code condition} is not a {@link SubQuery},
-     *         or its known, non-wildcard projection contains a number of columns other than one
-     */
-    private static Condition validateWrappedCondition(final Operator operator, final Condition condition) {
-        if (isQuantifiedSubQueryOperator(operator)) {
-            // The arity check also verifies initialization. Read a custom subquery's operator once.
-            validateSubQuerySelectArity(1, asSubQuery(condition, operator));
-            return condition;
-        }
-
-        return N.checkArgNotNull(condition, cs.condition);
+        this.condition = N.checkArgNotNull(condition, cs.condition);
     }
 
     /**
@@ -254,7 +227,7 @@ public abstract class ComposableCell extends ComposableCondition {
         h = (h * 31) + ((op == null) ? 0 : op.hashCode());
         h = (h * 31) + ((cond == null) ? 0 : cond.hashCode());
 
-        return h == 0 ? 1 : h;
+        return h;
     }
 
     /**

@@ -228,7 +228,7 @@ public abstract class AbstractInSubQuery extends ComposableCondition {
         h = (h * 31) + ((op == null) ? 0 : op.hashCode());
         h = (h * 31) + ((subQuery == null) ? 0 : subQuery.hashCode());
 
-        return h == 0 ? 1 : h;
+        return h;
     }
 
     /**
@@ -332,9 +332,7 @@ public abstract class AbstractInSubQuery extends ComposableCondition {
                         + subQueryString + SK.PARENTHESIS_R;
             }
 
-            final long estimatedCapacity = 16L + ((long) size << 4) + subQueryString.length();
-            final int initialCapacity = estimatedCapacity > Integer.MAX_VALUE - 8 ? 16 : (int) estimatedCapacity;
-            final StringBuilder sb = new StringBuilder(initialCapacity);
+            final StringBuilder sb = new StringBuilder(safeCapacity(size, 16, 64) + subQueryString.length() + 16);
             sb.append(SK._PARENTHESIS_L);
 
             int i = 0;

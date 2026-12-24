@@ -123,11 +123,8 @@ public class LeftJoin extends Join {
      * @param joinEntity the table or entity to join with. Can include alias.
      * @param joinCondition the join condition; must not be {@code null}. A plain predicate is automatically prefixed with
      *            {@code ON}; an explicit {@link On} (or {@code @Beta} {@link Using}) renders its own keyword.
-     * @throws IllegalArgumentException if {@code joinEntity} is {@code null}, empty, blank, or comment-only, contains an unterminated block comment, or contains a top-level {@code ON}/{@code USING} connector; if {@code joinCondition} is {@code null};
-     *                                  or if {@code joinCondition} is or contains a
-     *                                  {@link Criteria}, a null operator, a SQL clause, an {@link SqlExpression} whose text begins with {@code ON} or {@code USING},
-     *                                  a nested ON/USING connector, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted),
-     *                                  a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
+     * @throws IllegalArgumentException if {@code joinEntity} is not a valid table reference or {@code joinCondition} is {@code null} or not a valid predicate,
+     *         as defined in the {@linkplain Join class description}
      */
     public LeftJoin(final String joinEntity, final Condition joinCondition) {
         super(Operator.LEFT_JOIN, joinEntity, joinCondition);
@@ -157,12 +154,9 @@ public class LeftJoin extends Join {
      * @param joinEntities the collection of tables or entities to join with.
      * @param joinCondition the join condition; must not be {@code null}. A plain predicate is automatically prefixed with
      *            {@code ON}; an explicit {@link On} (or {@code @Beta} {@link Using}) renders its own keyword.
-     * @throws IllegalArgumentException if {@code joinEntities} is {@code null} or empty, or contains {@code null}, empty, blank, or comment-only elements, an element containing an unterminated block comment, or an element containing a top-level {@code ON}/{@code USING} connector;
-     *                                  if {@code joinCondition} is {@code null};
-     *                                  or if {@code joinCondition} is or contains a {@link Criteria}, a null operator, a SQL clause,
-     *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING},
-     *                                  a nested ON/USING connector, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted),
-     *                                  a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
+     * @throws IllegalArgumentException if {@code joinEntities} is {@code null} or empty or holds an element that is not a valid table
+     *         reference, or {@code joinCondition} is {@code null} or not a valid predicate,
+     *         as defined in the {@linkplain Join class description}
      */
     public LeftJoin(final Collection<String> joinEntities, final Condition joinCondition) {
         super(Operator.LEFT_JOIN, joinEntities, joinCondition);

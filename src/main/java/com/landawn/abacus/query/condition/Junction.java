@@ -198,18 +198,10 @@ public class Junction extends ComposableCondition {
 
     private static UnstableOperand collectUnstableOperands(final List<Condition> operands) {
         UnstableOperand unstable = null;
-        if (operands instanceof RandomAccess) {
-            for (int i = 0, size = operands.size(); i < size; i++) {
-                final Condition operand = operands.get(i);
-                if (!hasStablePredicateShape(operand)) {
-                    unstable = new UnstableOperand(operand, unstable);
-                }
-            }
-        } else {
-            for (final Condition operand : operands) {
-                if (!hasStablePredicateShape(operand)) {
-                    unstable = new UnstableOperand(operand, unstable);
-                }
+        for (int i = 0, size = operands.size(); i < size; i++) {
+            final Condition operand = operands.get(i);
+            if (!hasStablePredicateShape(operand)) {
+                unstable = new UnstableOperand(operand, unstable);
             }
         }
         return unstable;
@@ -222,26 +214,14 @@ public class Junction extends ComposableCondition {
      */
     static boolean checkTrustedOperands(final List<? extends Condition> operands) {
         boolean allStable = true;
-        if (operands instanceof RandomAccess) {
-            for (int i = 0, size = operands.size(); i < size; i++) {
-                final Condition operand = operands.get(i);
-                N.checkArgNotNull(operand, cs.condition);
-                if (operand instanceof SqlExpression && containsNonPredicateComponent(operand)) {
-                    throw new IllegalArgumentException("Condition " + describeForMessage(operand) + " cannot be used in a junction constructor");
-                }
-                if (allStable && !hasStablePredicateShape(operand)) {
-                    allStable = false;
-                }
+        for (int i = 0, size = operands.size(); i < size; i++) {
+            final Condition operand = operands.get(i);
+            N.checkArgNotNull(operand, cs.condition);
+            if (operand instanceof SqlExpression && containsNonPredicateComponent(operand)) {
+                throw new IllegalArgumentException("Condition " + describeForMessage(operand) + " cannot be used in a junction constructor");
             }
-        } else {
-            for (final Condition operand : operands) {
-                N.checkArgNotNull(operand, cs.condition);
-                if (operand instanceof SqlExpression && containsNonPredicateComponent(operand)) {
-                    throw new IllegalArgumentException("Condition " + describeForMessage(operand) + " cannot be used in a junction constructor");
-                }
-                if (allStable && !hasStablePredicateShape(operand)) {
-                    allStable = false;
-                }
+            if (allStable && !hasStablePredicateShape(operand)) {
+                allStable = false;
             }
         }
         return allStable;
@@ -364,12 +344,8 @@ public class Junction extends ComposableCondition {
      * @param operator the composable operator to use; must be {@link Operator#AND} or {@link Operator#OR}
      * @param conditions the conditions to combine; may be {@code null} or empty (treated as no conditions)
      * @throws IllegalArgumentException if {@code operator} is {@code null} or is not {@link Operator#AND} or {@link Operator#OR},
-     *             or if any element in {@code conditions} is {@code null}, or if any
-     *             element is or contains a {@link Criteria}, a null or clause operator (WHERE, JOIN variants, ORDER_BY, etc.),
-     *             an {@code ON}/{@code USING} connector, an
-     *             {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery},
-     *             a {@link SqlExpression} whose text begins with a recognized clause (such as {@code WHERE}) or with {@code ON}/{@code USING},
-     *             or a {@link SqlExpression} with no SQL tokens or an unterminated block comment, or if the condition tree contains a cycle
+     *         or any element in {@code conditions} is {@code null} or not a valid predicate, as defined in
+     *         {@link ComposableCondition}
      */
     public Junction(final Operator operator, final Condition... conditions) {
         super(operator);
@@ -415,12 +391,8 @@ public class Junction extends ComposableCondition {
      * @param operator the composable operator to use; must be {@link Operator#AND} or {@link Operator#OR}
      * @param conditions the collection of conditions to combine; may be {@code null} or empty (treated as no conditions)
      * @throws IllegalArgumentException if {@code operator} is {@code null} or is not {@link Operator#AND} or {@link Operator#OR},
-     *             or if any element in {@code conditions} is {@code null}, or if any
-     *             element is or contains a {@link Criteria}, a null or clause operator (WHERE, JOIN variants, ORDER_BY, etc.),
-     *             an {@code ON}/{@code USING} connector, an
-     *             {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery},
-     *             a {@link SqlExpression} whose text begins with a recognized clause (such as {@code WHERE}) or with {@code ON}/{@code USING},
-     *             or a {@link SqlExpression} with no SQL tokens or an unterminated block comment, or if the condition tree contains a cycle
+     *         or any element in {@code conditions} is {@code null} or not a valid predicate, as defined in
+     *         {@link ComposableCondition}
      */
     public Junction(final Operator operator, final Collection<? extends Condition> conditions) {
         super(operator);
@@ -462,19 +434,9 @@ public class Junction extends ComposableCondition {
             return;
         }
 
-        // The factories supply both immutable lists and ArrayLists. Use direct access for
-        // those lists while keeping a linear walk for other caller-owned implementations.
-        if (conditions instanceof RandomAccess) {
-            for (int i = 0, size = conditions.size(); i < size; i++) {
-                if (!hasStablePredicateShape(conditions.get(i))) {
-                    return;
-                }
-            }
-        } else {
-            for (final Condition child : conditions) {
-                if (!hasStablePredicateShape(child)) {
-                    return;
-                }
+        for (int i = 0, size = conditions.size(); i < size; i++) {
+            if (!hasStablePredicateShape(conditions.get(i))) {
+                return;
             }
         }
         operandsValidated = true;
@@ -864,8 +826,7 @@ public class Junction extends ComposableCondition {
                 continue;
             }
 
-            final int value = 31 * (31 * 17 + Objects.hashCode(current.operator())) + listHash;
-            final int hash = value == 0 ? 1 : value;
+            final int hash = 31 * (31 * 17 + Objects.hashCode(current.operator())) + listHash;
             if (parent == null) {
                 return hash;
             }

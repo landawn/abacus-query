@@ -21,6 +21,7 @@ import java.util.Locale;
 import java.util.Map;
 
 import com.landawn.abacus.util.SK;
+import com.landawn.abacus.util.Strings;
 
 /**
  * Enumeration representing SQL operation types.
@@ -161,17 +162,9 @@ public enum SqlOperation {
     /** Case-insensitive lookup table keyed by SQL token and enum constant name, in both upper and lower case. */
     private static final Map<String, SqlOperation> operationMap;
 
-    /** Length of the shortest SQL token or enum constant name; {@link #of(String)} rejects shorter input up front. */
-    private static final int MIN_NAME_LENGTH;
-
-    /** Length of the longest SQL token or enum constant name; {@link #of(String)} rejects longer input up front. */
-    private static final int MAX_NAME_LENGTH;
-
     static {
         final SqlOperation[] values = SqlOperation.values();
         final Map<String, SqlOperation> tempMap = HashMap.newHashMap((values.length + 1) * 2);
-        int minLength = Integer.MAX_VALUE;
-        int maxLength = 0;
 
         for (final SqlOperation value : values) {
             tempMap.put(value.sqlToken, value);
@@ -180,14 +173,9 @@ public enum SqlOperation {
                 tempMap.put(value.name(), value);
                 tempMap.put(value.name().toLowerCase(Locale.ROOT), value);
             }
-
-            minLength = Math.min(minLength, Math.min(value.sqlToken.length(), value.name().length()));
-            maxLength = Math.max(maxLength, Math.max(value.sqlToken.length(), value.name().length()));
         }
 
         operationMap = Map.copyOf(tempMap);
-        MIN_NAME_LENGTH = minLength;
-        MAX_NAME_LENGTH = maxLength;
     }
 
     /**
@@ -224,36 +212,10 @@ public enum SqlOperation {
             return null;
         }
 
-        final int len = name.length();
+        final SqlOperation operation = operationMap.get(name);
 
-        if (len < MIN_NAME_LENGTH || len > MAX_NAME_LENGTH) {
-            return null;
-        }
-
-        final SqlOperation value = operationMap.get(name);
-
-        if (value != null) {
-            return value;
-        }
-
-        // SQL operation names are pure ASCII letters plus space/underscore; reject any other character
-        // up front and skip allocating a lower-cased copy unless mixed case is present.
-        boolean hasUpper = false;
-        boolean hasLower = false;
-
-        for (int i = 0; i < len; i++) {
-            final char ch = name.charAt(i);
-
-            if (ch >= 'A' && ch <= 'Z') {
-                hasUpper = true;
-            } else if (ch >= 'a' && ch <= 'z') {
-                hasLower = true;
-            } else if (ch != ' ' && ch != '_') {
-                return null;
-            }
-        }
-
-        return hasUpper && hasLower ? operationMap.get(name.toLowerCase(Locale.ROOT)) : null;
+        // Lower-casing maps U+212A (KELVIN SIGN) to 'k', so non-ASCII input must not reach it.
+        return operation != null || !Strings.isAsciiPrintable(name) ? operation : operationMap.get(name.toLowerCase(Locale.ROOT));
     }
 
     /**

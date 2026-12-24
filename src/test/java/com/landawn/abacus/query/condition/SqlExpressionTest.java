@@ -875,7 +875,8 @@ public class SqlExpressionTest extends TestBase {
             final String like = SqlExpression.allOf(SqlExpression.like("fileName", "%\\"), SqlExpression.eq("ownerName", "John Smith"));
             assertEquals("(file_name LIKE '%\\') AND (ownerName = 'John Smith')", SqlExpression.of(like).toSql(NamingPolicy.SNAKE_CASE));
             assertEquals("(FILE_NAME LIKE '%\\') AND (ownerName = 'John Smith')", SqlExpression.of(like).toSql(NamingPolicy.SCREAMING_SNAKE_CASE));
-            assertEquals("file_name LIKE 'a\\_%' escape '\\' AND ownerName = 'John Smith'",
+            // The operand of ESCAPE is a complete literal in every reading, so the names after it are converted.
+            assertEquals("file_name LIKE 'a\\_%' escape '\\' AND owner_name = 'John Smith'",
                     SqlExpression.of("fileName LIKE 'a\\_%' escape '\\' AND ownerName = 'John Smith'").toSql(NamingPolicy.SNAKE_CASE));
 
             // Backslashes that both readings agree on are rendered normally: an escaped backslash, or a PostgreSQL E'...' string.
@@ -2328,17 +2329,16 @@ public class SqlExpressionTest extends TestBase {
     @Nested
     class UncoveredPaths {
         @Test
-        void testFunctionRendersASqlExpressionAndRejectsACommentOnlyOne() throws Exception {
-            final java.lang.reflect.Method function = SqlExpression.class.getDeclaredMethod("function", String.class, String.class);
-            function.setAccessible(true);
+        void testFunctionArgumentsAreCheckedByPosition() {
+            assertEquals("COUNT(id)", SqlExpression.count("id"));
+            assertEquals("SUBSTR(name -- n\n, 1, 5)", SqlExpression.substr("name -- n", 1, 5));
+            assertEquals("LPAD(id, 10, '0')", SqlExpression.lpad("id", 10, "'0'"));
 
-            final SqlExpression column = new SqlExpression("id");
-            assertEquals("COUNT(" + QueryUtil.terminateLineComment(N.stringOf(column)) + ")", function.invoke(null, "COUNT", N.stringOf(column)));
-
-            // The helpers take the argument text (fixed-arity String overloads); a comment-only text is rejected.
-            final java.lang.reflect.InvocationTargetException wrapped = assertThrows(java.lang.reflect.InvocationTargetException.class,
-                    () -> function.invoke(null, "COUNT", "/* c */"));
-            assertEquals("Argument 1 of COUNT() must not be blank or consist only of SQL comments", wrapped.getCause().getMessage());
+            // A comment-only text is rejected, and the message counts every argument.
+            assertEquals("Argument 3 of LPAD() must not be blank or consist only of SQL comments",
+                    assertThrows(IllegalArgumentException.class, () -> SqlExpression.lpad("id", 10, "/* c */")).getMessage());
+            assertEquals("Argument 1 of COUNT() must not be null or blank",
+                    assertThrows(IllegalArgumentException.class, () -> SqlExpression.count(null)).getMessage());
             assertThrows(IllegalArgumentException.class, () -> SqlExpression.count("/* c */"));
         }
 
@@ -2839,7 +2839,7 @@ public class SqlExpressionTest extends TestBase {
     void testDeepReviewSqlExpressionFixes() {
         // ES-F1: toSql, hashCode, and equals honor overridden literal() without reusing stale parsed literal cache.
         final class DynamicExpr extends SqlExpression {
-            private final String dynamicLiteral;
+            private String dynamicLiteral;
 
             DynamicExpr(final String dynamicLiteral) {
                 super("placeholderCol");
@@ -2858,7 +2858,11 @@ public class SqlExpressionTest extends TestBase {
         assertEquals("firstName = 1", d1.toSql(NamingPolicy.NO_CHANGE));
         assertEquals(d1, d2);
         assertEquals(d1.hashCode(), d2.hashCode());
+        assertEquals("firstName = 1".hashCode(), d1.hashCode());
         assertNotEquals(d1, d3);
+        assertEquals("last_name = 2", d3.toSql(NamingPolicy.SNAKE_CASE));
+        d3.dynamicLiteral = "firstName = 3";
+        assertEquals("first_name = 3", d3.toSql(NamingPolicy.SNAKE_CASE));
 
         // ES-F2: renderOperand validates Exists/NotExists and custom Cell/ComposableCell wrappers before rendering.
         final Exists cyclicExists = new Exists(new SubQuery("SELECT 1")) {

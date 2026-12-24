@@ -108,13 +108,8 @@ public class And extends Junction {
      * }</pre>
      *
      * @param conditions the conditions to combine with AND logic; may be {@code null} or empty
-     * @throws IllegalArgumentException if any element in {@code conditions} is {@code null}, or if any
-     *             element is or contains a {@link Criteria}, a null or clause operator (WHERE, JOIN variants, ORDER_BY, etc.),
-     *             an {@code ON}/{@code USING} connector, an
-     *             {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as
-     *             {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery},
-     *             a {@link SqlExpression} whose text begins with a recognized clause (such as {@code WHERE}) or with {@code ON}/{@code USING},
-     *             or a {@link SqlExpression} with no SQL tokens or an unterminated block comment, or if the condition tree contains a cycle
+     * @throws IllegalArgumentException if any element in {@code conditions} is {@code null} or not a valid predicate, as defined in
+     *         {@link ComposableCondition}
      */
     public And(final Condition... conditions) {
         super(Operator.AND, conditions);
@@ -143,13 +138,8 @@ public class And extends Junction {
      * }</pre>
      *
      * @param conditions the collection of conditions to combine with AND logic; may be {@code null} or empty
-     * @throws IllegalArgumentException if any element in {@code conditions} is {@code null}, or if any
-     *             element is or contains a {@link Criteria}, a null or clause operator (WHERE, JOIN variants, ORDER_BY, etc.),
-     *             an {@code ON}/{@code USING} connector, an
-     *             {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as
-     *             {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery},
-     *             a {@link SqlExpression} whose text begins with a recognized clause (such as {@code WHERE}) or with {@code ON}/{@code USING},
-     *             or a {@link SqlExpression} with no SQL tokens or an unterminated block comment, or if the condition tree contains a cycle
+     * @throws IllegalArgumentException if any element in {@code conditions} is {@code null} or not a valid predicate, as defined in
+     *         {@link ComposableCondition}
      */
     public And(final Collection<? extends Condition> conditions) {
         super(Operator.AND, conditions);
@@ -238,13 +228,8 @@ public class And extends Junction {
      *             a bare {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand, a standalone {@link SubQuery},
      *             or an expression with no SQL tokens or an unterminated block comment).
      * @return a new {@link And} condition containing all existing conditions plus the new one
-     * @throws IllegalArgumentException if {@code this} is non-composable, if {@code condition} is {@code null}, or if {@code condition} is or contains a
-     *             non-composable component — a condition with a {@code null} operator, a {@link Criteria}, a {@link Clause}
-     *             condition (such as {@link Where} or {@link OrderBy}), an {@code ON}/{@code USING} connector, a
-     *             {@link SqlExpression} whose text begins with a recognized clause (such as {@code WHERE}) or with {@code ON}/{@code USING}, an
-     *             {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as
-     *             {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens
-     *             or an unterminated block comment, or if the condition tree contains a cycle
+     * @throws IllegalArgumentException if this condition or {@code condition} is not a valid predicate, as defined in
+     *         {@link ComposableCondition}
      */
     @Override
     public And and(final Condition condition) {

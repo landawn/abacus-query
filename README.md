@@ -864,10 +864,10 @@ a collection into an `IN` list. Use `Filters.in(...)` to generate multiple slots
 Parameter conversion is limited to recognized data-operation statements,
 including SELECT, INSERT, UPDATE, DELETE, WITH, MERGE, CALL, VALUES, TABLE,
 EXPLAIN, and REPLACE. Other SQL is normalized without parameter conversion.
-Parsing trims surrounding whitespace/trailing semicolons and normally removes
-comments and collapses inter-token whitespace in converted statements; quoted
-content and some significant line boundaries are preserved. It is not a
-lossless SQL formatter.
+Parsing trims surrounding whitespace/trailing semicolons (except the one ending
+a `BEGIN ... END;` block) and normally removes comments and collapses
+inter-token whitespace in converted statements; quoted content and some
+significant line boundaries are preserved. It is not a lossless SQL formatter.
 
 Quoted text and recognized comments do not supply parameters. PostgreSQL casts,
 question-mark operators, and pgJDBC `??` escapes receive special handling, so

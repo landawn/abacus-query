@@ -1447,17 +1447,6 @@ public class BinaryTest extends TestBase {
     @Nested
     class UncoveredPaths {
         @Test
-        void testEqualHashCollapsesAZeroSumToOne() {
-            final String propName = "age";
-            int prefix = 17;
-            prefix = (prefix * 31) + propName.hashCode();
-            prefix = (prefix * 31) + Operator.EQUAL.hashCode();
-
-            // The pre-saturation sum is 0 exactly when the integer value is the negation of that prefix.
-            assertEquals(1, new Equal(propName, -(prefix * 31)).hashCode());
-        }
-
-        @Test
         void testInOperandThatIsNotACollectionUsesDeepEquals() {
             final Binary expression = new Binary("id", Operator.IN, new SqlExpression("(SELECT 1)"));
             final Binary differentExpression = new Binary("id", Operator.IN, new SqlExpression("(SELECT 2)"));
@@ -1695,8 +1684,9 @@ public class BinaryTest extends TestBase {
     // unbalanced; "a > 5"); the name keeps every character now, and the line comment it may open is ended before the operator.
     @Test
     void testExpressionPropNameWithAHashKeepsItsText() {
-        assertEquals("count(user#id)\n > 5", Filters.gt("COUNT(user#id)", 5).toSql(NamingPolicy.SNAKE_CASE));
-        assertEquals("a#b_+_c\n > 5", Filters.gt("a#b + c", 5).toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("COUNT(user#id)\n > 5", Filters.gt("COUNT(user#id)", 5).toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("a#b + c\n > 5", Filters.gt("a#b + c", 5).toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("flag_bits # 4\n = 0", Filters.eq("flagBits # 4", 0).toSql(NamingPolicy.SNAKE_CASE));
         assertEquals("my_data #> '{a}' = 'x'", Filters.eq("myData #> '{a}'", "x").toSql(NamingPolicy.SNAKE_CASE));
     }
 

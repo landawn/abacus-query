@@ -112,7 +112,7 @@ public class SqlDialect {
      * Default renderer for {@link SqlPolicy#NAMED_SQL} placeholders. It appends a colon followed by
      * the generated parameter name, for example {@code :customerId}.
      *
-     * <p>The SQL buffer must be non-{@code null}; passing a {@code null} buffer to this consumer throws
+     * <p>The buffer must be non-{@code null}; passing a {@code null} buffer to this consumer throws
      * {@link NullPointerException}. The name follows {@link StringBuilder#append(String)} semantics:
      * a {@code null} name is appended as the literal text {@code "null"}.</p>
      */
@@ -120,10 +120,11 @@ public class SqlDialect {
 
     /**
      * Optional renderer for {@link SqlPolicy#NAMED_SQL} placeholders. It is ignored by the other SQL
-     * policies. The handler receives the SQL buffer and generated parameter name. When {@code null}, builders use
+     * policies. The handler receives an empty buffer for this one placeholder, not the SQL built so far, and the
+     * generated parameter name. When {@code null}, builders use
      * {@link #DEFAULT_NAMED_PARAMETER_HANDLER}. Keeping the handler on the immutable dialect avoids
-     * thread-local or process-wide rendering configuration. The handler must append one placeholder without
-     * altering earlier SQL or retaining the buffer. Empty output, including output consisting entirely of
+     * thread-local or process-wide rendering configuration. The handler must append one placeholder and must not
+     * retain the buffer. Empty output, including output consisting entirely of
      * {@linkplain QueryUtil#isBlankOrControlOrSpaceOnly(String) control or space characters}, causes
      * {@link IllegalStateException}. The handler must
      * render distinct generated names as distinct tokens, be deterministic and side-effect free, and be

@@ -805,19 +805,6 @@ public class AbstractInTest extends TestBase {
         }
 
         @Test
-        void testHashCollapsesAZeroSumToOne() {
-            final In probe = new In("status", List.of(0));
-            int prefix = 17;
-            prefix = (prefix * 31) + probe.propNames().hashCode();
-            prefix = (prefix * 31) + probe.operator().hashCode();
-            prefix = (prefix * 31) + (probe.usesRowValueConstructor() ? 1231 : 1237);
-
-            // One scalar member contributes 31 + value. That value makes the outer sum 0.
-            final int value = -(prefix * 31) - 31;
-            assertEquals(1, new In("status", List.of(value)).hashCode());
-        }
-
-        @Test
         void testNullMembershipListDiffersFromAPopulatedList() throws Exception {
             final In valued = new In("status", List.of("open"));
             final In cleared = new In("status", List.of("open"));

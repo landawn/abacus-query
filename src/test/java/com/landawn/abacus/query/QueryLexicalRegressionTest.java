@@ -66,7 +66,8 @@ class QueryLexicalRegressionTest {
         assertThrows(IllegalArgumentException.class, () -> query.append(new GroupBy("a,--b", DESC)));
         assertThrows(IllegalArgumentException.class, () -> query.append(new OrderBy("a # 1,", DESC)));
         assertThrows(IllegalArgumentException.class, () -> query.append(new OrderBy("a, --1, b", SortDirection.ASC)));
-        assertEquals("SELECT * FROM t ORDER BY a # 1, b DESC", query.append(new OrderBy("a # 1, b", DESC)).build().query());
+        // The line break would end the comment on MySQL. PostgreSQL reads it as white space.
+        assertEquals("SELECT * FROM t ORDER BY a # 1, b\nDESC", query.append(new OrderBy("a # 1, b", DESC)).build().query());
     }
 
     @Test

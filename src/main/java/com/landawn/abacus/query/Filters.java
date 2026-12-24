@@ -88,7 +88,6 @@ import com.landawn.abacus.query.condition.UnionAll;
 import com.landawn.abacus.query.condition.Using;
 import com.landawn.abacus.query.condition.Where;
 import com.landawn.abacus.util.EntityId;
-import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.N;
 import com.landawn.abacus.util.SK;
 
@@ -115,9 +114,7 @@ import com.landawn.abacus.util.SK;
  * <ul>
  *   <li><b>Comparison:</b> {@code equal/eq}, {@code notEqual/ne}, {@code greaterThan/gt}, {@code lessThan/lt},
  *       {@code greaterThanOrEqual/ge}, {@code lessThanOrEqual/le}</li>
- *   <li><b>Range/Collection:</b> {@code between}, {@code notBetween}, {@code in}, {@code notIn}
- *       (range/keyword factories intentionally have <b>no</b> short alias; the former {@code bt}
- *       alias for {@code between} was removed)</li>
+ *   <li><b>Range/Collection:</b> {@code between}, {@code notBetween}, {@code in}, {@code notIn}</li>
  *   <li><b>Bounded ranges:</b> {@code gtAndLt}, {@code geAndLt}, {@code geAndLe}, {@code gtAndLe}</li>
  *   <li><b>Multi-column equality:</b> {@code anyEqual}, {@code allEqual}, {@code anyOfAllEqual}, {@code idToCond}</li>
  *   <li><b>Pattern Matching:</b> {@code like}, {@code notLike}, {@code contains}, {@code notContains},
@@ -141,7 +138,8 @@ import com.landawn.abacus.util.SK;
  * <p>Wherever a factory documents rejecting text that contains an unterminated block comment, the same check also rejects
  * a MyBatis {@code #{...}} marker whose body holds a quote, comment or escape character, or an escaped <code>\#{</code>
  * (for example {@code a = #{b,jdbcTypeName='} AND c = 1 -- '}): MyBatis replaces such a marker with {@code ?}, which
- * changes where quotes and comments end.</p>
+ * changes where quotes and comments end. A predicate, sort key or grouping key is also rejected when it holds a MySQL
+ * executable comment whose body opens a quote or comment.</p>
  *
  * <p><b>Usage Examples:</b></p>
  * <pre>{@code
@@ -409,37 +407,22 @@ public final class Filters {
      * @param operator the binary comparison operator to use (must not be {@code null}; membership, {@code IS}/{@code IS NOT},
      *                 and structural operators are rejected)
      * @return a {@link Binary} condition with a {@code ?} placeholder value
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
-     *                                  if {@code operator} is {@code null}, or if {@code operator} is {@code IN}, {@code NOT_IN}, {@code IS},
-     *                                  {@code IS_NOT}, or is not a valid binary comparison operator
+     * @throws IllegalArgumentException if {@code operator} is {@code null}, {@code IN}, {@code NOT_IN}, {@code IS}, {@code IS_NOT},
+     *                                  or not a valid binary comparison operator (checked first), or if {@code propName} is
+     *                                  {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      * @see #binary(String, Operator, Object)
      */
     public static Binary binary(final String propName, final Operator operator) {
-        // The Binary constructor validates operator before propName; check propName here on every operator-rejection
-        // path so all invalid calls report signature-order errors without double-validating valid names.
         if (operator == Operator.IN || operator == Operator.NOT_IN) {
-            AbstractCondition.checkPropName(propName);
             throw new IllegalArgumentException("Use Filters.in(...) or Filters.notIn(...) for membership conditions");
         }
 
         if (operator == Operator.IS || operator == Operator.IS_NOT) {
-            AbstractCondition.checkPropName(propName);
             throw new IllegalArgumentException(
                     "Use Filters.is(...)/isNot(...) (or isNull/isNotNull/isTrue/isFalse) for IS predicates; 'propName IS ?' is not valid SQL");
         }
 
-        if (operator == null || !isPlaceholderBinaryOperator(operator)) {
-            AbstractCondition.checkPropName(propName);
-        }
-
         return new Binary(propName, operator, QME);
-    }
-
-    private static boolean isPlaceholderBinaryOperator(final Operator operator) {
-        return switch (operator) {
-            case EQUAL, NOT_EQUAL, NOT_EQUAL_ANSI, GREATER_THAN, GREATER_THAN_OR_EQUAL, LESS_THAN, LESS_THAN_OR_EQUAL, LIKE, NOT_LIKE -> true;
-            default -> false;
-        };
     }
 
     /**
@@ -589,7 +572,7 @@ public final class Filters {
         N.checkArgNotNull(entity, cs.entity);
         N.checkArgument(!(entity instanceof Map), "entity must be a bean object; use anyEqual(Map) for maps");
 
-        return Or.ofValidated(equalConditionsForTopLevelSelectable(entity));
+        return Or.ofValidated(equalConditions(entity, selectableProps(entity.getClass())));
     }
 
     /**
@@ -895,7 +878,7 @@ public final class Filters {
         N.checkArgNotNull(entity, cs.entity);
         N.checkArgument(!(entity instanceof Map), "entity must be a bean object; use allEqual(Map) for maps");
 
-        return And.ofValidated(equalConditionsForTopLevelSelectable(entity));
+        return And.ofValidated(equalConditions(entity, selectableProps(entity.getClass())));
     }
 
     /**
@@ -937,19 +920,14 @@ public final class Filters {
     }
 
     /**
-     * Reads all top-level selectable properties of {@code entity} into {@link Equal} conditions, using the
-     * cached {@link PropInfo} array on {@link QueryUtil} when available to avoid per-call hash lookups.
+     * Returns the cached top-level selectable properties of {@code entityClass}.
+     *
+     * @throws IllegalArgumentException if {@code entityClass} is not a bean class or declares no selectable property
      */
-    private static List<Condition> equalConditionsForTopLevelSelectable(final Object entity) {
-        final Class<?> entityClass = entity.getClass();
-        final PropInfo[] cached = QueryUtil.selectTopLevelPropInfos(entityClass);
-
-        if (cached != null) {
-            return equalConditions(entity, cached);
-        }
-
-        final List<String> propNames = selectablePropNames(entityClass);
-        return equalConditions(entity, checkReadableProperties(entityClass, propNames));
+    private static ResolvedEntityProps selectableProps(final Class<?> entityClass) {
+        final PropInfo[] direct = QueryUtil.selectTopLevelPropInfos(entityClass);
+        N.checkArgument(direct != null, "Entity class %s declares no selectable property", entityClass.getName());
+        return new ResolvedEntityProps(direct, null);
     }
 
     /**
@@ -1027,21 +1005,6 @@ public final class Filters {
 
             return value;
         }
-    }
-
-    private static List<Condition> equalConditions(final Object entity, final PropInfo[] properties) {
-        if (properties.length == 1) {
-            final PropInfo property = properties[0];
-            return List.of(equal(property.name, property.getPropValue(entity)));
-        }
-
-        final List<Condition> conditions = new ArrayList<>(properties.length);
-
-        for (final PropInfo property : properties) {
-            conditions.add(equal(property.name, property.getPropValue(entity)));
-        }
-
-        return conditions;
     }
 
     private static List<Condition> equalConditions(final Object entity, final ResolvedEntityProps resolved) {
@@ -1230,39 +1193,11 @@ public final class Filters {
         // Validate rows[0]'s bean metadata first (preserving entity-before-mixed-row precedence for non-bean /
         // zero-property classes) and then verify no Map elements are mixed in before reading any getters.
         final Class<?> firstClass = rows[0].getClass();
-        final PropInfo[] cachedFirst = QueryUtil.selectTopLevelPropInfos(firstClass);
-        final ImmutableList<String> propNames = cachedFirst != null ? null : selectablePropNames(firstClass);
+        final ResolvedEntityProps firstProps = selectableProps(firstClass);
         final boolean homogeneous = checkEntityRows(rows, count,
                 "All non-null elements must be entity objects when the first non-null element is an entity; property maps and entities cannot be mixed");
 
-        if (cachedFirst != null && homogeneous) {
-            if (count == 1) {
-                return Or.ofValidated(List.of(And.ofValidated(equalConditions(rows[0], cachedFirst))));
-            }
-            final List<Condition> condList = new ArrayList<>(count);
-            for (int i = 0; i < count; i++) {
-                condList.add(And.ofValidated(equalConditions(rows[i], cachedFirst)));
-            }
-            return Or.ofValidated(condList);
-        }
-
-        return anyOfAllEqualSnapshot(rows, count, propNames != null ? propNames : selectablePropNames(firstClass), homogeneous, cachedFirst);
-    }
-
-    /**
-     * Returns the selectable top-level property names of an entity class, rejecting a class that has none
-     * with a message naming the class (instead of the downstream 'includedPropNames' check).
-     *
-     * @param entityClass the entity class whose selectable properties are listed
-     * @return the non-empty, immutable list of selectable top-level property names
-     * @throws IllegalArgumentException if {@code entityClass} is not a bean class or declares no selectable property
-     * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
-     *         for a {@code LocalDate} or {@code LocalTime} property
-     */
-    private static ImmutableList<String> selectablePropNames(final Class<?> entityClass) {
-        final ImmutableList<String> propNames = QueryUtil.selectPropNames(entityClass, false, null);
-        N.checkArgument(N.notEmpty(propNames), "Entity class %s declares no selectable property", entityClass.getName());
-        return propNames;
+        return anyOfAllEqualSnapshot(rows, count, firstProps, homogeneous ? null : QueryUtil.selectPropNames(firstClass, false, null));
     }
 
     /**
@@ -1307,7 +1242,9 @@ public final class Filters {
         final boolean homogeneous = checkEntityRows(rows, count,
                 "All non-null elements must be entity objects; maps require the map overload anyOfAllEqual(Collection), which takes no includedPropNames");
 
-        return anyOfAllEqualSnapshot(rows, count, snapshotIncludedPropNames(includedPropNames), homogeneous, null);
+        final List<String> propNames = snapshotIncludedPropNames(includedPropNames);
+
+        return anyOfAllEqualSnapshot(rows, count, checkReadableProperties(rows[0].getClass(), propNames), homogeneous ? null : propNames);
     }
 
     private static int compactRows(final Object[] rows) {
@@ -1340,30 +1277,30 @@ public final class Filters {
         return homogeneous;
     }
 
-    /** Validate all row metadata before reading any values, even for heterogeneous runtime classes. */
-    private static Or anyOfAllEqualSnapshot(final Object[] rows, final int nonNullCount, final List<String> propNameSnapshot, final boolean homogeneous,
-            final PropInfo[] cachedFirst) {
-        final Class<?> firstClass = rows[0].getClass();
-        final ResolvedEntityProps firstResolved = cachedFirst != null ? new ResolvedEntityProps(cachedFirst, null)
-                : checkReadableProperties(firstClass, propNameSnapshot);
-
+    /**
+     * Combines one {@code AND} group per row with {@code OR}. {@code propNames} is {@code null} when every row has the
+     * class {@code firstResolved} belongs to; otherwise it names the properties to resolve against each other class,
+     * which happens before any value is read.
+     */
+    private static Or anyOfAllEqualSnapshot(final Object[] rows, final int nonNullCount, final ResolvedEntityProps firstResolved,
+            final List<String> propNames) {
         if (nonNullCount == 1) {
             return Or.ofValidated(List.of(And.ofValidated(equalConditions(rows[0], firstResolved))));
         }
 
         final List<Condition> condList = new ArrayList<>(nonNullCount);
 
-        if (homogeneous) {
+        if (propNames == null) {
             for (int i = 0; i < nonNullCount; i++) {
                 condList.add(And.ofValidated(equalConditions(rows[i], firstResolved)));
             }
         } else {
             final Map<Class<?>, ResolvedEntityProps> resolvedByClass = new HashMap<>(4);
-            resolvedByClass.put(firstClass, firstResolved);
+            resolvedByClass.put(rows[0].getClass(), firstResolved);
             for (int i = 1; i < nonNullCount; i++) {
                 final Class<?> entityClass = rows[i].getClass();
                 if (!resolvedByClass.containsKey(entityClass)) {
-                    resolvedByClass.put(entityClass, checkReadableProperties(entityClass, propNameSnapshot));
+                    resolvedByClass.put(entityClass, checkReadableProperties(entityClass, propNames));
                 }
             }
 
@@ -2907,9 +2844,9 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, or blank (including Unicode spaces and
      *         control characters, rejected up front with the same {@code 'expr' cannot be null or empty or blank} message
      *         as {@code Criteria.Builder.where(String)}), if {@code expr} contains only SQL comments, an unterminated
-     *         block comment or an ambiguous MyBatis {@code #{...}} marker (see {@link Filters}), or if {@code expr} begins with a SQL clause keyword (for example {@code WHERE},
-     *         {@code ORDER BY}, {@code LEFT [OUTER] JOIN}, {@code UNION}) or an {@code ON}/{@code USING} connector,
-     *         which cannot be nested inside a clause
+     *         block comment or an ambiguous MyBatis {@code #{...}} marker (see {@link Filters}), or if {@code expr}
+     *         begins with a SQL clause keyword (for example {@code WHERE}, {@code ORDER BY}, {@code LEFT [OUTER] JOIN},
+     *         {@code UNION}) or an {@code ON}/{@code USING} connector, which cannot be nested inside a clause
      */
     public static Where where(final String expr) {
         return new Where(checkedClauseExpression(expr));
@@ -2926,7 +2863,10 @@ public final class Filters {
     /**
      * Creates a {@link GroupBy} clause with ascending order for a single property.
      *
-     * <p><b>Portability note:</b> Directional {@code GROUP BY col ASC/DESC} is non-standard SQL (removed in MySQL 8.0
+     * <p>The direction is appended once, after the whole text: {@code "a, b"} renders {@code a, b ASC}. Pass the columns
+     * separately to give each one a direction.</p>
+     *
+     * <p><b>Portability note:</b> Directional {@code GROUP BY col ASC/DESC} is non-standard SQL (removed in MySQL 8.0.13
      * and unsupported in PostgreSQL, Oracle, SQL Server, SQLite, and DB2); prefer {@link #groupBy(String...)} combined
      * with {@link #orderByAsc(String)} for portable queries.</p>
      *
@@ -2938,8 +2878,7 @@ public final class Filters {
      *
      * @param propOrColumnName the property/column name to group by ascending
      * @return a {@link GroupBy} clause
-     * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, or comment-only,
-     *                                  or contains an unterminated block comment or an empty comma-separated item at the top level
+     * @throws IllegalArgumentException if {@code propOrColumnName} is invalid, as described by {@link #groupBy(String...)}
      */
     public static GroupBy groupByAsc(final String propOrColumnName) {
         return new GroupBy(propOrColumnName, SortDirection.ASC);
@@ -2956,15 +2895,10 @@ public final class Filters {
      *
      * @param propNames the property/column names to group by ascending
      * @return a {@link GroupBy} clause
-     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty,
-     *                                  if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
-     *                                  block comment or an empty comma-separated item at the top level,
-     *                                  or if names repeat after stripping surrounding whitespace and control padding
+     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or if a name is invalid or repeated,
+     *                                  as described by {@link #groupBy(String...)}
      */
     public static GroupBy groupByAsc(final String... propNames) {
-        if (propNames != null && propNames.length == 1) {
-            return new GroupBy(propNames[0], SortDirection.ASC);
-        }
         return new GroupBy(propNames == null ? Collections.emptyList() : Arrays.asList(propNames), SortDirection.ASC);
     }
 
@@ -2980,10 +2914,8 @@ public final class Filters {
      *
      * @param propNames collection of property/column names to group by ascending
      * @return a {@link GroupBy} clause
-     * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields no elements,
-     *                                  if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
-     *                                  block comment or an empty comma-separated item at the top level,
-     *                                  or if names repeat after stripping surrounding whitespace and control padding
+     * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields no elements, or if a name is
+     *                                  invalid or repeated, as described by {@link #groupBy(String...)}
      */
     public static GroupBy groupByAsc(final Collection<String> propNames) {
         return new GroupBy(propNames, SortDirection.ASC);
@@ -2992,7 +2924,10 @@ public final class Filters {
     /**
      * Creates a {@link GroupBy} clause with descending order for a single property.
      *
-     * <p><b>Portability note:</b> Directional {@code GROUP BY col ASC/DESC} is non-standard SQL (removed in MySQL 8.0
+     * <p>The direction is appended once, after the whole text: {@code "a, b"} renders {@code a, b DESC}. Pass the columns
+     * separately to give each one a direction.</p>
+     *
+     * <p><b>Portability note:</b> Directional {@code GROUP BY col ASC/DESC} is non-standard SQL (removed in MySQL 8.0.13
      * and unsupported in PostgreSQL, Oracle, SQL Server, SQLite, and DB2); prefer {@link #groupBy(String...)} combined
      * with {@link #orderByDesc(String)} for portable queries.</p>
      *
@@ -3004,8 +2939,7 @@ public final class Filters {
      *
      * @param propOrColumnName the property/column name to group by descending
      * @return a {@link GroupBy} clause
-     * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, or comment-only,
-     *                                  or contains an unterminated block comment or an empty comma-separated item at the top level
+     * @throws IllegalArgumentException if {@code propOrColumnName} is invalid, as described by {@link #groupBy(String...)}
      */
     public static GroupBy groupByDesc(final String propOrColumnName) {
         return new GroupBy(propOrColumnName, SortDirection.DESC);
@@ -3022,15 +2956,10 @@ public final class Filters {
      *
      * @param propNames the property/column names to group by descending
      * @return a {@link GroupBy} clause
-     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty,
-     *                                  if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
-     *                                  block comment or an empty comma-separated item at the top level,
-     *                                  or if names repeat after stripping surrounding whitespace and control padding
+     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or if a name is invalid or repeated,
+     *                                  as described by {@link #groupBy(String...)}
      */
     public static GroupBy groupByDesc(final String... propNames) {
-        if (propNames != null && propNames.length == 1) {
-            return new GroupBy(propNames[0], SortDirection.DESC);
-        }
         return new GroupBy(propNames == null ? Collections.emptyList() : Arrays.asList(propNames), SortDirection.DESC);
     }
 
@@ -3046,10 +2975,8 @@ public final class Filters {
      *
      * @param propNames collection of property/column names to group by descending
      * @return a {@link GroupBy} clause
-     * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields no elements,
-     *                                  if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
-     *                                  block comment or an empty comma-separated item at the top level,
-     *                                  or if names repeat after stripping surrounding whitespace and control padding
+     * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields no elements, or if a name is
+     *                                  invalid or repeated, as described by {@link #groupBy(String...)}
      */
     public static GroupBy groupByDesc(final Collection<String> propNames) {
         return new GroupBy(propNames, SortDirection.DESC);
@@ -3068,10 +2995,13 @@ public final class Filters {
      *
      * @param propNames the property/column names to group by
      * @return a {@link GroupBy} clause
-     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty,
-     *                                  if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
-     *                                  block comment or an empty comma-separated item at the top level,
-     *                                  or if names repeat after stripping surrounding whitespace and control padding
+     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or if a name is {@code null}, blank or
+     *                                  comment-only, begins with a SQL clause or join connector, contains an unterminated
+     *                                  block comment, an ambiguous MyBatis {@code #{...}} marker (see {@link Filters}), a
+     *                                  MySQL executable comment hiding a delimiter or an empty top-level comma-separated
+     *                                  item, or repeats another name (compared case-sensitively after stripping surrounding
+     *                                  whitespace and control padding). A bare keyword that names a column, such as
+     *                                  {@code "limit"}, is accepted
      */
     public static GroupBy groupBy(final String... propNames) {
         return new GroupBy(propNames);
@@ -3092,10 +3022,8 @@ public final class Filters {
      *
      * @param propNames collection of property/column names to group by
      * @return a {@link GroupBy} clause
-     * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields no elements,
-     *                                  if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
-     *                                  block comment or an empty comma-separated item at the top level,
-     *                                  or if names repeat after stripping surrounding whitespace and control padding
+     * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields no elements, or if a name is
+     *                                  invalid or repeated, as described by {@link #groupBy(String...)}
      */
     public static GroupBy groupBy(final Collection<String> propNames) {
         return new GroupBy(propNames);
@@ -3113,11 +3041,9 @@ public final class Filters {
      * @param propNames collection of property/column names to group by
      * @param direction the sort direction ({@code ASC} or {@code DESC})
      * @return a {@link GroupBy} clause
-     * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields no elements,
-     *                                  if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
-     *                                  block comment or an empty comma-separated item at the top level,
-     *                                  if names repeat after stripping surrounding whitespace and control padding,
-     *                                  or if {@code direction} is {@code null}
+     * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields no elements, if a name is
+     *                                  invalid or repeated, as described by {@link #groupBy(String...)}, or if
+     *                                  {@code direction} is {@code null}
      */
     public static GroupBy groupBy(final Collection<String> propNames, final SortDirection direction) {
         return new GroupBy(propNames, direction);
@@ -3125,6 +3051,9 @@ public final class Filters {
 
     /**
      * Creates a {@link GroupBy} clause with a single property and sort direction.
+     *
+     * <p>The direction is appended once, after the whole text: {@code "a, b"} renders {@code a, b DESC}. Pass the columns
+     * separately to give each one a direction.</p>
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -3135,9 +3064,8 @@ public final class Filters {
      * @param propName the property/column name to group by
      * @param direction the sort direction ({@code ASC} or {@code DESC})
      * @return a {@link GroupBy} clause
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, or comment-only,
-     *                                  if it contains an unterminated block comment or an empty comma-separated item at the top level,
-     *                                  or if {@code direction} is {@code null}
+     * @throws IllegalArgumentException if {@code propName} is invalid, as described by {@link #groupBy(String...)}, or if
+     *                                  {@code direction} is {@code null}
      */
     public static GroupBy groupBy(final String propName, final SortDirection direction) {
         return new GroupBy(propName, direction);
@@ -3157,11 +3085,8 @@ public final class Filters {
      * @param propName2 second property name
      * @param direction2 second property sort direction
      * @return a {@link GroupBy} clause
-     * @throws IllegalArgumentException if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
-     *                                  block comment or an empty comma-separated item at the top level,
-     *                                  if a direction is {@code null}, or if names repeat after stripping surrounding whitespace
-     *                                  and control padding. Pairs are checked in signature order before comparing names
-     *                                  case-sensitively (for example, {@code "a"} and {@code " a"} match)
+     * @throws IllegalArgumentException if a name is invalid or repeated, as described by {@link #groupBy(String...)}, or if
+     *                                  a direction is {@code null}. Pairs are checked in signature order
      */
     public static GroupBy groupBy(final String propName1, final SortDirection direction1, final String propName2, final SortDirection direction2) {
         return GroupBy.of(propName1, direction1, propName2, direction2);
@@ -3183,11 +3108,8 @@ public final class Filters {
      * @param propName3 third property name
      * @param direction3 third property sort direction
      * @return a {@link GroupBy} clause
-     * @throws IllegalArgumentException if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
-     *                                  block comment or an empty comma-separated item at the top level,
-     *                                  if a direction is {@code null}, or if names repeat after stripping surrounding whitespace
-     *                                  and control padding. Pairs are checked in signature order before comparing names
-     *                                  case-sensitively (for example, {@code "a"} and {@code " a"} match)
+     * @throws IllegalArgumentException if a name is invalid or repeated, as described by {@link #groupBy(String...)}, or if
+     *                                  a direction is {@code null}. Pairs are checked in signature order
      */
     public static GroupBy groupBy(final String propName1, final SortDirection direction1, final String propName2, final SortDirection direction2,
             final String propName3, final SortDirection direction3) {
@@ -3209,11 +3131,9 @@ public final class Filters {
      *
      * @param groupings map of property names to sort directions (should be a {@link java.util.LinkedHashMap} to preserve order)
      * @return a {@link GroupBy} clause
-     * @throws IllegalArgumentException if {@code groupings} is {@code null}, yields no entries, or contains a null entry or direction,
-     *                                  if a key is {@code null}, empty, blank, or comment-only, or contains an unterminated
-     *                                  block comment or an empty comma-separated item at the top level,
-     *                                  or if keys match after stripping surrounding whitespace and control padding
-     *                                  (such as {@code "a"} and {@code " a"})
+     * @throws IllegalArgumentException if {@code groupings} is {@code null}, yields no entries, or contains a null entry or
+     *                                  direction, or if a key is an invalid name or repeats another key, as described by
+     *                                  {@link #groupBy(String...)}
      */
     public static GroupBy groupBy(final Map<String, SortDirection> groupings) {
         return new GroupBy(groupings);
@@ -3282,9 +3202,9 @@ public final class Filters {
      * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, or blank (including Unicode spaces and
      *         control characters, rejected up front with the same {@code 'expr' cannot be null or empty or blank} message
      *         as {@code Criteria.Builder.having(String)}), if {@code expr} contains only SQL comments, an unterminated
-     *         block comment or an ambiguous MyBatis {@code #{...}} marker (see {@link Filters}), or if {@code expr} begins with a SQL clause keyword (for example {@code WHERE},
-     *         {@code ORDER BY}, {@code LEFT [OUTER] JOIN}, {@code UNION}) or an {@code ON}/{@code USING} connector,
-     *         which cannot be nested inside a clause
+     *         block comment or an ambiguous MyBatis {@code #{...}} marker (see {@link Filters}), or if {@code expr}
+     *         begins with a SQL clause keyword (for example {@code WHERE}, {@code ORDER BY}, {@code LEFT [OUTER] JOIN},
+     *         {@code UNION}) or an {@code ON}/{@code USING} connector, which cannot be nested inside a clause
      */
     public static Having having(final String expr) {
         return new Having(checkedClauseExpression(expr));
@@ -3292,6 +3212,9 @@ public final class Filters {
 
     /**
      * Creates an {@link OrderBy} clause with ascending order for a single property.
+     *
+     * <p>The direction is appended once, after the whole text: {@code "a, b"} renders {@code a, b ASC}. Pass the columns
+     * separately to sort by each one in that direction.</p>
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -3301,8 +3224,7 @@ public final class Filters {
      *
      * @param propOrColumnName the property/column name to order by ascending
      * @return an {@link OrderBy} clause
-     * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, or comment-only,
-     *                                  or contains an unterminated block comment or an empty comma-separated item at the top level
+     * @throws IllegalArgumentException if {@code propOrColumnName} is invalid, as described by {@link #orderBy(String...)}
      */
     public static OrderBy orderByAsc(final String propOrColumnName) {
         return new OrderBy(propOrColumnName, SortDirection.ASC);
@@ -3319,15 +3241,10 @@ public final class Filters {
      *
      * @param propNames the property/column names to order by ascending
      * @return an {@link OrderBy} clause
-     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty,
-     *                                  if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
-     *                                  block comment or an empty comma-separated item at the top level,
-     *                                  or if names repeat after stripping surrounding whitespace and control padding
+     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or if a name is invalid or repeated,
+     *                                  as described by {@link #orderBy(String...)}
      */
     public static OrderBy orderByAsc(final String... propNames) {
-        if (propNames != null && propNames.length == 1) {
-            return new OrderBy(propNames[0], SortDirection.ASC);
-        }
         return new OrderBy(propNames == null ? Collections.emptyList() : Arrays.asList(propNames), SortDirection.ASC);
     }
 
@@ -3343,10 +3260,8 @@ public final class Filters {
      *
      * @param propNames collection of property/column names to order by ascending
      * @return an {@link OrderBy} clause
-     * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields no elements,
-     *                                  if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
-     *                                  block comment or an empty comma-separated item at the top level,
-     *                                  or if names repeat after stripping surrounding whitespace and control padding
+     * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields no elements, or if a name is
+     *                                  invalid or repeated, as described by {@link #orderBy(String...)}
      */
     public static OrderBy orderByAsc(final Collection<String> propNames) {
         return new OrderBy(propNames, SortDirection.ASC);
@@ -3354,6 +3269,9 @@ public final class Filters {
 
     /**
      * Creates an {@link OrderBy} clause with descending order for a single property.
+     *
+     * <p>The direction is appended once, after the whole text: {@code "a, b"} renders {@code a, b DESC}, which sorts by
+     * {@code a} ascending. Pass the columns separately to sort by each one in that direction.</p>
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -3363,8 +3281,7 @@ public final class Filters {
      *
      * @param propOrColumnName the property/column name to order by descending
      * @return an {@link OrderBy} clause
-     * @throws IllegalArgumentException if {@code propOrColumnName} is {@code null}, empty, blank, or comment-only,
-     *                                  or contains an unterminated block comment or an empty comma-separated item at the top level
+     * @throws IllegalArgumentException if {@code propOrColumnName} is invalid, as described by {@link #orderBy(String...)}
      */
     public static OrderBy orderByDesc(final String propOrColumnName) {
         return new OrderBy(propOrColumnName, SortDirection.DESC);
@@ -3381,15 +3298,10 @@ public final class Filters {
      *
      * @param propNames the property/column names to order by descending
      * @return an {@link OrderBy} clause
-     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty,
-     *                                  if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
-     *                                  block comment or an empty comma-separated item at the top level,
-     *                                  or if names repeat after stripping surrounding whitespace and control padding
+     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or if a name is invalid or repeated,
+     *                                  as described by {@link #orderBy(String...)}
      */
     public static OrderBy orderByDesc(final String... propNames) {
-        if (propNames != null && propNames.length == 1) {
-            return new OrderBy(propNames[0], SortDirection.DESC);
-        }
         return new OrderBy(propNames == null ? Collections.emptyList() : Arrays.asList(propNames), SortDirection.DESC);
     }
 
@@ -3405,10 +3317,8 @@ public final class Filters {
      *
      * @param propNames collection of property/column names to order by descending
      * @return an {@link OrderBy} clause
-     * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields no elements,
-     *                                  if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
-     *                                  block comment or an empty comma-separated item at the top level,
-     *                                  or if names repeat after stripping surrounding whitespace and control padding
+     * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields no elements, or if a name is
+     *                                  invalid or repeated, as described by {@link #orderBy(String...)}
      */
     public static OrderBy orderByDesc(final Collection<String> propNames) {
         return new OrderBy(propNames, SortDirection.DESC);
@@ -3426,10 +3336,13 @@ public final class Filters {
      *
      * @param propNames the property/column names to order by
      * @return an {@link OrderBy} clause
-     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty,
-     *                                  if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
-     *                                  block comment or an empty comma-separated item at the top level,
-     *                                  or if names repeat after stripping surrounding whitespace and control padding
+     * @throws IllegalArgumentException if {@code propNames} is {@code null} or empty, or if a name is {@code null}, blank or
+     *                                  comment-only, begins with a SQL clause or join connector, contains an unterminated
+     *                                  block comment, an ambiguous MyBatis {@code #{...}} marker (see {@link Filters}), a
+     *                                  MySQL executable comment hiding a delimiter or an empty top-level comma-separated
+     *                                  item, or repeats another name (compared case-sensitively after stripping surrounding
+     *                                  whitespace and control padding). A bare keyword that names a column, such as
+     *                                  {@code "limit"}, is accepted
      */
     public static OrderBy orderBy(final String... propNames) {
         return new OrderBy(propNames);
@@ -3451,10 +3364,8 @@ public final class Filters {
      *
      * @param propNames collection of property/column names to order by
      * @return an {@link OrderBy} clause
-     * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields no elements,
-     *                                  if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
-     *                                  block comment or an empty comma-separated item at the top level,
-     *                                  or if names repeat after stripping surrounding whitespace and control padding
+     * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields no elements, or if a name is
+     *                                  invalid or repeated, as described by {@link #orderBy(String...)}
      */
     public static OrderBy orderBy(final Collection<String> propNames) {
         return new OrderBy(propNames);
@@ -3472,11 +3383,9 @@ public final class Filters {
      * @param propNames collection of property/column names to order by
      * @param direction the sort direction ({@code ASC} or {@code DESC})
      * @return an {@link OrderBy} clause
-     * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields no elements,
-     *                                  if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
-     *                                  block comment or an empty comma-separated item at the top level,
-     *                                  if names repeat after stripping surrounding whitespace and control padding,
-     *                                  or if {@code direction} is {@code null}
+     * @throws IllegalArgumentException if {@code propNames} is {@code null}, empty, or yields no elements, if a name is
+     *                                  invalid or repeated, as described by {@link #orderBy(String...)}, or if
+     *                                  {@code direction} is {@code null}
      */
     public static OrderBy orderBy(final Collection<String> propNames, final SortDirection direction) {
         return new OrderBy(propNames, direction);
@@ -3484,6 +3393,9 @@ public final class Filters {
 
     /**
      * Creates an {@link OrderBy} clause with a single property and sort direction.
+     *
+     * <p>The direction is appended once, after the whole text: {@code "a, b"} renders {@code a, b DESC}, which sorts by
+     * {@code a} ascending. Pass the columns separately to sort by each one in that direction.</p>
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -3494,9 +3406,8 @@ public final class Filters {
      * @param propName the property/column name to order by
      * @param direction the sort direction ({@code ASC} or {@code DESC})
      * @return an {@link OrderBy} clause
-     * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, or comment-only,
-     *                                  if it contains an unterminated block comment or an empty comma-separated item at the top level,
-     *                                  or if {@code direction} is {@code null}
+     * @throws IllegalArgumentException if {@code propName} is invalid, as described by {@link #orderBy(String...)}, or if
+     *                                  {@code direction} is {@code null}
      */
     public static OrderBy orderBy(final String propName, final SortDirection direction) {
         return new OrderBy(propName, direction);
@@ -3516,11 +3427,8 @@ public final class Filters {
      * @param propName2 second property name
      * @param direction2 second property sort direction
      * @return an {@link OrderBy} clause
-     * @throws IllegalArgumentException if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
-     *                                  block comment or an empty comma-separated item at the top level,
-     *                                  if a direction is {@code null}, or if names repeat after stripping surrounding whitespace
-     *                                  and control padding. Pairs are checked in signature order before comparing names
-     *                                  case-sensitively (for example, {@code "a"} and {@code " a"} match)
+     * @throws IllegalArgumentException if a name is invalid or repeated, as described by {@link #orderBy(String...)}, or if
+     *                                  a direction is {@code null}. Pairs are checked in signature order
      */
     public static OrderBy orderBy(final String propName1, final SortDirection direction1, final String propName2, final SortDirection direction2) {
         return OrderBy.of(propName1, direction1, propName2, direction2);
@@ -3542,11 +3450,8 @@ public final class Filters {
      * @param propName3 third property name
      * @param direction3 third property sort direction
      * @return an {@link OrderBy} clause
-     * @throws IllegalArgumentException if a name is {@code null}, empty, blank, or comment-only, or contains an unterminated
-     *                                  block comment or an empty comma-separated item at the top level,
-     *                                  if a direction is {@code null}, or if names repeat after stripping surrounding whitespace
-     *                                  and control padding. Pairs are checked in signature order before comparing names
-     *                                  case-sensitively (for example, {@code "a"} and {@code " a"} match)
+     * @throws IllegalArgumentException if a name is invalid or repeated, as described by {@link #orderBy(String...)}, or if
+     *                                  a direction is {@code null}. Pairs are checked in signature order
      */
     public static OrderBy orderBy(final String propName1, final SortDirection direction1, final String propName2, final SortDirection direction2,
             final String propName3, final SortDirection direction3) {
@@ -3569,11 +3474,9 @@ public final class Filters {
      *
      * @param orders map of property names to sort directions (should be a {@link java.util.LinkedHashMap} to preserve order)
      * @return an {@link OrderBy} clause
-     * @throws IllegalArgumentException if {@code orders} is {@code null}, yields no entries, or contains a null entry or direction,
-     *                                  if a key is {@code null}, empty, blank, or comment-only, or contains an unterminated
-     *                                  block comment or an empty comma-separated item at the top level,
-     *                                  or if keys match after stripping surrounding whitespace and control padding
-     *                                  (such as {@code "a"} and {@code " a"})
+     * @throws IllegalArgumentException if {@code orders} is {@code null}, yields no entries, or contains a null entry or
+     *                                  direction, or if a key is an invalid name or repeats another key, as described by
+     *                                  {@link #orderBy(String...)}
      */
     public static OrderBy orderBy(final Map<String, SortDirection> orders) {
         return new OrderBy(orders);
@@ -3621,7 +3524,7 @@ public final class Filters {
      * @throws IllegalArgumentException if the condition is null, uninitialized or includes a nested
      *         clause, criteria, join connector, standalone subquery or standalone quantified operand.
      *         A raw predicate must contain SQL tokens and cannot start with a clause or join connector
-     *         or contain an unterminated block comment
+     *         or contain an unterminated block comment or an ambiguous MyBatis {@code #{...}} marker (see {@link Filters})
      */
     public static On on(final Condition condition) {
         return new On(condition);
@@ -3644,10 +3547,10 @@ public final class Filters {
      * @return an {@link On} clause
      * @throws IllegalArgumentException if {@code expr} is {@code null}, empty, or blank (including Unicode spaces and
      *         control characters, rejected up front with the same {@code 'expr' cannot be null or empty or blank} message
-     *         as {@link #where(String)}), if {@code expr} contains only SQL comments or an unterminated block comment,
-     *         or if {@code expr} begins with a SQL clause keyword (for example {@code WHERE}, {@code ORDER BY},
-     *         {@code LEFT [OUTER] JOIN}, {@code UNION}) or an {@code ON}/{@code USING} connector, which is not a
-     *         predicate and cannot be used as a join condition
+     *         as {@link #where(String)}), if {@code expr} contains only SQL comments, an unterminated block comment
+     *         or an ambiguous MyBatis {@code #{...}} marker (see {@link Filters}), or if {@code expr} begins with a SQL
+     *         clause keyword (for example {@code WHERE}, {@code ORDER BY}, {@code LEFT [OUTER] JOIN}, {@code UNION}) or an
+     *         {@code ON}/{@code USING} connector, which is not a predicate and cannot be used as a join condition
      */
     public static On on(final String expr) {
         return new On(checkedClauseExpression(expr));
@@ -3670,8 +3573,9 @@ public final class Filters {
      * @param leftPropName the first column name
      * @param rightPropName the second column name to join with
      * @return an {@link On} clause
-     * @throws IllegalArgumentException if either column name is null, blank, comment-only or contains an
-     *         unterminated block comment, or if {@code rightPropName} begins a SQL clause or join connector
+     * @throws IllegalArgumentException if either column name is null, blank or comment-only, contains an
+     *         unterminated block comment or an ambiguous MyBatis {@code #{...}} marker (see {@link Filters}), or begins
+     *         with a SQL clause or join connector
      */
     public static On on(final String leftPropName, final String rightPropName) {
         return new On(leftPropName, rightPropName);
@@ -3695,9 +3599,8 @@ public final class Filters {
      * @param propNamePairs map of column name pairs for joining (should be a
      *                     {@link java.util.LinkedHashMap} to preserve order; must not be {@code null} or empty)
      * @return an {@link On} clause
-     * @throws IllegalArgumentException if the map is null or empty, an entry is null, either name is
-     *         null, blank, comment-only or contains an unterminated block comment, or a right-hand
-     *         name begins a SQL clause or join connector
+     * @throws IllegalArgumentException if the map is null or empty, an entry is null, or either name of a
+     *         pair is invalid as described by {@link #on(String, String)}
      */
     public static On on(final Map<String, String> propNamePairs) {
         return new On(propNamePairs);
@@ -3764,13 +3667,16 @@ public final class Filters {
      *                      prefix, an {@link On}/{@link Using} supplies its own keyword — use {@link #crossJoin(String)} /
      *                      {@link #naturalJoin(String)} for a join without an explicit condition
      * @return a {@link Join} clause
-     * @throws IllegalArgumentException if {@code joinEntity} is {@code null}, empty, blank, or comment-only, contains an unterminated block comment,
-     *                                  or contains a top-level {@code ON}/{@code USING} connector; if {@code joinCondition} is {@code null};
-     *                                  or if {@code joinCondition} is or contains a
-     *                                  {@link com.landawn.abacus.query.condition.Criteria Criteria}, a null operator, a SQL clause,
-     *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING}, a nested ON/USING
-     *                                  connector, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone
-     *                                  {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
+     * @throws IllegalArgumentException if {@code joinEntity} is {@code null}, empty, blank, or comment-only, contains an
+     *                                  unterminated block comment, or contains a top-level {@code ON}/{@code USING}
+     *                                  connector; if {@code joinCondition} is {@code null}; or if {@code joinCondition} is
+     *                                  or contains a {@link com.landawn.abacus.query.condition.Criteria Criteria}, a null
+     *                                  operator, a SQL clause, an {@link SqlExpression} whose text begins with {@code ON} or
+     *                                  {@code USING}, a nested ON/USING connector, an {@code ANY}/{@code ALL}/{@code SOME}
+     *                                  quantified-subquery operand (a comparison wrapping one, such as
+     *                                  {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery}, or a
+     *                                  {@link SqlExpression} with no SQL tokens, an unterminated block comment or an
+     *                                  ambiguous MyBatis {@code #{...}} marker (see {@link Filters})
      */
     public static Join join(final String joinEntity, final Condition joinCondition) {
         return new Join(joinEntity, joinCondition);
@@ -3791,13 +3697,17 @@ public final class Filters {
      *                      prefix, an {@link On}/{@link Using} supplies its own keyword — use {@link #crossJoin(String)} /
      *                      {@link #naturalJoin(String)} for a join without an explicit condition
      * @return a {@link Join} clause
-     * @throws IllegalArgumentException if {@code joinEntities} is {@code null} or empty, or contains {@code null}, empty, blank, or comment-only elements, an element
-     *                                  containing an unterminated block comment, or an element containing a top-level {@code ON}/{@code USING} connector;
-     *                                  if {@code joinCondition} is {@code null}; or if {@code joinCondition} is or contains a
-     *                                  {@link com.landawn.abacus.query.condition.Criteria Criteria}, a null operator, a SQL clause,
-     *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING}, a nested ON/USING
-     *                                  connector, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone
-     *                                  {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
+     * @throws IllegalArgumentException if {@code joinEntities} is {@code null} or empty, or contains {@code null}, empty,
+     *                                  blank, or comment-only elements, an element containing an unterminated block comment,
+     *                                  or an element containing a top-level {@code ON}/{@code USING} connector; if
+     *                                  {@code joinCondition} is {@code null}; or if {@code joinCondition} is or contains a
+     *                                  {@link com.landawn.abacus.query.condition.Criteria Criteria}, a null operator, a SQL
+     *                                  clause, an {@link SqlExpression} whose text begins with {@code ON} or {@code USING},
+     *                                  a nested ON/USING connector, an {@code ANY}/{@code ALL}/{@code SOME}
+     *                                  quantified-subquery operand (a comparison wrapping one, such as
+     *                                  {@code a = ANY (subquery)}, is accepted), a standalone {@link SubQuery}, or a
+     *                                  {@link SqlExpression} with no SQL tokens, an unterminated block comment or an
+     *                                  ambiguous MyBatis {@code #{...}} marker (see {@link Filters})
      */
     public static Join join(final Collection<String> joinEntities, final Condition joinCondition) {
         return new Join(joinEntities, joinCondition);
@@ -3818,13 +3728,8 @@ public final class Filters {
      *                      prefix, an {@link On}/{@link Using} supplies its own keyword — use {@link #crossJoin(String)} /
      *                      {@link #naturalJoin(String)} for a join without an explicit condition
      * @return a {@link LeftJoin} clause
-     * @throws IllegalArgumentException if {@code joinEntity} is {@code null}, empty, blank, or comment-only, contains an unterminated block comment,
-     *                                  or contains a top-level {@code ON}/{@code USING} connector; if {@code joinCondition} is {@code null};
-     *                                  or if {@code joinCondition} is or contains a
-     *                                  {@link com.landawn.abacus.query.condition.Criteria Criteria}, a null operator, a SQL clause,
-     *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING}, a nested ON/USING
-     *                                  connector, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone
-     *                                  {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
+     * @throws IllegalArgumentException if the entity or the join condition is invalid, as described by
+     *                                  {@link #join(String, Condition)}
      */
     public static LeftJoin leftJoin(final String joinEntity, final Condition joinCondition) {
         return new LeftJoin(joinEntity, joinCondition);
@@ -3845,13 +3750,8 @@ public final class Filters {
      *                      prefix, an {@link On}/{@link Using} supplies its own keyword — use {@link #crossJoin(String)} /
      *                      {@link #naturalJoin(String)} for a join without an explicit condition
      * @return a {@link LeftJoin} clause
-     * @throws IllegalArgumentException if {@code joinEntities} is {@code null} or empty, or contains {@code null}, empty, blank, or comment-only elements, an element
-     *                                  containing an unterminated block comment, or an element containing a top-level {@code ON}/{@code USING} connector;
-     *                                  if {@code joinCondition} is {@code null}; or if {@code joinCondition} is or contains a
-     *                                  {@link com.landawn.abacus.query.condition.Criteria Criteria}, a null operator, a SQL clause,
-     *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING}, a nested ON/USING
-     *                                  connector, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone
-     *                                  {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
+     * @throws IllegalArgumentException if {@code joinEntities} is {@code null} or empty, or if an entity or the join condition is
+     *                                  invalid, as described by {@link #join(Collection, Condition)}
      */
     public static LeftJoin leftJoin(final Collection<String> joinEntities, final Condition joinCondition) {
         return new LeftJoin(joinEntities, joinCondition);
@@ -3872,13 +3772,8 @@ public final class Filters {
      *                      prefix, an {@link On}/{@link Using} supplies its own keyword — use {@link #crossJoin(String)} /
      *                      {@link #naturalJoin(String)} for a join without an explicit condition
      * @return a {@link RightJoin} clause
-     * @throws IllegalArgumentException if {@code joinEntity} is {@code null}, empty, blank, or comment-only, contains an unterminated block comment,
-     *                                  or contains a top-level {@code ON}/{@code USING} connector; if {@code joinCondition} is {@code null};
-     *                                  or if {@code joinCondition} is or contains a
-     *                                  {@link com.landawn.abacus.query.condition.Criteria Criteria}, a null operator, a SQL clause,
-     *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING}, a nested ON/USING
-     *                                  connector, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone
-     *                                  {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
+     * @throws IllegalArgumentException if the entity or the join condition is invalid, as described by
+     *                                  {@link #join(String, Condition)}
      */
     public static RightJoin rightJoin(final String joinEntity, final Condition joinCondition) {
         return new RightJoin(joinEntity, joinCondition);
@@ -3899,13 +3794,8 @@ public final class Filters {
      *                      prefix, an {@link On}/{@link Using} supplies its own keyword — use {@link #crossJoin(String)} /
      *                      {@link #naturalJoin(String)} for a join without an explicit condition
      * @return a {@link RightJoin} clause
-     * @throws IllegalArgumentException if {@code joinEntities} is {@code null} or empty, or contains {@code null}, empty, blank, or comment-only elements, an element
-     *                                  containing an unterminated block comment, or an element containing a top-level {@code ON}/{@code USING} connector;
-     *                                  if {@code joinCondition} is {@code null}; or if {@code joinCondition} is or contains a
-     *                                  {@link com.landawn.abacus.query.condition.Criteria Criteria}, a null operator, a SQL clause,
-     *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING}, a nested ON/USING
-     *                                  connector, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone
-     *                                  {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
+     * @throws IllegalArgumentException if {@code joinEntities} is {@code null} or empty, or if an entity or the join condition is
+     *                                  invalid, as described by {@link #join(Collection, Condition)}
      */
     public static RightJoin rightJoin(final Collection<String> joinEntities, final Condition joinCondition) {
         return new RightJoin(joinEntities, joinCondition);
@@ -3963,13 +3853,8 @@ public final class Filters {
      *                      prefix, an {@link On}/{@link Using} supplies its own keyword — use {@link #crossJoin(String)} /
      *                      {@link #naturalJoin(String)} for a join without an explicit condition
      * @return a {@link FullJoin} clause
-     * @throws IllegalArgumentException if {@code joinEntity} is {@code null}, empty, blank, or comment-only, contains an unterminated block comment,
-     *                                  or contains a top-level {@code ON}/{@code USING} connector; if {@code joinCondition} is {@code null};
-     *                                  or if {@code joinCondition} is or contains a
-     *                                  {@link com.landawn.abacus.query.condition.Criteria Criteria}, a null operator, a SQL clause,
-     *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING}, a nested ON/USING
-     *                                  connector, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone
-     *                                  {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
+     * @throws IllegalArgumentException if the entity or the join condition is invalid, as described by
+     *                                  {@link #join(String, Condition)}
      */
     public static FullJoin fullJoin(final String joinEntity, final Condition joinCondition) {
         return new FullJoin(joinEntity, joinCondition);
@@ -3990,13 +3875,8 @@ public final class Filters {
      *                      prefix, an {@link On}/{@link Using} supplies its own keyword — use {@link #crossJoin(String)} /
      *                      {@link #naturalJoin(String)} for a join without an explicit condition
      * @return a {@link FullJoin} clause
-     * @throws IllegalArgumentException if {@code joinEntities} is {@code null} or empty, or contains {@code null}, empty, blank, or comment-only elements, an element
-     *                                  containing an unterminated block comment, or an element containing a top-level {@code ON}/{@code USING} connector;
-     *                                  if {@code joinCondition} is {@code null}; or if {@code joinCondition} is or contains a
-     *                                  {@link com.landawn.abacus.query.condition.Criteria Criteria}, a null operator, a SQL clause,
-     *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING}, a nested ON/USING
-     *                                  connector, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone
-     *                                  {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
+     * @throws IllegalArgumentException if {@code joinEntities} is {@code null} or empty, or if an entity or the join condition is
+     *                                  invalid, as described by {@link #join(Collection, Condition)}
      */
     public static FullJoin fullJoin(final Collection<String> joinEntities, final Condition joinCondition) {
         return new FullJoin(joinEntities, joinCondition);
@@ -4017,13 +3897,8 @@ public final class Filters {
      *                      prefix, an {@link On}/{@link Using} supplies its own keyword — use {@link #crossJoin(String)} /
      *                      {@link #naturalJoin(String)} for a join without an explicit condition
      * @return an {@link InnerJoin} clause
-     * @throws IllegalArgumentException if {@code joinEntity} is {@code null}, empty, blank, or comment-only, contains an unterminated block comment,
-     *                                  or contains a top-level {@code ON}/{@code USING} connector; if {@code joinCondition} is {@code null};
-     *                                  or if {@code joinCondition} is or contains a
-     *                                  {@link com.landawn.abacus.query.condition.Criteria Criteria}, a null operator, a SQL clause,
-     *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING}, a nested ON/USING
-     *                                  connector, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone
-     *                                  {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
+     * @throws IllegalArgumentException if the entity or the join condition is invalid, as described by
+     *                                  {@link #join(String, Condition)}
      */
     public static InnerJoin innerJoin(final String joinEntity, final Condition joinCondition) {
         return new InnerJoin(joinEntity, joinCondition);
@@ -4044,13 +3919,8 @@ public final class Filters {
      *                      prefix, an {@link On}/{@link Using} supplies its own keyword — use {@link #crossJoin(String)} /
      *                      {@link #naturalJoin(String)} for a join without an explicit condition
      * @return an {@link InnerJoin} clause
-     * @throws IllegalArgumentException if {@code joinEntities} is {@code null} or empty, or contains {@code null}, empty, blank, or comment-only elements, an element
-     *                                  containing an unterminated block comment, or an element containing a top-level {@code ON}/{@code USING} connector;
-     *                                  if {@code joinCondition} is {@code null}; or if {@code joinCondition} is or contains a
-     *                                  {@link com.landawn.abacus.query.condition.Criteria Criteria}, a null operator, a SQL clause,
-     *                                  an {@link SqlExpression} whose text begins with {@code ON} or {@code USING}, a nested ON/USING
-     *                                  connector, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), a standalone
-     *                                  {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
+     * @throws IllegalArgumentException if {@code joinEntities} is {@code null} or empty, or if an entity or the join condition is
+     *                                  invalid, as described by {@link #join(Collection, Condition)}
      */
     public static InnerJoin innerJoin(final Collection<String> joinEntities, final Condition joinCondition) {
         return new InnerJoin(joinEntities, joinCondition);

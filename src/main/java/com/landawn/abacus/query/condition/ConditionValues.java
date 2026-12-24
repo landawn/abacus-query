@@ -47,11 +47,11 @@ final class ConditionValues {
     // The returned array holds the only boxed copy, including when a byte[] is explicitly
     // passed to a typed membership overload. Reflect only once for the length, never per element.
     static Object[] boxPrimitiveArray(final Object array, final String argumentName) {
-        if (array == null || !array.getClass().isArray() || array instanceof Object[]) {
-            throw new IllegalArgumentException(argumentName + " must be a non-null primitive array");
+        if (array != null && (!array.getClass().isArray() || array instanceof Object[])) {
+            throw new IllegalArgumentException(argumentName + " must be a primitive array");
         }
 
-        final int len = Array.getLength(array);
+        final int len = array == null ? 0 : Array.getLength(array);
         if (len == 0) {
             N.checkArgNotEmpty(N.EMPTY_OBJECT_ARRAY, argumentName);
         }
@@ -237,10 +237,6 @@ final class ConditionValues {
         }
     }
 
-    static boolean same(final Object left, final Object right, final int structuralDepth) {
-        return same(left, right, structuralDepth, false);
-    }
-
     static boolean same(final Object left, final Object right, final int structuralDepth, final boolean unshared) {
         if (left == right) {
             return true;
@@ -355,6 +351,7 @@ final class ConditionValues {
     // when met again: otherwise a shared sub-array would be compared once per path to it (exponential in depth).
     // Skipping is sound because any mismatch inside an entered pair already returns false for the whole comparison;
     // a pair can only be met again while still in progress through a cycle, which snapshots reject.
+    // When the left snapshot is unshared it holds each array once, so no pair can recur and nothing is remembered.
     private static boolean sameArrays(Object[] a, Object[] b, final boolean unshared) {
         if (a.length != b.length) {
             return false;
@@ -388,11 +385,13 @@ final class ConditionValues {
                 if (!(right instanceof final Object[] nestedRight) || nestedLeft.length != nestedRight.length) {
                     return false;
                 }
-                if (entered == null) {
-                    entered = new HashSet<>();
-                }
-                if (!entered.add(new IdentityPair(nestedLeft, nestedRight))) {
-                    continue;
+                if (!unshared) {
+                    if (entered == null) {
+                        entered = new HashSet<>();
+                    }
+                    if (!entered.add(new IdentityPair(nestedLeft, nestedRight))) {
+                        continue;
+                    }
                 }
                 if (index < a.length) {
                     parent = new Parent(a, b, index, parent);
@@ -404,7 +403,6 @@ final class ConditionValues {
                 if (left.getClass() != right.getClass()) {
                     return false;
                 }
-                // A pair cannot recur when the left snapshot contains each primitive leaf once.
                 if (!unshared && needsPrimitiveMemo(a, index, left, entered != null)) {
                     if (entered == null) {
                         entered = new HashSet<>();
@@ -422,10 +420,6 @@ final class ConditionValues {
         }
     }
 
-    static int hash(final Object value, final int structuralDepth) {
-        return hash(value, structuralDepth, false);
-    }
-
     static int hash(final Object value, final int structuralDepth, final boolean unshared) {
         if (structuralDepth > 0 && value instanceof final Collection<?> values) {
             int hash = 1;
@@ -439,6 +433,7 @@ final class ConditionValues {
 
     // Same value as Arrays.deepHashCode. Each nontrivial nested array's finished hash is memoized by identity, so a sub-array
     // shared by many slots of a snapshot DAG is hashed once instead of once per path to it (exponential in depth).
+    // An unshared snapshot holds each array once and needs no memo.
     private static int arrayHash(Object[] array, final boolean unshared) {
         record Parent(Object[] array, int next, int hash, Parent previous) {
         }
@@ -452,7 +447,9 @@ final class ConditionValues {
                 if (parent == null) {
                     return hash;
                 }
-                finished.put(array, hash);
+                if (!unshared) {
+                    finished.put(array, hash);
+                }
                 hash = 31 * parent.hash() + hash;
                 array = parent.array();
                 index = parent.next();
@@ -465,13 +462,15 @@ final class ConditionValues {
                 hash = 31 * hash + N.deepHashCode(value);
                 continue;
             }
-            if (finished == null) {
-                finished = new IdentityHashMap<>();
-            } else {
-                final Integer known = finished.get(value);
-                if (known != null) {
-                    hash = 31 * hash + known;
-                    continue;
+            if (!unshared) {
+                if (finished == null) {
+                    finished = new IdentityHashMap<>();
+                } else {
+                    final Integer known = finished.get(value);
+                    if (known != null) {
+                        hash = 31 * hash + known;
+                        continue;
+                    }
                 }
             }
             if (value instanceof final Object[] nested) {

@@ -845,6 +845,7 @@ public class DslTest extends TestBase {
             final String[] names = { "id", "email" };
             final SqlBuilder select = PSC.select(names);
             final SqlBuilder insert = PSC.insert(Arrays.asList(names));
+            assertEquals("SELECT count(*) FROM users", PSC.selectCountFrom("  users ").build().query());
             final SqlBuilder firstCount = PSC.selectCountFrom("users");
             final SqlBuilder secondCount = PSC.selectCountFrom("teams");
 
@@ -2264,8 +2265,8 @@ public class DslTest extends TestBase {
                     .query();
             assertTrue(sql.contains("FROM ACCOUNT acc"));
             assertFalse(sql.contains("debugInfo"));
-            // Table-alias prefix is stripped from the iBATIS placeholder identifier.
-            assertTrue(sql.contains("O.TOTAL > #{total}"));
+            // The alias keeps the spelling of its declaration, and its prefix is stripped from the iBATIS placeholder identifier.
+            assertTrue(sql.contains("o.TOTAL > #{total}"));
         }
 
         @Test

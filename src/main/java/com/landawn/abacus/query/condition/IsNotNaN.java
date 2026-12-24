@@ -77,13 +77,6 @@ package com.landawn.abacus.query.condition;
 public class IsNotNaN extends IsNot {
 
     /**
-     * Shared SqlExpression instance representing NAN.
-     * This constant mirrors {@link IsNaN#NAN} for symmetry, allowing code in this class
-     * to reference its own constant rather than reaching into the positive counterpart.
-     */
-    static final SqlExpression NAN = IsNaN.NAN;
-
-    /**
      * Default constructor for serialization frameworks like Kryo.
      * This constructor creates an uninitialized IsNotNaN instance and should not be used
      * directly in application code. It exists solely for serialization/deserialization purposes.
@@ -111,7 +104,7 @@ public class IsNotNaN extends IsNot {
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
      */
     public IsNotNaN(final String propName) {
-        super(propName, NAN, true);
+        super(propName, IsNaN.NAN, true);
     }
 
 }

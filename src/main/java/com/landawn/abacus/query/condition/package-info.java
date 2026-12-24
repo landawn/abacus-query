@@ -114,8 +114,8 @@
  * query components. Combine the predicates inside a single WHERE before wrapping them in a clause.
  * Junctions enforce this at construction time and reject clause conditions and
  * {@code Criteria} with {@link java.lang.IllegalArgumentException}. Quantified operands
- * ({@code All}, {@code Any}, {@code Some}) inherit the composition methods for type compatibility but
- * are rejected when composed directly.</p>
+ * ({@code All}, {@code Any}, {@code Some}) are not predicates: they have no composition methods and are
+ * rejected as operands of a junction. Use them as the right-hand side of a comparison.</p>
  *
  * <p>To accumulate filters, call {@link com.landawn.abacus.query.condition.Criteria.Builder#add(Condition)}
  * with each predicate. The builder combines the predicates with {@code AND}. Calling

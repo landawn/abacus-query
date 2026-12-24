@@ -462,8 +462,7 @@ public class JunctionTest extends TestBase {
             copy = left ? new And(copy, sibling) : new Or(sibling, copy);
             different = left ? new And(different, sibling) : new Or(sibling, different);
             final int listHash = left ? 31 * (31 + expectedHash) + sibling.hashCode() : 31 * (31 + sibling.hashCode()) + expectedHash;
-            final int value = 31 * (31 * 17 + first.operator().hashCode()) + listHash;
-            expectedHash = value == 0 ? 1 : value;
+            expectedHash = 31 * (31 * 17 + first.operator().hashCode()) + listHash;
         }
 
         assertEquals(first, copy);
@@ -1171,26 +1170,6 @@ public class JunctionTest extends TestBase {
 
             assertEquals(left, right);
             assertEquals(left.hashCode(), right.hashCode());
-        }
-
-        @Test
-        void testHashCollapsesAZeroSumToOne() {
-            int prefix = 17;
-            prefix = (prefix * 31) + Operator.AND.hashCode();
-            final int neededEqual = -(prefix * 31) - 31;
-            assertNotEquals(0, neededEqual);
-
-            final Equal equal = equalWithHash(neededEqual);
-            assertEquals(neededEqual, equal.hashCode());
-            assertEquals(1, new Junction(Operator.AND, equal).hashCode());
-        }
-
-        private static Equal equalWithHash(final int target) {
-            final String propName = "age";
-            int prefix = 17;
-            prefix = (prefix * 31) + propName.hashCode();
-            prefix = (prefix * 31) + Operator.EQUAL.hashCode();
-            return new Equal(propName, target - (prefix * 31));
         }
     }
 

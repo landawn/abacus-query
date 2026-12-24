@@ -153,9 +153,7 @@ public class Using extends Cell {
      *                    and individual names must not be {@code null}, empty, or blank. Names must be unqualified
      *                    (cannot contain a {@code .}) and must each be a single, optionally quoted, column name (cannot contain
      *                    {@code ,}, {@code (}, or {@code )}; an unquoted name also no inner whitespace or other non-identifier character
-     *                    such as {@code -}, and no numeric literal). Surrounding whitespace is allowed and kept: {@link #columnNames()}
-     *                    reports it, and {@link #toSql(NamingPolicy)} shows it as a single space; a query builder renders the bare
-     *                    name. Quoted names use {@code "..."}, {@code `...`} or
+     *                    such as {@code -}, and no numeric literal). Surrounding whitespace is removed. Quoted names use {@code "..."}, {@code `...`} or
      *                    {@code [...]}; a single-quoted {@code '...'} item is a string literal and is rejected.
      * @throws IllegalArgumentException if {@code columnNames} is {@code null}, empty, contains a {@code null}, empty,
      *                                  or blank entry, a qualified (dotted) column name, unquoted non-whitespace control characters,
@@ -210,9 +208,7 @@ public class Using extends Cell {
      *                    names must not be {@code null}, empty, or blank. Names must be unqualified
      *                    (cannot contain a {@code .}) and must each be a single, optionally quoted, column name (cannot contain
      *                    {@code ,}, {@code (}, or {@code )}; an unquoted name also no inner whitespace or other non-identifier character
-     *                    such as {@code -}, and no numeric literal). Surrounding whitespace is allowed and kept: {@link #columnNames()}
-     *                    reports it, and {@link #toSql(NamingPolicy)} shows it as a single space; a query builder renders the bare
-     *                    name. Quoted names use {@code "..."}, {@code `...`} or
+     *                    such as {@code -}, and no numeric literal). Surrounding whitespace is removed. Quoted names use {@code "..."}, {@code `...`} or
      *                    {@code [...]}; a single-quoted {@code '...'} item is a string literal and is rejected.
      *                    The collection is read once and snapshotted. Order matters for some databases; use a
      *                    {@code LinkedHashSet} or {@code List} to preserve insertion order.
@@ -251,7 +247,7 @@ public class Using extends Cell {
     /**
      * Returns the validated column names this USING clause joins on, in the order they were supplied.
      * The returned list contains the unqualified column names (no table prefixes) that were passed to
-     * the constructor, after validation. This is a convenient structured alternative to inspecting the
+     * the constructor, without surrounding whitespace. This is a convenient structured alternative to inspecting the
      * parenthesized column-list expression returned by {@link #condition()} (for example
      * {@code (company_id, branch_id)}; only rendering this {@code Using} itself ({@link #toString()},
      * {@link #toSql(NamingPolicy)}) adds the {@code USING} keyword).
@@ -306,72 +302,22 @@ public class Using extends Cell {
 
         final NamingPolicy effectiveNamingPolicy = namingPolicy == null ? NamingPolicy.NO_CHANGE : namingPolicy;
         final int size = columnNames.size();
-
-        if (size == 1) {
-            return Operator.USING.sqlToken() + " (" + renderUsingColumn(columnNames.get(0), effectiveNamingPolicy) + ")";
-        }
-
-        final long estimatedCapacity = Operator.USING.sqlToken().length() + 3L + size * 16L;
-        final StringBuilder sb = new StringBuilder(estimatedCapacity > Integer.MAX_VALUE - 8 ? 64 : (int) estimatedCapacity);
+        final StringBuilder sb = new StringBuilder(safeCapacity(size, 16, 64) + 8);
         sb.append(Operator.USING.sqlToken()).append(" (");
 
         for (int i = 0; i < size; i++) {
-            final String rendered = renderUsingColumn(columnNames.get(i), effectiveNamingPolicy);
-
             if (i > 0) {
-                // Avoid emitting ",  col" when the next column already kept a leading whitespace separator.
-                sb.append(rendered.startsWith(" ") ? "," : ", ");
+                sb.append(", ");
             }
 
-            sb.append(rendered);
+            final String name = columnNames.get(i);
+
+            // A delimited name is kept verbatim: tokenizing one such as "[?]]xY]" would convert part of its content.
+            sb.append(effectiveNamingPolicy == NamingPolicy.NO_CHANGE || isDelimiterStart(name.charAt(0)) ? name
+                    : SqlExpression.of(name).toSql(effectiveNamingPolicy));
         }
 
         return sb.append(')').toString();
-    }
-
-    private static String renderUsingColumn(final String columnName, final NamingPolicy namingPolicy) {
-        final int len = columnName.length();
-        if (namingPolicy == NamingPolicy.NO_CHANGE && !isSqlWhitespaceOrUnicodeSpace(columnName.charAt(0))
-                && !isSqlWhitespaceOrUnicodeSpace(columnName.charAt(len - 1))) {
-            return columnName;
-        }
-
-        if (len < 64 && SqlExpression.isSimpleIdentifier(columnName)) {
-            if (!SqlExpression.isIdentifierStart(columnName.charAt(0)) || SqlExpression.isSqlKeyword(columnName)) {
-                return columnName;
-            }
-
-            return QueryUtil.convertIdentifier(columnName, namingPolicy);
-        }
-
-        int start = 0;
-        int end = len;
-        while (start < end && isSqlWhitespaceOrUnicodeSpace(columnName.charAt(start))) {
-            start++;
-        }
-        while (end > start && isSqlWhitespaceOrUnicodeSpace(columnName.charAt(end - 1))) {
-            end--;
-        }
-
-        final String trimmed = start == 0 && end == len ? columnName : columnName.substring(start, end);
-        final String rendered;
-
-        if (namingPolicy == NamingPolicy.NO_CHANGE || isDelimiterStart(trimmed.charAt(0))) {
-            // Validated single names under NO_CHANGE and single delimited identifiers (e.g. "[a--b]", "[:a--b]", "\"a/* x */\"")
-            // are kept verbatim without SqlExpression allocation/tokenization.
-            rendered = trimmed;
-        } else if (trimmed.length() < 64 && SqlExpression.isSimpleIdentifier(trimmed)) {
-            rendered = !SqlExpression.isIdentifierStart(trimmed.charAt(0)) || SqlExpression.isSqlKeyword(trimmed) ? trimmed
-                    : QueryUtil.convertIdentifier(trimmed, namingPolicy);
-        } else {
-            rendered = SqlExpression.of(trimmed).toSql(namingPolicy);
-        }
-
-        if (start == 0 && end == len) {
-            return rendered;
-        }
-
-        return (start > 0 ? " " : "") + rendered + (end < len ? " " : "");
     }
 
     private record Prepared(List<String> columnNames, Condition condition) {
@@ -390,17 +336,14 @@ public class Using extends Cell {
         N.checkArgNotEmpty(columnNames, cs.columnNames);
 
         if (columnNames.length == 1) {
-            final String single = columnNames[0];
-            validateColumnName(single);
-            final List<String> copy = Collections.singletonList(single);
+            final List<String> copy = Collections.singletonList(validateColumnName(columnNames[0]));
             return new Prepared(copy, createUsingConditionFromSnapshot(copy));
         }
 
         final List<String> copy = new ArrayList<>(columnNames.length);
 
         for (final String columnName : columnNames) {
-            validateColumnName(columnName);
-            copy.add(columnName);
+            copy.add(validateColumnName(columnName));
         }
 
         // No re-check of the snapshot: the array's length is fixed, so the first check guarantees
@@ -426,16 +369,16 @@ public class Using extends Cell {
         // Validate and copy in the same pass. Besides avoiding redundant iteration, this keeps the
         // structured accessor and rendered expression consistent for live/custom collections.
         for (final String columnName : columnNames) {
-            validateColumnName(columnName);
+            final String name = validateColumnName(columnName);
 
             if (single == null) {
-                single = columnName;
+                single = name;
             } else {
                 if (copy == null) {
                     copy = new ArrayList<>(Math.max(columnNames.size(), 2));
                     copy.add(single);
                 }
-                copy.add(columnName);
+                copy.add(name);
             }
         }
 
@@ -449,88 +392,6 @@ public class Using extends Cell {
         }
 
         return new Prepared(copy, createUsingConditionFromSnapshot(copy));
-    }
-
-    /**
-     * Creates a condition expression for the USING clause from an array of column names.
-     * This static factory is a retained package-private helper: main code builds the condition
-     * through {@code prepare(...)}. It constructs the appropriate condition expression for the
-     * USING clause from the provided column names.
-     *
-     * <p><b>Internal Usage Example:</b></p>
-     * <pre>{@code
-     * // Internal helper — not part of the public API
-     * // Single column - always parenthesized
-     * Condition singleCol = Using.createUsingCondition("customer_id");
-     * // singleCol.toString() returns "(customer_id)"; a Using wrapper renders it as USING (customer_id)
-     *
-     * // Multiple columns
-     * Condition multiCol = Using.createUsingCondition("customer_id", "order_date");
-     * // multiCol.toString() returns "(customer_id, order_date)"; rendered as USING (customer_id, order_date)
-     * }</pre>
-     *
-     * @param columnNames array of column names. Must not be {@code null} or empty, and names must not be blank,
-     *                    qualified (cannot contain a {@code .}), or multi-column (cannot contain {@code ,},
-     *                    {@code (}, or {@code )}).
-     * @return a condition representing the USING clause
-     * @throws IllegalArgumentException if {@code columnNames} is {@code null}, empty, contains a {@code null}, empty,
-     *                                  or blank entry, a qualified (dotted) column name, unquoted non-whitespace control characters,
-     *                                  a name with unmatched quotes or brackets, quotes/brackets that do not delimit the whole name,
-     *                                  an unquoted dollar-quote delimiter ({@code $$} or {@code $tag$}),
-     *                                  a quoted name with an ambiguous backslash-escaped closing quote or an escaped {@code ]]}
-     *                                  followed by a SQL comment token, quote delimiter, or dollar-quote delimiter, a name containing
-     *                                  {@code ,}, {@code (}, or {@code )}, an unquoted name containing whitespace or another character
-     *                                  that cannot appear in an unquoted identifier (such as {@code ;}, {@code ?}, {@code *}, {@code :} or {@code -}),
-     *                                  a numeric literal or an unquoted name containing a positional parameter marker such as {@code $1},
-     *                                  a single-quoted ({@code '...'}) name,
-     *                                  or an unquoted name containing a SQL comment
-     *                                  token ({@code --}, {@code //}, {@code #} outside a {@code ##name} identifier, or {@code /*}),
-     *                                  including the start of a closed or nested block comment
-     */
-    static Condition createUsingCondition(final String... columnNames) {
-        return prepare(columnNames).condition;
-    }
-
-    /**
-     * Creates a condition expression for the USING clause from a collection of column names.
-     * This static factory is a retained package-private helper: main code builds the condition
-     * through {@code prepare(...)}. It constructs the appropriate condition expression for the
-     * USING clause from the provided column collection.
-     *
-     * <p><b>Internal Usage Example:</b></p>
-     * <pre>{@code
-     * // Internal helper — not part of the public API
-     * // Single column collection - always parenthesized
-     * List<String> singleCol = Collections.singletonList("tenant_id");
-     * Condition singleCondition = Using.createUsingCondition(singleCol);
-     * // singleCondition.toString() returns "(tenant_id)"; a Using wrapper renders it as USING (tenant_id)
-     *
-     * // Multiple columns collection
-     * List<String> multiCols = Arrays.asList("tenant_id", "user_id");
-     * Condition multiCondition = Using.createUsingCondition(multiCols);
-     * // multiCondition.toString() returns "(tenant_id, user_id)"; rendered as USING (tenant_id, user_id)
-     * }</pre>
-     *
-     * @param columnNames collection of column names. Must not be {@code null} or empty, and names must not be blank,
-     *                    qualified (cannot contain a {@code .}), or multi-column (cannot contain {@code ,},
-     *                    {@code (}, or {@code )}).
-     * @return a condition representing the USING clause
-     * @throws IllegalArgumentException if {@code columnNames} is {@code null}, empty, contains a {@code null}, empty,
-     *                                  or blank entry, a qualified (dotted) column name, unquoted non-whitespace control characters,
-     *                                  a name with unmatched quotes or brackets, quotes/brackets that do not delimit the whole name,
-     *                                  an unquoted dollar-quote delimiter ({@code $$} or {@code $tag$}),
-     *                                  a quoted name with an ambiguous backslash-escaped closing quote or an escaped {@code ]]}
-     *                                  followed by a SQL comment token, quote delimiter, or dollar-quote delimiter, a name containing
-     *                                  {@code ,}, {@code (}, or {@code )}, an unquoted name containing whitespace or another character
-     *                                  that cannot appear in an unquoted identifier (such as {@code ;}, {@code ?}, {@code *}, {@code :} or {@code -}),
-     *                                  a numeric literal or an unquoted name containing a positional parameter marker such as {@code $1},
-     *                                  a single-quoted ({@code '...'}) name,
-     *                                  or an unquoted name containing a SQL comment
-     *                                  token ({@code --}, {@code //}, {@code #} outside a {@code ##name} identifier, or {@code /*}),
-     *                                  including the start of a closed or nested block comment
-     */
-    static Condition createUsingCondition(final Collection<String> columnNames) {
-        return prepare(columnNames).condition;
     }
 
     /**
@@ -549,13 +410,14 @@ public class Using extends Cell {
      * Validates one unqualified USING column.
      *
      * @param columnName the name to validate
+     * @return the name without surrounding whitespace
      * @throws IllegalArgumentException if {@code columnName} is null, empty, blank, has an unmatched
      *         quote or bracket, contains non-delimiting quotes/brackets or a dollar-quote delimiter,
      *         contains an unquoted SQL comment, or contains a dot, comma or parenthesis, is single-quoted, or is unquoted and
      *         a numeric literal, contains a {@code $<digit>} positional marker, whitespace, a hyphen or another character
      *         that cannot appear in an unquoted identifier
      */
-    private static void validateColumnName(final String columnName) {
+    private static String validateColumnName(final String columnName) {
         if (isBlankOrControlOrSpace(columnName)) {
             throw new IllegalArgumentException("columnName in columnNames must not be null, empty, or blank");
         }
@@ -589,7 +451,7 @@ public class Using extends Cell {
 
         if (isDelimiterStart(name.charAt(0))) {
             checkDelimitedColumn(columnName, name, hasComment);
-            return;
+            return name;
         }
 
         if (hasComment && !isGlobalIdentifier(name)) {
@@ -643,6 +505,8 @@ public class Using extends Cell {
         if (!singleName) {
             throw new IllegalArgumentException("USING column names must each be a single column name: " + columnName);
         }
+
+        return name;
     }
 
     private static boolean isIdentifierStartCodePoint(final int cp) {

@@ -61,19 +61,19 @@ class SqlBindingRegressionTest {
     @Test
     void testParseMyBatisCommentsContainingQuotesOrDelimitersDoNotDistortNameExtraction() {
         final ParsedSql blockQuote = ParsedSql.parse("SELECT ARRAY[#{/* ' */id:VARCHAR}]");
-        assertEquals(List.of("/* ' */id"), blockQuote.namedParameters());
+        assertEquals(List.of("id"), blockQuote.namedParameters());
         assertEquals("SELECT ARRAY[?]", blockQuote.parameterizedSql());
 
         final ParsedSql hintQuote = ParsedSql.parse("SELECT #{id /*+ ' */ :VARCHAR}");
-        assertEquals(List.of("id /*+ ' */"), hintQuote.namedParameters());
+        assertEquals(List.of("id"), hintQuote.namedParameters());
         assertEquals("SELECT ?", hintQuote.parameterizedSql());
 
         final ParsedSql lineCommentQuote = ParsedSql.parse("SELECT ARRAY[#{id -- '\n, jdbcType=VARCHAR}]");
-        assertEquals(List.of("id -- '"), lineCommentQuote.namedParameters());
+        assertEquals(List.of("id"), lineCommentQuote.namedParameters());
         assertEquals("SELECT ARRAY[?]", lineCommentQuote.parameterizedSql());
 
         final ParsedSql blockColon = ParsedSql.parse("SELECT ARRAY[#{/* : */id:VARCHAR}]");
-        assertEquals(List.of("/* : */id"), blockColon.namedParameters());
+        assertEquals(List.of("id"), blockColon.namedParameters());
         assertEquals("SELECT ARRAY[?]", blockColon.parameterizedSql());
     }
 

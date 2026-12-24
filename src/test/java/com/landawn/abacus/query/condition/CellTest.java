@@ -8,7 +8,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Arrays;
 
-import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import com.landawn.abacus.TestBase;
@@ -148,29 +147,6 @@ public class CellTest extends TestBase {
         };
         final TestCell cell = new TestCell(Operator.WHERE, nullRenderer);
         assertEquals("WHERE null", cell.toSql(NamingPolicy.NO_CHANGE));
-    }
-
-    @Nested
-    class UncoveredPaths {
-        @Test
-        void testHashCollapsesAZeroSumToOne() {
-            int prefix = 17;
-            prefix = (prefix * 31) + Operator.WHERE.hashCode();
-            final int needed = -(prefix * 31);
-            assertNotEquals(0, needed);
-
-            final Equal equal = equalWithHash(needed);
-            assertEquals(needed, equal.hashCode());
-            assertEquals(1, new Where(equal).hashCode());
-        }
-
-        private static Equal equalWithHash(final int target) {
-            final String propName = "age";
-            int prefix = 17;
-            prefix = (prefix * 31) + propName.hashCode();
-            prefix = (prefix * 31) + Operator.EQUAL.hashCode();
-            return new Equal(propName, target - (prefix * 31));
-        }
     }
 
     private static final class TestCell extends Cell {

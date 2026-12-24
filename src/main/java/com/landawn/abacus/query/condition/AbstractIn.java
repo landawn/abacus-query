@@ -947,7 +947,7 @@ public abstract class AbstractIn extends ComposableCondition {
         // positions retain their own contract, including order-independent Set equality and hashing.
         h = (h * 31) + operandHash(values, rowValueConstructor ? 2 : 1);
 
-        return h == 0 ? 1 : h;
+        return h;
     }
 
     /**

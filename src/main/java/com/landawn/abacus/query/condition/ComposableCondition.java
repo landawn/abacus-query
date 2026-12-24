@@ -34,6 +34,18 @@ import com.landawn.abacus.util.NamingPolicy;
  * junction conditions ({@link Junction}, {@link And}, {@link Or}), and composable-cell
  * conditions ({@link ComposableCell} and its subclasses such as {@link Not}, {@link Exists}).</p>
  *
+ * <p>Every operand must be a <i>valid predicate</i>: a condition that can stand as a boolean operand. At any nesting level,
+ * these are not predicates:</p>
+ * <ul>
+ *   <li>{@code null}, a condition with a {@code null} operator, and a cyclic condition tree;</li>
+ *   <li>a {@link Criteria}, a SQL clause or join, and an {@link On}/{@link Using} connector;</li>
+ *   <li>a standalone {@link SubQuery}, and an {@link All}/{@link Any}/{@link Some} operand outside a comparison
+ *       ({@code a = ANY (subquery)} is a predicate);</li>
+ *   <li>a {@link SqlExpression} that is blank or comment-only, has an unterminated block comment, or starts with a clause
+ *       keyword (such as {@code WHERE}) or with {@code ON}/{@code USING}.</li>
+ * </ul>
+ * <p>An empty {@link Junction} is a predicate: it stands for its Boolean identity.</p>
+ *
  * <p>Custom wrappers may share an operand across several branches. Their accessors must return
  * an acyclic condition tree. Composition rejects a cycle with {@link IllegalArgumentException}.</p>
  *
@@ -81,14 +93,7 @@ public abstract class ComposableCondition extends AbstractCondition {
      * }</pre>
      *
      * @return a new {@link Not} condition wrapping this condition
-     * @throws IllegalArgumentException if {@code this} is or contains a non-composable component — a {@link SqlExpression} with no SQL tokens
-     *                                  or an unterminated block comment, a {@code SqlExpression} whose text begins with a SQL clause
-     *                                  keyword (such as {@code WHERE}) or with {@code ON}/{@code USING}, an
-     *                                  {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison wrapping
-     *                                  one, such as {@code a = ANY (subquery)}, is accepted), a condition with a {@code null}
-     *                                  operator, or (inside a custom wrapper)
-     *                                  a {@link Criteria}, a SQL clause, an {@code ON}/{@code USING} connector or a
-     *                                  standalone {@link SubQuery}
+     * @throws IllegalArgumentException if this condition is not a valid predicate, as defined in the class description
      */
     public Not not() {
         // No pre-validation needed: the Not constructor runs the identical
@@ -110,13 +115,8 @@ public abstract class ComposableCondition extends AbstractCondition {
      *
      * @param condition the condition to AND with this condition (must not be {@code null})
      * @return a new {@link And} condition containing both conditions
-     * @throws IllegalArgumentException if {@code this} is non-composable, if {@code condition} is {@code null}, or if {@code condition}
-     *                                  is or contains a non-composable component — a condition with a {@code null} operator,
-     *                                  a {@link Criteria}, a SQL clause, an {@code ON}/{@code USING} connector, a
-     *                                  {@code SqlExpression} whose text begins with a recognized clause (such as {@code WHERE}) or with
-     *                                  {@code ON}/{@code USING}, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery
-     *                                  operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted),
-     *                                  a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
+     * @throws IllegalArgumentException if this condition or {@code condition} is not a valid predicate, as defined in the class
+     *         description
      */
     public And and(final Condition condition) {
         validateComposableOperand(this, "and");
@@ -141,13 +141,8 @@ public abstract class ComposableCondition extends AbstractCondition {
      *
      * @param condition the condition to OR with this condition (must not be {@code null})
      * @return a new {@link Or} condition containing both conditions
-     * @throws IllegalArgumentException if {@code this} is non-composable, if {@code condition} is {@code null}, or if {@code condition}
-     *                                  is or contains a non-composable component — a condition with a {@code null} operator,
-     *                                  a {@link Criteria}, a SQL clause, an {@code ON}/{@code USING} connector, a
-     *                                  {@code SqlExpression} whose text begins with a recognized clause (such as {@code WHERE}) or with
-     *                                  {@code ON}/{@code USING}, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery
-     *                                  operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted),
-     *                                  a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
+     * @throws IllegalArgumentException if this condition or {@code condition} is not a valid predicate, as defined in the class
+     *         description
      */
     public Or or(final Condition condition) {
         validateComposableOperand(this, "or");
@@ -182,13 +177,8 @@ public abstract class ComposableCondition extends AbstractCondition {
      *
      * @param condition the condition to XOR with this condition (must not be {@code null})
      * @return a composable condition representing the exclusive-or {@code (this AND NOT condition) OR (NOT this AND condition)}
-     * @throws IllegalArgumentException if {@code this} is non-composable, if {@code condition} is {@code null}, or if {@code condition}
-     *                                  is or contains a non-composable component — a condition with a {@code null} operator,
-     *                                  a {@link Criteria}, a SQL clause, an {@code ON}/{@code USING} connector, a
-     *                                  {@code SqlExpression} whose text begins with a recognized clause (such as {@code WHERE}) or with
-     *                                  {@code ON}/{@code USING}, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery
-     *                                  operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted),
-     *                                  a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
+     * @throws IllegalArgumentException if this condition or {@code condition} is not a valid predicate, as defined in the class
+     *         description
      */
     public Or xor(final Condition condition) {
         validateComposableOperand(this, "xor");

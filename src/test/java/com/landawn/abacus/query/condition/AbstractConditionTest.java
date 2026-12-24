@@ -796,7 +796,7 @@ public class AbstractConditionTest extends TestBase {
         void testArrayBindingsUseJavaDeepContentSemanticsAcrossComponentTypes() {
             final Object[] a = { new String[] { "x" }, new Object[0], new int[][] { { 1 }, { 2 } }, null, new double[] { Double.NaN } };
             final Object[] b = { new Object[] { "x" }, new Integer[0], new Object[] { new int[] { 1 }, new int[] { 2 } }, null, new double[] { Double.NaN } };
-            assertEquals(Arrays.deepHashCode(a), ConditionValues.hash(a, 0));
+            assertEquals(Arrays.deepHashCode(a), ConditionValues.hash(a, 0, false));
             assertEquals(new Equal("x", a), new Equal("x", b));
             assertEquals(new Equal("x", a).hashCode(), new Equal("x", b).hashCode());
             b[1] = new Integer[] { 1 };
@@ -2392,10 +2392,11 @@ public class AbstractConditionTest extends TestBase {
         assertTrue(AbstractCondition.isOnOrUsing(disguisedUsing));
         assertFalse(AbstractCondition.isClause(disguisedUsing));
         assertTrue(AbstractCondition.containsNonPredicateComponent(disguisedUsing));
-        assertEquals(AbstractCondition.SQL_EXPR_ON_OR_USING, AbstractCondition.classifySqlExpression(disguisedUsing));
+        assertEquals(AbstractCondition.SQL_EXPR_ON_OR_USING, AbstractCondition.classifySqlExpression(disguisedUsing, null));
 
         final IllegalArgumentException whereEx = assertThrows(IllegalArgumentException.class, () -> Criteria.builder().where(disguisedUsing));
-        assertEquals("Invalid condition for where: ON/USING conditions are not supported", whereEx.getMessage());
+        assertEquals("Condition " + disguisedUsing.getClass().getName() + " \"id = 1\" with operator 'USING' cannot be nested inside a clause",
+                whereEx.getMessage());
 
         assertThrows(IllegalArgumentException.class, () -> Filters.and(disguisedUsing, Filters.eq("a", 1)));
         assertThrows(IllegalArgumentException.class, () -> new Not(disguisedUsing));

@@ -126,15 +126,10 @@ public class Not extends ComposableCell {
      *             including simple comparisons, logical junctions ({@link And}, {@link Or}),
      *             or subquery predicates such as {@link Exists}, {@link NotExists}, or {@link InSubQuery}.
      *             It must not be a clause condition (such as
-     *             {@link Where} or {@link Having}); such conditions are rejected as non-composable.
-     * @throws IllegalArgumentException if {@code condition} is {@code null}, or if {@code condition} is or contains a non-composable component —
-     *             a condition with a {@code null} operator, a {@link Criteria}, a SQL clause condition (for example {@link Where}, {@link Having},
-     *             {@link OrderBy}, or a {@link Join}), an {@code ON}/{@code USING} connector, a {@link SqlExpression} whose text begins with a
-     *             SQL clause keyword or with {@code ON}/{@code USING}, an {@code ANY}/{@code ALL}/{@code SOME}
-     *             quantified-subquery operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted),
-     *             a standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment,
-     *             or if the condition tree contains a cycle.
-     *             An empty {@link Junction} is accepted and negates its Boolean identity (for example {@code NOT (1 = 1)})
+     *             {@link Where} or {@link Having}); such conditions are rejected as non-composable. An empty {@link Junction}
+     *             negates its Boolean identity (for example {@code NOT (1 = 1)}).
+     * @throws IllegalArgumentException if {@code condition} is {@code null} or not a valid predicate, as defined in
+     *         {@link ComposableCondition}
      */
     public Not(final Condition condition) {
         super(Operator.NOT, validateComposableOperand(condition, "not"));
@@ -179,15 +174,9 @@ public class Not extends ComposableCell {
         return operand;
     }
 
-    // Reproduce ComposableCell.hashCode() at every level, including its zero-hash substitution.
-    static int wrapHash(int hash, final int depth) {
-        for (int i = 0; i < depth; i++) {
-            hash += 31 * (31 * 17 + Operator.NOT.hashCode());
-            if (hash == 0) {
-                hash = 1;
-            }
-        }
-        return hash;
+    // The recursive ComposableCell.hashCode() of `depth` nested NOTs around an operand with the given hash.
+    static int wrapHash(final int hash, final int depth) {
+        return hash + depth * (31 * (31 * 17 + Operator.NOT.hashCode()));
     }
 
     @Override

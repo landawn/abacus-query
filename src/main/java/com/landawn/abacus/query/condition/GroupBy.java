@@ -282,7 +282,7 @@ public class GroupBy extends Clause {
     }
 
     /**
-     * Trusted package-private constructor used by internal callers ({@link Criteria}, {@code of(...)})
+     * Trusted package-private constructor used by {@code of(...)}
      * after validating {@code validatedCondition}, avoiding redundant re-validation.
      */
     GroupBy(final Condition validatedCondition, final boolean trusted) {

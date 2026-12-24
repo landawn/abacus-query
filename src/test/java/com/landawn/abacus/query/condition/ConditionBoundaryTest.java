@@ -214,13 +214,13 @@ class ConditionBoundaryTest {
         }
         assertEquals("USING (\"a\\\\\", id)", new Using("\"a\\\\\"", "id").toString());
         assertEquals("USING ([account]]id], id)", new Using("[account]]id]", "id").toString());
-        assertEquals("USING ( id )", new Using("\u00A0id\u00A0").toString());
+        assertEquals("USING (id)", new Using("\u00A0id\u00A0").toString());
         final Using paddedQuoted = new Using("\u00A0\"a--b\"\u00A0");
-        assertEquals(List.of("\u00A0\"a--b\"\u00A0"), paddedQuoted.columnNames());
-        assertEquals("USING ( \"a--b\" )", paddedQuoted.toString());
+        assertEquals(List.of("\"a--b\""), paddedQuoted.columnNames());
+        assertEquals("USING (\"a--b\")", paddedQuoted.toString());
         final Using paddedGlobal = new Using("\u00A0##stage\u00A0");
-        assertEquals(List.of("\u00A0##stage\u00A0"), paddedGlobal.columnNames());
-        assertEquals("USING ( ##stage )", paddedGlobal.toString());
+        assertEquals(List.of("##stage"), paddedGlobal.columnNames());
+        assertEquals("USING (##stage)", paddedGlobal.toString());
 
         // Many escaped brackets after an earlier comment opener must validate in linear time.
         final String manyEscapedBrackets = "[--" + "]]".repeat(32000) + "]";
