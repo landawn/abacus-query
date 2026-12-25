@@ -22,7 +22,7 @@ import java.util.Collection;
  * and the matched rows from the left table. If there is no match, NULL values are returned
  * for columns from the left table. This is essentially the opposite of a LEFT JOIN, with
  * the roles of the two tables swapped.
- * 
+ *
  * <p>RIGHT JOIN is commonly used when you want to:
  * <ul>
  *   <li>Include all records from the right (reference) table regardless of matches</li>
@@ -30,7 +30,7 @@ import java.util.Collection;
  *   <li>Show all departments including those without employees</li>
  *   <li>Identify missing relationships from the right table perspective</li>
  * </ul>
- * 
+ *
  * <p>Key characteristics:
  * <ul>
  *   <li>Returns ALL rows from the right table</li>
@@ -40,7 +40,7 @@ import java.util.Collection;
  *   <li>Result set size is at least the size of the right table (more if a right-table row matches multiple left-table rows)</li>
  *   <li>Order matters: RIGHT JOIN is not commutative</li>
  * </ul>
- * 
+ *
  * <p><b>Usage Examples:</b></p>
  * <pre>{@code
  * // Right join with ON condition
@@ -63,7 +63,7 @@ import java.util.Collection;
  *     Filters.expr("employees.dept_id = departments.id"));
  * // SQL: RIGHT JOIN departments ON employees.dept_id = departments.id
  * }</pre>
- * 
+ *
  * @see Join
  * @see InnerJoin
  * @see LeftJoin

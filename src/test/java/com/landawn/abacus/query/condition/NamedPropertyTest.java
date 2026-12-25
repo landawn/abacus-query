@@ -1136,8 +1136,8 @@ public class NamedPropertyTest extends TestBase {
             }
 
             final NamedProperty uninitialized = new NamedProperty();
-            assertThrows(IllegalArgumentException.class, () -> uninitialized.like((Object) "A%"));
-            assertThrows(IllegalArgumentException.class, () -> uninitialized.notLike((Object) "A%"));
+            assertThrows(IllegalArgumentException.class, () -> uninitialized.like("A%"));
+            assertThrows(IllegalArgumentException.class, () -> uninitialized.notLike("A%"));
         }
 
         @Test

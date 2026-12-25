@@ -48,7 +48,7 @@ import com.landawn.abacus.util.Strings;
  *
  * <p>Multiple table references form one parenthesized {@code CROSS JOIN} group.
  * The join condition applies to the entire group.</p>
- * 
+ *
  * <p>This class is typically not used directly. Instead, use one of its subclasses:
  * <ul>
  *   <li>{@link InnerJoin} - Returns only matching rows from both tables</li>
@@ -58,7 +58,7 @@ import com.landawn.abacus.util.Strings;
  *   <li>{@link CrossJoin} - Returns the Cartesian product of rows from both tables</li>
  *   <li>{@link NaturalJoin} - Automatically joins on all columns with identical names</li>
  * </ul>
- * 
+ *
  * <p><b>Usage Examples:</b></p>
  * <pre>{@code
  * // Unconditional join: only CrossJoin and NaturalJoin can be built without a predicate
@@ -80,7 +80,7 @@ import com.landawn.abacus.util.Strings;
  *     new On("o.id", "oi.order_id"));
  * // SQL: JOIN (orders o CROSS JOIN order_items oi) ON o.id = oi.order_id
  * }</pre>
- * 
+ *
  * @see InnerJoin
  * @see LeftJoin
  * @see RightJoin
@@ -175,7 +175,7 @@ public class Join extends AbstractCondition {
      * Creates a JOIN clause with the specified operator, table or entity, and condition.
      * This protected constructor is used by subclasses to create specific join types
      * with conditions.
-     * 
+     *
      * <p><b>Usage Example (subclass pattern):</b></p>
      * <pre>{@code
      * // Used internally by LeftJoin
@@ -265,7 +265,7 @@ public class Join extends AbstractCondition {
      * Creates a JOIN clause with the specified operator, multiple tables or entities, and condition.
      * This protected constructor provides the base implementation for all join operations,
      * allowing subclasses to specify their join type while reusing the common logic.
-     * 
+     *
      * <p><b>Usage Example (subclass pattern):</b></p>
      * <pre>{@code
      * // Used internally by subclasses
@@ -395,12 +395,10 @@ public class Join extends AbstractCondition {
         IntPredicate hashIdentifiers = null;
 
         // Standard SQL reading with SQL Server bracket-quoted identifiers (e.g. "(SELECT id FROM orders) [a'b] ON 1=1").
-        if (scanTopLevelJoinConnector(sql, quotes, QuoteMode.STANDARD, false, false, false, false, hasDollar, false, false, false, false, false, null)) {
-            return true;
-        }
         // Standard SQL reading with PostgreSQL array subscripts/constructors (e.g. "arr[']'] ... 'C:\' ON 1=1", "ARRAY[ARRAY[1]] ... ON 1=1").
-        if (hasBracket
-                && scanTopLevelJoinConnector(sql, quotes, QuoteMode.STANDARD, false, false, false, false, hasDollar, false, false, true, false, false, null)) {
+        if (scanTopLevelJoinConnector(sql, quotes, QuoteMode.STANDARD, false, false, false, false, hasDollar, false, false, false, false, false, null)
+                || (hasBracket && scanTopLevelJoinConnector(sql, quotes, QuoteMode.STANDARD, false, false, false, false, hasDollar, false, false, true, false,
+                        false, null))) {
             return true;
         }
         // Standard SQL reading without dollar quotes (Oracle/SQL Server/SQLite where '$$' is not a quote).
@@ -703,11 +701,8 @@ public class Join extends AbstractCondition {
                 return false;
             }
         }
-        if (end == sql.length()) {
-            return true;
-        }
         // In MySQL mode, a '#' comment directly glued to ON/USING (e.g. "ON#c\n 1=1") terminates the keyword.
-        if (hashComments && sql.charAt(end) == '#' && startsMySqlHashComment(sql, end, hashIdentifiers)) {
+        if ((end == sql.length()) || (hashComments && sql.charAt(end) == '#' && startsMySqlHashComment(sql, end, hashIdentifiers))) {
             return true;
         }
         // "ON#- c" and "ON#> c" are MySQL comments too, and "ON#{id}" is a marker: none of them continues a name.

@@ -38,7 +38,7 @@ import com.landawn.abacus.util.NamingPolicy;
  * <p>This condition has no target dialect. It accepts mixed digit-led identifiers such as MySQL's
  * {@code 1st_col}, but not numeric literals. A query builder checks each rendered name against its
  * dialect, so quote nonportable names when targeting another database.</p>
- * 
+ *
  * <p>Key advantages of USING over ON:
  * <ul>
  *   <li>Cleaner, more readable syntax for common column names</li>
@@ -46,7 +46,7 @@ import com.landawn.abacus.util.NamingPolicy;
  *   <li>Reduces redundancy when joining on identically named columns</li>
  *   <li>Particularly useful for natural key joins and standardized schemas</li>
  * </ul>
- * 
+ *
  * <p>Limitations:
  * <ul>
  *   <li>Can only be used when column names are identical in both tables</li>
@@ -86,7 +86,7 @@ import com.landawn.abacus.util.NamingPolicy;
  * InnerJoin join4 = new InnerJoin("assignments", using4);
  * // SQL: INNER JOIN assignments USING (org_id, dept_id, team_id)
  * }</pre>
- * 
+ *
  * @see On
  * @see Join
  * @see InnerJoin

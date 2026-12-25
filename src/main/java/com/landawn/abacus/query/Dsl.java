@@ -293,7 +293,7 @@ public final class Dsl {
 
     /** Only mapped table names are forbidden to end in a line comment. Explicit table fragments may carry their own comments. */
     private SqlBuilder createMappedDmlBuilder(final OperationType operation, final Class<?> entityClass) {
-        final String target = checkedTableReference(SqlBuilder.getTableName(entityClass, namingPolicy));
+        final String target = checkedTableReference(AbstractQueryBuilder.getTableName(entityClass, namingPolicy));
         final SqlBuilder builder = createBuilder(operation);
         try {
             builder.checkEntityTableNameDoesNotEndInLineComment(target);
@@ -315,7 +315,7 @@ public final class Dsl {
 
     /** The private snapshot can back the builder's list directly. Validate exactly what the builder will render. */
     private SqlBuilder createColumnBuilder(final OperationType operation, final String[] snapshot) {
-        N.checkArgNotEmpty(snapshot, operation == OperationType.ADD ? SqlBuilder.INSERTION_PART_MSG : SqlBuilder.SELECTION_PART_MSG);
+        N.checkArgNotEmpty(snapshot, operation == OperationType.ADD ? AbstractQueryBuilder.INSERTION_PART_MSG : AbstractQueryBuilder.SELECTION_PART_MSG);
         final long length = AbstractQueryBuilder.checkSqlFragmentsNotBlank(snapshot, cs.propOrColumnNames);
         final SqlBuilder instance = createColumnBuilder(operation, Arrays.asList(snapshot));
         if (operation == OperationType.QUERY) {
@@ -372,7 +372,7 @@ public final class Dsl {
             N.checkArgument(selection instanceof Selection, "Elements in selections must be Selection instances");
         }
 
-        SqlBuilder.checkMultiSelects(snapshots);
+        AbstractQueryBuilder.checkMultiSelects(snapshots);
 
         boolean hasSelectedProperty = false;
 
@@ -424,7 +424,7 @@ public final class Dsl {
             if (resolved != selectionSnapshots.get(i)) { // NOSONAR - only a substituted alias needs validation
                 // Fallback @Table aliases bypass checkMultiSelects, so enforce the same single-identifier shape check here
                 // before borrowing a pooled SqlBuilder.
-                SqlBuilder.checkEntityTableQualifierShape(resolved.entityClass(), resolved.tableAlias());
+                AbstractQueryBuilder.checkEntityTableQualifierShape(resolved.entityClass(), resolved.tableAlias());
                 selectionSnapshots.set(i, resolved);
             }
         }
@@ -548,7 +548,7 @@ public final class Dsl {
      */
     public SqlBuilder insert(final Map<String, Object> props) {
         final Map<String, Object> propsSnapshot = props == null ? null : QueryUtil.copyDistinctKeys(props, cs.props);
-        N.checkArgNotEmpty(propsSnapshot, SqlBuilder.INSERTION_PART_MSG);
+        N.checkArgNotEmpty(propsSnapshot, AbstractQueryBuilder.INSERTION_PART_MSG);
         AbstractQueryBuilder.checkSqlFragmentKeysNotBlank(propsSnapshot, cs.props);
 
         final SqlBuilder instance = createBuilder(OperationType.ADD);
@@ -641,7 +641,7 @@ public final class Dsl {
      * @throws RuntimeException if reading an inserted bean property or invoking its getter fails
      */
     public SqlBuilder insert(final Object entity, final Set<String> excludedPropNames) {
-        N.checkArgNotNull(entity, SqlBuilder.INSERTION_PART_MSG);
+        N.checkArgNotNull(entity, AbstractQueryBuilder.INSERTION_PART_MSG);
 
         // Snapshot values before borrowing a pooled SQL buffer. Only beans supply table and column metadata.
         if (entity instanceof final String name) {
@@ -709,7 +709,7 @@ public final class Dsl {
      *         for a {@code LocalDate} or {@code LocalTime} property
      */
     public SqlBuilder insert(final Class<?> entityClass, final Set<String> excludedPropNames) {
-        N.checkArgNotNull(entityClass, SqlBuilder.INSERTION_PART_MSG);
+        N.checkArgNotNull(entityClass, AbstractQueryBuilder.INSERTION_PART_MSG);
         final Collection<String> propOrColumnNames = QueryUtil.insertPropNames(entityClass, excludedPropNames);
         N.checkArgNotEmpty(propOrColumnNames, "No insertable properties remain after exclusions are applied");
 
@@ -826,13 +826,13 @@ public final class Dsl {
      */
     @Beta
     public SqlBuilder batchInsert(final Collection<?> entitiesOrPropMaps) {
-        N.checkArgNotNull(entitiesOrPropMaps, SqlBuilder.INSERTION_PART_MSG);
+        N.checkArgNotNull(entitiesOrPropMaps, AbstractQueryBuilder.INSERTION_PART_MSG);
         // toArray() already gives us a private snapshot. The batch reader never resizes it.
         final List<?> entitySnapshot = Arrays.asList(entitiesOrPropMaps.toArray());
-        N.checkArgNotEmpty(entitySnapshot, SqlBuilder.INSERTION_PART_MSG);
+        N.checkArgNotEmpty(entitySnapshot, AbstractQueryBuilder.INSERTION_PART_MSG);
 
         final Optional<?> first = N.firstNonNull(entitySnapshot);
-        final List<Map<String, Object>> propsList = SqlBuilder.toInsertPropsList(entitySnapshot, first);
+        final List<Map<String, Object>> propsList = AbstractQueryBuilder.toInsertPropsList(entitySnapshot, first);
         final Object row = first.get();
         final SqlBuilder instance = row instanceof Map<?, ?> ? createBuilder(OperationType.ADD) : createEntityBuilder(OperationType.ADD, row.getClass());
         instance._propsList = propsList;
@@ -898,7 +898,7 @@ public final class Dsl {
      */
     public SqlBuilder update(final String tableName, final Class<?> entityClass) {
         final String target = checkedTableReference(tableName);
-        N.checkArgNotNull(entityClass, SqlBuilder.UPDATE_PART_MSG);
+        N.checkArgNotNull(entityClass, AbstractQueryBuilder.UPDATE_PART_MSG);
         Beans.checkBeanClass(entityClass);
 
         final SqlBuilder instance = createEntityBuilder(OperationType.UPDATE, entityClass);
@@ -965,7 +965,7 @@ public final class Dsl {
      *         for a {@code LocalDate} or {@code LocalTime} property
      */
     public SqlBuilder update(final Class<?> entityClass, final Set<String> excludedPropNames) {
-        N.checkArgNotNull(entityClass, SqlBuilder.UPDATE_PART_MSG);
+        N.checkArgNotNull(entityClass, AbstractQueryBuilder.UPDATE_PART_MSG);
         final Collection<String> propOrColumnNames = QueryUtil.updatePropNames(entityClass, excludedPropNames);
         N.checkArgNotEmpty(propOrColumnNames, "No updatable properties remain after exclusions are applied");
 
@@ -1028,7 +1028,7 @@ public final class Dsl {
      */
     public SqlBuilder deleteFrom(final String tableName, final Class<?> entityClass) {
         final String target = checkedTableReference(tableName);
-        N.checkArgNotNull(entityClass, SqlBuilder.DELETION_PART_MSG);
+        N.checkArgNotNull(entityClass, AbstractQueryBuilder.DELETION_PART_MSG);
         Beans.checkBeanClass(entityClass);
 
         final SqlBuilder instance = createEntityBuilder(OperationType.DELETE, entityClass);
@@ -1060,7 +1060,7 @@ public final class Dsl {
      *         for a {@code LocalDate} or {@code LocalTime} property
      */
     public SqlBuilder deleteFrom(final Class<?> entityClass) {
-        N.checkArgNotNull(entityClass, SqlBuilder.DELETION_PART_MSG);
+        N.checkArgNotNull(entityClass, AbstractQueryBuilder.DELETION_PART_MSG);
         return createMappedDmlBuilder(OperationType.DELETE, entityClass);
     }
 
@@ -1195,7 +1195,7 @@ public final class Dsl {
     public SqlBuilder select(final Map<String, String> propOrColumnNameAliases) {
         final Map<String, String> propOrColumnNameAliasSnapshot = propOrColumnNameAliases == null ? null
                 : QueryUtil.copyDistinctKeys(propOrColumnNameAliases, cs.propOrColumnNameAliases);
-        N.checkArgNotEmpty(propOrColumnNameAliasSnapshot, SqlBuilder.SELECTION_PART_MSG);
+        N.checkArgNotEmpty(propOrColumnNameAliasSnapshot, AbstractQueryBuilder.SELECTION_PART_MSG);
         AbstractQueryBuilder.checkSqlFragmentKeysNotBlank(propOrColumnNameAliasSnapshot, cs.propOrColumnNameAliases);
         validateColumnAliases(propOrColumnNameAliasSnapshot);
 
@@ -1322,7 +1322,7 @@ public final class Dsl {
      *         for a {@code LocalDate} or {@code LocalTime} property
      */
     public SqlBuilder select(final Class<?> entityClass, final boolean includeSubEntityProperties, final Set<String> excludedPropNames) {
-        N.checkArgNotNull(entityClass, SqlBuilder.SELECTION_PART_MSG);
+        N.checkArgNotNull(entityClass, AbstractQueryBuilder.SELECTION_PART_MSG);
         final Collection<String> propOrColumnNames = QueryUtil.selectPropNames(entityClass, includeSubEntityProperties, excludedPropNames);
         N.checkArgNotEmpty(propOrColumnNames, "No selectable properties remain after exclusions are applied");
 
@@ -1550,7 +1550,7 @@ public final class Dsl {
      *         for a {@code LocalDate} or {@code LocalTime} property
      */
     public SqlBuilder selectFrom(final Class<?> entityClass, final boolean includeSubEntityProperties, final Set<String> excludedPropNames) {
-        return selectFrom(entityClass, SqlBuilder.tableAlias(entityClass), includeSubEntityProperties, excludedPropNames);
+        return selectFrom(entityClass, AbstractQueryBuilder.tableAlias(entityClass), includeSubEntityProperties, excludedPropNames);
     }
 
     /**
@@ -1611,8 +1611,8 @@ public final class Dsl {
      */
     public SqlBuilder selectFrom(final Class<?> entityClass, final String tableAlias, final boolean includeSubEntityProperties,
             final Set<String> excludedPropNames) {
-        N.checkArgNotNull(entityClass, SqlBuilder.SELECTION_PART_MSG);
-        final boolean includesSubEntityTables = SqlBuilder.hasSubEntityToInclude(entityClass, includeSubEntityProperties);
+        N.checkArgNotNull(entityClass, AbstractQueryBuilder.SELECTION_PART_MSG);
+        final boolean includesSubEntityTables = AbstractQueryBuilder.hasSubEntityToInclude(entityClass, includeSubEntityProperties);
         // No defensive copy of excludedPropNames: select(...) consumes it immediately (QueryUtil.selectPropNames neither
         // retains nor caches it), and both the select list and the FROM table references are built from the resulting
         // builder._propOrColumnNames, so a later caller mutation cannot desync them.
@@ -1715,8 +1715,8 @@ public final class Dsl {
     @Deprecated
     public SqlBuilder select(final Class<?> entityClassA, final String tableAliasA, final String classAliasA, final Set<String> excludedPropNamesA,
             final Class<?> entityClassB, final String tableAliasB, final String classAliasB, final Set<String> excludedPropNamesB) {
-        N.checkArgNotNull(entityClassA, SqlBuilder.SELECTION_PART_MSG);
-        N.checkArgNotNull(entityClassB, SqlBuilder.SELECTION_PART_MSG);
+        N.checkArgNotNull(entityClassA, AbstractQueryBuilder.SELECTION_PART_MSG);
+        N.checkArgNotNull(entityClassB, AbstractQueryBuilder.SELECTION_PART_MSG);
 
         final List<Selection> multiSelects = new ArrayList<>(2);
         multiSelects.add(Selection.builder(entityClassA).tableAlias(tableAliasA).classAlias(classAliasA).excludedPropNames(excludedPropNamesA).build());
@@ -1900,8 +1900,8 @@ public final class Dsl {
     @Deprecated
     public SqlBuilder selectFrom(final Class<?> entityClassA, final String tableAliasA, final String classAliasA, final Set<String> excludedPropNamesA,
             final Class<?> entityClassB, final String tableAliasB, final String classAliasB, final Set<String> excludedPropNamesB) {
-        N.checkArgNotNull(entityClassA, SqlBuilder.SELECTION_PART_MSG);
-        N.checkArgNotNull(entityClassB, SqlBuilder.SELECTION_PART_MSG);
+        N.checkArgNotNull(entityClassA, AbstractQueryBuilder.SELECTION_PART_MSG);
+        N.checkArgNotNull(entityClassB, AbstractQueryBuilder.SELECTION_PART_MSG);
 
         final List<Selection> multiSelects = new ArrayList<>(2);
         multiSelects.add(Selection.builder(entityClassA).tableAlias(tableAliasA).classAlias(classAliasA).excludedPropNames(excludedPropNamesA).build());
@@ -2025,7 +2025,7 @@ public final class Dsl {
         final SqlBuilder.ListedSubEntityMemo listedSubEntities = new SqlBuilder.ListedSubEntityMemo(selectionSnapshots, namingPolicy, sqlDialect);
         applySubEntityTableAliasFallback(selectionSnapshots, listedSubEntities);
 
-        final String fromClause = SqlBuilder.getFromClause(selectionSnapshots, namingPolicy, listedSubEntities);
+        final String fromClause = AbstractQueryBuilder.getFromClause(selectionSnapshots, namingPolicy, listedSubEntities);
         final SqlBuilder builder = createSelectBuilder(selectionSnapshots);
 
         try {
@@ -2071,7 +2071,7 @@ public final class Dsl {
      */
     public SqlBuilder selectCountFrom(final String tableName) {
         final String target = checkedTableReference(tableName);
-        final SqlBuilder builder = createColumnBuilder(OperationType.QUERY, SqlBuilder.COUNT_ALL_LIST);
+        final SqlBuilder builder = createColumnBuilder(OperationType.QUERY, AbstractQueryBuilder.COUNT_ALL_LIST);
 
         try {
             return builder.appendFromExpression(target, null);
@@ -2106,9 +2106,9 @@ public final class Dsl {
      *         for a {@code LocalDate} or {@code LocalTime} property
      */
     public SqlBuilder selectCountFrom(final Class<?> entityClass) {
-        N.checkArgNotNull(entityClass, SqlBuilder.SELECTION_PART_MSG);
+        N.checkArgNotNull(entityClass, AbstractQueryBuilder.SELECTION_PART_MSG);
 
-        final SqlBuilder builder = createColumnBuilder(OperationType.QUERY, SqlBuilder.COUNT_ALL_LIST);
+        final SqlBuilder builder = createColumnBuilder(OperationType.QUERY, AbstractQueryBuilder.COUNT_ALL_LIST);
 
         try {
             // from(...) rejects a class without bean properties, but only after createColumnBuilder(...) has already

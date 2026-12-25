@@ -59,6 +59,7 @@ import com.landawn.abacus.logging.LoggerFactory;
 import com.landawn.abacus.parser.ParserUtil;
 import com.landawn.abacus.parser.ParserUtil.BeanInfo;
 import com.landawn.abacus.parser.ParserUtil.PropInfo;
+import com.landawn.abacus.query.QueryUtil.ColumnInfo;
 import com.landawn.abacus.query.SqlDialect.IdentifierQuote;
 import com.landawn.abacus.query.SqlDialect.ProductInfo;
 import com.landawn.abacus.query.SqlDialect.SqlPolicy;
@@ -88,7 +89,6 @@ import com.landawn.abacus.util.OperationType;
 import com.landawn.abacus.util.SK;
 import com.landawn.abacus.util.Strings;
 import com.landawn.abacus.util.Throwables;
-import com.landawn.abacus.query.QueryUtil.ColumnInfo;
 import com.landawn.abacus.util.u.Optional;
 
 /**
@@ -6810,13 +6810,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      *         explicit alias, the expression end excludes the whitespace (including Unicode whitespace) before {@code AS}
      */
     private TopLevelAlias findTopLevelAlias(final String sqlFragment, final boolean explicitAsRequired) {
-        if (isPlainNameOrQualifiedName(sqlFragment)) {
-            // No whitespace, quote, comment opener or parenthesis, and every "as" sits inside an identifier or qualified
-            // name (no keyword boundary on either side): no reading can find an alias. This is the common "account" / "id".
-            return null;
-        }
         // An expression such as COUNT(*) or SUM(amount) needs no lexical scan unless it could contain AS.
-        if (explicitAsRequired && !containsAsciiAs(sqlFragment)) {
+        if (isPlainNameOrQualifiedName(sqlFragment) || (explicitAsRequired && !containsAsciiAs(sqlFragment))) {
             return null;
         }
 
@@ -7312,14 +7307,11 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      */
     private boolean isValidTopLevelAlias(final String sqlFragment, final TopLevelAlias alias, final int boundary, final LexicalReading reading,
             final FragmentScan scan, final boolean explicitAs) {
-        if (alias == null || alias.aliasEnd() <= alias.aliasStart() || skipAliasTrivia(sqlFragment, alias.aliasEnd(), reading, scan) != boundary) {
-            return false;
-        }
-
         // A fragment that ends on such a word was cut in the middle of a clause (for example before the JOIN of an index
         // hint, "t a USE INDEX FOR"): inferring no alias leaves the columns unqualified, the documented fail-safe, instead
         // of qualifying every column with "FOR.".
-        if (isReservedNonAliasWord(sqlFragment, alias.aliasStart(), alias.aliasEnd())) {
+        if (alias == null || alias.aliasEnd() <= alias.aliasStart() || skipAliasTrivia(sqlFragment, alias.aliasEnd(), reading, scan) != boundary
+                || isReservedNonAliasWord(sqlFragment, alias.aliasStart(), alias.aliasEnd())) {
             return false;
         }
 
@@ -10180,12 +10172,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             next++;
         }
 
-        if (next == len) {
-            return false;
-        }
-
-        if (!matchesAnyKeyword(text, start, end, CLAUSE_START_WORDS)
-                && !(columnLikeWords && matchesAnyKeyword(text, start, end, COLUMN_LIKE_CLAUSE_START_WORDS))) {
+        if ((next == len) || (!matchesAnyKeyword(text, start, end, CLAUSE_START_WORDS)
+                && !(columnLikeWords && matchesAnyKeyword(text, start, end, COLUMN_LIKE_CLAUSE_START_WORDS)))) {
             return false;
         }
 
@@ -19985,15 +19973,11 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * @return the normalized column name
      */
     protected static String normalizeColumnName(final String word, final NamingPolicy namingPolicy) {
-        if (namingPolicy == NamingPolicy.NO_CHANGE || isColumnKeyword(word)) {
-            return word;
-        }
-
         // CAMEL_CASE used to go through Beans.normalizePropName, whose Java-keyword map rewrote the
         // identifier "class" (any case) to "clazz" -- a bean-property convention that has no place in a
         // SQL column name and that SqlExpression.toSql never applied. The shared helper keeps both paths
         // equal and restores the leading/trailing underscores that NamingPolicy.convert strips.
-        if (namingPolicy == NamingPolicy.CAMEL_CASE && isPlainCamelIdentifier(word)) {
+        if (namingPolicy == NamingPolicy.NO_CHANGE || isColumnKeyword(word) || (namingPolicy == NamingPolicy.CAMEL_CASE && isPlainCamelIdentifier(word))) {
             return word;
         }
         return QueryUtil.convertIdentifier(word, namingPolicy);

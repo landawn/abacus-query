@@ -764,10 +764,8 @@ public final class DynamicQuery {
             }
         }
 
-        if ((flags & FLAG_SINGLE_QUOTE) != 0 && AbstractQueryBuilder.endsInsideLineCommentUnderAnyReading(text + "\n' --")) {
-            return true;
-        }
-        if ((flags & FLAG_DOUBLE_QUOTE) != 0 && AbstractQueryBuilder.endsInsideLineCommentUnderAnyReading(text + "\n\" --")) {
+        if (((flags & FLAG_SINGLE_QUOTE) != 0 && AbstractQueryBuilder.endsInsideLineCommentUnderAnyReading(text + "\n' --"))
+                || ((flags & FLAG_DOUBLE_QUOTE) != 0 && AbstractQueryBuilder.endsInsideLineCommentUnderAnyReading(text + "\n\" --"))) {
             return true;
         }
         if ((flags & FLAG_BACKTICK) != 0 && AbstractQueryBuilder.endsInsideLineCommentUnderAnyReading(text + "\n` --")) {
@@ -2073,8 +2071,8 @@ public final class DynamicQuery {
             long length = 0;
 
             if (parts != null) {
-                for (int i = 0, size = parts.size(); i < size; i++) {
-                    length += parts.get(i).length() + 1L; // the part and a separating space or terminating line feed
+                for (String part : parts) {
+                    length += part.length() + 1L; // the part and a separating space or terminating line feed
                 }
             }
 

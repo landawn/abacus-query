@@ -33,7 +33,7 @@ import com.landawn.abacus.util.NamingPolicy;
  *   <li>Inverting existing conditions dynamically</li>
  *   <li>Building flexible query builders that can toggle conditions</li>
  * </ul>
- * 
+ *
  * <p>Truth table (SQL three-valued logic):</p>
  * <ul>
  *   <li>{@code NOT TRUE = FALSE}</li>
@@ -75,7 +75,7 @@ import com.landawn.abacus.util.NamingPolicy;
  * Not noOrders = new Not(existsCondition);
  * // SQL: NOT (EXISTS (SELECT 1 FROM orders WHERE orders.customer_id = customers.id))
  * }</pre>
- * 
+ *
  * @see ComposableCell
  * @see And
  * @see Or

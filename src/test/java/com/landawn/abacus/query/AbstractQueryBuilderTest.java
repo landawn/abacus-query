@@ -482,12 +482,12 @@ public class AbstractQueryBuilderTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> PSC.insert((Object) Map.of("name", "Bob"), Set.of("name")));
             assertThrows(IllegalArgumentException.class, () -> PSC.insert((Object) Map.of(" ", "Bob"), null));
             assertThrows(IllegalArgumentException.class, () -> PSC.insert((Object) Map.of(), null));
-            assertThrows(IllegalArgumentException.class, () -> PSC.insert((Object) " ", null));
+            assertThrows(IllegalArgumentException.class, () -> PSC.insert(" ", null));
         }
 
         @Test
         void testInsertStringSelectsOneColumn() {
-            assertSql("INSERT INTO people (first_name) VALUES (?)", List.of(), PSC.insert((Object) "firstName", null).into("people").build());
+            assertSql("INSERT INTO people (first_name) VALUES (?)", List.of(), PSC.insert("firstName", null).into("people").build());
             assertSql("INSERT INTO people (first_name) VALUES (?)", List.of(), PSC.insert((Object) "firstName").into("people").build());
         }
 
@@ -7674,7 +7674,7 @@ public class AbstractQueryBuilderTest extends TestBase {
             oracleBuilder._propOrColumnNames = List.of("id");
             oracleBuilder.from("t");
             oracleBuilder.orderBy("id");
-            ((SqlBuilder) oracleBuilder).getClass(); // verify concrete subclass
+            oracleBuilder.getClass(); // verify concrete subclass
             assertThrows(IllegalStateException.class, () -> {
                 final var b = new SqlBuilder(oracle.sqlDialect()) {
                     void markFetch() {
@@ -11733,9 +11733,9 @@ public class AbstractQueryBuilderTest extends TestBase {
             final Map<String, Object> props = new LinkedHashMap<>();
             props.put("firstName", "Ann");
             props.put("id", 1);
-            assertSame(builder, builder.set((Object) props, Set.of("id")));
+            assertSame(builder, builder.set(props, Set.of("id")));
             assertSame(builder, builder.set((Object) "lastName", null));
-            assertThrows(IllegalArgumentException.class, () -> builder.set((Object) props, props.keySet()));
+            assertThrows(IllegalArgumentException.class, () -> builder.set(props, props.keySet()));
             assertThrows(IllegalArgumentException.class, () -> builder.set((Object) " ", null));
             assertEquals(List.of(Map.of("firstName", "Ann"), List.of("lastName")), seen);
             assertEquals(2, props.size());
@@ -14453,7 +14453,7 @@ public class AbstractQueryBuilderTest extends TestBase {
             final Map<String, Object> props = new LinkedHashMap<>();
             props.put("firstName", "Alice");
             props.put("lastName", "Smith");
-            final SqlBuilder builder = PSC.insert((Object) props, Set.of("lastName"));
+            final SqlBuilder builder = PSC.insert(props, Set.of("lastName"));
             assertEquals(Map.of("firstName", "Alice", "lastName", "Smith"), props);
             props.put("firstName", "changed");
             assertSql("INSERT INTO people (first_name) VALUES (?)", List.of("Alice"), builder.into("people").build());

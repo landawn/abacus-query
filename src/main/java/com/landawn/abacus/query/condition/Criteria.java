@@ -2877,8 +2877,8 @@ public class Criteria extends AbstractCondition {
                     pendingPredicateChecks = new ArrayList<>(2);
                 }
                 // Avoid re-checking the exact same custom predicate reference K times on repeated adds.
-                for (int i = 0, size = pendingPredicateChecks.size(); i < size; i++) {
-                    if (pendingPredicateChecks.get(i) == predicate) {
+                for (Condition pendingPredicateCheck : pendingPredicateChecks) {
+                    if (pendingPredicateCheck == predicate) {
                         return;
                     }
                 }

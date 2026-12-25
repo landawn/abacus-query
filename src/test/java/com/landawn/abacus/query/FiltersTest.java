@@ -32,12 +32,10 @@ import org.junit.jupiter.params.provider.NullAndEmptySource;
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.annotation.Column;
 import com.landawn.abacus.annotation.Table;
-import com.landawn.abacus.util.NamingPolicy;
 import com.landawn.abacus.query.condition.And;
 import com.landawn.abacus.query.condition.Between;
 import com.landawn.abacus.query.condition.Binary;
 import com.landawn.abacus.query.condition.Condition;
-import com.landawn.abacus.query.condition.Criteria;
 import com.landawn.abacus.query.condition.CrossJoin;
 import com.landawn.abacus.query.condition.Equal;
 import com.landawn.abacus.query.condition.Exists;
@@ -84,6 +82,7 @@ import com.landawn.abacus.query.condition.Where;
 import com.landawn.abacus.query.entity.Account;
 import com.landawn.abacus.query.entity.AccountDevice;
 import com.landawn.abacus.util.EntityId;
+import com.landawn.abacus.util.NamingPolicy;
 
 public class FiltersTest extends TestBase {
 

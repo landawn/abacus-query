@@ -23,7 +23,7 @@ import java.util.Collection;
  * columns of the other table. Conceptually it combines the matched rows with the unmatched
  * rows from each side; mechanically rewriting it as a {@code LEFT JOIN UNION RIGHT JOIN}
  * can change duplicate (bag) semantics.
- * 
+ *
  * <p>FULL JOIN is commonly used when you want to:
  * <ul>
  *   <li>See all records from both tables regardless of whether they have matching values</li>
@@ -31,7 +31,7 @@ import java.util.Collection;
  *   <li>Identify orphaned records on either side of a relationship</li>
  *   <li>Compare or reconcile two data sources (e.g., two inventory systems)</li>
  * </ul>
- * 
+ *
  * <p>Key characteristics:
  * <ul>
  *   <li>Returns ALL rows from both tables</li>
@@ -42,7 +42,7 @@ import java.util.Collection;
  *
  * <p>Database support: MySQL and MariaDB do not support {@code FULL [OUTER] JOIN}, and SQLite supports it only
  * from version 3.39.0. This class always renders {@code FULL JOIN}; it does not emulate the join by dialect.</p>
- * 
+ *
  * <p><b>Usage Examples:</b></p>
  * <pre>{@code
  * // Full join to see all users and all orders
@@ -67,7 +67,7 @@ import java.util.Collection;
  *     ));
  * // SQL: FULL JOIN external_data e ON ((internal_data.id = e.id) AND (e.updated_date > '2024-01-01'))
  * }</pre>
- * 
+ *
  * @see Join
  * @see InnerJoin
  * @see LeftJoin

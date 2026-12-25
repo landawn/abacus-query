@@ -18,7 +18,7 @@ package com.landawn.abacus.query.condition;
  * Represents an INTERSECT clause in SQL queries.
  * This class is used to combine the results of two SELECT statements, returning only the
  * distinct rows that appear in both result sets (set intersection).
- * 
+ *
  * <p>Key characteristics of INTERSECT:</p>
  * <ul>
  *   <li>Returns only rows that exist in both query results</li>
@@ -29,7 +29,7 @@ package com.landawn.abacus.query.condition;
  *   <li>For row comparison purposes, two {@code NULL} values in the same column position are
  *       treated as equal (SQL set-operation semantics, unlike regular {@code =} comparisons)</li>
  * </ul>
- * 
+ *
  * <p>The INTERSECT operator is useful for:</p>
  * <ul>
  *   <li>Finding common elements between two datasets</li>
@@ -92,7 +92,7 @@ package com.landawn.abacus.query.condition;
  * Intersect commonProducts = new Intersect(onSale);
  * // When combined with inventory query, returns only products in both sets
  * }</pre>
- * 
+ *
  * @see Union
  * @see UnionAll
  * @see Except

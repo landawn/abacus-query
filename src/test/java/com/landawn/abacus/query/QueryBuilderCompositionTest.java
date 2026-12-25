@@ -1,7 +1,6 @@
 package com.landawn.abacus.query;
 
 import static com.landawn.abacus.query.Dsl.NSC;
-import static com.landawn.abacus.query.Dsl.PSC;
 import static com.landawn.abacus.query.QueryTestSupport.assertSql;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -70,7 +69,7 @@ class QueryBuilderCompositionTest {
             }
             for (final String invalid : List.of("ac\u2028ct", "\nacct", "acct\r", "\u0085acct")) {
                 final Selection selection = Selection.builder(Account.class).classAlias(invalid).build();
-                assertThrows(IllegalArgumentException.class, () -> SqlBuilder.checkMultiSelects(List.of(selection)));
+                assertThrows(IllegalArgumentException.class, () -> AbstractQueryBuilder.checkMultiSelects(List.of(selection)));
             }
         }
 

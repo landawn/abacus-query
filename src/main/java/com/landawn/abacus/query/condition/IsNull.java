@@ -29,7 +29,7 @@ package com.landawn.abacus.query.condition;
  *       while COUNT(*) counts rows</li>
  *   <li>NULL values require special IS NULL/IS NOT NULL operators for comparison</li>
  * </ul>
- * 
+ *
  * <p>This condition is essential for:</p>
  * <ul>
  *   <li>Finding missing or unset data</li>
@@ -38,21 +38,21 @@ package com.landawn.abacus.query.condition;
  *   <li>Filtering results from outer joins</li>
  *   <li>Implementing business logic for incomplete data</li>
  * </ul>
- * 
+ *
  * <p><b>Usage Examples:</b></p>
  * <pre>{@code
  * // Check if email is null
  * IsNull emailCheck = new IsNull("email");
  * // SQL: email IS NULL
- * 
+ *
  * // Find customers without phone numbers
  * IsNull phoneCheck = new IsNull("phone_number");
  * // SQL: phone_number IS NULL
- * 
+ *
  * // Find unassigned tasks
  * IsNull assigneeCheck = new IsNull("assigned_to");
  * // SQL: assigned_to IS NULL
- * 
+ *
  * // Combine with other conditions
  * And incompleteProfile = new And(
  *     new IsNull("profile_picture"),
@@ -60,7 +60,7 @@ package com.landawn.abacus.query.condition;
  *     new IsNotNull("user_id")
  * );
  * }</pre>
- * 
+ *
  * @see Binary
  * @see Is
  * @see IsNot

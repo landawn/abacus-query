@@ -368,12 +368,10 @@ public abstract class AbstractCondition implements Condition {
                         && hasClauseOperand(literal, firstToken, rawSecondToken, position)) {
                     return true;
                 }
-                if (position != ExpressionPosition.PREDICATE && continuesScalarExpression(literal, firstToken, rawSecondToken, position)) {
-                    return false;
-                }
                 // A direction or list separator identifies an unreserved column name. Keep
                 // OFFSET 5, OFFSET ? ROWS and other actual clauses out of the sort-key slot.
-                if (position == ExpressionPosition.SORT_KEY && isSortKeyFollower(rawSecondToken)) {
+                if ((position != ExpressionPosition.PREDICATE && continuesScalarExpression(literal, firstToken, rawSecondToken, position))
+                        || (position == ExpressionPosition.SORT_KEY && isSortKeyFollower(rawSecondToken))) {
                     return false;
                 }
             }
@@ -514,12 +512,9 @@ public abstract class AbstractCondition implements Condition {
 
     /** Whether {@code word} (at {@code start} in {@code literal}) starts a clause that follows a LIMIT/OFFSET count. */
     private static boolean continuesPaginationClause(final String literal, final int start, final String word, final boolean limit) {
-        if (equalsAsciiIgnoreCase("FOR", word)) {
-            return true;
-        }
-        if (limit ? equalsAsciiIgnoreCase("OFFSET", word)
+        if (equalsAsciiIgnoreCase("FOR", word) || (limit ? equalsAsciiIgnoreCase("OFFSET", word)
                 : equalsAsciiIgnoreCase("LIMIT", word) || equalsAsciiIgnoreCase("ROW", word) || equalsAsciiIgnoreCase("ROWS", word)
-                        || equalsAsciiIgnoreCase("FETCH", word)) {
+                        || equalsAsciiIgnoreCase("FETCH", word))) {
             return true;
         }
         return followsPaginationCount(literal, start, word, limit);
@@ -1578,10 +1573,7 @@ public abstract class AbstractCondition implements Condition {
                     i = markerEnd - 1;
                 }
             }
-            if (index < markerEnd) {
-                continue;
-            }
-            if (cursor.endIndex() - cursor.startIndex() != 1) {
+            if ((index < markerEnd) || (cursor.endIndex() - cursor.startIndex() != 1)) {
                 continue;
             }
 

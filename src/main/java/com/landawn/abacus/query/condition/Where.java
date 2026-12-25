@@ -17,12 +17,12 @@ package com.landawn.abacus.query.condition;
 /**
  * Represents a WHERE clause in SQL queries.
  * This class is used to specify conditions that filter records in a query result.
- * 
+ *
  * <p>The WHERE clause is one of the most fundamental SQL clauses, used to extract only those
  * records that fulfill a specified condition. It supports simple comparisons, complex composable
  * combinations, pattern matching, null checks, and subqueries. The WHERE clause is evaluated
  * for each row before any grouping occurs.</p>
- * 
+ *
  * <p>Key characteristics (per SQL semantics; not enforced by this class):</p>
  * <ul>
  *   <li>Filters individual rows before grouping</li>
@@ -31,7 +31,7 @@ package com.landawn.abacus.query.condition;
  *   <li>Aggregate functions are not valid in WHERE — use {@link Having} for those</li>
  *   <li>Evaluated before GROUP BY, HAVING, and ORDER BY</li>
  * </ul>
- * 
+ *
  * <p><b>Usage Examples:</b></p>
  * <pre>{@code
  * // Simple condition
@@ -44,7 +44,7 @@ package com.landawn.abacus.query.condition;
  * Where where2 = new Where(and);
  * // SQL: WHERE ((age = 25) AND (salary > 50000))
  * }</pre>
- * 
+ *
  * @see Clause
  * @see Having
  * @see Condition

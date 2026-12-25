@@ -73,27 +73,27 @@ public class Equal extends Binary {
     /**
      * Creates a new Equal condition.
      * The condition evaluates to true when the property value exactly matches the specified value.
-     * 
+     *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
      * // String equality
      * Equal nameCheck = new Equal("name", "John");
-     * 
+     *
      * // Numeric equality
      * Equal countCheck = new Equal("count", 0);
-     * 
+     *
      * // Boolean equality
      * Equal activeCheck = new Equal("isActive", true);
-     * 
+     *
      * // Date equality
      * Equal dateCheck = new Equal("birthDate", LocalDate.of(1990, 1, 1));
-     * 
+     *
      * // Subquery equality - find employees with average salary
      * SubQuery avgSalary = Filters.subQuery("SELECT AVG(salary) FROM employees");
      * Equal avgCheck = new Equal("salary", avgSalary);
      * // SQL: salary = (SELECT AVG(salary) FROM employees)
      * }</pre>
-     * 
+     *
      * @param propName the property/column name (must not be {@code null}, empty, or blank)
      * @param propValue the value to compare against; may be {@code null} (renders as {@code IS NULL}),
      *                  a literal value, an explicit {@link SqlExpression}, a scalar {@link SubQuery}, or a

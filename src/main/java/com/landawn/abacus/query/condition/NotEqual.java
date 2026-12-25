@@ -22,7 +22,7 @@ package com.landawn.abacus.query.condition;
  * This implementation uses the {@code !=} operator (note: {@code <>} is the ISO SQL standard,
  * but {@code !=} is widely supported across databases). The condition evaluates to true when
  * the property value differs from the specified value.</p>
- * 
+ *
  * <p>Important considerations:</p>
  * <ul>
  *   <li>Java {@code null}: passing {@code null} as the value is rewritten by
@@ -33,7 +33,7 @@ package com.landawn.abacus.query.condition;
  *   <li>Type compatibility: ensure the property and value types are compatible for comparison</li>
  *   <li>Case sensitivity: string comparisons may be case-sensitive depending on the database collation</li>
  * </ul>
- * 
+ *
  * <p><b>Usage Examples:</b></p>
  * <pre>{@code
  * // Simple not equal comparison
@@ -48,7 +48,7 @@ package com.landawn.abacus.query.condition;
  * NotEqual condition3 = new NotEqual("deletedDate", null);
  * // SQL: deletedDate IS NOT NULL
  * }</pre>
- * 
+ *
  * @see Binary
  * @see Equal
  * @see IsNotNull

@@ -21,7 +21,7 @@ package com.landawn.abacus.query.condition;
  * <p>NOT EXISTS is particularly useful for checking the absence of related records without
  * retrieving them. Optimizers may stop once a matching row is established. Relative performance
  * versus NOT IN is plan-dependent, while NOT EXISTS avoids NOT IN's NULL-sensitive membership semantics.</p>
- * 
+ *
  * <p>Key characteristics:</p>
  * <ul>
  *   <li>Returns {@code true} when subquery returns zero rows</li>
@@ -37,7 +37,7 @@ package com.landawn.abacus.query.condition;
  *     "SELECT 1 FROM orders WHERE orders.customer_id = customers.id"
  * );
  * NotExists noOrders = new NotExists(orderNotExists);
- * 
+ *
  * // Find products that have not been reviewed
  * SubQuery reviewNotExists = Filters.subQuery(
  *     "SELECT 1 FROM reviews WHERE reviews.product_id = products.id"

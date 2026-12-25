@@ -446,7 +446,7 @@ public final class QueryUtil {
         ImmutableList<String> result = cache.get(slot);
 
         if (result == null) {
-            final Set<String>[] groups = SqlBuilder.loadPropNamesByClass(entityClass);
+            final Set<String>[] groups = AbstractQueryBuilder.loadPropNamesByClass(entityClass);
             final Set<String> names = groups[slot];
 
             // The builder reuses a set when a filter removes nothing. Publish through its first slot
@@ -1555,11 +1555,7 @@ public final class QueryUtil {
 
             // Track completed literals across lines, including a quoted '[' on the current line.
             context.advance(sql, start);
-            if (context.state == MyBatisMarkerContext.CODE && !context.bracketHides) {
-                return false;
-            }
-
-            if (close < cleanBracketSpanEnd) {
+            if ((context.state == MyBatisMarkerContext.CODE && !context.bracketHides) || (close < cleanBracketSpanEnd)) {
                 return false; // the text from an earlier marker to the ']' at cleanBracketSpanEnd, this marker's included, is clean
             }
 
@@ -1678,12 +1674,9 @@ public final class QueryUtil {
         }
 
         // H2 skips bare $$ strings but does not hide them inside PostgreSQL's $tag$ delimiters.
-        if ((sql.contains("//") || sql.contains("$$")) && hasUnterminatedBlockComment(sql,
-                BLOCK_SCAN_H2 | BLOCK_SCAN_CR_ENDS_LINE_COMMENT | BLOCK_SCAN_NESTED_COMMENTS | BLOCK_SCAN_DOLLAR_QUOTES, lastBlockCommentStart)) {
-            return true;
-        }
-
-        if (hasDialectEnding(sql, lastBlockCommentStart, ScanEnd.BLOCK_COMMENT)) {
+        if (((sql.contains("//") || sql.contains("$$")) && hasUnterminatedBlockComment(sql,
+                BLOCK_SCAN_H2 | BLOCK_SCAN_CR_ENDS_LINE_COMMENT | BLOCK_SCAN_NESTED_COMMENTS | BLOCK_SCAN_DOLLAR_QUOTES, lastBlockCommentStart))
+                || hasDialectEnding(sql, lastBlockCommentStart, ScanEnd.BLOCK_COMMENT)) {
             return true;
         }
 
@@ -2085,11 +2078,9 @@ public final class QueryUtil {
         }
 
         if ((sql.contains("b'") || sql.contains("B'")) && sql.contains("\\'")) {
-            if (scanComments(sql, BYTE_STRING_READING, lastBlockStart) == expected) {
-                return true;
-            }
             // Also check CR-terminated line comments when scanning for open block comments (fail-closed across dialects).
-            if (expected == ScanEnd.BLOCK_COMMENT && scanComments(sql, BYTE_STRING_READING | BLOCK_SCAN_CR_ENDS_LINE_COMMENT, lastBlockStart) == expected) {
+            if ((scanComments(sql, BYTE_STRING_READING, lastBlockStart) == expected) || (expected == ScanEnd.BLOCK_COMMENT
+                    && scanComments(sql, BYTE_STRING_READING | BLOCK_SCAN_CR_ENDS_LINE_COMMENT, lastBlockStart) == expected)) {
                 return true;
             }
         }
@@ -2744,7 +2735,7 @@ public final class QueryUtil {
                 final Map<String, String> subColumns = buildPropColumnNameMap(childClass, namingPolicy, childAncestors, remainingNestedPropDepth - 1);
 
                 if (!subColumns.isEmpty()) {
-                    final String qualifier = SqlBuilder.tableAliasOrName(childClass, namingPolicy);
+                    final String qualifier = AbstractQueryBuilder.tableAliasOrName(childClass, namingPolicy);
 
                     for (final Map.Entry<String, String> entry : subColumns.entrySet()) {
                         final String column = entry.getValue();
@@ -2753,7 +2744,7 @@ public final class QueryUtil {
                     }
                 }
             } else {
-                propColumnNameMap.put(propInfo.name, SqlBuilder.normalizeColumnName(propInfo.name, namingPolicy));
+                propColumnNameMap.put(propInfo.name, AbstractQueryBuilder.normalizeColumnName(propInfo.name, namingPolicy));
             }
         }
 
@@ -2854,7 +2845,7 @@ public final class QueryUtil {
                     readIdValues.add(propValue);
                 }
 
-                if (!SqlBuilder.isDefaultIdPropValue(propValue)) {
+                if (!AbstractQueryBuilder.isDefaultIdPropValue(propValue)) {
                     allDefault = false;
                     break;
                 }
@@ -5652,9 +5643,7 @@ public final class QueryUtil {
 
     /** Whether every character of every token is at or below {@code U+007F}. */
     private static boolean allAscii(final List<String> tokens) {
-        for (int i = 0, size = tokens.size(); i < size; i++) {
-            final String token = tokens.get(i);
-
+        for (final String token : tokens) {
             for (int j = 0, len = token.length(); j < len; j++) {
                 if (token.charAt(j) > 0x7F) {
                     return false;
@@ -7458,7 +7447,7 @@ public final class QueryUtil {
         // rendered for the same class. Applying NamingPolicy.convert() here directly used to diverge for
         // KEBAB_CASE and (acronym-bearing names under) UPPER_CAMEL_CASE, because the builders convert the
         // class name only for SNAKE_CASE / SCREAMING_SNAKE_CASE / CAMEL_CASE and otherwise keep it as-is.
-        final String tableName = SqlBuilder.getTableName(entityClass, namingPolicy);
+        final String tableName = AbstractQueryBuilder.getTableName(entityClass, namingPolicy);
         final String alias = tableAliasDeclaration(entityClass);
 
         return Strings.isEmpty(alias) ? tableName : Strings.concat(tableName, SK.SPACE, alias);

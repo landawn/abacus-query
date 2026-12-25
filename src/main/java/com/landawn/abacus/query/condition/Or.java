@@ -27,7 +27,7 @@ import com.landawn.abacus.util.N;
  * is null, {@code age > 18 OR age IS NULL} is true.
  *
  * <p>An empty disjunction such as {@code new Or(List.of())} renders as the false predicate {@code 1 = 0}.</p>
- * 
+ *
  * <p>Key characteristics:</p>
  * <ul>
  *   <li>Can combine any types of composable conditions</li>

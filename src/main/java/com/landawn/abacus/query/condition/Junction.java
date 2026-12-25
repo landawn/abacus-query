@@ -43,7 +43,7 @@ import com.landawn.abacus.util.Strings;
  * This class is used to join multiple conditions using composable operators like AND or OR.
  * It provides the foundation for creating complex query conditions by combining simpler ones.
  * Junctions can be nested to create arbitrarily complex composable expressions.
- * 
+ *
  * <p>The public constructors accept boolean predicates and throw {@link IllegalArgumentException}
  * for {@link Criteria} and clause conditions such as WHERE or ORDER BY. Fluent composition
  * can reuse validation of built-in operands whose predicate structure is fixed.
@@ -51,13 +51,13 @@ import com.landawn.abacus.util.Strings;
  * and negations, because a custom implementation can change which children it exposes.
  * Sibling branches may share operands. A child that points back to an ancestor creates a cycle
  * and causes validation to throw {@link IllegalArgumentException}.</p>
- * 
+ *
  * <p>This class serves as the parent for specific junction types:</p>
  * <ul>
  *   <li>{@link And} - combines conditions with logical AND (all must be true)</li>
  *   <li>{@link Or} - combines conditions with logical OR (at least one must be true)</li>
  * </ul>
- * 
+ *
  * <p>Key features:</p>
  * <ul>
  *   <li>Fixed after construction — no conditions can be added or removed after creation</li>
@@ -65,17 +65,17 @@ import com.landawn.abacus.util.Strings;
  *   <li>Parameter collection from all nested conditions</li>
  *   <li>Boolean identities for empty junctions: empty AND is true and empty OR is false</li>
  * </ul>
- * 
+ *
  * <p><b>Usage Examples:</b></p>
  * <pre>{@code
  * // Create an AND junction
- * Junction and = new Junction(Operator.AND, 
+ * Junction and = new Junction(Operator.AND,
  *     new Equal("status", "active"),
  *     new GreaterThan("age", 18),
  *     new LessThan("age", 65)
  * );
  * // SQL: ((status = 'active') AND (age > 18) AND (age < 65))
- * 
+ *
  * // Create an OR junction
  * Junction or = new Junction(Operator.OR,
  *     new Equal("city", "New York"),
@@ -83,7 +83,7 @@ import com.landawn.abacus.util.Strings;
  *     new Equal("city", "Chicago")
  * );
  * // SQL: ((city = 'New York') OR (city = 'Los Angeles') OR (city = 'Chicago'))
- * 
+ *
  * // Nested junctions for complex logic
  * Junction complex = new Junction(Operator.AND,
  *     new Equal("type", "premium"),
@@ -93,7 +93,7 @@ import com.landawn.abacus.util.Strings;
  *     )
  * );
  * }</pre>
- * 
+ *
  * @see And
  * @see Or
  * @see Criteria
@@ -198,8 +198,7 @@ public class Junction extends ComposableCondition {
 
     private static UnstableOperand collectUnstableOperands(final List<Condition> operands) {
         UnstableOperand unstable = null;
-        for (int i = 0, size = operands.size(); i < size; i++) {
-            final Condition operand = operands.get(i);
+        for (final Condition operand : operands) {
             if (!hasStablePredicateShape(operand)) {
                 unstable = new UnstableOperand(operand, unstable);
             }
@@ -214,8 +213,7 @@ public class Junction extends ComposableCondition {
      */
     static boolean checkTrustedOperands(final List<? extends Condition> operands) {
         boolean allStable = true;
-        for (int i = 0, size = operands.size(); i < size; i++) {
-            final Condition operand = operands.get(i);
+        for (final Condition operand : operands) {
             N.checkArgNotNull(operand, cs.condition);
             if (operand instanceof SqlExpression && containsNonPredicateComponent(operand)) {
                 throw new IllegalArgumentException("Condition " + describeForMessage(operand) + " cannot be used in a junction constructor");
@@ -434,8 +432,8 @@ public class Junction extends ComposableCondition {
             return;
         }
 
-        for (int i = 0, size = conditions.size(); i < size; i++) {
-            if (!hasStablePredicateShape(conditions.get(i))) {
+        for (Condition condition : conditions) {
+            if (!hasStablePredicateShape(condition)) {
                 return;
             }
         }

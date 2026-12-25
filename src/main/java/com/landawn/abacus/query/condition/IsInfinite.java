@@ -20,7 +20,7 @@ package com.landawn.abacus.query.condition;
  * infinity values in floating-point columns (both positive and negative infinity).
  * This condition is useful for identifying numeric overflow conditions and special
  * calculation results.
- * 
+ *
  * <p>In systems that use IEEE 754-style floating-point semantics, infinity can result from
  * operations such as:</p>
  * <ul>
@@ -30,7 +30,7 @@ package com.landawn.abacus.query.condition;
  *       {@code exp(1000)} = Infinity)</li>
  *   <li>Accumulation in iterative calculations that grow without bound</li>
  * </ul>
- * 
+ *
  * <p>Common scenarios where checking for infinity is important:</p>
  * <ul>
  *   <li>Data quality validation after calculations</li>
@@ -44,28 +44,28 @@ package com.landawn.abacus.query.condition;
  * predicate is vendor-specific. On databases that do not recognize {@code IS INFINITE}, use a
  * vendor-specific check (for example, comparison against the column's representation of infinity)
  * or filter at the application layer.</p>
- * 
+ *
  * <p><b>Usage Examples:</b></p>
  * <pre>{@code
  * // Check if a calculation resulted in infinity
  * IsInfinite overflowCheck = new IsInfinite("growth_rate");
  * // SQL: growth_rate IS INFINITE
- * 
+ *
  * // Find records where division might have produced infinity
  * IsInfinite divisionCheck = new IsInfinite("calculated_ratio");
  * // SQL: calculated_ratio IS INFINITE
- * 
+ *
  * // Identify problematic calculations
  * IsInfinite calcError = new IsInfinite("risk_score");
  * // SQL: risk_score IS INFINITE
- * 
+ *
  * // Combine with other checks for comprehensive validation
  * Or invalidValue = new Or(
  *     new IsInfinite("metric_value"),
  *     new IsNaN("metric_value")
  * );
  * }</pre>
- * 
+ *
  * @see Binary
  * @see Is
  * @see IsNot

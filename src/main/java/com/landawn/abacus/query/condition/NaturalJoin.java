@@ -18,12 +18,12 @@ import java.util.Collection;
 
 /**
  * Represents a NATURAL JOIN clause in SQL queries.
- * 
+ *
  * <p>A NATURAL JOIN compares every pair of same-named columns for equality. Under standard
  * joined-table semantics, the result exposes one unqualified column for each common name.
  * If the tables have no column names in common, every left row pairs with every right row,
  * as in a {@link CrossJoin}.</p>
- * 
+ *
  * <p>Key characteristics:</p>
  * <ul>
  *   <li>Automatically identifies common column names</li>
@@ -32,7 +32,7 @@ import java.util.Collection;
  *   <li>No explicit join condition needed for matching columns</li>
  *   <li>Does not accept an explicit {@code ON}/{@code USING} or filter condition</li>
  * </ul>
- * 
+ *
  * <p>Important considerations:</p>
  * <ul>
  *   <li>Schema changes can silently affect query behavior</li>
@@ -42,7 +42,7 @@ import java.util.Collection;
  *   <li>Best used when table relationships are well-defined and stable</li>
  *   <li>Not supported by SQL Server, which has no {@code NATURAL JOIN}; use an explicit {@link On} condition there</li>
  * </ul>
- * 
+ *
  * <p>Because the join predicate is implicit, this class exposes no constructor that accepts an
  * {@code ON}, {@code USING}, or filter condition. To apply an additional filter, place it in the
  * enclosing query's {@code WHERE} clause instead.</p>

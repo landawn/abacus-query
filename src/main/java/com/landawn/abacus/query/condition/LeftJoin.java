@@ -19,10 +19,10 @@ import java.util.Collection;
 /**
  * Represents a LEFT JOIN clause in SQL queries.
  * A LEFT JOIN (also called LEFT OUTER JOIN) returns all rows from the left table (first table),
- * and the matched rows from the right table. If there is no match, NULL values are returned 
+ * and the matched rows from the right table. If there is no match, NULL values are returned
  * for columns from the right table. This ensures that no data from the left table is lost,
  * even when there are no corresponding matches in the right table.
- * 
+ *
  * <p>LEFT JOIN is commonly used when you want to:
  * <ul>
  *   <li>Include all records from the primary table regardless of matches</li>
@@ -31,7 +31,7 @@ import java.util.Collection;
  *   <li>Implement "find missing" queries (WHERE right_table.id IS NULL)</li>
  *   <li>Create comprehensive reports that show all entities even without related data</li>
  * </ul>
- * 
+ *
  * <p>Key characteristics:
  * <ul>
  *   <li>Returns ALL rows from the left table</li>
@@ -40,7 +40,7 @@ import java.util.Collection;
  *   <li>Result set size is at least the size of the left table (more if a left-table row matches multiple right-table rows)</li>
  *   <li>Order matters: LEFT JOIN is not commutative</li>
  * </ul>
- * 
+ *
  * <p><b>Usage Examples:</b></p>
  * <pre>{@code
  * // Left join with ON condition
@@ -67,7 +67,7 @@ import java.util.Collection;
  *     Filters.expr("customers.id = o.customer_id"));
  * // SQL: LEFT JOIN orders o ON customers.id = o.customer_id
  * }</pre>
- * 
+ *
  * @see Join
  * @see InnerJoin
  * @see RightJoin
@@ -81,7 +81,7 @@ public class LeftJoin extends Join {
 
     /**
      * Default constructor for serialization frameworks like Kryo.
-     * This constructor creates an uninitialized LeftJoin instance and should not be used 
+     * This constructor creates an uninitialized LeftJoin instance and should not be used
      * directly in application code. It exists solely for serialization/deserialization purposes.
      */
     LeftJoin() {

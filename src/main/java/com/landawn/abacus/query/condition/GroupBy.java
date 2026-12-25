@@ -27,7 +27,7 @@ import com.landawn.abacus.query.cs;
  * The GROUP BY clause groups rows that have the same values in specified columns into summary rows.
  * It's typically used with aggregate functions (COUNT, MAX, MIN, SUM, AVG) to perform calculations
  * on each group of rows. This class supports grouping with optional sort directions for each column.
- * 
+ *
  * <p>Key features of GROUP BY:</p>
  * <ul>
  *   <li>Groups rows with identical values in specified columns</li>
@@ -42,7 +42,7 @@ import com.landawn.abacus.query.cs;
  * are non-standard SQL and not supported by all databases. Use them only when targeting
  * a database that explicitly supports this syntax. A direction is appended once per supplied key.
  * Use an explicit {@link OrderBy} to request a particular order for the resulting groups.</p>
- * 
+ *
  * <p>Common use cases:</p>
  * <ul>
  *   <li>Calculating totals by category (sales by region, count by status)</li>
@@ -50,7 +50,7 @@ import com.landawn.abacus.query.cs;
  *   <li>Statistical analysis (average salary by department)</li>
  *   <li>Data summarization and reporting</li>
  * </ul>
- * 
+ *
  * <p><b>Usage Examples:</b></p>
  * <pre>{@code
  * // Simple GROUP BY
@@ -72,7 +72,7 @@ import com.landawn.abacus.query.cs;
  * GroupBy complex = new GroupBy(orders);
  * // SQL: GROUP BY department ASC, salary DESC
  * }</pre>
- * 
+ *
  * <p>Standalone rendering rejects a grouping key that disappears when a hash comment is stripped.
  * Use a SQL Server dialect builder for temporary-table identifiers such as {@code #temp.id}.</p>
  *
@@ -86,7 +86,7 @@ public class GroupBy extends Clause {
 
     /**
      * Default constructor for serialization frameworks like Kryo.
-     * This constructor creates an uninitialized GroupBy instance and should not be used 
+     * This constructor creates an uninitialized GroupBy instance and should not be used
      * directly in application code. It exists solely for serialization/deserialization purposes.
      */
     GroupBy() {

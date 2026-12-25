@@ -26,7 +26,7 @@ package com.landawn.abacus.query.condition;
  *   <li>{@code %} (percent sign): Matches any sequence of zero or more characters</li>
  *   <li>{@code _} (underscore): Matches any single character</li>
  * </ul>
- * 
+ *
  * <p>Common use cases include:</p>
  * <ul>
  *   <li>Searching for partial matches in text fields</li>
@@ -35,7 +35,7 @@ package com.landawn.abacus.query.condition;
  *   <li>Pattern validation (e.g., email format, phone number patterns)</li>
  *   <li>Autocomplete and type-ahead features</li>
  * </ul>
- * 
+ *
  * <p>Performance considerations:</p>
  * <ul>
  *   <li>With ordinary B-tree indexes, a leading {@code %} generally prevents an index range scan;
@@ -62,7 +62,7 @@ package com.landawn.abacus.query.condition;
  * // SQL: word LIKE 'A___E'
  * // Matches: "APPLE", "ANKLE", "ANGLE", etc.
  * }</pre>
- * 
+ *
  * @see Binary
  * @see NotLike
  * @see Condition

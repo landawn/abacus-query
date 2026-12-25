@@ -1,6 +1,5 @@
 package com.landawn.abacus.query.condition;
 
-import static com.landawn.abacus.util.NamingPolicy.SNAKE_CASE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeout;

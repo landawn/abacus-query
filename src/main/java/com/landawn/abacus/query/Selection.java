@@ -374,11 +374,10 @@ public final class Selection {
             return false;
         }
 
-        final Iterator<String> iterA = a.iterator();
         final Iterator<String> iterB = b.iterator();
 
-        while (iterA.hasNext()) {
-            if (!Objects.equals(iterA.next(), iterB.next())) {
+        for (String element : a) {
+            if (!Objects.equals(element, iterB.next())) {
                 return false;
             }
         }

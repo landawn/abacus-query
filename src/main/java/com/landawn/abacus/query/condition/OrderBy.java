@@ -32,7 +32,7 @@ import com.landawn.abacus.query.SortDirection;
  * {@code new OrderBy("region, city", SortDirection.DESC)} produces {@code ORDER BY region, city DESC}.
  * To sort both columns descending, pass {@code List.of("region", "city")} with that direction.
  * The order of rows tied on all keys is unspecified. Include a unique key for deterministic pagination.</p>
- * 
+ *
  * <p>Key features:</p>
  * <ul>
  *   <li>Single or multiple column sorting</li>
@@ -40,7 +40,7 @@ import com.landawn.abacus.query.SortDirection;
  *   <li>Mixed sort directions for different columns</li>
  *   <li>Support for expressions and custom conditions</li>
  * </ul>
- * 
+ *
  * <p><b>Usage Examples:</b></p>
  * <pre>{@code
  * // Simple ordering by single column (default ASC)

@@ -26,7 +26,7 @@ import com.landawn.abacus.util.N;
  * Represents an ON clause used in SQL JOIN operations.
  * The ON clause specifies the join condition between tables, providing maximum flexibility
  * for defining how tables should be related in a join operation.
- * 
+ *
  * <p>Key features of ON clause:
  * <ul>
  *   <li>Supports joins on columns with different names</li>
@@ -35,7 +35,7 @@ import com.landawn.abacus.util.N;
  *   <li>Supports expressions and functions in join conditions</li>
  *   <li>More flexible than USING clause but more verbose</li>
  * </ul>
- * 
+ *
  * <p>Common usage patterns:
  * <ul>
  *   <li>Simple foreign key joins: {@code t1.id = t2.foreign_id}</li>
@@ -43,7 +43,7 @@ import com.landawn.abacus.util.N;
  *   <li>Range joins: using BETWEEN or inequality operators</li>
  *   <li>Conditional joins: including business logic in the join</li>
  * </ul>
- * 
+ *
  * <p><b>Usage Examples:</b></p>
  * <pre>{@code
  * // Simple column equality join
@@ -78,7 +78,7 @@ import com.landawn.abacus.util.N;
  * RightJoin rightJoin = new RightJoin("categories", filteredJoin);
  * // SQL: RIGHT JOIN categories ON ((products.category_id = categories.id) AND (categories.active = true))
  * }</pre>
- * 
+ *
  * @see Using
  * @see Join
  * @see InnerJoin

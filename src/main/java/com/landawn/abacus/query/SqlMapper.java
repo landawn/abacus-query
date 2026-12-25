@@ -64,7 +64,7 @@ import com.landawn.abacus.util.XmlUtil;
  * Definitions can be registered with {@link #add(String, String)} or loaded from XML.
  * Saving writes each statement's {@link ParsedSql#originalSql() original SQL}, preserving
  * named parameters and comments so the same bindings are available after reloading.
- * 
+ *
  * <p>SQL scripts are configured in XML format with the following structure:</p>
  * <pre>{@code
  * <sqlMapper>
@@ -75,7 +75,7 @@ import com.landawn.abacus.util.XmlUtil;
  *     </sql>
  * </sqlMapper>
  * }</pre>
- * 
+ *
  * <p>All XML attributes on {@code <sql>} elements other than {@code id} are copied after structural validation:
  * names must be nonempty, valid non-namespace XML attribute names (and not {@code xmlns}), and
  * values must be non-null. Only {@code id} is interpreted here. The mapper stores the other
@@ -115,15 +115,15 @@ import com.landawn.abacus.util.XmlUtil;
  * <p>Saving takes a shallow snapshot of the definitions in insertion order, validates all values before touching
  * the destination and writes UTF-8 XML. The mapper retains no reference to the destination. Instances are mutable.
  * Complete configuration before sharing a mapper, or synchronize concurrent access if any thread modifies it.</p>
- * 
+ *
  * <p><b>Usage Examples:</b></p>
  * <pre>{@code
  * SqlMapper mapper = SqlMapper.loadFrom("sql/queries.xml");
  * // For multiple files, use SqlMapper.loadFrom("sql/users.xml", "sql/orders.xml").
- * 
+ *
  * // Get parsed SQL
  * ParsedSql sql = mapper.get("findAccountById");
- * 
+ *
  * // Get SQL attributes
  * ImmutableMap<String, String> attrs = mapper.attributes("batchInsertAccounts");
  * String batchSize = attrs.get("batchSize");
@@ -248,12 +248,12 @@ public final class SqlMapper {
      * Creates a SqlMapper instance by loading SQL definitions from one or more XML files.
      * Commas and semicolons separate paths. Each path is trimmed and blank segments are skipped.
      * To use a literal file name containing a comma or semicolon, call {@link #loadFrom(File...)}.
-     * 
+     *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
      * // Single file
      * SqlMapper mapper = SqlMapper.loadFrom("config/sql-mapper.xml");
-     * 
+     *
      * // Multiple files
      * SqlMapper commaSeparated = SqlMapper.loadFrom("sql/users.xml,sql/orders.xml,sql/products.xml");
      * // or

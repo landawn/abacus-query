@@ -25,7 +25,6 @@ import com.landawn.abacus.TestBase;
 import com.landawn.abacus.query.Filters;
 import com.landawn.abacus.query.QueryUtil;
 import com.landawn.abacus.util.ImmutableList;
-import com.landawn.abacus.util.N;
 import com.landawn.abacus.util.NamingPolicy;
 
 /**
@@ -364,8 +363,8 @@ public class SqlExpressionTest extends TestBase {
             // Negative cases for like(String, Object) and notLike(String, Object).
             assertThrows(IllegalArgumentException.class, () -> SqlExpression.like("name", (Object) null));
             assertThrows(IllegalArgumentException.class, () -> SqlExpression.notLike("name", (Object) null));
-            assertThrows(IllegalArgumentException.class, () -> SqlExpression.like("   ", (Object) "a%"));
-            assertThrows(IllegalArgumentException.class, () -> SqlExpression.notLike("/* c */", (Object) "a%"));
+            assertThrows(IllegalArgumentException.class, () -> SqlExpression.like("   ", "a%"));
+            assertThrows(IllegalArgumentException.class, () -> SqlExpression.notLike("/* c */", "a%"));
 
             final List<Object> invalidPatternOperands = List.of(NamedProperty.of("patternCol"), SqlExpression.of("   "), SqlExpression.of("/* only comment */"),
                     SqlExpression.of("pat /* unclosed"), new SubQuery(), multiColSub, new All(scalarSub), new Any(scalarSub), new Some(scalarSub),
@@ -1553,7 +1552,7 @@ public class SqlExpressionTest extends TestBase {
             for (final java.util.function.Function<Object, String> helper : List.<java.util.function.Function<Object, String>> of(
                     v -> SqlExpression.gt("age", v), v -> SqlExpression.ge("age", v), v -> SqlExpression.lt("age", v), v -> SqlExpression.le("age", v),
                     v -> SqlExpression.greaterThanOrEqual("age", v), v -> SqlExpression.lessThan("age", v), v -> SqlExpression.lessThanOrEqual("age", v),
-                    v -> SqlExpression.notLike("name", (String) v))) {
+                    v -> SqlExpression.notLike("name", v))) {
                 assertThrows(IllegalArgumentException.class, () -> helper.apply(null));
             }
 

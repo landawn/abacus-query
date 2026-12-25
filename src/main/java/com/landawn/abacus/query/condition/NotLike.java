@@ -59,7 +59,7 @@ package com.landawn.abacus.query.condition;
  * NotLike condition3 = new NotLike("code", "___");
  * // SQL: code NOT LIKE '___'
  * }</pre>
- * 
+ *
  * @see Binary
  * @see Like
  * @see Condition

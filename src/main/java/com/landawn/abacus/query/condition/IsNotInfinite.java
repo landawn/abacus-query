@@ -19,7 +19,7 @@ package com.landawn.abacus.query.condition;
  * This class extends {@link IsNot} to provide a specialized condition for checking that
  * floating-point values are non-infinite (not positive or negative infinity). This predicate
  * does not exclude NaN; combine it with {@link IsNotNaN} when finite numeric validation is required.
- * 
+ *
  * <p>In systems that use IEEE 754-style floating-point semantics, infinity values can result
  * from operations such as:</p>
  * <ul>
@@ -41,21 +41,21 @@ package com.landawn.abacus.query.condition;
  * <p><b>SQL portability note:</b> {@code IS NOT INFINITE} is not standard ANSI SQL. Support for
  * this predicate is vendor-specific. On databases that do not recognize it, use a vendor-specific
  * check or filter at the application layer.</p>
- * 
+ *
  * <p><b>Usage Examples:</b></p>
  * <pre>{@code
  * // Check if a calculated ratio is not infinite
  * IsNotInfinite nonInfiniteRatio = new IsNotInfinite("price_ratio");
  * // SQL: price_ratio IS NOT INFINITE
- * 
+ *
  * // Ensure measurement values are not positive or negative infinity
  * IsNotInfinite nonInfiniteMeasurement = new IsNotInfinite("sensor_reading");
  * // SQL: sensor_reading IS NOT INFINITE
- * 
+ *
  * // Filter for non-infinite growth rates
  * IsNotInfinite nonInfiniteGrowth = new IsNotInfinite("growth_rate");
  * // SQL: growth_rate IS NOT INFINITE
- * 
+ *
  * // Combine with other conditions for complete validation
  * And validNumeric = new And(
  *     new IsNotInfinite("calculated_value"),
@@ -63,7 +63,7 @@ package com.landawn.abacus.query.condition;
  *     new GreaterThan("calculated_value", 0)
  * );
  * }</pre>
- * 
+ *
  * @see Binary
  * @see Is
  * @see IsNot

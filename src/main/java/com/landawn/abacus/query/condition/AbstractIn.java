@@ -811,8 +811,8 @@ public abstract class AbstractIn extends ComposableCondition {
                 }
             }
         } else {
-            for (int r = 0, rowCount = values.size(); r < rowCount; r++) {
-                appendMembershipParameters(parameters, (Collection<?>) values.get(r));
+            for (Object value : values) {
+                appendMembershipParameters(parameters, (Collection<?>) value);
             }
         }
     }

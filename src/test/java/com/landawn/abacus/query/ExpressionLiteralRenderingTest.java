@@ -9,7 +9,6 @@ import java.util.List;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
-import com.landawn.abacus.query.condition.SqlExpression;
 import com.landawn.abacus.util.NamingPolicy;
 
 class ExpressionLiteralRenderingTest {

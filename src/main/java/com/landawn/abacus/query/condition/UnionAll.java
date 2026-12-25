@@ -16,11 +16,11 @@ package com.landawn.abacus.query.condition;
 
 /**
  * Represents a UNION ALL clause in SQL queries.
- * 
+ *
  * <p>The UNION ALL operator is used to combine the result sets of two or more SELECT statements.
  * Unlike UNION, UNION ALL includes all rows from all queries, including duplicates.
  * Avoiding duplicate elimination generally makes UNION ALL cheaper than UNION.</p>
- * 
+ *
  * <p>Key characteristics:</p>
  * <ul>
  *   <li>Preserves all rows from all queries, including duplicates</li>
@@ -29,7 +29,7 @@ package com.landawn.abacus.query.condition;
  *   <li>All SELECT statements must have the same number of columns with compatible data types</li>
  *   <li>Column names from the first query are used in the result</li>
  * </ul>
- * 
+ *
  * <p>When to use UNION ALL vs UNION:</p>
  * <ul>
  *   <li>Use UNION ALL when you want all results or know there are no duplicates</li>
@@ -78,7 +78,7 @@ package com.landawn.abacus.query.condition;
  * UnionAll allUsers = new UnionAll(inactiveUsers);
  * // When combined with active users query, keeps all records including any duplicates
  * }</pre>
- * 
+ *
  * @see Union
  * @see Intersect
  * @see Except

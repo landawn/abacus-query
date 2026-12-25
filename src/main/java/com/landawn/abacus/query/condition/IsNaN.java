@@ -18,7 +18,7 @@ package com.landawn.abacus.query.condition;
  * Represents a condition that checks if a numeric property value is NaN (Not a Number).
  * This class extends {@link Is} to provide a specialized condition for checking NaN values
  * in floating-point columns.
- * 
+ *
  * <p>NaN (Not a Number) is a special floating-point value that represents an undefined
  * or unrepresentable value in systems using IEEE 754-style semantics. Operations that can
  * produce it in such systems include:</p>
@@ -30,7 +30,7 @@ package com.landawn.abacus.query.condition;
  *   <li>log(-1) (logarithm of negative number)</li>
  *   <li>Any operation involving an existing NaN value</li>
  * </ul>
- * 
+ *
  * <p>Important properties of NaN:</p>
  * <ul>
  *   <li>NaN is not equal to anything, including itself (under IEEE 754 {@code NaN == NaN} is {@code false})</li>
@@ -44,21 +44,21 @@ package com.landawn.abacus.query.condition;
  * <p><b>SQL portability note:</b> {@code IS NAN} is not standard ANSI SQL. Support for this
  * predicate is vendor-specific. On databases that do not recognize it, use a vendor-specific
  * check (for example PostgreSQL's {@code column = 'NaN'::float8}) or filter at the application layer.</p>
- * 
+ *
  * <p><b>Usage Examples:</b></p>
  * <pre>{@code
  * // Check if a calculation result is NaN
  * IsNaN calcCheck = new IsNaN("calculation_result");
  * // SQL: calculation_result IS NAN
- * 
+ *
  * // Find rows with invalid calculations
  * IsNaN invalidRatio = new IsNaN("profit_ratio");
  * // SQL: profit_ratio IS NAN
- * 
+ *
  * // Check for failed mathematical operations
  * IsNaN mathError = new IsNaN("sqrt_result");
  * // SQL: sqrt_result IS NAN
- * 
+ *
  * // Combine with other validations
  * Or invalidNumeric = new Or(
  *     new IsNaN("score"),
@@ -66,7 +66,7 @@ package com.landawn.abacus.query.condition;
  *     new IsNull("score")
  * );
  * }</pre>
- * 
+ *
  * @see Binary
  * @see Is
  * @see IsNot

@@ -22,7 +22,7 @@ import java.util.Collection;
  * Rows from either table that don't have a match in the other table are excluded
  * from the result set. Each returned row is formed from a matching row pair, although
  * nullable columns in either source can of course still contain {@code NULL}.
- * 
+ *
  * <p>INNER JOIN is the most common type of join and is used when you want to:
  * <ul>
  *   <li>Combine related data from multiple tables</li>
@@ -31,7 +31,7 @@ import java.util.Collection;
  *   <li>Eliminate orphaned records from results</li>
  *   <li>Perform equi-joins based on matching key values</li>
  * </ul>
- * 
+ *
  * <p>Key characteristics:
  * <ul>
  *   <li>Returns only matching rows from both tables</li>
@@ -41,7 +41,7 @@ import java.util.Collection;
  *       the column order of a {@code SELECT *} projection and the optimizer's plan</li>
  *   <li>Can be chained for multi-table joins</li>
  * </ul>
- * 
+ *
  * <p><b>Usage Examples:</b></p>
  * <pre>{@code
  * // Inner join with ON condition
@@ -73,7 +73,7 @@ import java.util.Collection;
  *     Filters.expr("orders.customer_id = c.id"));
  * // SQL: INNER JOIN customers c ON orders.customer_id = c.id
  * }</pre>
- * 
+ *
  * @see Join
  * @see LeftJoin
  * @see RightJoin
@@ -87,7 +87,7 @@ public class InnerJoin extends Join {
 
     /**
      * Default constructor for serialization frameworks like Kryo.
-     * This constructor creates an uninitialized InnerJoin instance and should not be used 
+     * This constructor creates an uninitialized InnerJoin instance and should not be used
      * directly in application code. It exists solely for serialization/deserialization purposes.
      */
     InnerJoin() {

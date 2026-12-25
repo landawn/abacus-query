@@ -19,7 +19,7 @@ package com.landawn.abacus.query.condition;
  * This class extends {@link IsNot} to provide a specialized condition for checking that
  * floating-point values are not NaN. This predicate does not exclude positive or negative
  * infinity; combine it with {@link IsNotInfinite} when finite numeric validation is required.
- * 
+ *
  * <p>NaN (Not a Number) values can severely impact data analysis and calculations because:</p>
  * <ul>
  *   <li>NaN propagates through calculations (any arithmetic operation with NaN returns NaN)</li>
@@ -28,7 +28,7 @@ package com.landawn.abacus.query.condition;
  *   <li>Aggregate functions may produce unexpected results with NaN values</li>
  *   <li>Statistical analyses require valid numeric data</li>
  * </ul>
- * 
+ *
  * <p>This condition is useful for:</p>
  * <ul>
  *   <li>Filtering out NaN values before calculations</li>
@@ -41,21 +41,21 @@ package com.landawn.abacus.query.condition;
  * <p><b>SQL portability note:</b> {@code IS NOT NAN} is not standard ANSI SQL. Support for this
  * predicate is vendor-specific. On databases that do not recognize it, use a vendor-specific
  * check or filter at the application layer.</p>
- * 
+ *
  * <p><b>Usage Examples:</b></p>
  * <pre>{@code
  * // Check if a calculation result is not NaN
  * IsNotNaN nonNaNResult = new IsNotNaN("calculation_result");
  * // SQL: calculation_result IS NOT NAN
- * 
+ *
  * // Filter for rows with NaN-free profit ratios
  * IsNotNaN nonNaNRatio = new IsNotNaN("profit_ratio");
  * // SQL: profit_ratio IS NOT NAN
- * 
+ *
  * // Ensure sensor readings are not NaN
  * IsNotNaN nonNaNReading = new IsNotNaN("temperature");
  * // SQL: temperature IS NOT NAN
- * 
+ *
  * // Combine with other validations for complete numeric validation
  * And validNumber = new And(
  *     new IsNotNaN("score"),
@@ -63,7 +63,7 @@ package com.landawn.abacus.query.condition;
  *     new Between("score", 0, 100)
  * );
  * }</pre>
- * 
+ *
  * @see Binary
  * @see Is
  * @see IsNot

@@ -136,14 +136,14 @@ import com.landawn.abacus.util.Strings;
  * <pre>{@code
  * // Simple expression
  * SqlExpression expr = SqlExpression.of("price * 0.9");
- * 
+ *
  * // Using in a condition
  * Condition discountPrice = Filters.expr("price * 0.9 < 100");
- * 
+ *
  * // SQL functions
  * String upperName = SqlExpression.upper("name");
  * String avgPrice = SqlExpression.avg("price");
- * 
+ *
  * // Complex expressions (use SqlExpression.of() for column references to avoid quoting)
  * String complex = SqlExpression.plus(SqlExpression.of("base_price"), SqlExpression.of("tax"), SqlExpression.of("shipping"));
  * // Returns: "base_price + tax + shipping"
@@ -276,7 +276,7 @@ public class SqlExpression extends ComposableCondition {
      * SqlExpression expr1 = SqlExpression.of("CURRENT_DATE");
      * SqlExpression expr2 = SqlExpression.of("CURRENT_DATE");
      * // expr1.equals(expr2), but expr1 != expr2
-     * 
+     *
      * SqlExpression calc = SqlExpression.of("price * 1.1");
      * // Reuse the same expression in multiple places
      * }</pre>
@@ -395,7 +395,7 @@ public class SqlExpression extends ComposableCondition {
      * <pre>{@code
      * String expr = SqlExpression.greaterThan("salary", 50000);
      * // Returns: "salary > 50000"
-     * 
+     *
      * String expr2 = SqlExpression.greaterThan("created_date", "2024-01-01");
      * // Returns: "created_date > '2024-01-01'"
      * }</pre>
@@ -567,7 +567,7 @@ public class SqlExpression extends ComposableCondition {
      * <pre>{@code
      * String expr = SqlExpression.between("age", 18, 65);
      * // Returns: "age BETWEEN 18 AND 65"
-     * 
+     *
      * String expr2 = SqlExpression.between("price", 10.0, 50.0);
      * // Returns: "price BETWEEN 10.0 AND 50.0"
      * }</pre>
@@ -1817,7 +1817,7 @@ public class SqlExpression extends ComposableCondition {
      * <pre>{@code
      * String expr = SqlExpression.replace("email", "'@'", "'_at_'");
      * // Returns: "REPLACE(email, '@', '_at_')"
-     * 
+     *
      * String expr2 = SqlExpression.replace("phone", "'-'", "''");
      * // Returns: "REPLACE(phone, '-', '')"
      * }</pre>

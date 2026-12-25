@@ -19,7 +19,7 @@ package com.landawn.abacus.query.condition;
  * This class extends {@link IsNot} to provide a specialized condition for non-null checks,
  * which is one of the most common conditions in database queries. The IS NOT NULL condition
  * is essential for data quality checks, validation, and ensuring that required fields contain values.
- * 
+ *
  * <p>In SQL, NULL represents the absence of a value, and the IS NOT NULL condition is used to:</p>
  * <ul>
  *   <li>Filter out records with missing data</li>
@@ -27,17 +27,17 @@ package com.landawn.abacus.query.condition;
  *   <li>Validate that joins will produce meaningful results</li>
  *   <li>Implement business rules that require certain fields to be populated</li>
  * </ul>
- * 
+ *
  * <p><b>Usage Examples:</b></p>
  * <pre>{@code
  * // Check if email is not null
  * IsNotNull emailCheck = new IsNotNull("email");
  * // SQL: email IS NOT NULL
- * 
+ *
  * // Ensure required fields are populated
  * IsNotNull nameCheck = new IsNotNull("customer_name");
  * // SQL: customer_name IS NOT NULL
- * 
+ *
  * // Validate multiple required fields
  * And requiredFields = new And(
  *     new IsNotNull("first_name"),
@@ -45,7 +45,7 @@ package com.landawn.abacus.query.condition;
  *     new IsNotNull("email")
  * );
  * }</pre>
- * 
+ *
  * @see Binary
  * @see Is
  * @see IsNot

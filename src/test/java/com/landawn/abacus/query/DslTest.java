@@ -494,7 +494,7 @@ public class DslTest extends TestBase {
             row.put(new String("firstName"), null);
             row.put(new String("firstName"), null);
             assertThrows(IllegalArgumentException.class, () -> PSC.insert(row));
-            assertThrows(IllegalArgumentException.class, () -> PSC.insert((Object) row, Set.of("id")));
+            assertThrows(IllegalArgumentException.class, () -> PSC.insert(row, Set.of("id")));
             assertThrows(IllegalArgumentException.class, () -> PSC.batchInsert(List.of(Map.of("firstName", "Alice"), row)));
 
             final Map<String, String> aliases = new IdentityHashMap<>();
@@ -509,7 +509,7 @@ public class DslTest extends TestBase {
 
         @Test
         void testBatchReadsOneSnapshotWithNullRows() {
-            final Collection<?> rows = new AbstractCollection<Object>() {
+            final Collection<?> rows = new AbstractCollection<>() {
                 private boolean read;
 
                 @Override
@@ -631,7 +631,7 @@ public class DslTest extends TestBase {
             assertNull(stringInsert._entityClass);
             assertSql("INSERT INTO account (first_name) VALUES (?)", List.of(), stringInsert.into("account").build());
 
-            final SqlBuilder stringInsertWithExclusions = PSC.insert((Object) "firstName", Set.of("other"));
+            final SqlBuilder stringInsertWithExclusions = PSC.insert("firstName", Set.of("other"));
             assertNull(stringInsertWithExclusions._entityClass);
             assertSql("INSERT INTO account (first_name) VALUES (?)", List.of(), stringInsertWithExclusions.into("account").build());
 
@@ -657,7 +657,7 @@ public class DslTest extends TestBase {
             assertEquals(batchIntoClassSp.query(), insertIntoClassSp.query());
             assertEquals(batchIntoClassSp.parameters(), insertIntoClassSp.parameters());
 
-            final SqlBuilder mapInsertWithExclusions = PSC.insert((Object) row, Set.of("lastName"));
+            final SqlBuilder mapInsertWithExclusions = PSC.insert(row, Set.of("lastName"));
             assertNull(mapInsertWithExclusions._entityClass);
             assertSql("INSERT INTO account (first_name) VALUES (?)", List.of("John"), mapInsertWithExclusions.into("account").build());
         }
@@ -1613,7 +1613,7 @@ public class DslTest extends TestBase {
 
             // Test with null/empty collection
             assertThrows(IllegalArgumentException.class, () -> Dsl.PSB.select((Collection<String>) null));
-            assertThrows(IllegalArgumentException.class, () -> Dsl.PSB.select(new ArrayList<Selection>()));
+            assertThrows(IllegalArgumentException.class, () -> Dsl.PSB.select(List.<String> of()));
         }
 
         @Test
@@ -1795,7 +1795,7 @@ public class DslTest extends TestBase {
 
             // Test with null/empty list
             assertThrows(IllegalArgumentException.class, () -> Dsl.PSB.select((List<Selection>) null));
-            assertThrows(IllegalArgumentException.class, () -> Dsl.PSB.select(new ArrayList<Selection>()));
+            assertThrows(IllegalArgumentException.class, () -> Dsl.PSB.select(List.<Selection> of()));
         }
 
         @Test
@@ -3136,9 +3136,9 @@ public class DslTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> Dsl.PLC.deleteFrom(""));
             assertThrows(IllegalArgumentException.class, () -> Dsl.PLC.select(""));
             assertThrows(IllegalArgumentException.class, () -> Dsl.PLC.select(new String[0]));
-            assertThrows(IllegalArgumentException.class, () -> Dsl.PLC.select(new ArrayList<Selection>()));
+            assertThrows(IllegalArgumentException.class, () -> Dsl.PLC.select(List.<String> of()));
             assertThrows(IllegalArgumentException.class, () -> Dsl.PLC.select(new HashMap<>()));
-            assertThrows(IllegalArgumentException.class, () -> Dsl.PLC.select(new ArrayList<Selection>()));
+            assertThrows(IllegalArgumentException.class, () -> Dsl.PLC.select(List.<Selection> of()));
             assertThrows(IllegalArgumentException.class, () -> Dsl.PLC.selectFrom(new ArrayList<>()));
             assertThrows(IllegalArgumentException.class, () -> Dsl.PLC.selectCountFrom(""));
         }
@@ -3848,7 +3848,7 @@ public class DslTest extends TestBase {
             });
 
             assertThrows(IllegalArgumentException.class, () -> {
-                Dsl.NSB.select(new ArrayList<Selection>()).from("users").build().query();
+                Dsl.NSB.select(List.<Selection> of()).from("users").build().query();
             });
         }
 
@@ -4740,7 +4740,7 @@ public class DslTest extends TestBase {
             });
 
             assertThrows(IllegalArgumentException.class, () -> {
-                NSC.select(new ArrayList<Selection>());
+                NSC.select(List.<Selection> of());
             });
 
             assertThrows(IllegalArgumentException.class, () -> {

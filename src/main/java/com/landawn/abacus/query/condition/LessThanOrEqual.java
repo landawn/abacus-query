@@ -42,15 +42,15 @@ package com.landawn.abacus.query.condition;
  * // Check if age is 18 or younger
  * LessThanOrEqual ageLimit = new LessThanOrEqual("age", 18);
  * // SQL: age <= 18
- * 
+ *
  * // Check if price is at most $99.99
  * LessThanOrEqual priceLimit = new LessThanOrEqual("price", 99.99);
  * // SQL: price <= 99.99
- * 
+ *
  * // Check if date is on or before a deadline
  * LessThanOrEqual deadline = new LessThanOrEqual("submit_date", "2023-12-31");
  * // SQL: submit_date <= '2023-12-31'
- * 
+ *
  * // Combine with GreaterThanOrEqual for inclusive range
  * And priceRange = new And(
  *     new GreaterThanOrEqual("price", 10.00),
@@ -58,7 +58,7 @@ package com.landawn.abacus.query.condition;
  * );
  * // SQL: ((price >= 10.0) AND (price <= 100.0))
  * }</pre>
- * 
+ *
  * @see Binary
  * @see LessThan
  * @see GreaterThanOrEqual

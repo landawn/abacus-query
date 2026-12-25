@@ -20,11 +20,11 @@ import java.util.Collection;
  * Represents a CROSS JOIN clause in SQL queries.
  * A CROSS JOIN returns the Cartesian product of rows from the joined tables,
  * combining each row from the first table with each row from the second table.
- * 
+ *
  * <p>CROSS JOIN creates a result set where the number of rows equals the product
  * of the number of rows in each table. For example, if Table A has 5 rows and
  * Table B has 3 rows, the CROSS JOIN will produce 15 rows (5 × 3).</p>
- * 
+ *
  * <p>Key characteristics:</p>
  * <ul>
  *   <li>No join condition is used; this class does not accept an explicit {@code ON}/{@code USING} or filter condition</li>
@@ -32,10 +32,10 @@ import java.util.Collection;
  *   <li>Result set size = rows in table1 × rows in table2</li>
  *   <li>Useful for generating combinations or test data</li>
  * </ul>
- * 
+ *
  * <p>A CROSS JOIN does not accept an explicit condition. For a filtered Cartesian product,
  * add the predicate through a separate {@link Where} clause.</p>
- * 
+ *
  * <p><b>Usage Examples:</b></p>
  * <pre>{@code
  * // Simple CROSS JOIN - all combinations of products and colors
@@ -49,7 +49,7 @@ import java.util.Collection;
  * // SQL: CROSS JOIN (sizes CROSS JOIN colors)
  * // Results in all combinations of products × sizes × colors
  * }</pre>
- * 
+ *
  * @see Join
  * @see InnerJoin
  * @see LeftJoin

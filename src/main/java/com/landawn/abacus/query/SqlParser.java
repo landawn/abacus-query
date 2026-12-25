@@ -3383,12 +3383,8 @@ public final class SqlParser {
      */
     private static boolean isHashCommentStart(final String str, final int len, final int index, final TokenizerConfig tokenizerConfig, final HashScanMemo memo,
             final boolean guardCoveringOperators) {
-        if (str.charAt(index) != '#') {
-            return false;
-        }
-
         // for Ibatis/Mybatis
-        if (index < len - 1 && str.charAt(index + 1) == '{') {
+        if ((str.charAt(index) != '#') || (index < len - 1 && str.charAt(index + 1) == '{')) {
             return false;
         }
 
@@ -5821,20 +5817,17 @@ public final class SqlParser {
         // additionally honor dollar quotes and E'...'/b'...'/backslash escapes. When any non-bracket quote axis is
         // active, isRejectedUnderEveryQuoteMode already covers the no-backslash-escape bracket combinations (every
         // omitted quote axis cannot change closing quotes), so run it once instead of running both helpers.
-        if (hasHash && ((quoteAxes & ~BRACKET_PUNCT_AXIS) != 0
-                ? isRejectedUnderEveryQuoteMode(sql, tokenizerConfig, quoteAxes, false, READING_TSQL_HASH, memo, allowInsert, knownAllowedLeadingVerb,
-                        standardAccepted)
-                : isRejectedUnderEveryBracketReading(sql, tokenizerConfig, READING_TSQL_HASH, memo, allowInsert, knownAllowedLeadingVerb, ambiguousBrackets))) {
-            return false;
-        }
-
         // CockroachDB ends a "--" comment only at '\n', as MySQL and SQLite do, but unlike their readings it also honors
         // dollar quotes and backslash escapes, nests block comments and reads '#' as an operator: in
         // "SELECT $a$'$a$; DELETE FROM t; SELECT 1 --x\r'\n" it runs the DELETE, while every reading above either ends the
         // comment at the '\r' or never sees the dollar quote. Only text with both a lone '\r' and a "--" can read differently.
-        if (hasLoneCrWithDash && isRejectedUnderEveryQuoteMode(sql, tokenizerConfig, quoteAxes, false,
-                READING_LF_DASH_COMMENTS | READING_NESTED_COMMENTS | (hasHash ? READING_TSQL_HASH : 0), memo, allowInsert, knownAllowedLeadingVerb,
-                standardAccepted)) {
+        if ((hasHash && ((quoteAxes & ~BRACKET_PUNCT_AXIS) != 0
+                ? isRejectedUnderEveryQuoteMode(sql, tokenizerConfig, quoteAxes, false, READING_TSQL_HASH, memo, allowInsert, knownAllowedLeadingVerb,
+                        standardAccepted)
+                : isRejectedUnderEveryBracketReading(sql, tokenizerConfig, READING_TSQL_HASH, memo, allowInsert, knownAllowedLeadingVerb, ambiguousBrackets)))
+                || (hasLoneCrWithDash && isRejectedUnderEveryQuoteMode(sql, tokenizerConfig, quoteAxes, false,
+                        READING_LF_DASH_COMMENTS | READING_NESTED_COMMENTS | (hasHash ? READING_TSQL_HASH : 0), memo, allowInsert, knownAllowedLeadingVerb,
+                        standardAccepted))) {
             return false;
         }
 
@@ -6631,14 +6624,10 @@ public final class SqlParser {
 
         // Reject upserts before collecting other clause/statement keywords. Every check below is
         // a pure rejection predicate over the same masked SQL; reordering keeps the result unchanged.
-        if (allowInsert && containsInsertUpdateClause(sql, tokenizerConfig, memo)) {
-            return false;
-        }
-
         // MySQL "INTO OUTFILE" / "INTO DUMPFILE" write a file on the server wherever they appear
         // (MySQL accepts them both before and after FROM), so they are rejected independently of
         // the select-list INTO heuristic below.
-        if (containsIntoOutfileClause(sql, tokenizerConfig, memo)) {
+        if ((allowInsert && containsInsertUpdateClause(sql, tokenizerConfig, memo)) || containsIntoOutfileClause(sql, tokenizerConfig, memo)) {
             return false;
         }
 
@@ -10635,11 +10624,7 @@ public final class SqlParser {
             index = skipLeadingWhitespaceAndComments(sql, index + 1, tokenizerConfig, memo);
         }
 
-        if (index >= sql.length()) {
-            return -1;
-        }
-
-        if (!Character.isLetter(sql.charAt(index))) {
+        if ((index >= sql.length()) || !Character.isLetter(sql.charAt(index))) {
             return -1;
         }
         final int end = identifierEnd(sql, index);

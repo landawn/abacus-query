@@ -57,13 +57,13 @@ import com.landawn.abacus.util.Strings;
  *   <li>{@link Is} - property IS value</li>
  *   <li>{@link IsNot} - property IS NOT value</li>
  * </ul>
- * 
+ *
  * <p><b>Usage Examples:</b></p>
  * <pre>{@code
  * // Simple binary conditions
  * Binary eq = new Equal("name", "John");
  * Binary gt = new GreaterThan("age", 18);
- * 
+ *
  * // Binary condition with subquery
  * SubQuery avgSalary = Filters.subQuery("SELECT AVG(salary) FROM employees");
  * Binary aboveAvg = new GreaterThan("salary", avgSalary);
@@ -172,7 +172,7 @@ public class Binary extends ComposableCondition {
     /**
      * Creates a new Binary condition.
      * This constructor initializes a binary condition with a property name, operator, and value.
-     * 
+     *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
      * // Create a custom binary condition
@@ -184,7 +184,7 @@ public class Binary extends ComposableCondition {
      * Binary minPrice = new Binary("price", Operator.GREATER_THAN_OR_EQUAL, subQuery);
      * // SQL: price >= (SELECT MIN(price) FROM products)
      * }</pre>
-     * 
+     *
      * @param propName the property name to compare (must not be {@code null}, empty, or blank)
      * @param operator the comparison operator (must not be {@code null}); must be an operator valid for a
      *                 binary {@code propName OP value} condition, i.e. one of {@link Operator#EQUAL},

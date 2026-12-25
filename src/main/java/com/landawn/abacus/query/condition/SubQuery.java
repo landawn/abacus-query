@@ -1853,11 +1853,8 @@ public class SubQuery extends AbstractCondition {
         final boolean hasBackslash = sql.indexOf('\\') >= 0;
         final boolean hasDoubleDash = sql.indexOf("--") >= 0;
 
-        if (scanUnquotedQuestionMarks(sql, false, false, false, false, true, droppedRanges, null)) {
-            return true;
-        }
-
-        if (hasDoubleDash && scanUnquotedQuestionMarks(sql, false, false, true, false, true, droppedRanges, null)) {
+        if (scanUnquotedQuestionMarks(sql, false, false, false, false, true, droppedRanges, null)
+                || (hasDoubleDash && scanUnquotedQuestionMarks(sql, false, false, true, false, true, droppedRanges, null))) {
             return true;
         }
 
@@ -1903,12 +1900,9 @@ public class SubQuery extends AbstractCondition {
                 for (int crMode = 0; crMode < (hasCr ? 2 : 1); crMode++) {
                     final boolean crEndsLineComment = crMode == 0;
 
-                    if (flatAndNestedPlaceholderPositionsDiffer(sql, false, mysqlDashComments, allHashComments, crEndsLineComment, flat, nested)) {
-                        return true;
-                    }
-
-                    if (hasBackslash
-                            && flatAndNestedPlaceholderPositionsDiffer(sql, true, mysqlDashComments, allHashComments, crEndsLineComment, flat, nested)) {
+                    if (flatAndNestedPlaceholderPositionsDiffer(sql, false, mysqlDashComments, allHashComments, crEndsLineComment, flat, nested)
+                            || (hasBackslash && flatAndNestedPlaceholderPositionsDiffer(sql, true, mysqlDashComments, allHashComments, crEndsLineComment, flat,
+                                    nested))) {
                         return true;
                     }
                 }

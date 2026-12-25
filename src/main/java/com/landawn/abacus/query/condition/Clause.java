@@ -22,11 +22,11 @@ import com.landawn.abacus.util.N;
  * Abstract base class for SQL clause conditions.
  * Clauses represent major SQL query components like WHERE, HAVING, GROUP BY, ORDER BY, etc.
  * Unlike regular conditions, clauses cannot be combined using AND/OR/NOT operations.
- * 
+ *
  * <p>A Clause is a special type of {@link Cell} that represents a complete SQL clause.
  * While regular conditions can be combined with composable operators (AND, OR, NOT),
  * clauses are standalone components that structure the query.</p>
- * 
+ *
  * <p>This design enforces proper SQL structure - you cannot, for example, AND two
  * WHERE clauses together. Instead, you combine the conditions within a single WHERE clause.</p>
  *
@@ -34,7 +34,7 @@ import com.landawn.abacus.util.N;
  * grouping parentheses. Raw query operands must include any isolation required by the target database
  * when they contain their own ORDER BY, LIMIT, or set operations; a derived-table SELECT such as
  * {@code SELECT * FROM (SELECT id FROM items ORDER BY id LIMIT 5) branch} can isolate such a branch.</p>
- * 
+ *
  * <p>Common subclasses include:</p>
  * <ul>
  *   <li>{@link Where} - WHERE clause for filtering rows</li>
@@ -44,7 +44,7 @@ import com.landawn.abacus.util.N;
  *   <li>{@link Limit} - LIMIT clause for restricting result count</li>
  *   <li>{@link Union}, {@link UnionAll}, {@link Intersect}, {@link Except}, {@link Minus} - Set operations</li>
  * </ul>
- * 
+ *
  * <p><b>Usage Examples:</b></p>
  * <pre>{@code
  * // Clauses are typically used through their specific implementations
@@ -69,7 +69,7 @@ import com.landawn.abacus.util.N;
  *     )
  * );
  * }</pre>
- * 
+ *
  * @see Condition
  * @see Criteria
  * @see Union

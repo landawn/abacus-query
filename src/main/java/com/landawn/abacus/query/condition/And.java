@@ -28,7 +28,7 @@ import com.landawn.abacus.util.N;
  * for a row with {@code active = 0}.
  *
  * <p>An empty conjunction such as {@code new And(List.of())} renders as the true predicate {@code 1 = 1}.</p>
- * 
+ *
  * <p>Key characteristics:</p>
  * <ul>
  *   <li>Can combine any types of composable conditions</li>
@@ -67,7 +67,7 @@ import com.landawn.abacus.util.N;
  * );
  * And fromList = new And(conditions);
  * }</pre>
- * 
+ *
  * @see Junction
  * @see Or
  * @see Not
@@ -86,7 +86,7 @@ public class And extends Junction {
     /**
      * Creates a new AND condition with the specified conditions.
      * All provided conditions must be true for this AND condition to evaluate to true.
-     * 
+     *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
      * // Simple AND with two conditions

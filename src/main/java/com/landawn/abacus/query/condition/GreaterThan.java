@@ -77,24 +77,24 @@ public class GreaterThan extends Binary {
     /**
      * Creates a new GreaterThan condition.
      * The condition evaluates to true when the property value is strictly greater than the specified value.
-     * 
+     *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
      * // Check if salary is above 50000
      * GreaterThan salaryCondition = new GreaterThan("salary", 50000);
-     * 
+     *
      * // Check if temperature exceeds threshold
      * GreaterThan tempCondition = new GreaterThan("temperature", 100);
-     * 
+     *
      * // Check if date is after a specific date
      * GreaterThan dateCondition = new GreaterThan("expiryDate", LocalDate.of(2024, 12, 31));
-     * 
+     *
      * // Use with subquery - find products priced above average
      * SubQuery avgPrice = Filters.subQuery("SELECT AVG(price) FROM products");
      * GreaterThan aboveAverage = new GreaterThan("price", avgPrice);
      * // SQL: price > (SELECT AVG(price) FROM products)
      * }</pre>
-     * 
+     *
      * @param propName the property/column name (must not be {@code null}, empty, or blank)
      * @param propValue the non-{@code null} literal value, explicit {@link SqlExpression}, scalar
      *                  {@link SubQuery}, or direct {@link All}/{@link Any}/{@link Some} operand to compare against

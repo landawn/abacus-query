@@ -17,11 +17,11 @@ package com.landawn.abacus.query.condition;
 /**
  * Represents the SQL EXISTS operator for use with subqueries.
  * The EXISTS operator returns {@code true} if the subquery returns at least one row, {@code false} otherwise.
- * 
+ *
  * <p>EXISTS is useful for checking the existence of related records without returning values from
  * the subquery. Optimizers may implement it as a semi-join or stop once existence is established;
  * relative performance versus IN depends on the database, data, indexes, and query plan.</p>
- * 
+ *
  * <p>Key characteristics:</p>
  * <ul>
  *   <li>Returns {@code true} if subquery returns any rows, {@code false} if no rows</li>
@@ -29,7 +29,7 @@ package com.landawn.abacus.query.condition;
  *   <li>Commonly used with correlated subqueries</li>
  *   <li>Can be negated with NOT EXISTS</li>
  * </ul>
- * 
+ *
  * <p><b>Usage Examples:</b></p>
  * <pre>{@code
  * // Find customers who have placed at least one order
@@ -50,11 +50,11 @@ package com.landawn.abacus.query.condition;
  * );
  * Exists hasEmployees = new Exists(employeeExists);
  * }</pre>
- * 
+ *
  * <p>Use {@code SELECT 1} when checking for matching rows. An aggregate can change how many
  * rows the subquery returns. For example, {@code SELECT COUNT(*) FROM orders} yields one
  * row even when the count is zero, so wrapping it in {@code EXISTS} always gives true.</p>
- * 
+ *
  * @see NotExists
  * @see SubQuery
  * @see ComposableCell
