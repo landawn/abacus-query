@@ -531,6 +531,9 @@ public class LimitTest extends TestBase {
 
             // These should not be equal as one uses expression and one uses numeric
             assertNotEquals(limit1, limit2);
+            assertNotEquals(limit2, limit1);
+            assertNotEquals(new Limit(10, 5), new Limit(10, 6));
+            assertNotEquals(new Limit(10, 5), new Limit(11, 5));
         }
 
         @Test
@@ -635,10 +638,14 @@ public class LimitTest extends TestBase {
             normalize.setAccessible(true);
             assertEquals("", normalize.invoke(null, ""));
             assertEquals(" ", normalize.invoke(null, "\t\n"));
+            assertEquals(" LIMIT 10", normalize.invoke(null, " LIMIT 10"));
+            assertEquals("LIMIT ~10", normalize.invoke(null, "LIMIT ~10"));
+            assertEquals("foo 10", normalize.invoke(null, "foo 10"));
             assertEquals(" LIMIT 10 OFFSET :page ", normalize.invoke(null, "\tlimit\n 10 offset\t:page \r\n"));
             final var parse = Limit.class.getDeclaredMethod("toInt", String.class);
             parse.setAccessible(true);
             assertNull(parse.invoke(null, ":page"));
+            assertNull(parse.invoke(null, "-5"));
             assertNull(parse.invoke(null, ""));
         }
 

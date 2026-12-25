@@ -41,6 +41,7 @@ import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
+import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -52,6 +53,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicReferenceArray;
+import java.util.function.IntPredicate;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
 
@@ -531,6 +533,26 @@ public class QueryUtilTest extends TestBase {
             assertEquals(0, child.exitValue(), diagnostic);
             assertTrue(diagnostic.contains("depth0-check=passed"), diagnostic);
         }
+
+        @Test
+        void testBeanInfoForColumnInfoMapAndIdentityMapKeyEquality() throws Exception {
+            assertNull(QueryUtil.beanInfoForColumnInfoMap(null));
+            assertNull(QueryUtil.beanInfoForColumnInfoMap(Map.of()));
+            final ImmutableMap<String, QueryUtil.ColumnInfo> accountMap = QueryUtil.propToColumnInfoMap(Account.class, NamingPolicy.SNAKE_CASE);
+            assertNotNull(QueryUtil.beanInfoForColumnInfoMap(accountMap));
+            assertNull(QueryUtil.beanInfoForColumnInfoMap(new HashMap<>(accountMap)));
+
+            final Class<?> keyClass = Class.forName(QueryUtil.class.getName() + "$IdentityMapKey");
+            final var ctor = keyClass.getDeclaredConstructor(Map.class);
+            ctor.setAccessible(true);
+            final Map<String, QueryUtil.ColumnInfo> mapA = new HashMap<>(accountMap);
+            final Map<String, QueryUtil.ColumnInfo> mapB = new HashMap<>(accountMap);
+            final Object keyA = ctor.newInstance(mapA);
+            final Object keyB = ctor.newInstance(mapB);
+            assertTrue(keyA.equals(keyA));
+            assertFalse(keyA.equals("not-a-key"));
+            assertFalse(keyA.equals(keyB));
+        }
     }
 
     @Nested
@@ -914,6 +936,32 @@ public class QueryUtilTest extends TestBase {
             assertEquals(-1, QueryUtil.unicodeQuotedIdentifierEnd(sql, 0, true, start -> -1));
             assertEquals(-1, QueryUtil.unicodeQuotedIdentifierEnd(sql, 0, true, start -> start < 10 ? 10 : -1));
             assertEquals(sql.length(), QueryUtil.unicodeQuotedIdentifierEnd(sql, 0, true, start -> start + 1));
+        }
+
+        @Test
+        void testUnicodeQuotedIdentifierStartAndEscapeParsing() {
+            assertTrue(QueryUtil.isUnicodeQuotedIdentifierStart("U&\"a\"", 0));
+            assertTrue(QueryUtil.isUnicodeQuotedIdentifierStart("u&\"a\"", 0));
+            assertFalse(QueryUtil.isUnicodeQuotedIdentifierStart("U&", 0));
+            assertFalse(QueryUtil.isUnicodeQuotedIdentifierStart("U&x", 0));
+            assertFalse(QueryUtil.isUnicodeQuotedIdentifierStart("X&\"a\"", 0));
+
+            // Valid UESCAPE forms: ordinary char, octal, 0-digit hex fallback ('x'), hex, unicode, backspace, literal fallback.
+            for (final String valid : List.of("U&\"a\" UESCAPE '!'", "U&\"a\" UESCAPE E'\\041'", "U&\"a\" UESCAPE E'\\x21'", "U&\"a\" UESCAPE E'\\u0021'",
+                    "U&\"a\" UESCAPE E'\\U00000021'", "U&\"a\" UESCAPE E'\\b'", "U&\"a\" UESCAPE E'\\x'", "U&\"a\" UESCAPE E'\\!'",
+                    "U&\"a\" UESCAPE e'\\041'")) {
+                assertEquals(valid.length(), QueryUtil.unicodeQuotedIdentifierEnd(valid, 0, false, null), valid);
+            }
+
+            // Invalid UESCAPE forms: truncated literals, invalid digits, out-of-range code points, surrogates, hex/quote/space escapes.
+            for (final String invalid : List.of("U&\"a\" UESCAPE E'", "U&\"a\" UESCAPE x", "U&\"a\" UESCAPE xy", "U&\"a\" UESCAPE E'\\0",
+                    "U&\"a\" UESCAPE E'\\x", "U&\"a\" UESCAPE E'\\u00", "U&\"a\" UESCAPE E'\\0'", "U&\"a\" UESCAPE E'\\uD800'",
+                    "U&\"a\" UESCAPE E'\\U00110000'", "U&\"a\" UESCAPE E'\\8'", "U&\"a\" UESCAPE '!", "U&\"a\" UESCAPE '!x'", "U&\"a\" UESCAPE '!''",
+                    "U&\"a\" UESCAPE '+'", "U&\"a\" UESCAPE '''", "U&\"a\" UESCAPE '\"'", "U&\"a\" UESCAPE ' '", "U&\"a\" UESCAPE '5'", "U&\"a\" UESCAPE 'a'",
+                    "U&\"a\" UESCAPE 'F'", "U&\"a\" UESCAPE E'\\f'", "U&\"a\" UESCAPE E'\\n'", "U&\"a\" UESCAPE E'\\r'", "U&\"a\" UESCAPE E'\\t'")) {
+                assertEquals(-1, QueryUtil.unicodeQuotedIdentifierEnd(invalid, 0, false, null), invalid);
+            }
+            assertEquals("U&\"a\" UESCAPE '!'".length(), QueryUtil.unicodeQuotedIdentifierEnd("U&\"a\" UESCAPE '!'x", 0, false, null));
         }
     }
 
@@ -1407,6 +1455,48 @@ public class QueryUtilTest extends TestBase {
             assertFalse(QueryUtil.hasUnterminatedBlockComment("-- /*" + tail));
             assertTrue(QueryUtil.hasUnterminatedBlockComment("--x /*" + tail));
         }
+
+        @Test
+        void testDialectLineCommentsAndUnclosedQuotedBlockCommentReadings() {
+            // Escaped backtick combined with escaped single/double quotes in MySQL block-comment reading.
+            assertTrue(QueryUtil.hasUnterminatedBlockComment("SELECT `a\\` \"b\\\" \" /* open \" `"));
+            assertFalse(QueryUtil.hasUnterminatedBlockComment("SELECT `a\\` /* ok */ 'b\\' "));
+            assertFalse(QueryUtil.hasUnterminatedBlockComment("SELECT `a\\` /* ok */ \"b\\\" "));
+            assertFalse(QueryUtil.hasUnterminatedBlockComment("SELECT `a\\` /* ok */"));
+
+            // Repeated unclosed quote/bracket delimiters before a closed block comment and trailing operators.
+            assertFalse(QueryUtil.hasUnterminatedBlockComment("SELECT `open \\` /* a */"));
+            assertFalse(QueryUtil.hasUnterminatedBlockComment("SELECT \"open \\\" /* a */"));
+            assertFalse(QueryUtil.hasUnterminatedBlockComment("SELECT 'open \\' /* a */"));
+            assertFalse(QueryUtil.hasUnterminatedBlockComment("SELECT [open [ /* a */"));
+            assertFalse(QueryUtil.hasUnterminatedBlockComment("SELECT [a]] [open /* a */"));
+            assertFalse(QueryUtil.hasUnterminatedBlockComment("SELECT /* ok */ /"));
+            assertFalse(QueryUtil.hasUnterminatedBlockComment("SELECT /* ok */ -"));
+            assertEquals(9, QueryUtil.nestedBlockCommentEnd("/* a * b */", 2));
+
+            // endsInDialectLineComment: bracket after close loops back to an earlier subscript vs non-array bracket.
+            assertTrue(QueryUtil.endsInDialectLineComment("SELECT (ARRAY['x']) '[' -- c"));
+            assertFalse(QueryUtil.endsInDialectLineComment("SELECT [a] '[ -- c'"));
+            assertFalse(QueryUtil.endsInDialectLineComment("SELECT [a] '[' '[' -- c"));
+
+            // endsInUntriggeredDialectLineComment: BigQuery # + non-MySQL "--+" and CockroachDB lone CR with/without b'\'.
+            assertTrue(QueryUtil.endsInUntriggeredDialectLineComment("SELECT # c\n --+ x"));
+            assertTrue(QueryUtil.endsInUntriggeredDialectLineComment("SELECT '''a''' # c\n --+ x"));
+            assertTrue(QueryUtil.endsInUntriggeredDialectLineComment("SELECT \"\"\"a\"\"\" # c\n --+ x"));
+            assertFalse(QueryUtil.endsInUntriggeredDialectLineComment("SELECT '''a''' # c\n --+ x\n"));
+            assertFalse(QueryUtil.endsInUntriggeredDialectLineComment("SELECT \"\"\"a\"\"\" # c\n --+ x\n"));
+            assertTrue(QueryUtil.endsInUntriggeredDialectLineComment("SELECT 1 -- c\r x"));
+            assertTrue(QueryUtil.endsInUntriggeredDialectLineComment("SELECT b'a' -- c\r x"));
+            assertFalse(QueryUtil.endsInUntriggeredDialectLineComment("SELECT b'a\\' -- c\r x"));
+            assertFalse(QueryUtil.endsInUntriggeredDialectLineComment("SELECT B'a\\' -- c\r x"));
+
+            // isClosedUnderDialectReadings: each of Oracle, BigQuery triple-quote, and CockroachDB byte-string readings.
+            assertTrue(QueryUtil.isClosedUnderDialectReadings("SELECT 1"));
+            assertFalse(QueryUtil.isClosedUnderDialectReadings("SELECT q'[open"));
+            assertFalse(QueryUtil.isClosedUnderDialectReadings("SELECT '''open"));
+            assertFalse(QueryUtil.isClosedUnderDialectReadings("SELECT b'a\\'"));
+            assertFalse(QueryUtil.isClosedUnderDialectReadings("SELECT 1 -- c\r x"));
+        }
     }
 
     @Nested
@@ -1707,6 +1797,100 @@ public class QueryUtilTest extends TestBase {
             assertTrue(QueryUtil.hasExecutableCommentHidingDelimiter("SELECT /*! #{id */ }"));
             assertFalse(QueryUtil.hasExecutableCommentHidingDelimiter("SELECT /*! #{id} */"));
         }
+
+        @Test
+        void testMyBatisMarkerContextNestedAndExecutableCommentsAndDelimiters() {
+            // Nested block comments and unmatched '*/' set UNSURE; closed executable comments return to CODE.
+            assertTrue(QueryUtil.hasAmbiguousMyBatisMarker("/* outer /* inner */ #{map['k']}"));
+            assertFalse(QueryUtil.hasAmbiguousMyBatisMarker("/* a * b / c */ #{map['k']}"));
+            assertFalse(QueryUtil.hasAmbiguousMyBatisMarker("/*!50001 AND a = 1 */ AND b = #{map['k']}"));
+            assertTrue(QueryUtil.hasAmbiguousMyBatisMarker("/*!50001 /* nested */ AND b = #{map['k']} */"));
+            assertTrue(QueryUtil.hasAmbiguousMyBatisMarker("SELECT 1 */ AND b = #{map['k']}"));
+            assertFalse(QueryUtil.hasAmbiguousMyBatisMarker("SELECT 1 * 2 AND b = #{map['k']}"));
+            assertFalse(QueryUtil.hasAmbiguousMyBatisMarker("/*#{map['k']}"));
+            assertTrue(QueryUtil.hasAmbiguousMyBatisMarker("/* -- x #{a,\n b} */"));
+
+            // Backtick and single-quote delimiter edges inside MyBatisMarkerContext.
+            for (final String delimiter : List.of("'", "\"", "[", "$", "--", "//", "/*", "\\")) {
+                assertTrue(QueryUtil.hasAmbiguousMyBatisMarker("`a" + delimiter + "b` #{map['k']}"), delimiter);
+            }
+            assertFalse(QueryUtil.hasAmbiguousMyBatisMarker("`a-b` #{map['k']}"));
+            assertFalse(QueryUtil.hasAmbiguousMyBatisMarker("`a/b` #{map['k']}"));
+            assertFalse(QueryUtil.hasAmbiguousMyBatisMarker("'a\\b' #{map['k']}"));
+            assertFalse(QueryUtil.hasAmbiguousMyBatisMarker("'a\\\\b' #{map['k']}"));
+            assertTrue(QueryUtil.hasAmbiguousMyBatisMarker("'a\\'b' #{map['k']}"));
+            assertFalse(QueryUtil.hasAmbiguousMyBatisMarker("'a''b' #{map['k']}"));
+            assertTrue(QueryUtil.hasAmbiguousMyBatisMarker("'a''' #{map['k']}"));
+            assertTrue(QueryUtil.hasAmbiguousMyBatisMarker("'a''#{map['k']}"));
+
+            // Bracket identifier delimiter edges inside MyBatisMarkerContext.
+            for (final String delimiter : List.of("'", "\"", "`", "$", "[", "#", "--", "//", "/*", "*/")) {
+                assertTrue(QueryUtil.hasAmbiguousMyBatisMarker("[a" + delimiter + "b] #{map['k']}"), delimiter);
+            }
+            for (final String clean : List.of("a-b", "a/b", "a*b", "a]]b")) {
+                assertFalse(QueryUtil.hasAmbiguousMyBatisMarker("[" + clean + "] #{map['k']}"), clean);
+            }
+
+            // Oracle q'/Q', triple quotes, dollar-quote tag boundaries, and prefix marker edges.
+            for (final String sql : List.of("q'[a]' #{map['k']}", "Q'[a]' #{map['k']}", "'''a''' #{map['k']}", "\"\"\"a\"\"\" #{map['k']}",
+                    "$t1$ #{map['k']}")) {
+                assertTrue(QueryUtil.hasAmbiguousMyBatisMarker(sql), sql);
+            }
+            for (final String sql : List.of("'' #{map['k']}", "'a' #{map['k']}", "$a#{map['k']}", "$abc #{map['k']}", "$1$ #{map['k']}", "v$t$ #{map['k']}",
+                    "#{a} #{map['k']}")) {
+                assertFalse(QueryUtil.hasAmbiguousMyBatisMarker(sql), sql);
+            }
+            assertFalse(QueryUtil.hasAmbiguousMyBatisMarker("#{open #{x", 7, true, true, new QueryUtil.MyBatisMarkerContext()));
+            assertTrue(QueryUtil.hasAmbiguousMyBatisMarker("#{open #{map['k']}", 7, true, true, new QueryUtil.MyBatisMarkerContext()));
+
+            // Line comments before multiline markers and bracket-line fallback context.
+            assertTrue(QueryUtil.hasAmbiguousMyBatisMarker("--x '\n ' -- ' #{x,\n jdbcType=INTEGER}"));
+            assertFalse(QueryUtil.hasAmbiguousMyBatisMarker("// note\n #{x,\n jdbcType=INTEGER}"));
+            assertFalse(QueryUtil.hasAmbiguousMyBatisMarker("# note\n #{x,\n jdbcType=INTEGER}"));
+            assertTrue(QueryUtil.hasAmbiguousMyBatisMarker("--#{x,\n jdbcType=INTEGER}"));
+            assertTrue(QueryUtil.hasAmbiguousMyBatisMarker("[a -- ' ] #{x,\n jdbcType=INTEGER}", 0, false, true));
+            assertFalse(QueryUtil.hasAmbiguousMyBatisMarker("[a] -- ok\n #{x,\n jdbcType=INTEGER}", 0, false, true));
+
+            // Multi-key markers, malformed key/bracket endings, and dollar tags reaching close.
+            assertFalse(QueryUtil.hasAmbiguousMyBatisMarker("#{map['a']['b']}"));
+            assertTrue(QueryUtil.hasAmbiguousMyBatisMarker("#{map['a''}"));
+            assertTrue(QueryUtil.hasAmbiguousMyBatisMarker("#{map[a'b']}"));
+            assertTrue(QueryUtil.hasAmbiguousMyBatisMarker("#{map['''']}"));
+            assertTrue(QueryUtil.hasAmbiguousMyBatisMarker("#{a'b}"));
+            assertTrue(QueryUtil.hasAmbiguousMyBatisMarker("#{map[0}"));
+            assertTrue(QueryUtil.hasAmbiguousMyBatisMarker("#{map['a'}"));
+            assertFalse(QueryUtil.hasAmbiguousMyBatisMarker("#{id, $tag123}", 0, true, true));
+            assertFalse(QueryUtil.hasAmbiguousMyBatisMarker("$t:$ #{map['k']}"));
+            assertFalse(QueryUtil.hasAmbiguousMyBatisMarker("''#{map['k']}"));
+            assertFalse(QueryUtil.hasAmbiguousMyBatisMarker("a - b / c #{map['k']}"));
+            assertTrue(QueryUtil.hasAmbiguousMyBatisMarker("#{map[''}"));
+            assertFalse(QueryUtil.hasAmbiguousMyBatisMarker("'--' #{x,\n jdbcType=INTEGER}", 0, false, true));
+            assertFalse(QueryUtil.hasAmbiguousMyBatisMarker("[a'b] #{c[0]}"));
+            assertTrue(QueryUtil.hasAmbiguousMyBatisMarker("[a'b] #{c['k']}"));
+            assertTrue(QueryUtil.hasAmbiguousMyBatisMarker("[#{a[0]} # x]"));
+            assertFalse(QueryUtil.hasAmbiguousMyBatisMarker("#{id, $t:$}", 0, true, true));
+
+            // Direct checks for unclosedMyBatisMarkerState, isMyBatisCommentOrEscape, and non-marker '#{' in block-comment scan.
+            assertEquals(-1, QueryUtil.unclosedMyBatisMarkerState("{a"));
+            assertEquals(-1, QueryUtil.unclosedMyBatisMarkerState("a{b"));
+            assertEquals(1, QueryUtil.unclosedMyBatisMarkerState("#{a"));
+            assertEquals(0, QueryUtil.unclosedMyBatisMarkerState("#{a}"));
+            assertEquals(-1, QueryUtil.unclosedMyBatisMarkerState("plain"));
+
+            assertTrue(QueryUtil.isMyBatisCommentOrEscape('`', 'a'));
+            assertTrue(QueryUtil.isMyBatisCommentOrEscape('\\', 'a'));
+            assertTrue(QueryUtil.isMyBatisCommentOrEscape('#', 'a'));
+            assertTrue(QueryUtil.isMyBatisCommentOrEscape('-', '-'));
+            assertFalse(QueryUtil.isMyBatisCommentOrEscape('-', 'a'));
+            assertTrue(QueryUtil.isMyBatisCommentOrEscape('/', '*'));
+            assertTrue(QueryUtil.isMyBatisCommentOrEscape('/', '/'));
+            assertFalse(QueryUtil.isMyBatisCommentOrEscape('/', 'a'));
+            assertTrue(QueryUtil.isMyBatisCommentOrEscape('*', '/'));
+            assertFalse(QueryUtil.isMyBatisCommentOrEscape('*', 'a'));
+
+            assertFalse(QueryUtil.hasUnterminatedBlockComment("SELECT /* ok */ '#{unclosed'"));
+            assertFalse(QueryUtil.hasUnterminatedBlockComment("SELECT /* ok */ #{x}"));
+        }
     }
 
     @Nested
@@ -1810,6 +1994,56 @@ public class QueryUtilTest extends TestBase {
             assertTrue(QueryUtil.hasExecutableCommentHidingDelimiter("SELECT /*! -- */"));
             assertFalse(QueryUtil.hasExecutableCommentHidingDelimiter("SELECT /*! - */"));
         }
+
+        @Test
+        void testExecutableCommentReadingsAndEdgeDelimiters() {
+            // matchesExecutableComment: short-circuits without '\', matches ANSI_QUOTES and NO_BACKSLASH_ESCAPES readings.
+            assertFalse(QueryUtil.matchesExecutableComment("SELECT 1", s -> true));
+            assertFalse(QueryUtil.matchesExecutableComment("SELECT 'a\\b'", s -> true));
+            assertFalse(QueryUtil.matchesExecutableComment("SELECT 'a\\b' /* plain */", s -> true));
+            assertTrue(QueryUtil.matchesExecutableComment("\"a\\\" /*! ON 1=1 */", sql -> sql.contains(" ON ")));
+            assertTrue(QueryUtil.matchesExecutableComment("\"a\\\" 'b\\' /*! ON 1=1 */", sql -> sql.contains(" ON ")));
+            assertFalse(QueryUtil.matchesExecutableComment("\"a\\\" 'b\\' /*! ON 1=1 */", sql -> false));
+            assertFalse(QueryUtil.matchesExecutableComment("\"a\\\"\" /*! 1 */", sql -> false));
+            assertFalse(QueryUtil.matchesExecutableComment("'a\\'' /*! 1 */", sql -> false));
+            assertFalse(QueryUtil.matchesExecutableComment("\"a\\\" 'b\\'' /*! 1 */", sql -> false));
+
+            // hasExecutableCommentHidingDelimiter: ANSI/standard escape readings, escaped markers, and truncated openers.
+            assertTrue(QueryUtil.hasExecutableCommentHidingDelimiter("\"a\\\" /*! 'x */ \""));
+            assertFalse(QueryUtil.hasExecutableCommentHidingDelimiter("'a\\' /*! 1 */ '"));
+            assertTrue(QueryUtil.hasExecutableCommentHidingDelimiter("SELECT /*! \\#{x} */"));
+            assertTrue(QueryUtil.hasExecutableCommentHidingDelimiter("SELECT /*! 'x"));
+            assertFalse(QueryUtil.hasExecutableCommentHidingDelimiter("SELECT /*! 1"));
+            assertTrue(QueryUtil.hasExecutableCommentHidingDelimiter("SELECT /*! /*/"));
+            assertFalse(QueryUtil.hasExecutableCommentHidingDelimiter("SELECT 1 != 2 /*"));
+            assertFalse(QueryUtil.hasExecutableCommentHidingDelimiter("SELECT 1 != 2 /*M"));
+            assertFalse(QueryUtil.hasExecutableCommentHidingDelimiter("SELECT /*!#{x}*/"));
+            assertFalse(QueryUtil.hasExecutableCommentHidingDelimiter("SELECT /*! 4 / 2 */"));
+            assertFalse(QueryUtil.hasExecutableCommentHidingDelimiter("SELECT /*! 1 */ -"));
+            assertFalse(QueryUtil.hasExecutableCommentHidingDelimiter("SELECT /*! 1 */ /"));
+
+            // exposeUnconditionalMySqlComments and withExecutableCommentDelimitersBlanked edge cases.
+            assertNull(QueryUtil.exposeUnconditionalMySqlComments("SELECT \\#{x} /*! 1 */"));
+            assertNull(QueryUtil.exposeUnconditionalMySqlComments("SELECT /*M! 1 */"));
+            assertEquals("SELECT    ", QueryUtil.exposeUnconditionalMySqlComments("SELECT /*!"));
+            assertEquals("#{x}     1   ", QueryUtil.exposeUnconditionalMySqlComments("#{x} /*! 1 */"));
+            assertEquals("SELECT #{x}     1   ", QueryUtil.exposeUnconditionalMySqlComments("SELECT #{x} /*! 1 */"));
+            assertEquals("SELECT     a *", QueryUtil.withExecutableCommentDelimitersBlanked("SELECT /*! a *"));
+            assertEquals("SELECT     /* inner */ 1   ", QueryUtil.withExecutableCommentDelimitersBlanked("SELECT /*! /* inner */ 1 */"));
+            assertEquals("SELECT     /* inner", QueryUtil.withExecutableCommentDelimitersBlanked("SELECT /*! /* inner"));
+            assertNull(QueryUtil.withExecutableCommentDelimitersBlanked("SELECT /* unclosed /*! 1 */"));
+            assertNull(QueryUtil.withExecutableCommentDelimitersBlanked("SELECT /* unclosed /*! 1"));
+            assertEquals("SELECT     a * b   ", QueryUtil.withExecutableCommentDelimitersBlanked("SELECT /*! a * b */"));
+            assertEquals("SELECT     -- a\n   ", QueryUtil.withExecutableCommentDelimitersBlanked("SELECT /*! -- a\n */"));
+            assertEquals("SELECT --\u007F a\n     1   ", QueryUtil.withExecutableCommentDelimitersBlanked("SELECT --\u007F a\n /*! 1 */"));
+            assertNull(QueryUtil.withExecutableCommentDelimitersBlanked("SELECT 1 != 2 --"));
+            assertNull(QueryUtil.withExecutableCommentDelimitersBlanked("SELECT 1 != 2 /"));
+            assertEquals("SELECT 4 / 2     1   ", QueryUtil.withExecutableCommentDelimitersBlanked("SELECT 4 / 2 /*! 1 */"));
+            assertNull(QueryUtil.withExecutableCommentDelimitersBlanked("SELECT 1 != 2 /*"));
+            assertNull(QueryUtil.withExecutableCommentDelimitersBlanked("SELECT 1 != 2 /*M"));
+            assertEquals("SELECT            1   ", QueryUtil.withExecutableCommentDelimitersBlanked("SELECT /*m!100000 1 */"));
+            assertEquals("SELECT         ", QueryUtil.withExecutableCommentDelimitersBlanked("SELECT /*!50001"));
+        }
     }
 
     @Nested
@@ -1821,6 +2055,51 @@ public class QueryUtilTest extends TestBase {
             assertThrows(IndexOutOfBoundsException.class, () -> QueryUtil.mayStartArrayAccess("a[", 2));
             assertTrue(QueryUtil.mayStartArrayAccess("ARRAY[", 5));
             assertFalse(QueryUtil.mayStartArrayAccess("[a]", 0));
+            assertTrue(QueryUtil.mayStartArrayAccess("ARRAY [1]", 6));
+            assertTrue(QueryUtil.mayStartArrayAccess("(ARRAY [1])", 7));
+            assertFalse(QueryUtil.mayStartArrayAccess("xARRAY [1]", 7));
+            assertTrue(QueryUtil.mayStartArrayAccess(") [1]", 2));
+            assertTrue(QueryUtil.mayStartArrayAccess("\"a\" [1]", 4));
+            assertTrue(QueryUtil.mayStartArrayAccess("a[0][1]", 4));
+            assertFalse(QueryUtil.mayStartArrayAccess("[a] [1]", 4));
+            assertTrue(QueryUtil.hasArrayAccess("ARRAY [1]"));
+            assertFalse(QueryUtil.hasArrayAccess("[col]"));
+        }
+
+        @Test
+        void testIsExpressionArrayBracketAndQuotedRegionsArrayAndDollarRunHelpers() {
+            assertFalse(QueryUtil.isExpressionArrayBracket("[a]", 0));
+            assertFalse(QueryUtil.isExpressionArrayBracket("ARRAY [a]", -1));
+            assertFalse(QueryUtil.isExpressionArrayBracket("ARRAY [a]", 9));
+            assertFalse(QueryUtil.isExpressionArrayBracket("ARRAY [a]", 2));
+
+            final String spaced = "ARRAY [1, 2]";
+            assertTrue(QueryUtil.isExpressionArrayBracket(spaced, spaced.indexOf('[')));
+            final String grouped = "(ARRAY[a])[1]";
+            assertTrue(QueryUtil.isExpressionArrayBracket(grouped, grouped.lastIndexOf('[')));
+            final String scalarAlias = "SUM(a)[Bob's total]";
+            assertFalse(QueryUtil.isExpressionArrayBracket(scalarAlias, scalarAlias.indexOf('[')));
+            final String cardinalityAlias = "CARDINALITY(ARRAY[a])[ResultAlias]";
+            assertFalse(QueryUtil.isExpressionArrayBracket(cardinalityAlias, cardinalityAlias.lastIndexOf('[')));
+
+            final String sample = "(ARRAY[a])[1] $$hi$$";
+            final QueryUtil.QuotedRegions regions = new QueryUtil.QuotedRegions(sample);
+            assertFalse(regions.isExpressionArrayBracket(-1));
+            assertFalse(regions.isExpressionArrayBracket(0));
+            assertTrue(regions.isExpressionArrayBracket(sample.lastIndexOf('[')));
+            final int dollarStart = sample.indexOf("$$");
+            assertEquals(0, regions.dollarQuoteRunEnd(0, false));
+            assertEquals(sample.length(), regions.dollarQuoteRunEnd(dollarStart, false));
+            assertEquals(sample.length(), regions.dollarQuoteRunEnd(dollarStart, true));
+            assertEquals(0, regions.completeDollarQuoteRunEnd(0));
+            assertEquals(sample.length(), regions.completeDollarQuoteRunEnd(dollarStart));
+
+            final String hashSample = "#temp WHERE id = 1 # comment";
+            final IntPredicate hashMatcher = QueryUtil.hashPrefixedIdentifierMatcher(hashSample);
+            assertFalse(hashMatcher.test(-1));
+            assertFalse(hashMatcher.test(hashSample.length()));
+            assertTrue(hashMatcher.test(0));
+            assertFalse(hashMatcher.test(hashSample.indexOf("# ")));
         }
     }
 
@@ -2690,6 +2969,17 @@ public class QueryUtilTest extends TestBase {
             params.add("x");
             assertDoesNotThrow(() -> QueryUtil.ensureParameterCapacity(params, -1));
             assertDoesNotThrow(() -> QueryUtil.ensureParameterCapacity(params, Integer.MAX_VALUE));
+            assertDoesNotThrow(() -> QueryUtil.ensureParameterCapacity(params, 0));
+            assertDoesNotThrow(() -> QueryUtil.ensureParameterCapacity(params, 16));
+            assertDoesNotThrow(() -> QueryUtil.ensureParameterCapacity(new LinkedList<>(), 16));
+
+            final LinkedList<Object> linked = new LinkedList<>();
+            QueryUtil.appendBindings(linked, Set.of("only"));
+            assertEquals(List.of("only"), linked);
+            QueryUtil.appendBindings(linked, List.of("a", "b"));
+            assertEquals(List.of("only", "a", "b"), linked);
+            QueryUtil.appendBindings(linked, linked);
+            assertEquals(List.of("only", "a", "b", "only", "a", "b"), linked);
         }
     }
 
@@ -3011,6 +3301,23 @@ public class QueryUtilTest extends TestBase {
                     "0x1_", "0b1_", "._1", "1._2", "1_.2")) {
                 assertEquals(QueryUtil.convertIdentifier(column, NamingPolicy.SNAKE_CASE), QueryUtil.convertPropName(column, NamingPolicy.SNAKE_CASE), column);
             }
+        }
+
+        @Test
+        void testConvertPropNameEdgeCasesForTempPrefixLiteralsAndUnicodeSpaces() {
+            assertEquals("##@tmp_table.first_name", QueryUtil.convertPropName("##@tmpTable.firstName", NamingPolicy.SNAKE_CASE));
+            assertEquals("##@a + first_name", QueryUtil.convertPropName("##@a + firstName", NamingPolicy.SNAKE_CASE));
+            assertEquals("first_name # true + CURRENT_USER", QueryUtil.convertPropName("firstName # true + CURRENT_USER", NamingPolicy.SNAKE_CASE));
+            assertEquals(".", QueryUtil.convertPropName(".", NamingPolicy.SNAKE_CASE));
+            assertEquals(".a_b", QueryUtil.convertPropName(".aB", NamingPolicy.SNAKE_CASE));
+            assertEquals("\"t\" .a_b", QueryUtil.convertPropName("\"t\" .aB", NamingPolicy.SNAKE_CASE));
+            assertEquals(QueryUtil.convertIdentifier("0x\u0661Name", NamingPolicy.SNAKE_CASE),
+                    QueryUtil.convertPropName("0x\u0661Name", NamingPolicy.SNAKE_CASE));
+            assertEquals("1_", QueryUtil.convertPropName("1_", NamingPolicy.SNAKE_CASE));
+            assertEquals("u&\"a\" uescape '+' + first_name", QueryUtil.convertPropName("u&\"a\" uescape '+' + firstName", NamingPolicy.SNAKE_CASE));
+            assertEquals("first_name + last_name", QueryUtil.convertPropName("firstName\u00A0+\u00A0lastName", NamingPolicy.SNAKE_CASE));
+            assertEquals("first_name + last_name", QueryUtil.convertPropName("firstName\u3000+\u3000lastName", NamingPolicy.SNAKE_CASE));
+            assertEquals(NamingPolicy.SNAKE_CASE.convert("aB\u00E9"), QueryUtil.convertIdentifier("aB\u00E9", NamingPolicy.SNAKE_CASE));
         }
     }
 
@@ -3510,6 +3817,246 @@ public class QueryUtilTest extends TestBase {
                     "day iS nOt DiStInCt fRoM createdAt aNd COUNT(dIsTiNcT day) > 0");
             assertEquals("event_day > 0 aNd created_at iS nOt null", Filters.expr("eventDay > 0 aNd createdAt iS nOt null").toSql(NamingPolicy.SNAKE_CASE));
         }
+
+        @Test
+        void testNestedQueryGroupsEmptyParensAndDerivedTableBranches() {
+            // Empty parens inside a nested query exercise NestedNames.markQueryGroup's empty-group return.
+            assertEquals("SELECT 1 FROM users u WHERE EXISTS (SELECT NOW(), u.fname FROM (SELECT 1) AS x)",
+                    Dsl.PSC.select("1").from(ShadowOuterUser.class, "u").where("EXISTS (SELECT NOW(), u.firstName FROM (SELECT 1) AS x)").build().query());
+
+            // Doubly-parenthesized branch inside a compound derived table exercises NestedNames.readNames branch unwinding.
+            assertEquals("SELECT 1 FROM users u WHERE EXISTS (SELECT u.first_name FROM (((SELECT 1 AS first_name)) UNION (SELECT 2 AS first_name)) AS u)",
+                    Dsl.PSC.select("1")
+                            .from(ShadowOuterUser.class, "u")
+                            .where("EXISTS (SELECT u.firstName FROM (((SELECT 1 AS firstName)) UNION (SELECT 2 AS firstName)) AS u)")
+                            .build()
+                            .query());
+
+            // Parenthesized query tails and set operators keep the wrapper classified as a query group.
+            for (final String body : List.of("(SELECT 1 AS firstName) order by 1", "(SELECT 1 AS firstName) limit 1", "(SELECT 1 AS firstName) offset 0",
+                    "(SELECT 1 AS firstName) fetch first 1 rows only", "(SELECT 1 AS firstName) for update",
+                    "(SELECT 1 AS firstName) intersect (SELECT 1 AS firstName)", "(SELECT 1 AS firstName) except (SELECT 2 AS firstName)",
+                    "(SELECT 1 AS firstName) minus (SELECT 2 AS firstName)")) {
+                final String expected = "SELECT 1 FROM users u WHERE EXISTS (SELECT u.first_name FROM (" + body.replace("firstName", "first_name") + ") AS u)";
+                assertEquals(expected,
+                        Dsl.PSC.select("1").from(ShadowOuterUser.class, "u").where("EXISTS (SELECT u.firstName FROM (" + body + ") AS u)").build().query(),
+                        body);
+            }
+
+            // LATERAL/APPLY, table-function outer arguments, quoted/non-word FROM names, and join group aliases.
+            assertEquals("SELECT 1 FROM users u WHERE EXISTS (SELECT 1 FROM t1, LATERAL (SELECT u.fname FROM t2) AS x)",
+                    Dsl.PSC.select("1")
+                            .from(ShadowOuterUser.class, "u")
+                            .where("EXISTS (SELECT 1 FROM t1, LATERAL (SELECT u.firstName FROM t2) AS x)")
+                            .build()
+                            .query());
+            assertEquals("SELECT 1 FROM users u WHERE EXISTS (SELECT 1 FROM t1 CROSS APPLY (SELECT u.fname FROM t2) AS x)",
+                    Dsl.PSC.select("1")
+                            .from(ShadowOuterUser.class, "u")
+                            .where("EXISTS (SELECT 1 FROM t1 CROSS APPLY (SELECT u.firstName FROM t2) AS x)")
+                            .build()
+                            .query());
+            assertEquals("SELECT 1 FROM users u WHERE EXISTS (SELECT u.first_name FROM t1, unnest(u.fname) AS u)",
+                    Dsl.PSC.select("1")
+                            .from(ShadowOuterUser.class, "u")
+                            .where("EXISTS (SELECT u.firstName FROM t1, unnest(u . firstName) AS u)")
+                            .build()
+                            .query());
+            assertEquals("SELECT 1 FROM users u WHERE EXISTS (SELECT u.first_name FROM t1 AS u, unnest(u.first_name) AS x)",
+                    Dsl.PSC.select("1")
+                            .from(ShadowOuterUser.class, "u")
+                            .where("EXISTS (SELECT u.firstName FROM t1 AS u, unnest(u.firstName) AS x)")
+                            .build()
+                            .query());
+            assertEquals("SELECT 1 FROM users u WHERE EXISTS (SELECT u.first_name FROM [dbo].\"u\")",
+                    Dsl.PSC.select("1").from(ShadowOuterUser.class, "u").where("EXISTS (SELECT u.firstName FROM [dbo].\"u\")").build().query());
+            assertEquals("SELECT 1 FROM users u WHERE EXISTS (SELECT u.fname FROM [dbo].123, t1)",
+                    Dsl.PSC.select("1").from(ShadowOuterUser.class, "u").where("EXISTS (SELECT u.firstName FROM [dbo].123, t1)").build().query());
+            assertEquals("SELECT 1 FROM users u WHERE EXISTS (SELECT u.fname FROM 123)",
+                    Dsl.PSC.select("1").from(ShadowOuterUser.class, "u").where("EXISTS (SELECT u.firstName FROM 123)").build().query());
+            assertEquals("SELECT 1 FROM users u WHERE EXISTS (SELECT u.fname FROM (t1 JOIN t2 ON t1.id = t2.id) \"g\")",
+                    Dsl.PSC.select("1")
+                            .from(ShadowOuterUser.class, "u")
+                            .where("EXISTS (SELECT u.firstName FROM (t1 JOIN t2 ON t1.id = t2.id) \"g\")")
+                            .build()
+                            .query());
+            assertEquals("SELECT 1 FROM users u WHERE EXISTS (SELECT u.fname FROM (t1 JOIN t2 ON t1.id = t2.id) g)",
+                    Dsl.PSC.select("1")
+                            .from(ShadowOuterUser.class, "u")
+                            .where("EXISTS (SELECT u.firstName FROM (t1 JOIN t2 ON t1.id = t2.id) g)")
+                            .build()
+                            .query());
+            assertEquals("SELECT 1 FROM users u WHERE EXISTS (SELECT u.fname FROM (t1 JOIN t2 ON t1.id = t2.id) WHERE 1 = 1)",
+                    Dsl.PSC.select("1")
+                            .from(ShadowOuterUser.class, "u")
+                            .where("EXISTS (SELECT u.firstName FROM (t1 JOIN t2 ON t1.id = t2.id) WHERE 1 = 1)")
+                            .build()
+                            .query());
+
+            // Additional NestedNames branches: ON/nested-paren subqueries, non-query union branch, non-word alias, subscript outerQuery, case-respelled localQualifier.
+            assertEquals("SELECT 1 FROM users u WHERE EXISTS (SELECT u.fname FROM t1 ON (SELECT 1) = 1)",
+                    Dsl.PSC.select("1").from(ShadowOuterUser.class, "u").where("EXISTS (SELECT u.firstName FROM t1 ON (SELECT 1) = 1)").build().query());
+            assertEquals("SELECT 1 FROM users u WHERE EXISTS (SELECT u.fname FROM t1 JOIN t2 ON ((t1.id = (SELECT 1))))",
+                    Dsl.PSC.select("1")
+                            .from(ShadowOuterUser.class, "u")
+                            .where("EXISTS (SELECT u.firstName FROM t1 JOIN t2 ON ((t1.id = (SELECT 1))))")
+                            .build()
+                            .query());
+            assertEquals("SELECT 1 FROM users u WHERE EXISTS (SELECT u.fname FROM ((SELECT 1 AS first_name) UNION (1)))",
+                    Dsl.PSC.select("1")
+                            .from(ShadowOuterUser.class, "u")
+                            .where("EXISTS (SELECT u.firstName FROM ((SELECT 1 AS firstName) UNION (1)))")
+                            .build()
+                            .query());
+            assertEquals("SELECT 1 FROM users u WHERE EXISTS (SELECT u.fname FROM t1 123)",
+                    Dsl.PSC.select("1").from(ShadowOuterUser.class, "u").where("EXISTS (SELECT u.firstName FROM t1 123)").build().query());
+            assertEquals("SELECT 1 FROM users u WHERE EXISTS (SELECT u.fname FROM \"a\"x)",
+                    Dsl.PSC.select("1").from(ShadowOuterUser.class, "u").where("EXISTS (SELECT u.firstName FROM \"a\"x)").build().query());
+            assertEquals("SELECT 1 FROM users u WHERE EXISTS (SELECT arr[(SELECT u.first_name FROM t2)] FROM t1 AS u)",
+                    Dsl.PSC.select("1")
+                            .from(ShadowOuterUser.class, "u")
+                            .where("EXISTS (SELECT arr[(SELECT u.firstName FROM t2)] FROM t1 AS u)")
+                            .build()
+                            .query());
+            assertEquals("SELECT 1 FROM users u WHERE EXISTS (SELECT ud.first_name FROM t1 AS u_d)",
+                    Dsl.PSC.select("1").from(ShadowOuterUser.class, "u").where("EXISTS (SELECT UD.firstName FROM t1 AS uD)").build().query());
+
+            // Unclosed nested queries tested directly via appendRawExpression (bypassing builder balance checks).
+            final SqlParser.Tokenizer tokenizer = SqlParser.tokenizer();
+            for (final String expr : List.of("(SELECT u.firstName FROM t1 WHERE (", "(SELECT u.firstName FROM ((",
+                    "(SELECT u.firstName FROM (t1 JOIN t2 ON t1.id = t2.id)", "(SELECT u.firstName FROM t1")) {
+                final StringBuilder sb = new StringBuilder();
+                QueryUtil.appendRawExpression(sb, expr, tokenizer.tokenize(expr), tokenizer, false,
+                        w -> "u.firstName".equals(w) ? "u.fname" : QueryUtil.convertIdentifier(w, NamingPolicy.SNAKE_CASE),
+                        w -> QueryUtil.convertIdentifier(w, NamingPolicy.SNAKE_CASE), "u.firstName"::equals);
+                assertTrue(sb.toString().contains("u.fname"), expr + " -> " + sb);
+            }
+
+            // joinMappedName trailing dot, same-length different mapping, restoreMappedPathComments (/* and --\n), stopAtResultAlias.
+            final StringBuilder mappedDot = new StringBuilder();
+            QueryUtil.appendRawExpression(mappedDot, "a . + 1", tokenizer.tokenize("a . + 1"), tokenizer, false, w -> "a.b".equals(w) ? "x" : w, w -> w,
+                    "a.b"::equals);
+            assertEquals("a . + 1", mappedDot.toString());
+
+            final StringBuilder mappedSameLen = new StringBuilder();
+            QueryUtil.appendRawExpression(mappedSameLen, "a . b", tokenizer.tokenize("a . b"), tokenizer, false, w -> "a.b".equals(w) ? "x.y" : w, w -> w,
+                    "a.b"::equals);
+            assertEquals("x.y", mappedSameLen.toString());
+
+            final StringBuilder mappedComments = new StringBuilder();
+            final String commentPath = "a /*+ h */ . --x\n b";
+            QueryUtil.appendRawExpression(mappedComments, commentPath, QueryUtil.tokenizeExpression(commentPath), tokenizer, false,
+                    w -> "a.b".equals(w) ? "mapped_col" : w, w -> w, "a.b"::equals);
+            assertEquals("/*+ h */ mapped_col", mappedComments.toString());
+
+            final StringBuilder stopPlaceholder = new StringBuilder();
+            QueryUtil.appendRawExpression(stopPlaceholder, "#{a AS b} AS aliasName", tokenizer.tokenize("#{a AS b} AS aliasName"), tokenizer, false, w -> w,
+                    w -> w, null, (n, nn) -> true, false, true, true);
+            assertEquals("#{a AS b} ", stopPlaceholder.toString());
+
+            final StringBuilder stopParen = new StringBuilder();
+            QueryUtil.appendRawExpression(stopParen, "(1 AS x) AS aliasName", tokenizer.tokenize("(1 AS x) AS aliasName"), tokenizer, false, w -> w, w -> w,
+                    null, (n, nn) -> true, false, true, true);
+            assertEquals("(1 AS x) ", stopParen.toString());
+        }
+
+        @Test
+        void testPreservesArrayResultCastClausesAggregateEdgesAndAdjacentLiterals() {
+            for (final String preserving : List.of("", "+", "THEN", "ELSE", "SELECT", "FROM", "COALESCE", "IFNULL", "NULLIF", "NVL", "LEAST", "GREATEST",
+                    "ARRAY_CAT", "ARRAY_CONCAT", "ARRAY_PREPEND")) {
+                assertTrue(QueryUtil.preservesArrayResult(preserving), preserving);
+            }
+            for (final String nonPreserving : List.of("SUM", "CARDINALITY", "\"col\"", "'lit'")) {
+                assertFalse(QueryUtil.preservesArrayResult(nonPreserving), nonPreserving);
+            }
+
+            assertPredicate("count(distinct ?, e.event_day) > 0", "count(distinct ?, day) > 0");
+            assertPredicate("count(e.separate ? 'k') > 0", "count(distinct ? 'k') > 0");
+            assertPredicate("e.created_on + interval '1' day > e.created_on", "createdAt + interval '1' day > createdAt");
+            assertPredicate("e.created_on + interval (1 + 2) day > e.created_on", "createdAt + interval (1 + 2) day > createdAt");
+            assertPredicate("e.duration ::int = 1", "interval ::int = 1");
+            assertPredicate("e.duration + 1 = 2", "interval + 1 = 2");
+
+            assertEquals("CAST(event_time AS VARCHAR format 'YYYY' at time zone time_zone)",
+                    QueryUtil.convertPropName("CAST(eventTime AS VARCHAR format 'YYYY' at time zone timeZone)", NamingPolicy.SNAKE_CASE));
+            assertEquals("CAST(event_time AS FORMAT)", QueryUtil.convertPropName("CAST(eventTime AS FORMAT)", NamingPolicy.SNAKE_CASE));
+            assertEquals("CAST(event_time AS mySchema. FORMAT)", QueryUtil.convertPropName("CAST(eventTime AS mySchema. FORMAT)", NamingPolicy.SNAKE_CASE));
+            assertEquals("CAST(event_time AS myType FORMAT . mySubType)",
+                    QueryUtil.convertPropName("CAST(eventTime AS myType FORMAT . mySubType)", NamingPolicy.SNAKE_CASE));
+            assertEquals("first_name :: \"MyType\" + second_name :: `MyType` + third_name :: [MyType]",
+                    QueryUtil.convertPropName("firstName :: \"MyType\" + secondName :: `MyType` + thirdName :: [MyType]", NamingPolicy.SNAKE_CASE));
+            assertEquals("first_name::types.myType + second_name", QueryUtil.convertPropName("firstName::types.myType + secondName", NamingPolicy.SNAKE_CASE));
+            assertEquals("first_name#{b}::int + second_name${c}::int",
+                    QueryUtil.convertPropName("firstName#{b}::int + secondName${c}::int", NamingPolicy.SNAKE_CASE));
+            assertEquals("(first_name::character varying ARRAY [10])[row_idx]",
+                    QueryUtil.convertPropName("(firstName::character varying ARRAY [10])[rowIdx]", NamingPolicy.SNAKE_CASE));
+
+            assertEquals("'a' /*+ h */\n'b'", QueryUtil.convertPropName("'a' /*+ h */\n'b'", NamingPolicy.SNAKE_CASE));
+            assertEquals("'a' /*+ h */ 'b'", QueryUtil.convertPropName("'a' /*+ h */ 'b'", NamingPolicy.SNAKE_CASE));
+            assertEquals("'a' /*+ h */ + first_name", QueryUtil.convertPropName("'a' /*+ h */ + firstName", NamingPolicy.SNAKE_CASE));
+            assertEquals("'a' /*+ h */", QueryUtil.convertPropName("'a' /*+ h */", NamingPolicy.SNAKE_CASE));
+            assertEquals("'a' ", QueryUtil.convertPropName("'a' ", NamingPolicy.SNAKE_CASE));
+            assertEquals("", renderUnchanged("/* only comment */"));
+
+            // strippedCommentGapStart, long keyword miss, aggregate/interval/cast/placeholder/dot/quote-end edge branches.
+            final StringBuilder blankOnly = new StringBuilder();
+            assertEquals(-1, appendUnchanged(blankOnly, " /* c */", List.of(" ")));
+            assertEquals("", blankOnly.toString());
+            final StringBuilder doubleBlank = new StringBuilder();
+            assertEquals(-1, appendUnchanged(doubleBlank, " /* c */", List.of(" ", " ")));
+            assertEquals(" ", doubleBlank.toString());
+            final StringBuilder nbspGap = new StringBuilder();
+            assertEquals(-1, appendUnchanged(nbspGap, "a \u00A0 /* c */", List.of("a", " ")));
+            assertEquals("a", nbspGap.toString());
+
+            final String longName = "veryLongIdentifierNameExceedingEverySqlKeywordLength";
+            assertEquals(NamingPolicy.SNAKE_CASE.convert(longName), QueryUtil.convertPropName(longName, NamingPolicy.SNAKE_CASE));
+            assertEquals("(1 + 2)(3)", QueryUtil.convertPropName("(1 + 2)(3)", NamingPolicy.SNAKE_CASE));
+            assertEquals("EXTRACT(day)", QueryUtil.convertPropName("EXTRACT(day)", NamingPolicy.SNAKE_CASE));
+            assertEquals("CAST(a AS #{b} format 'y')", QueryUtil.convertPropName("CAST(a AS #{b} format 'y')", NamingPolicy.SNAKE_CASE));
+            assertEquals("CAST(a AS VARCHAR format", QueryUtil.convertPropName("CAST(a AS VARCHAR format", NamingPolicy.SNAKE_CASE));
+            assertEquals("price ${op}.col_name", QueryUtil.convertPropName("price ${op}.colName", NamingPolicy.SNAKE_CASE));
+            assertEquals("first_name::#{b} ", QueryUtil.convertPropName("firstName::#{b} ", NamingPolicy.SNAKE_CASE));
+            assertEquals("(a).firstName", QueryUtil.convertPropName("(a).firstName", NamingPolicy.SNAKE_CASE));
+            assertEquals("SELECT array", QueryUtil.convertPropName("SELECT ARRAY", NamingPolicy.SNAKE_CASE));
+            assertEquals("array + 1", QueryUtil.convertPropName("ARRAY + 1", NamingPolicy.SNAKE_CASE));
+            assertPredicate("e.event_day IS DISTINCT", "day IS DISTINCT");
+            assertPredicate("e.created_on + interval ? day > e.created_on", "createdAt + interval ? day > createdAt");
+            assertPredicate("e.duration", "interval");
+            assertEquals("count(distinct ?", QueryUtil.convertPropName("count(distinct ?", NamingPolicy.SNAKE_CASE));
+
+            // Backslash-escape operand, Oracle/comment/dash inside backslash token, and misaligned comment token alignment.
+            final int[] vf = new int[1];
+            assertEquals("ESCAPE'\\'", renderRaw("ESCAPE'\\'", false, vf));
+            assertEquals(-1, vf[0]);
+            assertEquals("abcdef'\\'", renderRaw("abcdef'\\'", false, vf));
+            assertEquals(0, vf[0]);
+            assertEquals("x'\\'", renderRaw("x'\\'", false, vf));
+            assertEquals(0, vf[0]);
+            assertEquals("q'ordinary' AND 'a\\'b' AND firstName = 1", renderRaw("q'ordinary' AND 'a\\'b' AND firstName = 1", false, vf));
+            assertTrue(vf[0] > 0);
+            assertEquals("q'open \\' + 'a'", renderRaw("q'open \\' + 'a'", false, vf));
+            assertEquals(0, vf[0]);
+            assertEquals("arr[/* c */ 'a\\'b'] + firstName", renderRaw("arr[/* c */ 'a\\'b'] + firstName", false, vf));
+            assertEquals(0, vf[0]);
+            assertEquals("arr[/* unclosed \\'] + firstName", renderRaw("arr[/* unclosed \\'] + firstName", false, vf));
+            assertEquals(-1, vf[0]);
+            assertEquals("arr[a / b 'a\\'b'] + firstName", renderRaw("arr[a / b 'a\\'b'] + firstName", false, vf));
+            assertEquals(0, vf[0]);
+            assertEquals("arr[-- c\n 'a\\'b'] + firstName", renderRaw("arr[-- c\n 'a\\'b'] + firstName", false, vf));
+            assertEquals(0, vf[0]);
+            assertEquals("arr[a - b 'a\\'b'] + firstName", renderRaw("arr[a - b 'a\\'b'] + firstName", false, vf));
+            assertEquals(0, vf[0]);
+
+            final SqlParser.Tokenizer tok = SqlParser.tokenizer();
+            final StringBuilder misalignedDash = new StringBuilder();
+            assertEquals(0, QueryUtil.appendRawExpression(misalignedDash, "--foo\n 'a\\'b'", List.of("--bar", "'a\\'b'"), tok, false, w -> w, w -> w));
+            final StringBuilder misalignedBlock = new StringBuilder();
+            assertEquals(0, QueryUtil.appendRawExpression(misalignedBlock, "/*foo*/ 'a\\'b'", List.of("/*bar*/", "'a\\'b'"), tok, false, w -> w, w -> w));
+            final StringBuilder quoteEndedConverter = new StringBuilder();
+            QueryUtil.appendRawExpression(quoteEndedConverter, "col", List.of("col"), tok, false, w -> "x'", w -> "x'");
+            assertEquals("x'", quoteEndedConverter.toString());
+        }
     }
 
     @Nested
@@ -3956,6 +4503,100 @@ public class QueryUtilTest extends TestBase {
             assertEquals(0, start);
             assertEquals(source, rendered.toString());
         }
+
+        @Test
+        void testUnclosedChainedSubscriptsArrayConstructorsAndNestedBracketGroups() {
+            // Unclosed '[' after a glued subscript or standalone ARRAY falls back to appending the raw token.
+            assertEquals("matrix[row_idx][colIdx", QueryUtil.convertPropName("matrix[rowIdx][colIdx", NamingPolicy.SNAKE_CASE));
+            assertEquals("array [firstName", QueryUtil.convertPropName("ARRAY [firstName", NamingPolicy.SNAKE_CASE));
+
+            // Array-preserving parenthesized groups and cast array types chain into trailing subscripts.
+            assertEquals("(ARRAY[first_name])[row_idx]", QueryUtil.convertPropName("(ARRAY[firstName])[rowIdx]", NamingPolicy.SNAKE_CASE));
+            assertEquals("(array [first_name])[row_idx]", QueryUtil.convertPropName("(ARRAY [firstName])[rowIdx]", NamingPolicy.SNAKE_CASE));
+            assertEquals("(COALESCE(ARRAY[first_name]))[row_idx]", QueryUtil.convertPropName("(COALESCE(ARRAY[firstName]))[rowIdx]", NamingPolicy.SNAKE_CASE));
+            assertEquals("(x::int ARRAY)[row_idx]", QueryUtil.convertPropName("(x::int ARRAY)[rowIdx]", NamingPolicy.SNAKE_CASE));
+            assertEquals("(x::int ARRAY [10])[row_idx]", QueryUtil.convertPropName("(x::int ARRAY [10])[rowIdx]", NamingPolicy.SNAKE_CASE));
+            assertEquals("(CAST(first_name AS int[]))[row_idx]", QueryUtil.convertPropName("(CAST(firstName AS int[]))[rowIdx]", NamingPolicy.SNAKE_CASE));
+
+            // Compact JSON_OBJECT values, slices, nested ARRAY rows, and nested bracket groups with each delimiter kind.
+            assertEquals("JSON_OBJECT($$key$$:first_name, k:ARRAY[last_name], k2:N'abc')",
+                    QueryUtil.convertPropName("JSON_OBJECT($$key$$:firstName, k:ARRAY[lastName], k2:N'abc')", NamingPolicy.SNAKE_CASE));
+            assertEquals("arr[a[0]:first_name]", QueryUtil.convertPropName("arr[a[0]:firstName]", NamingPolicy.SNAKE_CASE));
+            assertEquals("arr[2:first_name]", QueryUtil.convertPropName("arr[2:firstName]", NamingPolicy.SNAKE_CASE));
+            assertEquals("arr[2::int]", QueryUtil.convertPropName("arr[2::int]", NamingPolicy.SNAKE_CASE));
+            assertEquals("ARRAY[[first_name, last_name], $$a$$$$b$$, 'x']",
+                    QueryUtil.convertPropName("ARRAY[[firstName, lastName], $$a$$$$b$$, 'x']", NamingPolicy.SNAKE_CASE));
+            assertEquals("arr[['a]b'] + first_name]", QueryUtil.convertPropName("arr[['a]b'] + firstName]", NamingPolicy.SNAKE_CASE));
+            assertEquals("arr[[\"a]b\"] + first_name]", QueryUtil.convertPropName("arr[[\"a]b\"] + firstName]", NamingPolicy.SNAKE_CASE));
+            assertEquals("arr[[`a]b`] + first_name]", QueryUtil.convertPropName("arr[[`a]b`] + firstName]", NamingPolicy.SNAKE_CASE));
+            assertEquals("arr[[$$a]b$$] + first_name]", QueryUtil.convertPropName("arr[[$$a]b$$] + firstName]", NamingPolicy.SNAKE_CASE));
+
+            // Comment-like or blank MyBatis markers inside subscripts keep the interior verbatim.
+            for (final String marker : List.of("#{ }", "#{a#b}", "#{a--b}", "#{a/*b}")) {
+                final String expr = "arr[" + marker + " + firstName]";
+                assertEquals(expr, QueryUtil.convertPropName(expr, NamingPolicy.SNAKE_CASE), expr);
+            }
+
+            // Chained subscript with dollar-quoted delimiters goes verbatim from the subscript end; clean dollar quotes keep converting.
+            final int[] verbatimFrom = new int[1];
+            assertEquals("arr[0][$$a'b$$] + lastName", renderRaw("arr[0][$$a'b$$] + lastName", false, verbatimFrom));
+            assertTrue(verbatimFrom[0] > 0);
+            assertEquals("arr[$$ab$$$$cd$$] + last_name", renderRaw("arr[$$ab$$$$cd$$] + lastName", false, verbatimFrom));
+            assertEquals(-1, verbatimFrom[0]);
+            for (final String delimiter : List.of("'", "\"", "`", "[", "#", "--", "/*")) {
+                final String expr = "arr[$$" + delimiter + "$$] + lastName";
+                assertEquals(expr, renderRaw(expr, false, verbatimFrom), delimiter);
+                assertTrue(verbatimFrom[0] > 0, delimiter);
+            }
+
+            // Dollar-quote subscript edge branches: chained after ')', dollar before '[', comment/quote tokens with '[', '/' & '-' in $$, MySQL dollarQuotes=false.
+            assertEquals("(arr)[$$a'b$$] + lastName", renderRaw("(arr)[$$a'b$$] + lastName", false, verbatimFrom));
+            assertTrue(verbatimFrom[0] > 0);
+            assertEquals("$$a$$arr[$$b'c$$] + lastName", renderRaw("$$a$$arr[$$b'c$$] + lastName", false, verbatimFrom));
+            assertTrue(verbatimFrom[0] > 0);
+            assertEquals("a$b[0] + last_name", renderRaw("a$b[0] + lastName", false, verbatimFrom));
+            assertEquals(-1, verbatimFrom[0]);
+            assertEquals("/*+ a[$] */ + first_name", QueryUtil.convertPropName("/*+ a[$] */ + firstName", NamingPolicy.SNAKE_CASE));
+            assertEquals("+ first_name", QueryUtil.convertPropName("--a[$]\n + firstName", NamingPolicy.SNAKE_CASE));
+            assertEquals("E'x a[$]' + \"x a[$]\" + `x a[$]` + first_name",
+                    QueryUtil.convertPropName("E'x a[$]' + \"x a[$]\" + `x a[$]` + firstName", NamingPolicy.SNAKE_CASE));
+            assertEquals("arr[$$a/b$$] + arr[$$a-b$$] + last_name", renderRaw("arr[$$a/b$$] + arr[$$a-b$$] + lastName", false, verbatimFrom));
+            assertEquals(-1, verbatimFrom[0]);
+
+            // Subscript region scanning, clean markers inside subscripts, MySQL dollar-quote disablement, glued casts, function colons, and marker prefix guards.
+            assertEquals("arr[#{a} + first_name]", QueryUtil.convertPropName("arr[#{a} + firstName]", NamingPolicy.SNAKE_CASE));
+            assertEquals("arr[['a]b'] ]", QueryUtil.convertPropName("arr[['a]b']   ]", NamingPolicy.SNAKE_CASE));
+            assertEquals("arr[[a] + first_name]", QueryUtil.convertPropName("arr[[a] + firstName]", NamingPolicy.SNAKE_CASE));
+            assertEquals("ARRAY[[first_name], $1 + last_name]", QueryUtil.convertPropName("ARRAY[[firstName], $1 + lastName]", NamingPolicy.SNAKE_CASE));
+            assertEquals("ARRAY[first_name[0], [last_name]]", QueryUtil.convertPropName("ARRAY[firstName[0], [lastName]]", NamingPolicy.SNAKE_CASE));
+            assertEquals("ARRAY[[first_name], $$a$$]", renderRaw("ARRAY[[firstName], $$a$$]", true, verbatimFrom));
+            assertEquals("arr[[$$a]b$$] + 'q' + first_name]", renderRaw("arr[[$$a]b$$] + 'q' + firstName]", true, verbatimFrom));
+            assertEquals("arr[/* unclosed $] + lastName", renderRaw("arr[/* unclosed $] + lastName", false, verbatimFrom));
+            assertEquals("arr[/* closed */ $] + last_name", renderRaw("arr[/* closed */ $] + lastName", false, verbatimFrom));
+            assertEquals("arr[-- line\n $] + last_name", renderRaw("arr[-- line\n $] + lastName", false, verbatimFrom));
+            assertEquals("(ARRAY[a])[0] + ARRAY[x", QueryUtil.convertPropName("(ARRAY[a])[0] + ARRAY[x", NamingPolicy.SNAKE_CASE));
+            assertEquals("(ARRAY[a])[0] + (array [firstName)", QueryUtil.convertPropName("(ARRAY[a])[0] + (ARRAY [firstName)", NamingPolicy.SNAKE_CASE));
+            assertEquals("(ARRAY[a])[0] + (x::int ARRAY [10)", QueryUtil.convertPropName("(ARRAY[a])[0] + (x::int ARRAY [10)", NamingPolicy.SNAKE_CASE));
+
+            assertEquals("first_name#x::int", QueryUtil.convertPropName("firstName#x::int", NamingPolicy.SNAKE_CASE));
+            assertEquals("first_name$x::int + second_name:a::int", QueryUtil.convertPropName("firstName$x::int + secondName:a::int", NamingPolicy.SNAKE_CASE));
+            assertEquals("firstName'a'::int + secondName\"a\"::int + thirdName`a`::int",
+                    QueryUtil.convertPropName("firstName'a'::int + secondName\"a\"::int + thirdName`a`::int", NamingPolicy.SNAKE_CASE));
+            assertEquals("fn#{a}'b'(first_name) + fn#{a}\"b\"(first_name) + fn#{a}`b`(first_name)",
+                    QueryUtil.convertPropName("fn#{a}'b'(firstName) + fn#{a}\"b\"(firstName) + fn#{a}`b`(firstName)", NamingPolicy.SNAKE_CASE));
+            assertEquals("fn#{a}(first_name) + fn${a}(first_name) + fn#{unclosed(first_name)",
+                    QueryUtil.convertPropName("fn#{a}(firstName) + fn${a}(firstName) + fn#{unclosed(firstName)", NamingPolicy.SNAKE_CASE));
+            assertEquals("JSON_OBJECT($1:firstName, k:1, k2:, a#{b}:first_name, k3:_latin1\"a\", k4:x`b`, k5:foo[first_name])", QueryUtil.convertPropName(
+                    "JSON_OBJECT($1:firstName, k:1, k2:, a#{b}:firstName, k3:_latin1\"a\", k4:x`b`, k5:foo[firstName])", NamingPolicy.SNAKE_CASE));
+            assertEquals("arr[2:1] + arr[2:]", QueryUtil.convertPropName("arr[2:1] + arr[2:]", NamingPolicy.SNAKE_CASE));
+            assertEquals("log_${m}.array[first_name]", QueryUtil.convertPropName("log_${m}.ARRAY[firstName]", NamingPolicy.SNAKE_CASE));
+            assertEquals("'a{b}' + \"a{b}\" + `a{b}` + [a{b}] + /*+ a{b} */ + + $$a{b}$$ + $1{b + first_name", QueryUtil
+                    .convertPropName("'a{b}' + \"a{b}\" + `a{b}` + [a{b}] + /*+ a{b} */ + --a{b}\n + $$a{b}$$ + $1{b + firstName", NamingPolicy.SNAKE_CASE));
+            assertEquals("#{map[\"a}b\"]} + #{map[`a}b`]} + first_name",
+                    QueryUtil.convertPropName("#{map[\"a}b\"]} + #{map[`a}b`]} + firstName", NamingPolicy.SNAKE_CASE));
+            assertEquals("#{a 'x}' \"x}\" `x}` [x}] /*+ x} */ $$x}$$ b} + first_name",
+                    QueryUtil.convertPropName("#{a 'x}' \"x}\" `x}` [x}] /*+ x} */ --x}\n $$x}$$ b} + firstName", NamingPolicy.SNAKE_CASE));
+        }
     }
 
     @Nested
@@ -4098,6 +4739,12 @@ public class QueryUtilTest extends TestBase {
         @Test
         void testTableNameAndAliasWithoutAnnotationDerivesTheClassName() {
             assertEquals("simple_entity", QueryUtil.tableNameAndAlias(SimpleEntity.class, NamingPolicy.SNAKE_CASE));
+            assertFalse(QueryUtil.isAliasKeyword("AS", -1, false));
+            assertTrue(QueryUtil.isAliasKeyword("AS", 0, false));
+            assertTrue(QueryUtil.isAliasKeyword("AS ", 0, false));
+            assertFalse(QueryUtil.isAliasKeyword("ASx", 0, false));
+            assertTrue(QueryUtil.isAliasKeyword("AS#c", 0, true));
+            assertFalse(QueryUtil.isAliasKeyword("AS#c", 0, false));
         }
     }
 
@@ -4138,6 +4785,16 @@ public class QueryUtilTest extends TestBase {
             for (final String name : List.of("0x", "0x_f", "0x7FG", "0B10", "0b7", "1e", "1e3t", "1_foo", "2$part")) {
                 assertTrue(QueryUtil.isDigitLedColumnName("t." + name, 2), name);
             }
+            assertFalse(QueryUtil.isDigitLedColumnName("1e+2", 0));
+            assertFalse(QueryUtil.isDigitLedColumnName("1e-2", 0));
+            assertTrue(QueryUtil.isDigitLedColumnName("1e+a", 0));
+            assertTrue(QueryUtil.isDigitLedColumnName("1e+", 0));
+            assertFalse(QueryUtil.isDigitLedColumnName("1E2", 0));
+            assertTrue(QueryUtil.isDigitLedColumnName("0x1G", 0));
+            assertFalse(QueryUtil.isDigitLedColumnName("0x09afAF", 0));
+            assertFalse(QueryUtil.isDigitLedColumnName("0x1:", 0));
+            assertFalse(QueryUtil.isDigitLedColumnName("0x1`", 0));
+            assertFalse(QueryUtil.isDigitLedColumnName("0x1/", 0));
         }
     }
 
@@ -4241,6 +4898,25 @@ public class QueryUtilTest extends TestBase {
             assertFalse(QueryUtil.tokenizeExpression(unit.repeat(2048) + "lastColumn").isEmpty());
             assertTrue(QueryUtil.tokenizeExpression(unit + " */ id").contains("id"));
         }
+
+        @Test
+        void testUnicodeSpaceSplittingTracksRepeatedUnmatchedDollarTagsAndMarkers() throws Exception {
+            // Multiple unmatched dollar tags populate lastDollarTagTokenIndexes; a matching later tag still stays opaque.
+            final var splitWs = QueryUtil.class.getDeclaredMethod("splitAtNonSeparatorWhitespace", List.class, boolean.class);
+            splitWs.setAccessible(true);
+            assertEquals(List.of("$a$firstName", " ", "lastName", " ", "$b$middleName\u3000other", " ", "$b$"),
+                    splitWs.invoke(null, List.of("$a$firstName\u3000lastName", " ", "$b$middleName\u3000other", " ", "$b$"), true));
+            assertEquals(List.of("$a$firstName", " ", "lastName", " ", "$1$other", " ", "name", " ", "$c$tail", " ", "col"),
+                    splitWs.invoke(null, List.of("$a$firstName\u3000lastName", " ", "$1$other\u3000name", " ", "$c$tail\u3000col"), true));
+            assertEquals(List.of("#{un1", " ", "a", " ", "#{un2", " ", "b"), splitWs.invoke(null, List.of("#{un1\u3000a", " ", "#{un2\u3000b"), true));
+            assertEquals(List.of("'a\u3000b'", "\"c\u3000d\"", "`e\u3000f`", "/* g\u3000h */", "--x\u3000y\n", "firstName", " ", "lastName"), splitWs
+                    .invoke(null, List.of("'a\u3000b'", "\"c\u3000d\"", "`e\u3000f`", "/* g\u3000h */", "--x\u3000y\n", "firstName\u3000lastName"), true));
+            assertEquals(List.of("$a$firstName", " ", "lastName", " ", "$$x$$"),
+                    splitWs.invoke(null, List.of("$a$firstName\u3000lastName", " ", "$$x$$"), true));
+            assertEquals(List.of("a"), splitWs.invoke(null, List.of("\u3000a"), true));
+            assertEquals(List.of("", "a'x\u3000y'b", "a\"x\u3000y\"b", "a`x\u3000y`b", "firstName", " ", "lastName"),
+                    splitWs.invoke(null, List.of("", "a'x\u3000y'b", "a\"x\u3000y\"b", "a`x\u3000y`b", "firstName\u3000lastName"), true));
+        }
     }
 
     @Nested
@@ -4320,6 +4996,71 @@ public class QueryUtilTest extends TestBase {
                 assertTrue(QueryUtil.hasEmptySortListItem("id, , " + tail), tail);
             }
             assertFalse(QueryUtil.hasEmptySortListItem("id, #{field, jdbcType=INTEGER}"));
+        }
+
+        @Test
+        void testSortListValidationHandlesLineBreaksInMarkersModifiersAndMySqlTrivia() {
+            // Line breaks inside or across a multi-token MyBatis marker terminate skipMyBatisMarkerTokens cleanly.
+            assertDoesNotThrow(() -> QueryUtil.checkRenderedSortItems("a, #{a'x\ny' , b}", "a, #{a'x\ny' , b}", false));
+            assertDoesNotThrow(() -> QueryUtil.checkRenderedSortItems("a, #{a'x\ry' , b}", "a, #{a'x\ry' , b}", false));
+            assertDoesNotThrow(() -> QueryUtil.checkRenderedSortItems("a, #{x 'a\nb' }", "a, #{x 'a\nb' }", false));
+            assertDoesNotThrow(() -> QueryUtil.checkRenderedSortItems("a, #{x 'a\rb' }", "a, #{x 'a\rb' }", false));
+            assertDoesNotThrow(() -> QueryUtil.checkRenderedSortItems("a, #{x #{y} }", "a, #{x #{y} }", false));
+            assertDoesNotThrow(() -> QueryUtil.checkRenderedSortItems("a, #{   }", "a, #{   }", false));
+            assertDoesNotThrow(() -> QueryUtil.checkRenderedSortItems("a, #{x", "a, #{x", false));
+
+            // Non-MySQL modifier-only vs valid NULLS / direction combinations.
+            assertThrows(IllegalArgumentException.class, () -> QueryUtil.checkRenderedSortItems(null, "a, NULLS /* c */ FIRST", false));
+            assertThrows(IllegalArgumentException.class, () -> QueryUtil.checkRenderedSortItems(null, "a, NULLS /* c */ LAST", false));
+            assertDoesNotThrow(() -> QueryUtil.checkRenderedSortItems(null, "a, NULLS foo", false));
+            assertDoesNotThrow(() -> QueryUtil.checkRenderedSortItems(null, "a, NULLS", false));
+            assertDoesNotThrow(() -> QueryUtil.checkRenderedSortItems(null, "a, ASC DESC", false));
+
+            // hasEmptySortListItem edge readings: null, no comma, standard/open-quote fallback, open dollar, operators.
+            assertFalse(QueryUtil.hasEmptySortListItem(null));
+            assertFalse(QueryUtil.hasEmptySortListItem("a"));
+            assertFalse(QueryUtil.hasEmptySortListItem("'a\\', , b'"));
+            assertFalse(QueryUtil.hasEmptySortListItem("'a\\', , 'b"));
+            assertTrue(QueryUtil.hasEmptySortListItem("'a\\', , \"b"));
+            assertFalse(QueryUtil.hasEmptySortListItem("$tag$a, b"));
+            assertTrue(QueryUtil.hasEmptySortListItem("$tag$a, , 'open"));
+            assertFalse(QueryUtil.hasEmptySortListItem("a / b, c - d, ${x, y}, $1, a), b"));
+            assertTrue(QueryUtil.hasEmptySortListItem("a, /* unclosed"));
+            assertFalse(QueryUtil.hasEmptySortListItem("a, ${unclosed"));
+
+            // MySQL mode checkRenderedSortItems, skipMySqlSortTrivia, sortItemsWithMySqlHashes, and equalsAsciiIgnoreCase.
+            assertDoesNotThrow(() -> QueryUtil.checkRenderedSortItems("a /* c */, b -- d\n, c --x, 'd', \"e\", `f`, #{g}, (h, i), j), k # h\n, l",
+                    "a /* c */, b -- d\n, c --x, 'd', \"e\", `f`, #{g}, (h, i), j), k_1$2, _m / 2 - 1", true));
+            assertThrows(IllegalArgumentException.class, () -> QueryUtil.checkRenderedSortItems("a # c\n, /* unclosed", "a, /* unclosed", true));
+            assertThrows(IllegalArgumentException.class, () -> QueryUtil.checkRenderedSortItems("a # c\n, -- eof", "a, -- eof", true));
+            assertThrows(IllegalArgumentException.class, () -> QueryUtil.checkRenderedSortItems("a # c\n, # eof", "a, # eof", true));
+            assertThrows(IllegalArgumentException.class,
+                    () -> QueryUtil.checkRenderedSortItems("a, # c\n NULLS /* d */ -- e\n # f\n FIRST", "a, NULLS /* d */ -- e\n # f\n FIRST", true));
+            assertThrows(IllegalArgumentException.class, () -> QueryUtil.checkRenderedSortItems("a, # c\n NULLS LAST", "a, NULLS LAST", true));
+            assertDoesNotThrow(() -> QueryUtil.checkRenderedSortItems("a, # c\n NULLS /* unclosed", "a, NULLS /* unclosed", true));
+            assertDoesNotThrow(() -> QueryUtil.checkRenderedSortItems("a, # c\n NULLS -- eof", "a, NULLS -- eof", true));
+            assertDoesNotThrow(() -> QueryUtil.checkRenderedSortItems("a, # c\n NULLS # eof", "a, NULLS # eof", true));
+            assertDoesNotThrow(() -> QueryUtil.checkRenderedSortItems("a, # c\n NULLS + 1", "a, NULLS + 1", true));
+            assertDoesNotThrow(() -> QueryUtil.checkRenderedSortItems("a, # c\n NULLS foo", "a, NULLS foo", true));
+            assertDoesNotThrow(() -> QueryUtil.checkRenderedSortItems("a, # c\n ASC DESC", "a, ASC DESC", true));
+            assertDoesNotThrow(() -> QueryUtil.checkRenderedSortItems(null, "(ASC)", false));
+            assertDoesNotThrow(() -> QueryUtil.checkRenderedSortItems(null, "(ASC)", true));
+            assertFalse(QueryUtil.hasEmptySortListItem("a, /"));
+            assertFalse(QueryUtil.hasEmptySortListItem("a, -"));
+            assertFalse(QueryUtil.hasEmptySortListItem("a, $"));
+            assertDoesNotThrow(() -> QueryUtil.checkRenderedSortItems("a # c\n, /", "a, /", true));
+            assertDoesNotThrow(() -> QueryUtil.checkRenderedSortItems("a # c\n, -", "a, -", true));
+            assertDoesNotThrow(() -> QueryUtil.checkRenderedSortItems("a, # c\n NULLS / 2", "a, NULLS / 2", true));
+            assertDoesNotThrow(() -> QueryUtil.checkRenderedSortItems("a, # c\n NULLS /", "a, NULLS /", true));
+            assertDoesNotThrow(() -> QueryUtil.checkRenderedSortItems("a, # c\n NULLS - 2", "a, NULLS - 2", true));
+            assertDoesNotThrow(() -> QueryUtil.checkRenderedSortItems("a, # c\n NULLS -", "a, NULLS -", true));
+            assertDoesNotThrow(() -> QueryUtil.checkRenderedSortItems("a, # c\n NULLS --x", "a, NULLS --x", true));
+            assertDoesNotThrow(() -> QueryUtil.checkRenderedSortItems("a, # c\n NULLS #{x}", "a, NULLS #{x}", true));
+            assertDoesNotThrow(() -> QueryUtil.checkRenderedSortItems("a / 2, b /, c - 1, d -, e # f", "a / 2, b /, c - 1, d -, e", true));
+            assertDoesNotThrow(() -> QueryUtil.checkRenderedSortItems("a, $1, x'#{b}', y\"#{c}\", z`#{d}`, #{\u3000, b}, #{x # }, #{x # y} # c",
+                    "a, $1, x'#{b}', y\"#{c}\", z`#{d}`, #{\u3000, b}, #{x # }, #{x # y}", false));
+            assertFalse(QueryUtil.equalsAsciiIgnoreCase(null, "ASC"));
+            assertTrue(QueryUtil.equalsAsciiIgnoreCase("asc", "ASC"));
         }
     }
 

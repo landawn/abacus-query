@@ -330,6 +330,33 @@ public class SqlParserTest extends TestBase {
             assertEquals(text.length() - 1, tokenizer.indexOfToken(text, "Z", 0, false));
             assertEquals(-1, tokenizer.indexOfToken(text, "ignored", 0, true));
         }
+
+        @Test
+        void testTokenizerConfigMultipleNonAsciiSingleCharNoAsciiMultiCharAndEquals() {
+            // Multiple non-ASCII single-char separators populate the same LinkedHashSet.
+            final var nonAsciiCfg = SqlParser.TokenizerConfig.builder().withSeparator('§').withSeparator('€').build();
+            final var nonAsciiTok = SqlParser.tokenizer(nonAsciiCfg);
+            assertEquals(List.of("a", "§", "b", "€", "c"), nonAsciiTok.tokenize("a§b€c"));
+
+            // Removing all multi-char separators leaves matchableAsciiMultiChar null during construction.
+            final var singleOnlyBuilder = SqlParser.TokenizerConfig.builder();
+            for (final String sep : SqlParser.defaultTokenizerConfig().separators()) {
+                if (sep.length() > 1) {
+                    singleOnlyBuilder.withoutSeparator(sep);
+                }
+            }
+            final var singleOnlyCfg = singleOnlyBuilder.build();
+            assertFalse(singleOnlyCfg.separators().contains(">="));
+            assertTrue(singleOnlyCfg.separators().contains(">"));
+            assertEquals(List.of("a", ">", "=", "b"), SqlParser.tokenizer(singleOnlyCfg).tokenize("a>=b"));
+
+            // Cover all equals() branches: self, non-TokenizerConfig, null, different separators, different flag.
+            assertEquals(nonAsciiCfg, nonAsciiCfg);
+            assertNotEquals(nonAsciiCfg, "not-a-config");
+            assertNotEquals(nonAsciiCfg, null);
+            assertNotEquals(nonAsciiCfg, nonAsciiCfg.toBuilder().withSeparator("::").build());
+            assertNotEquals(nonAsciiCfg, nonAsciiCfg.toBuilder().withSemicolonlessBatches(true).build());
+        }
     }
 
     @Nested
@@ -1322,6 +1349,86 @@ public class SqlParserTest extends TestBase {
                     Arguments.of("SELECT id FROM users UNION ALL SELECT id FROM accounts", List.of("UNION", "ALL")),
                     Arguments.of("SELECT * FROM users WHERE age > 18", List.of("WHERE", "age", ">", "18")));
         }
+
+        @Test
+        void testTokenizeDenseSpansRebuiltLineCommentsAndBlockCommentBoundaries() {
+            // denseTokenSpan sampling with placeholders and non-ASCII characters beyond 128 chars.
+            final String manyPlaceholders = "SELECT " + "?, ".repeat(90) + "?";
+            final List<String> placeholderTokens = SqlParser.tokenizeForParameters(manyPlaceholders);
+            assertEquals(91, placeholderTokens.stream().filter("?"::equals).count());
+
+            final String nonAsciiLong = "SELECT " + "é".repeat(200) + " FROM t";
+            assertEquals(List.of("SELECT", " ", "é".repeat(200), " ", "FROM", " ", "t"), SqlParser.tokenize(nonAsciiLong));
+
+            // tokenizeForRebuild: retained '#' comments before/after SQL text, at EOF, with space, and with lone CR.
+            assertEquals(List.of("SELECT", " ", "1"), SqlParser.tokenizeForRebuild("/* c */ #leading\nSELECT 1"));
+            assertEquals(List.of("SELECT", " ", "1", " ", "#\n"), SqlParser.tokenizeForRebuild("/* c */ SELECT 1 #"));
+            assertEquals(List.of("SELECT", " ", "1", " ", "# note"), SqlParser.tokenizeForRebuild("SELECT 1 # note"));
+            assertEquals(List.of("SELECT", " ", "1", " ", "#note\r"), SqlParser.tokenizeForRebuild("SELECT 1 #note\r"));
+
+            // tokenizeForRebuild: lone-CR '--' comments exercising cached lineFeedAfterLoneCr and holdsOnlyCommentsUpTo.
+            assertEquals(List.of("SELECT", " ", "1", " ", "--x\r", "--y\r"), SqlParser.tokenizeForRebuild("SELECT 1 --x\r--y\r"));
+            assertTrue(SqlParser.tokenizeForRebuild("SELECT 1 --x\r--y\rSELECT 2\n").stream().anyMatch(t -> t.startsWith("--x\r")));
+            assertTrue(SqlParser.tokenizeForRebuild("SELECT 1 -- a\r- b\nSELECT 2").stream().anyMatch(t -> t.startsWith("-- a\r")));
+            assertTrue(SqlParser.tokenizeForRebuild("SELECT 1 -- a\r--b\nSELECT 2").stream().anyMatch(t -> t.startsWith("-- a\r")));
+            assertEquals(List.of("SELECT", " ", "1", " ", "SELECT", " ", "2"), SqlParser.tokenizeForRebuild("SELECT 1 -- a\r-- b\r\nSELECT 2"));
+            assertEquals(List.of("SELECT", " ", "1", " "), SqlParser.tokenizeForRebuild("SELECT 1 -- a\r-- b"));
+            assertTrue(SqlParser.tokenizeForRebuild("SELECT 1 -- a\r/ b\nSELECT 2").stream().anyMatch(t -> t.startsWith("-- a\r")));
+            assertTrue(SqlParser.tokenizeForRebuild("SELECT 1 -- a\r/* unclosed\nSELECT 2").stream().anyMatch(t -> t.startsWith("-- a\r")));
+            assertEquals(List.of("SELECT", " ", "1", " ", "SELECT", " ", "2"), SqlParser.tokenizeForRebuild("SELECT 1 -- a\r/* a / b */\nSELECT 2"));
+            assertTrue(SqlParser.tokenizeForRebuild("SELECT 1 -- a\r/* a /* b */\nSELECT 2").stream().anyMatch(t -> t.startsWith("-- a\r")));
+
+            // appendSpaceAfterSkippedBlockCommentIfNeeded, isCodeBlockComment, isSeparator, wouldMergeAcrossComment.
+            assertEquals(List.of("a", "-", "b"), SqlParser.tokenize("a/* c */-b"));
+            assertEquals(List.of("a", "-"), SqlParser.tokenize("a/* c */-"));
+            assertEquals(List.of("-", " ", "-", "b"), SqlParser.tokenize("-/* c */-b"));
+            assertEquals(List.of("?", " ", "?"), SqlParser.tokenize("?/* c */?"));
+            assertEquals(List.of("a", "--b"), SqlParser.tokenizeForParameters("a/* c */--b"));
+            assertTrue(SqlParser.tokenizeForRebuild("a/* c */-- b\nc").contains("c"));
+            assertEquals(List.of("a"), SqlParser.tokenize("a/* c */#"));
+            assertEquals(List.of("a", " ", "#{p}"), SqlParser.tokenize("a/* c */#{p}"));
+            assertTrue(SqlParser.tokenizeForRebuild("a/* c */#note\nb").contains("#note\n"));
+            assertEquals(List.of("a", "#", "b"), SqlParser.tokenizeExpression("a/* c */#b", SqlParser.tokenizer(), true));
+            final var braceTok = SqlParser.tokenizer(SqlParser.TokenizerConfig.builder().withSeparator('{').build());
+            assertEquals(List.of("a", "#", " ", "{", "b"), SqlParser.tokenizeExpression("a#/* c */{b", braceTok, true));
+            assertEquals(List.of("a", "#>", "b"), SqlParser.tokenize("a/* c */#>b"));
+            assertEquals(List.of("SELECT", " ", "*", " ", "FROM", " ", "#t"), SqlParser.tokenize("SELECT * FROM /* c */#t"));
+            assertEquals(List.of("SELECT", " ", "a"), SqlParser.tokenize("SELECT a/* c */#t"));
+            assertEquals(List.of("a", "/", "b"), SqlParser.tokenize("a/* c *//b"));
+            assertEquals(List.of("a", "/"), SqlParser.tokenize("a/* c *//"));
+            assertEquals(List.of("a", "/*m! x */"), SqlParser.tokenizeForRebuild("a/* c *//*m! x */"));
+            assertEquals(List.of("a"), SqlParser.tokenizeForRebuild("a/* c *//*M"));
+            assertEquals(List.of("a", " ", "b"), SqlParser.tokenizeForRebuild("a/* c *//*Mx */b"));
+            assertEquals(List.of("SELECT", " "), SqlParser.tokenize("SELECT #"));
+
+            // Wave 2: denseTokenSpan (>= 512 chars with dense prefix + trailing spaces/non-ASCII), retained hash & partition comma,
+            // holdsOnlyCommentsUpTo EOF '-'/'/' and '* ', isSeparator multi-char, wouldMergeAcrossComment '/*' & '#+'.
+            final String denseSpaces = "a, ".repeat(60) + " ".repeat(520) + "z";
+            final List<String> denseSpaceTokens = SqlParser.tokenize(denseSpaces);
+            assertEquals("z", denseSpaceTokens.get(denseSpaceTokens.size() - 1));
+            final String denseNonAscii = "a, ".repeat(60) + "é".repeat(520);
+            final List<String> denseNonAsciiTokens = SqlParser.tokenize(denseNonAscii);
+            assertEquals("é".repeat(520), denseNonAsciiTokens.get(denseNonAsciiTokens.size() - 1));
+
+            assertEquals(List.of("/*+ h */", " "), SqlParser.tokenizeForRebuild("/*+ h */ #c\n"));
+            assertTrue(SqlParser.tokenizeForRebuild("/*+ h */ , #c\n").contains("#c\n"));
+            assertTrue(SqlParser.tokenizeForRebuild("/*+ h */ ), #c\n").contains("#c\n"));
+            assertTrue(SqlParser.tokenizeForRebuild("PARTITION (p0), #c\n").contains("#c\n"));
+            assertTrue(SqlParser.tokenizeForRebuild("SELECT * FROM t (a)), #c\n").contains("#c\n"));
+            assertFalse(SqlParser.tokenizeForRebuild("SELECT * FROM t PARTITION /*+ h */ (p0) /*+ h */, /*+ h */ #c\n").contains("#c\n"));
+            assertFalse(SqlParser.tokenizeForRebuild("SELECT * FROM t a, #c\n").contains("#c\n"));
+            assertTrue(SqlParser.tokenizeForRebuild("SELECT * FROM t #c\n").contains("#c\n"));
+
+            assertTrue(SqlParser.tokenizeForRebuild("SELECT 1 -- a\r-").stream().anyMatch(t -> t.startsWith("-- a\r")));
+            assertTrue(SqlParser.tokenizeForRebuild("SELECT 1 -- a\r/").stream().anyMatch(t -> t.startsWith("-- a\r")));
+            assertEquals(List.of("SELECT", " ", "1", " ", "SELECT", " ", "2"), SqlParser.tokenizeForRebuild("SELECT 1 -- a\r/* a * b */\nSELECT 2"));
+
+            assertEquals(List.of("a", "#"), SqlParser.tokenizeExpression("a/* c */#", SqlParser.tokenizer(), true));
+            final var colonTok = SqlParser.tokenizer(SqlParser.TokenizerConfig.builder().withSeparator("::").build());
+            assertEquals(List.of("a", "::", "b"), colonTok.tokenize("a/* c */::b"));
+            assertEquals(List.of("a", "/", " ", "*", "b"), SqlParser.tokenize("a//* c */*b"));
+            assertEquals(List.of("a", "#", "+", "b"), SqlParser.tokenizeExpression("a#/* c */+b", SqlParser.tokenizer(), true));
+        }
     }
 
     @Nested
@@ -2221,6 +2328,78 @@ public class SqlParserTest extends TestBase {
                 assertFalse(SqlParser.tokenize(fragment + ", #stage").contains("#stage"), fragment);
             }
         }
+
+        @Test
+        void testHashIdentifierBackwardContextJoinBindingAndTrailerBranches() {
+            // joinBindingStart + findOpeningQuoteBackward: odd backslashes, even backslashes, doubled quotes, unmatched quote, stray */.
+            assertTrue(SqlParser.tokenize("SELECT * FROM a JOIN b ON a.id = #{map['a\\'b''c']}, #t").contains("#t"));
+            assertTrue(SqlParser.tokenize("SELECT * FROM a JOIN b ON a.id = #{map[a\\\\'k']}, #t").contains("#t"));
+            assertTrue(SqlParser.tokenize("SELECT * FROM a JOIN b ON a.id = #{map[\"k\"]}, #t").contains("#t"));
+            assertTrue(SqlParser.tokenize("SELECT * FROM a JOIN b ON a.id = #{map[`k`]}, #t").contains("#t"));
+            assertTrue(SqlParser.tokenize("SELECT * FROM a JOIN b ON a.id = #{a\r b}, #t").contains("#t"));
+            assertTrue(SqlParser.tokenize("SELECT * FROM a JOIN b ON a.id = #{a/b}, #t").contains("#t"));
+            assertFalse(SqlParser.tokenize("SELECT * FROM a JOIN b ON a.id = #{map[$$a'$$]}, #t").contains("#t"));
+            assertFalse(SqlParser.tokenize("SELECT * FROM a JOIN b ON a.id = #{a */ b}, #t").contains("#t"));
+
+            // afterPartitionSelectionComma edge shapes.
+            assertFalse(SqlParser.tokenize(", #c").contains("#c"));
+            assertFalse(SqlParser.tokenize("), #c").contains("#c"));
+            assertFalse(SqlParser.tokenize("PARTITION (p0), #c").contains("#c"));
+            assertFalse(SqlParser.tokenize("SELECT * FROM t (a)), #c").contains("#c"));
+            assertFalse(SqlParser.tokenize("SELECT * FROM t PARTITION /* c */ (p0) /* c */, /* c */ #c").contains("#c"));
+
+            // Hash-identifier context boundary, join equality, introducer, DML target, MERGE USING, and list trailers.
+            assertFalse(SqlParser.tokenize("#t").contains("#t"));
+            assertFalse(SqlParser.tokenize("SELECT a. #c1\n #c2\n FROM t").contains("#c2"));
+            assertFalse(SqlParser.tokenize("SELECT 1. #c").contains("#c"));
+            assertTrue(SqlParser.tokenize("SELECT * FROM a JOIN b ON a.id = (1), #t").contains("#t"));
+            assertFalse(SqlParser.tokenize("SELECT * FROM a ON a.id = b.id, #t").contains("#t"));
+            assertFalse(SqlParser.tokenize("SELECT * FROM a x.JOIN b ON a.id = b.id, #t").contains("#t"));
+            assertFalse(SqlParser.tokenize("SELECT * FROM a JOIN b ON a.id = x}, #t").contains("#t"));
+            assertFalse(SqlParser.tokenize("SELECT * FROM a JOIN b ON a.id ?, #t").contains("#t"));
+            assertFalse(SqlParser.tokenize("?, #t").contains("#t"));
+            assertFalse(SqlParser.tokenize("EXISTS #t").contains("#t"));
+            assertFalse(SqlParser.tokenize("IF EXISTS #t").contains("#t"));
+            assertFalse(SqlParser.tokenize("x.TABLE IF EXISTS #t").contains("#t"));
+            assertFalse(SqlParser.tokenize("APPLY #t").contains("#t"));
+            assertFalse(SqlParser.tokenize("TOP 10 #t").contains("#t"));
+            assertFalse(SqlParser.tokenize("x.INSERT TOP 10 #t").contains("#t"));
+            assertFalse(SqlParser.tokenize("SELECT TOP 10 #t").contains("#t"));
+            assertFalse(SqlParser.tokenize("USING #t").contains("#t"));
+            assertFalse(SqlParser.tokenize("MERGE t WITH (NOLOCK) WITH (HOLDLOCK) USING #t").contains("#t"));
+            assertFalse(SqlParser.tokenize("(NOLOCK) USING #t").contains("#t"));
+            assertFalse(SqlParser.tokenize("SELECT * FROM a.b.c.d.#t").contains("#t"));
+            assertFalse(SqlParser.tokenize("SELECT * FROM #a.#t").contains("#t"));
+            assertFalse(SqlParser.tokenize("##a.#t").contains("#t"));
+            assertFalse(SqlParser.tokenize("..#t").contains("#t"));
+            assertTrue(SqlParser.tokenize("SELECT 1.FROM #t").contains("#t"));
+            assertFalse(SqlParser.tokenize("t1, #t").contains("#t"));
+            assertFalse(SqlParser.tokenize("SELECT * FROM t1 a WITH (NOLOCK) WITH (HOLDLOCK), #t").contains("#t"));
+            assertFalse(SqlParser.tokenize("(SELECT 1), #t").contains("#t"));
+            assertTrue(SqlParser.tokenize("SELECT * FROM AS.b, #t").contains("#t"));
+            assertFalse(SqlParser.tokenize("#a, #t").contains("#t"));
+            assertFalse(SqlParser.tokenize("WITH (NOLOCK), #t").contains("#t"));
+            assertFalse(SqlParser.tokenize("REPEATABLE (5), #t").contains("#t"));
+            assertFalse(SqlParser.tokenize("SELECT * FROM t1 TABLESAMPLE (10) REPEATABLE (5) REPEATABLE (6), #t").contains("#t"));
+            assertFalse(SqlParser.tokenize("SELECT * FROM ) a (c1), #t").contains("#t"));
+            assertTrue(SqlParser.tokenize("SELECT * FROM 1(x) a (c1), #t").contains("#t"));
+            assertTrue(SqlParser.tokenize("SELECT * FROM t1 TABLESAMPLE BERNOULLI (10), #t").contains("#t"));
+            assertTrue(SqlParser.tokenize("SELECT * FROM t1 CROSS APPLY (SELECT 1) a (c1), #t").contains("#t"));
+
+            // Memoized backward comment-skipping restarts across multiple long line comments.
+            final String multiLineGap = "SELECT * FROM t1, -- " + "x".repeat(40) + "\n-- " + "y".repeat(40) + "\n-- " + "z".repeat(40) + "\n#t";
+            assertTrue(SqlParser.tokenize(multiLineGap).contains("#t"));
+
+            // Wave 2: top-level quote inside #{...}, single-# at index 0, global ##a list element, non-SYSTEM/BERNOULLI TABLESAMPLE, join edge shapes.
+            assertTrue(SqlParser.tokenize("SELECT * FROM a JOIN b ON a.id = #{'k'}, #t").contains("#t"));
+            assertTrue(SqlParser.tokenize("SELECT * FROM ##a, #t").contains("#t"));
+            assertFalse(SqlParser.tokenize("#a.#t").contains("#t"));
+            assertFalse(SqlParser.tokenize("SELECT * FROM t1 TABLESAMPLE OTHER (10), #t").contains("#t"));
+            assertFalse(SqlParser.tokenize("ON a.id = b.id, #t").contains("#t"));
+            assertFalse(SqlParser.tokenize("(b) ON a.id = b.id, #t").contains("#t"));
+            assertFalse(SqlParser.tokenize("SELECT * FROM a JOIN b ON a.id = }, #t").contains("#t"));
+            assertFalse(SqlParser.tokenize("SELECT * FROM a JOIN b ON ?, #t").contains("#t"));
+        }
     }
 
     @Nested
@@ -2807,6 +2986,125 @@ public class SqlParserTest extends TestBase {
             assertEquals(List.of("index"), ParsedSql.parse("SELECT a/* hint */[:index]").namedParameters());
             assertEquals(List.of("index"), ParsedSql.parse("SELECT x+[:index]").namedParameters());
         }
+
+        @Test
+        void testSubscriptEscapeMemoArrayGroupsAndBracketHelperBranches() {
+            // Hits isJavaWhitespaceRange returning false when non-whitespace prefix precedes marker-led '[' in parameter mode.
+            assertEquals(List.of("SELECT", " ", "t.[:a/*c*/]"), SqlParser.tokenizeForParameters("SELECT t.[:a/*c*/]"));
+
+            // Hits HashScanMemo.isSubscriptBracket with TokenMode.PARAMETERS and dollar-quoted literals before '['.
+            final List<String> paramEscapeTokens = SqlParser.tokenizeForParameters("SELECT $$a$$, [col] FROM t WHERE x LIKE 'a' ESCAPE /* c */ '\\'");
+            assertTrue(paramEscapeTokens.contains("$$a$$"));
+            assertTrue(paramEscapeTokens.contains("[col]"));
+            assertTrue(paramEscapeTokens.contains("'\\'"));
+            final List<String> paramBoundaryTokens = SqlParser.tokenizeForParameters("SELECT $$a$$[1], $x, [col] FROM t WHERE x LIKE 'a' ESCAPE /* c */ '\\'");
+            assertTrue(paramBoundaryTokens.contains("$$a$$"));
+            assertTrue(paramBoundaryTokens.contains("[col]"));
+
+            // Hits isBackslashEscapeOperand, isEscapeKeywordAt, and commentedEscapeOperands branches.
+            assertEquals(List.of("ESCAPE", " ", "'\\'"), SqlParser.tokenize("ESCAPE '\\'"));
+            assertTrue(SqlParser.tokenize("SELECT a LIKE 'x' ESCAPE n'\\'").contains("n'\\'"));
+            assertEquals(List.of("SELECT", " ", "a", " ", "LIKE", " ", "'x'", " ", "ESCAPE"), SqlParser.tokenize("SELECT a LIKE 'x' ESCAPE"));
+            assertTrue(SqlParser.tokenize("SELECT \"d\", `b`, a[b[1]], [:p], [id], ], a[$$s$$], $1 FROM t WHERE x LIKE 'a' ESCAPE /* c */ n'\\'")
+                    .contains("n'\\'"));
+            assertTrue(SqlParser.tokenize("SELECT 1 FROM t WHERE x LIKE 'a' ESCAPE /* c */ N'x'").contains("N'x'"));
+            assertTrue(SqlParser.tokenize("SELECT 1 FROM t WHERE x LIKE 'a' ESCAPE /* c */ Nx").contains("Nx"));
+
+            // hasSplitArrayIndex, ArrayGroups.endsWithArray, and followsStandaloneArrayKeyword.
+            assertFalse(SqlParser.hasSplitArrayIndex(List.of("(", "arr[]", ")", "[1]", "[a")));
+            assertTrue(SqlParser.hasSplitArrayIndex(List.of("(", "arr[]", ")", "[1][2]")));
+            assertFalse(SqlParser.hasSplitArrayIndex(List.of("(", "arr[]", ")", "[1]", "[2]")));
+            assertFalse(SqlParser.hasSplitArrayIndex(List.of(")", "[1]")));
+            assertFalse(SqlParser.hasSplitArrayIndex(List.of("(", "foo[1]", ")", "[2]")));
+            assertFalse(SqlParser.hasSplitArrayIndex(List.of("(", "ARRAY[1][2]", ")", "[3]")));
+            assertFalse(SqlParser.hasSplitArrayIndex(List.of("(", "arr[]", "[1]", ")", "[2]")));
+            assertFalse(SqlParser.hasSplitArrayIndex(List.of("(", "arr[]", "x", ")", "[2]")));
+            assertTrue(SqlParser.expressionArrayBrackets("t. ARRAY [1]").isEmpty());
+            assertTrue(SqlParser.expressionArrayBrackets("x: ARRAY [1]").isEmpty());
+
+            // isGluedSubscript, isCommentOrSpaceToken, isRetainedHashCommentToken, followsBracketIdentifierPrefix, isMarkerLedSubscript.
+            assertFalse(SqlParser.isGluedSubscript("\u0001[1]", 1));
+            assertTrue(SqlParser.isGluedSubscript("\uD800[1]", 1));
+            assertTrue(SqlParser.isGluedSubscript("a_[1]", 2));
+            assertTrue(SqlParser.isGluedSubscript("a$[1]", 2));
+            assertTrue(SqlParser.isGluedSubscript("}[1]", 1));
+            assertFalse(SqlParser.isCommentOrSpaceToken("/"));
+            assertFalse(SqlParser.isCommentOrSpaceToken("//"));
+            assertTrue(SqlParser.isCommentOrSpaceToken("//a\r"));
+            assertTrue(SqlParser.isCommentOrSpaceToken("//a\n"));
+            assertTrue(SqlParser.isRetainedHashCommentToken("#a\r"));
+            assertTrue(SqlParser.isRetainedHashCommentToken("# a"));
+            assertFalse(SqlParser.isRetainedHashCommentToken("#a"));
+            assertFalse(SqlParser.isRetainedHashCommentToken("#"));
+            assertTrue(SqlParser.followsBracketIdentifierPrefix(List.of("t.  "), 1));
+            assertFalse(SqlParser.followsBracketIdentifierPrefix(List.of("   "), 1));
+            assertEquals(List.of("[?"), SqlParser.tokenize("[?"));
+            assertEquals(List.of("[?a]"), SqlParser.tokenize("[?a]"));
+
+            // quoteMemoFor, needsQuoteMemo, combining marks, and parameterAlternativeQuoteEnd.
+            assertNotNull(SqlParser.quoteMemoFor("Q'x'" + " ".repeat(1025)));
+            assertNotNull(SqlParser.quoteMemoFor("$" + " ".repeat(1025)));
+            assertNotNull(SqlParser.quoteMemoFor("'\\'" + " ".repeat(1025)));
+            assertNull(SqlParser.quoteMemoFor(" ".repeat(1030)));
+            final String pad = " ".repeat(1030);
+            assertTrue(SqlParser.tokenize("SELECT 'x'" + pad + "FROM t").contains("'x'"));
+            assertTrue(SqlParser.tokenizeForParameters("SELECT $$x$$" + pad + "FROM t").contains("$$x$$"));
+            assertEquals(List.of("SELECT", " ", "q'[a'b\u0301"), SqlParser.tokenizeForParameters("SELECT q'[a'b\u0301"));
+            assertTrue(SqlParser.tokenizeForParameters("SELECT q'[a'b\u093E ").contains("q'[a'b\u093E "));
+            assertEquals(List.of("SELECT", " ", "q'[a'", "bc]"), SqlParser.tokenizeForParameters("SELECT q'[a'bc]"));
+
+            // isSubscriptChainResetLocally, previousNonWhitespaceIndex, isSimpleBracketContentChar, subscriptEndIndex.
+            assertEquals(List.of("/", " ", "[1]"), SqlParser.tokenize("/ [1]"));
+            assertEquals(List.of("a", "/", " ", "[1]"), SqlParser.tokenize("a/ [1]"));
+            assertEquals(List.of("a]", " ", "[1]"), SqlParser.tokenize("a] [1]"));
+            for (final char special : new char[] { '\'', '"', '`', '$', '/', '*', '-', '#', '\n', '\r', '[' }) {
+                final String probe = "[a" + special + "b] [1]";
+                assertFalse(SqlParser.tokenize(probe).isEmpty(), probe);
+            }
+            assertEquals(List.of("-", " ", "[1]"), SqlParser.tokenize("- \n[1]"));
+            assertEquals(List.of("a", "-", "b", " ", "[1]"), SqlParser.tokenize("a-b\n[1]"));
+            assertEquals(List.of("/", " ", "[1]"), SqlParser.tokenizeCommentedExpression("/ \n[1]", SqlParser.tokenizer()));
+            assertEquals(List.of("a", "/", "b", " ", "[1]"), SqlParser.tokenizeCommentedExpression("a/b\n[1]", SqlParser.tokenizer()));
+            assertTrue(SqlParser.tokenizeCommentedExpression("a//b\n[1]", SqlParser.tokenizer()).contains("[1]"));
+            assertEquals(List.of("x[a/b]"), SqlParser.tokenize("x[a/b]"));
+            assertEquals(List.of("x[a/]"), SqlParser.tokenize("x[a/]"));
+            assertEquals(List.of("x[a-b]"), SqlParser.tokenize("x[a-b]"));
+            assertEquals(List.of("x[a-]"), SqlParser.tokenize("x[a-]"));
+
+            // HashScanMemo.isStandaloneMarker, isSubscriptBracket, lineCommentOpenerAt, extendPass, markParenthesis.
+            assertEquals(List.of("[:a/*]"), SqlParser.tokenize("[:a/*]"));
+            assertEquals(List.of("t.", " ", "[:a/*]"), SqlParser.tokenize("t. [:a/*]"));
+            assertTrue(SqlParser.tokenize("SELECT \"a\", `b`, a/b, a-b FROM t; x[1] [2]").contains("[2]"));
+            assertTrue(SqlParser.tokenizeCommentedExpression("SELECT a // c\n [1]", SqlParser.tokenizer()).contains("[1]"));
+            assertTrue(SqlParser.tokenizeExpression("SELECT a # b [1] FROM #t", SqlParser.tokenizer(), true).contains("[1]"));
+            final var doubleSpaceTok = SqlParser.tokenizer(SqlParser.TokenizerConfig.builder().withSeparator("  ").build());
+            assertTrue(doubleSpaceTok.tokenize("x[1]  [2] FROM a JOIN b ON (a.id = b.id), #t").contains("#t"));
+            assertTrue(SqlParser.tokenize("SELECT ) ) FROM #t").contains("#t"));
+            assertFalse(SqlParser.tokenize("SELECT a[1 FROM #t").contains("#t"));
+
+            // Wave 2: ArrayGroups non-ARRAY 5-letter prefix & bare bracket, needsQuoteMemo / mayHaveAlternativeCloser on >1024 inputs,
+            // unclosed subscript ending in '/' or '-', full commentedEscapeOperands N/n branches + trailing ESCAPE,
+            // HashScanMemo.isSubscriptBracket / extendPass / lineCommentOpenerAt edge modes.
+            assertFalse(SqlParser.hasSplitArrayIndex(List.of("(", "FOOBA[1]", ")", "[2]")));
+            assertFalse(SqlParser.hasSplitArrayIndex(List.of("(", "[1]", ")", "[2]")));
+            assertEquals("x[1]", SqlParser.nextToken("SELECT " + " ".repeat(1030) + "x[1]", 1037));
+            assertTrue(SqlParser.tokenize("SELECT \"a\" " + " ".repeat(1030) + "q'[a]' '\\''").contains("\"a\""));
+            assertTrue(SqlParser.tokenize("SELECT q'[a' q'[b' " + " ".repeat(1030) + "FROM t").contains("q'[a'"));
+            assertEquals(List.of("x[a/"), SqlParser.tokenize("x[a/"));
+            assertEquals(List.of("x[a-"), SqlParser.tokenize("x[a-"));
+            assertTrue(SqlParser.tokenize(
+                    "SELECT 1 FROM t WHERE a LIKE '1' ESCAPE N'x' AND b LIKE '2' ESCAPE n'y' AND c LIKE '3' ESCAPE Nx AND d LIKE '4' ESCAPE nx AND e LIKE '5' ESCAPE /* c */ '\\' AND f = ESCAPE")
+                    .contains("'\\'"));
+            assertTrue(SqlParser.tokenizeForParameters("SELECT $$a$$, [:p], [col] FROM t WHERE x LIKE 'a' ESCAPE /* c */ '\\'").contains("[:p]"));
+            assertTrue(SqlParser.tokenizeCommentedExpression("SELECT a -- c\n FROM #t", SqlParser.tokenizer()).contains("#t"));
+            assertTrue(SqlParser.tokenizeCommentedExpression("SELECT a // c\n FROM #t", SqlParser.tokenizer()).contains("#t"));
+            assertTrue(SqlParser.tokenizeForParameters("SELECT $$a$$[1] FROM #t").contains("#t"));
+            assertTrue(SqlParser.tokenize("SELECT x[1] [2] FROM #t").contains("#t"));
+            assertTrue(SqlParser.tokenize("SELECT [:p] FROM #t").contains("#t"));
+            assertTrue(BATCHES.isSyntacticallyReadQuery("SELECT #t.a FROM #t; SELECT 1"));
+            assertTrue(BATCHES.isSyntacticallyReadQuery("SELECT # FROM t"));
+            assertTrue(BATCHES.isSyntacticallyReadQuery("SELECT 1 #"));
+        }
     }
 
     @Nested
@@ -3056,6 +3354,36 @@ public class SqlParserTest extends TestBase {
             // Test escaped quote in SQL-standard form (two single quotes) inside a string literal
             sql = "SELECT * FROM users WHERE note = 'it''s SELECT here'";
             assertEquals(-1, SqlParser.indexOfToken(sql, "SELECT", 1, false));
+        }
+
+        @Test
+        void testIndexOfTokenScanComponentsAndAsciiKeywordEdgeCases() {
+            assertEquals(7, SqlParser.indexOfToken("SELECT [a", "[a"));
+            assertEquals(-1, SqlParser.indexOfToken("SELECT [a FROM t", "[a"));
+            final String longUpperQPattern = "Q'ordinary' " + "x ".repeat(600) + "y";
+            assertEquals(7, SqlParser.indexOfToken("SELECT " + longUpperQPattern, longUpperQPattern));
+            final String longPlainPattern = "x ".repeat(600) + "y";
+            assertEquals(7, SqlParser.indexOfToken("SELECT " + longPlainPattern, longPlainPattern));
+
+            // Separators beginning or ending with whitespace in scanTokenComponents.
+            final var leadWsTok = SqlParser.tokenizer(SqlParser.TokenizerConfig.builder().withSeparator(" ->").build());
+            assertEquals(0, leadWsTok.indexOfToken("a -> b", "a -> b"));
+            final var trailWsTok = SqlParser.tokenizer(SqlParser.TokenizerConfig.builder().withSeparator("-> ").build());
+            assertEquals(0, trailWsTok.indexOfToken("a -> b", "a -> b"));
+
+            assertEquals(-1, SqlParser.indexOfToken("SELECT a", "SELECT a b"));
+            assertEquals("", SqlParser.nextToken("SELECT #", 7));
+            assertFalse(SqlParser.matchesAsciiKeyword("SELECT", -1, 5, "SELECT"));
+            assertFalse(SqlParser.matchesAsciiKeyword("SELECT", 2, 8, "SELECT"));
+            assertFalse(SqlParser.matchesAsciiKeyword("SELECT", -1, -1, ""));
+            assertFalse(SqlParser.matchesAsciiKeyword("SELECT", 9, 9, ""));
+
+            // Wave 2: scanTokenComponents lowercase q' on >1024 pattern, and composite search toIndex truncation.
+            final String longLowerQPattern = "q'ordinary' " + "x ".repeat(600) + "y";
+            assertEquals(7, SqlParser.indexOfToken("SELECT " + longLowerQPattern, longLowerQPattern));
+            final var orderByTok = SqlParser.tokenizer(SqlParser.TokenizerConfig.builder().withSeparator("order by").build());
+            assertEquals(2, orderByTok.indexOfToken("x order by y ORDER BY z", "ORDER BY"));
+            assertEquals(2, orderByTok.indexOfToken("x order by ORDER BY", "ORDER BY"));
         }
     }
 
@@ -5092,6 +5420,10 @@ public class SqlParserTest extends TestBase {
             assertTrue(SqlParser.isFunctionName(List.of("COUNT", " ", "/* c */", " ", "("), 0));
             assertFalse(SqlParser.isFunctionName(List.of("/* c */", "("), 0));
             assertFalse(SqlParser.isFunctionName(List.of("(", "("), 0));
+            assertFalse(SqlParser.isFunctionName(List.of("", "("), 0));
+            assertFalse(SqlParser.isFunctionName(List.of("-- c", "("), 0));
+            assertFalse(SqlParser.isFunctionName(Arrays.asList("fn", null, "("), 0));
+            assertTrue(SqlParser.isFunctionName(List.of("fn", "# c\n", "("), 0));
         }
     }
 
@@ -6220,6 +6552,55 @@ public class SqlParserTest extends TestBase {
             return (Boolean) method.invoke(null, sql, allowInsert, sql.contains("--") && QueryUtil.hasLoneCarriageReturn(sql, sql.length()));
         }
 
+        @Test
+        void testBracketRepeatedStartsSemicolonPayloadsAndHashLabelBranches() throws Exception {
+            // Hits BracketStatementMemo.repeatedStarts.contains(candidateStart) and second repeatedStarts population.
+            assertFalse(hasBracketedStatement("SELECT [-- [\r X\n Y]", false));
+            assertFalse(hasBracketedStatement("SELECT [-- [\r X\n Y] [-- [\r Z\n W]", false));
+
+            // Hits hasExecutableStatementAfterSemicolonInBracket: '(', '{', non-letter, and every keyword branch.
+            assertAllReadGatesReject("SELECT [a; (DELETE FROM t)] FROM t");
+            assertAllReadGatesReject("SELECT [a; {call p()}] FROM t");
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT [a; 123] FROM t"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT [a; foo] FROM t"));
+            for (final String tail : List.of("TABLE t", "VALUES (1)", "UPSERT INTO t VALUES (1)", "TRUNCATE t", "CALL p()", "EXEC p", "EXECUTE p", "GRANT ALL",
+                    "REVOKE ALL", "COPY t", "DO $$ $$", "SET a = 1", "BEGIN", "EXPLAIN SELECT 1")) {
+                assertAllReadGatesReject("SELECT [a; " + tail + "] FROM t");
+            }
+
+            // Bracket word kinds, RawCommentSkipper non-comment '/' and '-', unclosed nested comments, and ambiguous brackets.
+            assertAllReadGatesReject("SELECT [WITH c AS (UPSERT INTO t VALUES (1) RETURNING *) SELECT 1]");
+            assertFalse(hasBracketedStatement("SELECT [/* a */ /] FROM t", false));
+            assertFalse(hasBracketedStatement("SELECT [/* a */ -] FROM t", false));
+            assertAllReadGatesReject("SELECT [/*");
+            assertAllReadGatesReject("SELECT [/* /* */");
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT [UPSERT foo] FROM t"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT a[1] [b] FROM t"));
+            assertAllReadGatesReject("SELECT [(WITH c AS (DELETE FROM t RETURNING *) SELECT 1)] FROM t");
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT [DELETE r] FROM t"));
+
+            // Empty/bare leading verbs, containsNonMarkerHash at EOF, and tsqlHashLabelColon branches.
+            assertFalse(SqlParser.isSyntacticallyReadQuery("   "));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT 1 #"));
+            assertFalse(SqlParser.isSyntacticallyReadQuery("#"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("#x / y\nSELECT 1"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("#x - y\nSELECT 1"));
+            assertFalse(SqlParser.isSyntacticallyReadQuery("#x:"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("#x::int\nSELECT 1"));
+
+            // Wave 2: tsqlHashLabelColon reached in READING_TSQL_HASH after a valid first statement, multiple BracketRegions,
+            // and followsOpeningParenthesis with '/' and block comments.
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT 1; #abc"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT 1; #x   "));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT 1; #x:"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT 1; #x::int\nSELECT 2"));
+            assertFalse(hasBracketedStatement("SELECT [UPDATE a] [DELETE b] [INSERT c]", false));
+            assertAllReadGatesReject("SELECT (a / [b; DELETE FROM t])");
+            assertAllReadGatesReject("SELECT (/* a * b */ [c; DELETE FROM t])");
+            assertAllReadGatesReject("SELECT (*/ [b; DELETE FROM t])");
+        }
+
         private String mask(final String sql, final int quoteMode, final int reading) throws Exception {
             final Class<?> memoType = Class.forName("com.landawn.abacus.query.SqlParser$HashScanMemo");
             final var method = SqlParser.class.getDeclaredMethod("maskQuotedRegionsForClassification", String.class, SqlParser.TokenizerConfig.class, int.class,
@@ -7175,6 +7556,72 @@ public class SqlParserTest extends TestBase {
                     assertFalse(SqlParser.isSyntacticallyReadQuery(sql + "; DELETE FROM #t800"));
                 }
             });
+        }
+
+        @Test
+        void testDialectMaskingExecutableCommentsOracleAndSqliteBranches() {
+            // containsExecutableBlockComment: double/backtick quotes, '/', '-', normal block comment, lowercase /*m!, /*M, /*.
+            assertAllReadGatesReject("SELECT \"a\", `b`, a/b, a-b, /* ok */ /*m! DELETE FROM t */ 1 FROM t");
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT /*Mx*/ 1 FROM t"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT /*M*/ 1 FROM t"));
+            assertFalse(SqlParser.isSyntacticallyReadQuery("SELECT /*M"));
+            assertFalse(SqlParser.isSyntacticallyReadQuery("SELECT /*"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT 1 -- a\r\nFROM t"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT 1 -- a"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT 1 # a\r"));
+
+            // isOracleAlternativeQuoteStart, oracleAlternativeQuoteEnd, containsOracleAlternativeQuote.
+            assertFalse(SqlParser.isOracleAlternativeQuoteStart("q' '", 1));
+            assertFalse(SqlParser.isOracleAlternativeQuoteStart("q'\t'", 1));
+            assertFalse(SqlParser.isOracleAlternativeQuoteStart("q'\n'", 1));
+            assertFalse(SqlParser.isOracleAlternativeQuoteStart("q'\r'", 1));
+            assertFalse(SqlParser.isOracleAlternativeQuoteStart("#q'[a]'", 2));
+            assertFalse(SqlParser.isOracleAlternativeQuoteStart("$q'[a]'", 2));
+            assertTrue(SqlParser.isOracleAlternativeQuoteStart("\uFEFFq'[a]'", 2));
+            assertEquals(-1, SqlParser.oracleAlternativeQuoteEnd("q'[a]", 1));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT nq'[a]' FROM t"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT NQ'[a]' FROM t"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT 'x'q'[a]' FROM t"));
+
+            // SQLite parameters, dotted parameter names, H2 '//' & '$$', all-quote-axes backslash fast stop, and '#$1'.
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT :a.b, :a., :a.1 FROM t"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT a::int FROM t"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT :a::(x) FROM t"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT :a::b(x) FROM t"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT :a:b(x) FROM t"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT 1; SELECT :a(x\u000By) FROM t"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("-- c\n/* c */ SELECT :a(x) FROM t"));
+            assertFalse(SqlParser.isSyntacticallyReadQuery("SELECT 1; / :a(x)"));
+            assertFalse(SqlParser.isSyntacticallyReadQuery("SELECT 1; - :a(x)"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT 1 // comment\r\nFROM t"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT 1 / 2 // comment\nFROM t"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT $1, $$a$$ FROM t"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT 'a\\' '' ', \"b\\\" \"\" \", `c\\` `` ` FROM t"));
+            assertFalse(SqlParser.isSyntacticallyReadQuery("SELECT a#$1 INTO t"));
+
+            // Wave 2: containsExecutableBlockComment with '!' prefilter satisfied, SQLite skipSqliteWhitespaceAndComments after ':a('
+            // trick, H2 trailing '/'/'$', nestedComments non-comment '/' & '*', and masking trailing ':'/'-'/'#$'.
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT 1 FROM t WHERE a != 1 /*Mx*/ /*m*/ /* a * b */"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT 1 FROM t WHERE a != 1 - 0 -- c\r\n"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT 1 FROM t WHERE a != 1 -- c"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT 1 FROM t WHERE a != 1 --c"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT 1 FROM t WHERE a != 1 # c\r\n"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT 1 FROM t WHERE a != 1 # c"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT 1 FROM t WHERE a != 1 -"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT 1 FROM t WHERE a != 1 /"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT 1; SELECT :a('); - :b(x)')"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT 1; SELECT :a('); / :b(x)')"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT 1; SELECT :a('); -- c\n /* d */ :b(x)')"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT x$a, @a(1) FROM t"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT a - b # c\r\nFROM t"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT a - b -- c\r\nFROM t"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT 1 // c\n /"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT $$a$$ $"));
+            assertFalse(SqlParser.isSyntacticallyReadQuery("SELECT /* /* * */ */ 1 / 2"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT :a."));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT 1 -"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT 1 #$"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT 1 #$a"));
         }
     }
 
@@ -8243,6 +8690,22 @@ public class SqlParserTest extends TestBase {
             assertFalse(BATCHES.isReadOrInsertQuery("INSERT INTO t (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET a = 1"));
             assertFalse(BATCHES.isReadOrInsertQuery("MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN UPDATE SET a = 1"));
         }
+
+        @Test
+        void testBatchModeVerbsNumericGlueLabelsAndJoinContextBranches() {
+            assertTrue(BATCHES.isSyntacticallyReadQuery("SELECT 1 DISABLE"));
+            assertTrue(BATCHES.isSyntacticallyReadQuery("SELECT CASE WHEN 1=1 THEN 1 END"));
+            assertFalse(BATCHES.isSyntacticallyReadQuery("SELECT 1 lbl : RECEIVE * FROM q"));
+            assertTrue(BATCHES.isSyntacticallyReadQuery("SELECT 1 ::RECEIVE FROM q"));
+            assertTrue(BATCHES.isSyntacticallyReadQuery("SELECT 1 + : RECEIVE FROM q"));
+            assertFalse(BATCHES.isSyntacticallyReadQuery("SELECT 1e1DELETE FROM t"));
+            assertFalse(BATCHES.isSyntacticallyReadQuery("SELECT 1eDELETE FROM t"));
+            assertTrue(BATCHES.isSyntacticallyReadQuery("SELECT 1eFOO FROM t"));
+            assertTrue(BATCHES.isSyntacticallyReadQuery("SELECT 1 FROM a LEFT OUTER JOIN b ON a.id = b.id"));
+            assertTrue(BATCHES.isSyntacticallyReadQuery("SELECT 1e FROM t"));
+            assertTrue(BATCHES.isSyntacticallyReadQuery("SELECT a$DELETE FROM t"));
+            assertFalse(BATCHES.isSyntacticallyReadQuery("SELECT $DELETE FROM t"));
+        }
     }
 
     @Nested
@@ -8547,6 +9010,87 @@ public class SqlParserTest extends TestBase {
                 "INSERT INTO t OUTPUT $EXEC('DELETE FROM users') VALUES (1)", "INSERT INTO t OUTPUT $1EXEC('DELETE FROM users') VALUES (1)" })
         void testReadOrInsertRejectsOutputProcedureAfterNumericLiteral(final String sql) {
             assertFalse(SqlParser.isReadOrInsertQuery(sql), sql);
+        }
+
+        @Test
+        void testProcedureInvocationLeadingDotAndInsertUpsertEdgeBranches() throws Exception {
+            assertTrue(containsProcedureInvocation("CALL p()"));
+            assertTrue(containsProcedureInvocation("EXEC p"));
+            assertTrue(containsProcedureInvocation("EXECUTE p"));
+            assertFalse(SqlParser.isReadOrInsertQuery("INSERT INTO t 1eEXECUTE p"));
+            assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t 1eFOO VALUES (1)"));
+            assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t (a) VALUES (1e)"));
+            assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t (a) VALUES (1e1)"));
+            assertTrue(SqlParser.isReadOrInsertQuery("INSERT TOP 10 INTO t VALUES (1)"));
+            assertTrue(SqlParser.isReadOrInsertQuery("INSERT TOP (10) INTO t VALUES (1)"));
+            assertTrue(SqlParser.isReadOrInsertQuery("INSERT TOP"));
+            assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t (TOP) VALUES (1)"));
+            assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t (OUTPUT) VALUES (1)"));
+            assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t OUTPUT s.output SELECT 1"));
+            assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t OUTPUT a$EXEC VALUES (1)"));
+            assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t (a) VALUES ($1)"));
+            assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t $1 VALUES (1)"));
+            assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t $"));
+            assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t (a) OUTPUT INSERTED.a SELECT 1"));
+            assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t SELECT s.select FROM s"));
+            assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO $exec VALUES (1)"));
+            assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t VALUES (1))"));
+            assertFalse(SqlParser.isReadOrInsertQuery("INSERT INTO t EXEC :"));
+            assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t SELECT 1 + exec.a FROM s"));
+            assertFalse(SqlParser.isReadOrInsertQuery("INSERT INTO t EXEC ."));
+            assertFalse(SqlParser.isReadOrInsertQuery("INSERT INTO t EXEC .p :"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT * FROM t WHERE (update.x[1] = 1)"));
+            assertAllReadGatesReject("SELECT (UPDATE .t [a] SET x = 1)");
+            assertAllReadGatesReject("SELECT (MERGE .t [a] USING s ON 1=1 WHEN MATCHED THEN DELETE)");
+            assertAllReadGatesReject("SELECT (DELETE .t [a] OUTPUT DELETED.x)");
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT (UPDATE .t [a]"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT * FROM t WHERE (delete.doc #> '{a}' IS NOT NULL)"));
+            assertAllReadGatesReject("SELECT * FROM t WHERE (delete.x _ 'a')");
+            assertAllReadGatesReject("SELECT * FROM t WHERE (delete.x _)");
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT { ? } FROM t"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT { ?"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT { } FROM t"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT {"));
+
+            // Unquoted Unicode 'İ'/'ı' prefilter hits, INSERT modifiers, INTO OUTFILE, and upsert clauses.
+            assertTrue(SqlParser.isReadOrInsertQuery("SELECT a\u0130 FROM t"));
+            assertTrue(SqlParser.isReadOrInsertQuery("SELECT a\u0131 FROM t"));
+            assertFalse(SqlParser.isReadOrInsertQuery("INSERT DELAYED INTO t VALUES (1) INTO OUTFILE 'f'"));
+            assertFalse(SqlParser.isReadOrInsertQuery("INSERT REPLACE INTO t VALUES (1) INTO OUTFILE 'f'"));
+            assertFalse(SqlParser.isReadOrInsertQuery("INSERT ABCDEFG INTO t VALUES (1) INTO OUTFILE 'f'"));
+            assertFalse(SqlParser.isReadOrInsertQuery("INSERT INTO t ('x', \"y\", `z`) VALUES (1) INTO OUTFILE 'f'"));
+            assertFalse(SqlParser.isSyntacticallyReadQuery("SELECT 1.INTO OUTFILE 'f'"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT a.INTO OUTFILE 'f'"));
+            assertFalse(SqlParser.isReadOrInsertQuery("SELECT a.INSERT INTO t VALUES (1) INTO OUTFILE 'f'"));
+            assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t ('replace', \"replace\", `replace`) VALUES (REPLACE + 1)"));
+            assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t VALUES (1) ON ON x CONFLICT DO NOTHING"));
+            assertTrue(SqlParser.isReadOrInsertQuery("INSERT INTO t VALUES (1) ON CONFLICT DO NOTHING"));
+
+            // Nested statement verbs, SIMILAR TO, JSON_OBJECT VALUE, and companion row-source keywords.
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT * FROM t WHERE (delete SIMILAR TO 'a')"));
+            assertFalse(SqlParser.isSyntacticallyReadQuery("SELECT * FROM t WHERE (delete SIMILAR foo 'a')"));
+            assertFalse(SqlParser.isSyntacticallyReadQuery("SELECT * FROM t WHERE (delete SIMILAR TO\u200B 'a')"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT * FROM t WHERE (delete LIKE TRUE\u200B)"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT * FROM t WHERE (delete IN (1) OR delete OR 1 = 1)"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT JSON_OBJECT(update VALUE 1, insert VALUE 2)"));
+            assertAllReadGatesReject("SELECT (REPLACE value EXEC p)");
+            assertAllReadGatesReject("SELECT (REPLACE value EXECUTE p)");
+            assertAllReadGatesReject("SELECT (REPLACE value DEFAULT VALUES)");
+            assertAllReadGatesReject("SELECT (REPLACE value TABLE s)");
+            assertAllReadGatesReject("SELECT (REPLACE value VALUE (1))");
+            assertAllReadGatesReject("SELECT (REPLACE value SET a = 1)");
+            assertAllReadGatesReject("SELECT (REPLACE value USING s)");
+            assertAllReadGatesReject("SELECT (REPLACE value VALUES (1))");
+            assertFalse(SqlParser.isSyntacticallyReadQuery("SELECT (INSERT value EXEC p)"));
+            assertTrue(SqlParser.isReadOrInsertQuery("SELECT (INSERT value EXEC p)"));
+            assertAllReadGatesReject("SELECT (UPDATE value OPTION (FAST 1) SET a = 1)");
+            assertAllReadGatesReject("SELECT (UPSERT INTO t VALUES (1))");
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT (UPSERT t VALUES (1))"));
+            assertAllReadGatesReject("WITH c AS (ALTER TABLE t ADD a INT) SELECT 1");
+            assertAllReadGatesReject("WITH c AS (CREATE TABLE t (a INT)) SELECT 1");
+            assertFalse(SqlParser.isSyntacticallyReadQuery("SELECT#"));
+            assertFalse(SqlParser.isSyntacticallyReadQuery("SELECT\u007F 1"));
+            assertFalse(SqlParser.isSyntacticallyReadQuery("SELECT [unclosed FROM t WHERE a != 1"));
         }
     }
 
@@ -8861,6 +9405,26 @@ public class SqlParserTest extends TestBase {
             final var batches = SqlParser.tokenizer(SqlParser.TokenizerConfig.builder().withSemicolonlessBatches(true).build());
             assertTrue(batches.isSyntacticallyReadQuery("SELECT x FROM delete.items WHERE delete.active = 1 ORDER BY delete.id"));
             assertFalse(batches.isSyntacticallyReadQuery("SELECT x FROM items DELETE FROM items"));
+
+            // Hits hasOmittedNamePart returning false at EOF (requires "INTO" in SQL to pass prefilter).
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT x, into_col FROM ."));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT x, into_col FROM .t"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT x, into_col FROM .dbo.t"));
+
+            // Overflow BitSet when closing parens >= 64 with null overflow, semicolon reset, $INTO targets, variables, numbers.
+            final String open65 = "(".repeat(65);
+            final String close65 = ")".repeat(65);
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT " + open65 + "into_col" + close65 + " FROM t; SELECT 1"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT $INTO WHERE 1 = 1"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT $INTO ORDER BY 1"));
+            assertFalse(SqlParser.isSyntacticallyReadQuery("SELECT t.from INTO .t FROM s"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT 1 + into.a FROM t"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT @@rowcount, @1, @, \"t\".1x, `t`.1x, [t].1x, .5 FROM t"));
+            assertEquals(4, SqlParser.numericLiteralEnd("0X1F", 0, false));
+            assertEquals(1, SqlParser.numericLiteralEnd("0", 0, false));
+            assertEquals(4, SqlParser.numericLiteralEnd("1e-2", 0, false));
+            assertEquals(1, SqlParser.numericLiteralEnd("1e+x", 0, false));
+            assertEquals(1, SqlParser.numericLiteralEnd("1e", 0, false));
         }
     }
 
@@ -9331,6 +9895,36 @@ public class SqlParserTest extends TestBase {
         @ValueSource(strings = { "SELECT\u20AC 1", "SELECT\u0301 1", "SELECT\u200B 1", "SELECT\u0001 1" })
         void testSelectRejectsGluedNonAsciiAndControlCharacters(final String badVerb) {
             assertFalse(SqlParser.isSyntacticallyReadQuery(badVerb), badVerb);
+        }
+
+        @Test
+        void testLeadingKeywordsTsqlHashWithQuoteAxesAndPrefixCommentBranches() {
+            // Hits hasLeadingKeywords READING_TSQL_HASH veto loop when non-bracket quote axes are active.
+            assertFalse(SqlParser.isSelectQuery("WITH c AS (SELECT 'a\\'b' #) DELETE FROM t\n) SELECT 1"));
+            assertTrue(SqlParser.isSelectQuery("WITH c AS (SELECT 'a\\'b' #) see docs\n) SELECT 1"));
+
+            // plainLeadingPrefixEnd, hasUncommentedBlockCloseInFirstStatement, and lone-CR MySQL veto branches.
+            assertFalse(SqlParser.isSelectQuery("/* a */ / SELECT 1"));
+            assertTrue(SqlParser.isSelectQuery("/* a * b */ SELECT 1"));
+            assertTrue(SqlParser.isSelectQuery("--\tcomment\nSELECT 1"));
+            assertTrue(SqlParser.isSelectQuery("-- comment\r\nSELECT 1"));
+            assertFalse(SqlParser.isSelectQuery("- SELECT 1"));
+            assertTrue(SqlParser.isSelectQuery("/* a */ -- c\rSELECT 'x\\'' FROM t"));
+            assertFalse(SqlParser.isInsertOrReplaceQuery("INSERT /* outer /* inner */ */ /* c */ * / -- a\r\n# b\r\nOR REPLACE INTO t VALUES (1)"));
+
+            // Wave 2: hasUncommentedBlockCloseInFirstStatement with comments/operators before stray '*/' and EOF,
+            // lone-CR/hash with BRACKET_PUNCT_AXIS, Oracle masked==null / start<0, and plainLeadingPrefixEnd EOF cases.
+            assertTrue(SqlParser
+                    .isInsertOrReplaceQuery("INSERT /* outer /* inner */ /* c * d */ a / b * c -- x\r\n --y\n # z\r\n */ OR REPLACE INTO t VALUES (1)"));
+            assertFalse(SqlParser.isInsertOrReplaceQuery("INSERT /* outer /* inner */ INTO t VALUES (1) -- tail"));
+            assertFalse(SqlParser.isInsertOrReplaceQuery("INSERT /* outer /* inner */ INTO t VALUES (1) # tail"));
+            assertFalse(SqlParser.isSelectQuery("-- c\rSELECT [a; DELETE FROM t]\nDELETE FROM t"));
+            assertTrue(SqlParser.isSelectQuery("SELECT [a; DELETE FROM t] # note"));
+            assertTrue(SqlParser.isSelectQuery("# c\nSELECT q'[unterminated"));
+            assertFalse(SqlParser.isSelectQuery("# c\nq'[a]'"));
+            assertFalse(SqlParser.isSelectQuery("/"));
+            assertFalse(SqlParser.isSelectQuery("--"));
+            assertFalse(SqlParser.isSelectQuery("-- a\r"));
         }
     }
 
@@ -9845,6 +10439,59 @@ public class SqlParserTest extends TestBase {
             assertFalse(SqlParser.isSelectQuery("WITH RECURSIVE () AS (SELECT 1) DELETE FROM t"));
             assertFalse(SqlParser.isSyntacticallyReadQuery("SELECT 1; WITH c AS (SELECT id FROM t) DELETE FROM u"));
             assertTrue(SqlParser.isSyntacticallyReadQuery("WITH c AS (WITH \"row\" AS (SELECT 1) SELECT * FROM \"row\") SELECT * FROM c"));
+
+            // startsBulkIoStatement IMPORT non-quoted format, invalid UESCAPE formatEnd < 0, lowercase u&", $$ / E' values, and EXPORT at EOF.
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT * FROM f() AS (import csv, b int)"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT * FROM f() AS (import U&\"csv\" UESCAPE 123, b int)"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT * FROM f() AS (import u&\"csv\"[], b int)"));
+            assertAllReadGatesReject("WITH x AS (IMPORT \"csv\" $$a$$) SELECT * FROM x");
+            assertAllReadGatesReject("WITH x AS (IMPORT \"csv\" E'a') SELECT * FROM x");
+            assertAllReadGatesReject("WITH x AS (BACKUP t INTO u&'a') SELECT * FROM x");
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT * FROM f() AS (export)"));
+
+            // isRecursiveCteModifier, findKeywordIndexAfterWithClause parenthesized main queries, and CTE suffixes/literals.
+            assertTrue(SqlParser.isSelectQuery("WITH recursive (a, b) AS (SELECT 1, 2) SELECT * FROM recursive"));
+            assertFalse(SqlParser.isSelectQuery("WITH recursive (a, b SELECT 1"));
+            assertTrue(SqlParser.isSelectQuery("WITH c AS (SELECT 1) ((SELECT * FROM c))"));
+            assertFalse(SqlParser.isSelectQuery("WITH c AS (SELECT 1) (1)"));
+            assertFalse(SqlParser.isSelectQuery("WITH c AS (SELECT 1) ("));
+            assertTrue(SqlParser.isSelectQuery(RECURSIVE_CTE + "SEARCH DEPTH FIRST BY id NULLS LAST SET seq SELECT * FROM c"));
+            assertFalse(SqlParser.isSelectQuery(RECURSIVE_CTE + "SEARCH DEPTH FIRST BY id NULLS BAD SET seq SELECT * FROM c"));
+            assertTrue(SqlParser.isSelectQuery(RECURSIVE_CTE + "CYCLE id SET is_cyc TO '1' DEFAULT 1e-2 SELECT * FROM c"));
+            assertTrue(SqlParser.isSelectQuery(RECURSIVE_CTE + "CYCLE id SET is_cyc TO '1' DEFAULT 1e+2 SELECT * FROM c"));
+            assertTrue(SqlParser.isSelectQuery(RECURSIVE_CTE + "CYCLE id SET is_cyc TO '1' DEFAULT e'n' SELECT * FROM c"));
+            assertTrue(SqlParser.isSelectQuery(RECURSIVE_CTE + "CYCLE id SET is_cyc TO '1' DEFAULT E'n' SELECT * FROM c"));
+            assertTrue(SqlParser.isSelectQuery(RECURSIVE_CTE + "CYCLE id SET is_cyc TO '1' DEFAULT n'n' SELECT * FROM c"));
+            assertFalse(SqlParser.isSelectQuery(RECURSIVE_CTE + "CYCLE id SET is_cyc TO '1' DEFAULT 1e+x SELECT * FROM c"));
+            assertFalse(SqlParser.isSelectQuery(RECURSIVE_CTE + "CYCLE id SET is_cyc TO '1' DEFAULT 1e"));
+            assertTrue(SqlParser
+                    .isSelectQuery("WITH c AS (SELECT 1) CYCLE id SET u&\"cyc\" UESCAPE E'\\\\' \n '!' TO 'Y' DEFAULT 'N' USING path SELECT * FROM c"));
+            assertFalse(SqlParser.isSelectQuery("WITH c AS (SELECT 1) CYCLE id SET u&\"cyc\" UESCAPE2 TO 'Y' DEFAULT 'N' USING path SELECT * FROM c"));
+            assertTrue(SqlParser.isSelectQuery("WITH c AS (SELECT 1) CYCLE id SET ID#\nTO 'Y' DEFAULT 'N' USING path SELECT * FROM c"));
+            assertFalse(SqlParser.isSelectQuery(RECURSIVE_CTE + "CYCLE id SET is_cyc TO '1' DEFAULT '0' TABLE c"));
+            assertFalse(SqlParser.isSelectQuery(RECURSIVE_CTE + "CYCLE id SET is_cyc TO '1' DEFAULT '0' VALUES (1)"));
+            assertFalse(SqlParser.isSelectQuery(RECURSIVE_CTE + "CYCLE id SET is_cyc TO '1' DEFAULT '0' CALL p()"));
+            assertFalse(SqlParser.isSelectQuery(RECURSIVE_CTE + "CYCLE id SET is_cyc TO '1' DEFAULT '0' EXEC p"));
+            assertFalse(SqlParser.isSelectQuery(RECURSIVE_CTE + "CYCLE id SET is_cyc TO '1' DEFAULT '0' EXECUTE p"));
+
+            // Wave 2: startsBulkIoStatement EOF/u/non-quote value, isRecursiveCteModifier EOF/truncated, skipCteSuffixName u&a / $a$ / UESCAPE EOF / non-newline,
+            // skipCteCycleValue punctuation, and skipCteCycleLiteral EOF/unterminated.
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT * FROM f() AS (import u, b int)"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT * FROM f() AS (import \"csv\""));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT * FROM f() AS (import \"csv\" foo)"));
+            assertAllReadGatesReject("SELECT * FROM f() AS (backup a INTO");
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT * FROM f() AS (backup a INTO u)"));
+            assertFalse(SqlParser.isSelectQuery("WITH recursive"));
+            assertFalse(SqlParser.isSelectQuery("WITH recursive (a,"));
+            assertFalse(SqlParser.isSelectQuery("WITH c AS (SELECT 1) CYCLE id SET u&a TO 'Y' DEFAULT 'N' USING path SELECT * FROM c"));
+            assertTrue(SqlParser.isSelectQuery("WITH c AS (SELECT 1) CYCLE id SET u&\"a\" UESCAPE $a$!$a$TO 'Y' DEFAULT 'N' USING path SELECT * FROM c"));
+            assertFalse(SqlParser.isSelectQuery("WITH c AS (SELECT 1) CYCLE id SET u&\"a\" UESCAPE E"));
+            assertFalse(SqlParser.isSelectQuery("WITH c AS (SELECT 1) CYCLE id SET u&\"a\" UESCAPE '!' 'x' TO 'Y' DEFAULT 'N' USING path SELECT * FROM c"));
+            assertFalse(SqlParser.isSelectQuery(RECURSIVE_CTE + "CYCLE id SET is_cyc TO (1;2) DEFAULT '0' USING path SELECT * FROM c"));
+            assertFalse(SqlParser.isSelectQuery(RECURSIVE_CTE + "CYCLE id SET is_cyc TO '1', DEFAULT '0' USING path SELECT * FROM c"));
+            assertFalse(SqlParser.isSelectQuery(RECURSIVE_CTE + "CYCLE id SET is_cyc TO '1') DEFAULT '0' USING path SELECT * FROM c"));
+            assertFalse(SqlParser.isSelectQuery(RECURSIVE_CTE + "CYCLE id SET is_cyc TO '1' DEFAULT E"));
+            assertFalse(SqlParser.isSelectQuery(RECURSIVE_CTE + "CYCLE id SET is_cyc TO '1' DEFAULT E'unterminated"));
         }
     }
 

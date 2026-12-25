@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -89,6 +90,27 @@ public class ClauseTest extends TestBase {
         });
         assertThrows(IllegalArgumentException.class, () -> new Clause(Operator.WHERE, SqlExpression.of("/* open"), false) {
         });
+        final Condition stableCond = Filters.eq("a", 1);
+        final Clause untrustedValid = new Clause(Operator.WHERE, stableCond, false) {
+        };
+        assertSame(stableCond, untrustedValid.validateCurrentOperand(Operator.WHERE, stableCond));
+
+        // Package-private Clause(op, cond, true) trusts pre-validated operands.
+        final Clause trustedClause = new Clause(Operator.WHERE, stableCond, true) {
+        };
+        assertSame(stableCond, trustedClause.validateCurrentOperand(Operator.WHERE, stableCond));
+
+        // Exercising every guard of validateCurrentOperand's fast path.
+        assertThrows(IllegalArgumentException.class, () -> trustedClause.validateCurrentOperand(null, stableCond));
+        assertThrows(IllegalArgumentException.class, () -> trustedClause.validateCurrentOperand(Operator.WHERE, null));
+        assertSame(stableCond, trustedClause.validateCurrentOperand(Operator.HAVING, stableCond));
+        final Condition otherCond = Filters.eq("b", 2);
+        assertSame(otherCond, trustedClause.validateCurrentOperand(Operator.WHERE, otherCond));
+        final SqlExpression unstableExpr = new SqlExpression("a = 1") {
+        };
+        final Clause unstableClause = new Clause(Operator.WHERE, unstableExpr, true) {
+        };
+        assertSame(unstableExpr, unstableClause.validateCurrentOperand(Operator.WHERE, unstableExpr));
 
         // Deserialized/uninitialized Clause (operator == null) still validates its operand on validateCurrentOperand.
         final Clause uninit = new Clause() {

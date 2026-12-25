@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeout;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -391,6 +392,87 @@ public class UsingTest extends TestBase {
             assertEquals("USING (`orderId`, [userId])", new Using("`orderId`", "[userId]").toSql(NamingPolicy.NO_CHANGE));
             assertEquals("USING (##tmp\uD835\uDC00)", new Using("##tmp\uD835\uDC00").toSql(NamingPolicy.NO_CHANGE));
         }
+
+        @Test
+        void testValidatedSnapshotHandlesDeserializedInvalidMismatchedAndCustomForms() throws ReflectiveOperationException {
+            final java.lang.reflect.Field opField = AbstractCondition.class.getDeclaredField("operator");
+            opField.setAccessible(true);
+            final java.lang.reflect.Field condField = Cell.class.getDeclaredField("condition");
+            condField.setAccessible(true);
+            final java.lang.reflect.Field colsField = Using.class.getDeclaredField("columnNames");
+            colsField.setAccessible(true);
+
+            // Subclass is never treated as a validated exact Using snapshot.
+            final Using subclass = new Using("id") {
+            };
+            assertNull(subclass.validatedSnapshot());
+
+            // Validated exact Using returns itself immediately.
+            final Using exact = new Using("id");
+            assertSame(exact, exact.validatedSnapshot());
+
+            // Empty columnNames -> null.
+            final Using emptyCols = new Using();
+            opField.set(emptyCols, Operator.USING);
+            colsField.set(emptyCols, List.of());
+            condField.set(emptyCols, SqlExpression.of("(id)"));
+            assertNull(emptyCols.validatedSnapshot());
+
+            // Non-SqlExpression condition -> null.
+            final Using nonExpr = new Using();
+            opField.set(nonExpr, Operator.USING);
+            colsField.set(nonExpr, List.of("id"));
+            condField.set(nonExpr, Filters.eq("id", 1));
+            assertNull(nonExpr.validatedSnapshot());
+
+            // SqlExpression subclass condition -> null.
+            final Using subExpr = new Using();
+            opField.set(subExpr, Operator.USING);
+            colsField.set(subExpr, List.of("id"));
+            condField.set(subExpr, new SqlExpression("(id)") {
+            });
+            assertNull(subExpr.validatedSnapshot());
+
+            // SqlExpression with non-EMPTY operator -> null.
+            final Using wrongOpExpr = new Using();
+            opField.set(wrongOpExpr, Operator.USING);
+            colsField.set(wrongOpExpr, List.of("id"));
+            final SqlExpression badOpExpr = new SqlExpression("(id)");
+            opField.set(badOpExpr, Operator.EQUAL);
+            condField.set(wrongOpExpr, badOpExpr);
+            assertNull(wrongOpExpr.validatedSnapshot());
+
+            // Expression mismatch against prepared columns -> null.
+            final Using mismatched = new Using();
+            opField.set(mismatched, Operator.USING);
+            colsField.set(mismatched, List.of("id"));
+            condField.set(mismatched, SqlExpression.of("(other_id)"));
+            assertNull(mismatched.validatedSnapshot());
+
+            // Invalid column name inside deserialized columnNames triggers IllegalArgumentException -> null.
+            final Using invalidCol = new Using();
+            opField.set(invalidCol, Operator.USING);
+            colsField.set(invalidCol, List.of("a.b"));
+            condField.set(invalidCol, SqlExpression.of("(a.b)"));
+            assertNull(invalidCol.validatedSnapshot());
+
+            // Non-String element inside deserialized raw columnNames triggers ClassCastException -> null.
+            final Using wrongElemType = new Using();
+            opField.set(wrongElemType, Operator.USING);
+            colsField.set(wrongElemType, List.of(123));
+            condField.set(wrongElemType, SqlExpression.of("(123)"));
+            assertNull(wrongElemType.validatedSnapshot());
+
+            // Consistent deserialized Using produces a new validated snapshot.
+            final Using validDeserialized = new Using();
+            opField.set(validDeserialized, Operator.USING);
+            colsField.set(validDeserialized, List.of("id"));
+            condField.set(validDeserialized, SqlExpression.of("(id)"));
+            final Using snapshot = validDeserialized.validatedSnapshot();
+            assertNotNull(snapshot);
+            assertTrue(snapshot.hasValidatedColumns());
+            assertEquals(List.of("id"), snapshot.columnNames());
+        }
     }
 
     @Nested
@@ -690,6 +772,17 @@ public class UsingTest extends TestBase {
             // A leading "$<digit>" is a PostgreSQL positional parameter marker, not a column name.
             final IllegalArgumentException positional = assertThrows(IllegalArgumentException.class, () -> new Using("$1$a"));
             assertEquals("Positional parameter marker is not allowed in USING column names: $1$a", positional.getMessage());
+            // '$' followed by non-digit ASCII below '0' ('+') or above '9' (':') is not a positional marker (rejected by single-name check instead).
+            assertThrows(IllegalArgumentException.class, () -> new Using("$+"));
+            assertThrows(IllegalArgumentException.class, () -> new Using("$:"));
+            // Hash tokens that are not "##<id>" (single "#temp", embedded "abc#def", short "##").
+            assertThrows(IllegalArgumentException.class, () -> new Using("#temp"));
+            assertThrows(IllegalArgumentException.class, () -> new Using("abc#def"));
+            // Trailing non-comment text vs trailing comment token after a quoted name.
+            final IllegalArgumentException trailingAfterQuotedComment = assertThrows(IllegalArgumentException.class, () -> new Using("\"a--b\" extra"));
+            assertTrue(trailingAfterQuotedComment.getMessage().startsWith("Quotes or brackets must delimit the entire USING column name:"));
+            final IllegalArgumentException commentAfterQuoted = assertThrows(IllegalArgumentException.class, () -> new Using("\"a\" -- b"));
+            assertEquals("SQL comment token is not allowed in USING column names: \"a\" -- b", commentAfterQuoted.getMessage());
         }
 
         // A standalone condition has no dialect. The builder validates SQLite-only names at render time.

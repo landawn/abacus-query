@@ -1603,6 +1603,89 @@ public class SubQueryTest extends TestBase {
                     Arguments.of("firstName AS fn -- c", "first_name AS fn -- c\n", "firstName AS fn -- c\n", "FIRST_NAME AS fn -- c\n",
                             "FirstName AS fn -- c\n", "firstName AS fn -- c\n"));
         }
+
+        @Test
+        void testHashTableReferenceAndLeadingLineBreakBranches() throws Exception {
+            // Comment-only tail after a '#'-containing table name yields empty suffix (L974).
+            assertEquals("SELECT id FROM #recent_orders", new SubQuery("#recentOrders /* c */", List.of("id"), null).toSql(NamingPolicy.SNAKE_CASE));
+
+            // CR separator, non-space control char <= ' ', '--' comment with LF/CR, standalone '-'/'/', closed & nested '/*',
+            // CR inside '/*', executable comment tail, and '@' in table name.
+            assertEquals("SELECT id FROM #recent_orders\no", new SubQuery("#recentOrders\ro", List.of("id"), null).toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("SELECT id FROM #recent_orders o", new SubQuery("#recentOrders \u0007 o", List.of("id"), null).toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("SELECT id FROM #recent_orders\no", new SubQuery("#recentOrders -- c\n o", List.of("id"), null).toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("SELECT id FROM #recent_orders\no", new SubQuery("#recentOrders -- c\r o", List.of("id"), null).toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("SELECT id FROM #recent_orders - o", new SubQuery("#recentOrders - o", List.of("id"), null).toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("SELECT id FROM #recent_orders -", new SubQuery("#recentOrders -", List.of("id"), null).toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("SELECT id FROM #recent_orders o", new SubQuery("#recentOrders /* c */ o", List.of("id"), null).toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("SELECT id FROM #recent_orders\no", new SubQuery("#recentOrders /* c\r */ o", List.of("id"), null).toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("SELECT id FROM #recent_orders / o", new SubQuery("#recentOrders / o", List.of("id"), null).toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("SELECT id FROM #recent_orders /", new SubQuery("#recentOrders /", List.of("id"), null).toSql(NamingPolicy.SNAKE_CASE));
+            assertTrue(new SubQuery("#recentOrders /*! o */", List.of("id"), null).toSql(NamingPolicy.SNAKE_CASE).startsWith("SELECT id FROM #recent_orders"));
+            assertTrue(new SubQuery("#recentOrders@1 o", List.of("id"), null).toSql(NamingPolicy.SNAKE_CASE).startsWith("SELECT id FROM #"));
+            assertTrue(new SubQuery("#recentOrders! o", List.of("id"), null).toSql(NamingPolicy.SNAKE_CASE).startsWith("SELECT id FROM "));
+
+            // Deserialized SubQuery holding an unclosed nested block comment in entityName exercises hasLeadingLineBreak's close < 0 fallback (L1018-1019).
+            final SubQuery deserializedNested = new SubQuery();
+            final Field entityNameField = SubQuery.class.getDeclaredField("entityName");
+            entityNameField.setAccessible(true);
+            entityNameField.set(deserializedNested, "#recentOrders /* /* */ o");
+            final Field propNamesField = SubQuery.class.getDeclaredField("propNames");
+            propNamesField.setAccessible(true);
+            propNamesField.set(deserializedNested, List.of("id"));
+            assertEquals("SELECT id FROM #recent_orders o", deserializedNested.toSql(NamingPolicy.SNAKE_CASE));
+        }
+
+        @Test
+        void testSlashLineAliasSubscriptAndHashProjectionEdgeBranches() throws Exception {
+            // Alias after operator, CR gap, quoted '//' alias vs trailing '//' comment alias.
+            assertTrue(new SubQuery("t", List.of("totalQty // unitQty AS ratio"), null).toSql(NamingPolicy.SNAKE_CASE)
+                    .contains("total_qty // unit_qty AS ratio\n"));
+            assertTrue(new SubQuery("t", List.of("a # b AS c"), null).toSql(NamingPolicy.SNAKE_CASE).contains("AS c\n"));
+            assertEquals("SELECT a ## b\n AS c FROM t", new SubQuery("t", List.of("a ## b\r AS c"), null).toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("SELECT first_name AS \"a//b\" FROM t", new SubQuery("t", List.of("firstName AS \"a//b\""), null).toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("SELECT first_name AS total // note\n FROM t",
+                    new SubQuery("t", List.of("firstName AS total // note"), null).toSql(NamingPolicy.SNAKE_CASE));
+
+            // renderSlashLine: quotes (', ", `), '*', '*/', '/*', '-', '--', and whitespace-only tail after '//'.
+            assertTrue(new SubQuery("t", List.of("a // 'x' + firstName"), null).toSql(NamingPolicy.SNAKE_CASE).contains("first_name"));
+            assertTrue(new SubQuery("t", List.of("a // \"x\" + firstName"), null).toSql(NamingPolicy.SNAKE_CASE).contains("first_name"));
+            assertTrue(new SubQuery("t", List.of("a // `x` + firstName"), null).toSql(NamingPolicy.SNAKE_CASE).contains("first_name"));
+            assertTrue(new SubQuery("t", List.of("a // firstName * 2"), null).toSql(NamingPolicy.SNAKE_CASE).contains("first_name * 2"));
+            assertTrue(new SubQuery("t", List.of("a // firstName *"), null).toSql(NamingPolicy.SNAKE_CASE).contains("first_name *"));
+            assertTrue(new SubQuery("t", List.of("a // firstName */"), null).toSql(NamingPolicy.SNAKE_CASE).contains("firstName */"));
+            assertTrue(new SubQuery("t", List.of("a // /* c */ firstName"), null).toSql(NamingPolicy.SNAKE_CASE).contains("/* c */ firstName"));
+            assertTrue(new SubQuery("t", List.of("a // firstName - 1"), null).toSql(NamingPolicy.SNAKE_CASE).contains("first_name - 1"));
+            assertTrue(new SubQuery("t", List.of("a // firstName -- c"), null).toSql(NamingPolicy.SNAKE_CASE).contains("firstName -- c"));
+            assertTrue(new SubQuery("t", List.of("a //   "), null).toSql(NamingPolicy.SNAKE_CASE).startsWith("SELECT a //"));
+
+            // mappedColumn table-alias guard branches (empty alias, too short, non-dot at alias length, wrong prefix, matching prefix).
+            assertEquals("SELECT p.first_name, p., px, q.first_name FROM person p",
+                    new SubQuery(PersonEntity.class, List.of("p.firstName", "p.", "px", "q.firstName"), null).toSql(NamingPolicy.SNAKE_CASE));
+            assertTrue(new SubQuery(MappedColumnEntity.class, List.of("unmappedCol"), null).toSql(NamingPolicy.SNAKE_CASE)
+                    .startsWith("SELECT unmapped_col FROM "));
+
+            // operatorLineStart, findAliasKeyword, isAliasKeywordAt, isGluedSubscript, isMarkerLedSubscript,
+            // closingGluedSubscriptIndex, leadingNameEnd, projectionComments, and isDoubleHashNameOrHashChar branches.
+            for (final String item : List.of("firstName / 2 AS half", "firstName /* /* c */ */ AS x", "a // b AS\nmyAlias", "a // b AS\n\"quotedAlias\"",
+                    "a // b AS\n(expr)", "firstName AS", "as", "$[1]", "#{a}[1]", "_[1]", "a[1]", "a\u0007[1]", "a + [1]", "arr [:_a]", "arr [:a]", "arr [:1]",
+                    "arr [?]", "arr [?a]", "arr [?", "arr [1]", "arr[`x`] AS a", "arr['a\\'', `b`] AS x", "arr[1-", "arr[1 -- c", "arr[1/", "arr[$$x$$] AS a",
+                    "arr[$$unclosed] AS a", "arr[$x] AS a", "arr[1 - 2 -- c\r] AS a", "arr[1 / 2 /* /* c */ */] AS a", "$col alias", "$$lit$$ alias",
+                    "a$b alias", "[a]b alias", "[a [b", "a[1 b[2", "firstName -- c\r", "firstName -- c\n + 1", "firstName - 1", "firstName / 2", "a -", "a /",
+                    "a ##", "a ## b", "###", "##_t", "##$t", "##@t", "##\u00E9", "##\u00A0x", "##\u0085x")) {
+                assertNotNull(new SubQuery("t", List.of(item), null).toSql(NamingPolicy.SNAKE_CASE), item);
+            }
+
+            // Deserialized SubQuery holding unclosed nested block comments in propNames exercises close < 0 fallbacks (L1253, L1446, L1632).
+            final SubQuery deserializedProps = new SubQuery();
+            final Field entityNameField = SubQuery.class.getDeclaredField("entityName");
+            entityNameField.setAccessible(true);
+            entityNameField.set(deserializedProps, "t");
+            final Field propNamesField = SubQuery.class.getDeclaredField("propNames");
+            propNamesField.setAccessible(true);
+            propNamesField.set(deserializedProps, List.of("firstName /* /* */ AS x", "arr[1 / 2 /* /* */] AS a"));
+            assertNotNull(deserializedProps.toSql(NamingPolicy.SNAKE_CASE));
+        }
     }
 
     @Nested
@@ -2267,6 +2350,46 @@ public class SubQueryTest extends TestBase {
             assertEquals(List.of(1), agreeingParam.parameters());
             assertTrue(new SubQuery("SELECT /* a /* b */ -- ? */ 1", List.of()).parameters().isEmpty());
         }
+
+        @Test
+        void testInlineSyntaxTokenFusionAndUnquotedQuestionMarkScannerEdgeBranches() {
+            // fusesIntoSyntaxToken across '-', '/', ':', and quote boundaries (fusing and non-fusing pairs) + bare-name left boundary.
+            assertEquals("SELECT 1 AS x", new SubQuery("SELECT 1?", List.of(SqlExpression.of("AS x"))).rawSql());
+            assertEquals("SELECT 10- -1", new SubQuery("SELECT 10-?", List.of(SqlExpression.of("-1"))).rawSql());
+            assertEquals("SELECT 10-1", new SubQuery("SELECT 10-?", List.of(SqlExpression.of("1"))).rawSql());
+            assertEquals("SELECT 1/ *2", new SubQuery("SELECT 1/?", List.of(SqlExpression.of("*2"))).rawSql());
+            assertEquals("SELECT a / *2", new SubQuery("SELECT ?*2", List.of(SqlExpression.of("a /"))).rawSql());
+            assertEquals("SELECT 1/ /2", new SubQuery("SELECT 1/?", List.of(SqlExpression.of("/2"))).rawSql());
+            assertEquals("SELECT 10/2", new SubQuery("SELECT 10/?", List.of(SqlExpression.of("2"))).rawSql());
+            assertEquals("SELECT arr[: _a]", new SubQuery("SELECT arr[:?]", List.of(SqlExpression.of("_a"))).rawSql());
+            assertEquals("SELECT arr[: $a]", new SubQuery("SELECT arr[:?]", List.of(SqlExpression.of("$a"))).rawSql());
+            assertEquals("SELECT arr[: a]", new SubQuery("SELECT arr[:?]", List.of(SqlExpression.of("a"))).rawSql());
+            assertEquals("SELECT arr[: \uD835\uDC00]", new SubQuery("SELECT arr[:?]", List.of(SqlExpression.of("\uD835\uDC00"))).rawSql());
+            assertEquals("SELECT arr[:1]", new SubQuery("SELECT arr[:?]", List.of(SqlExpression.of("1"))).rawSql());
+            assertEquals("SELECT a ##\n{b}", new SubQuery("SELECT ?{b}", List.of(SqlExpression.of("a ##"))).rawSql());
+            assertEquals("SELECT ((1))", new SubQuery("SELECT (?)", List.of(SqlExpression.of("(1)"))).rawSql());
+            assertEquals("SELECT \"a\" \"total\"", new SubQuery("SELECT ?\"total\"", List.of(SqlExpression.of("\"a\""))).rawSql());
+            assertEquals("SELECT `a` `total`", new SubQuery("SELECT ?`total`", List.of(SqlExpression.of("`a`"))).rawSql());
+            assertEquals("SELECT 'a' 'total'", new SubQuery("SELECT ?'total'", List.of(SqlExpression.of("'a'"))).rawSql());
+
+            // hasUnquotedQuestionMarkOutsideComments backslash + MySQL '--' pass (both true and false),
+            // droppedTextRanges ending without trailing trivia, '#' + CR + #temp (after last dropped range & EOF),
+            // backtick under backslashEscapes, unclosed quote / Oracle quote retry, and '-' / '--' at EOF / before DEL.
+            assertThrows(IllegalArgumentException.class, () -> new SubQuery("EXEC p 'a\\'' --? '"));
+            assertEquals("EXEC p 'a\\'' --x /* ? */", new SubQuery("EXEC p 'a\\'' --x /* ? */").rawSql());
+            assertEquals("EXEC p #c\n'?'", new SubQuery("EXEC p #c\n'?'").rawSql());
+            assertEquals("EXEC p #c1\r\n FROM #t '?'", new SubQuery("EXEC p #c1\r\n FROM #t '?'").rawSql());
+            assertEquals("EXEC '?' FROM #temp", new SubQuery("EXEC '?' FROM #temp").rawSql());
+            assertEquals("EXEC p '?' # c", new SubQuery("EXEC p '?' # c").rawSql());
+            assertEquals("EXEC p 'a\\\\' `b\\` '?'", new SubQuery("EXEC p 'a\\\\' `b\\` '?'").rawSql());
+            assertEquals("EXEC p \"unclosed ?", new SubQuery("EXEC p \"unclosed ?").rawSql());
+            assertThrows(IllegalArgumentException.class, () -> new SubQuery("EXEC p q'[can't ?"));
+            assertEquals("SELECT /* a /* b */ c */ ? # c\r\n", new SubQuery("SELECT /* a /* b */ c */ ? # c\r\n", List.of(1)).rawSql());
+            assertEquals("SELECT /* a /* b */ c */ ? # c", new SubQuery("SELECT /* a /* b */ c */ ? # c", List.of(1)).rawSql());
+            assertEquals("SELECT /* a /* b */ c */ ? --", new SubQuery("SELECT /* a /* b */ c */ ? --", List.of(1)).rawSql());
+            assertEquals("SELECT /* a /* b */ c */ ? -", new SubQuery("SELECT /* a /* b */ c */ ? -", List.of(1)).rawSql());
+            assertEquals("SELECT /* a /* b */ c */ ? --\u007F", new SubQuery("SELECT /* a /* b */ c */ ? --\u007F", List.of(1)).rawSql());
+        }
     }
 
     @Nested
@@ -2454,6 +2577,64 @@ public class SubQueryTest extends TestBase {
             }
             assertThrows(IllegalArgumentException.class, () -> new Equal("id", all));
             assertThrows(IllegalArgumentException.class, () -> new Equal("id", some));
+        }
+
+        @Test
+        void testNormalizeConditionNonCriteriaClauseOperatorAcceptsCustomClauseAndRejectsDisguisedStandardClauses() {
+            // Custom Clause with a non-Criteria clause operator (OFFSET) is accepted directly.
+            final Clause customOffset = new Clause(Operator.OFFSET, Filters.expr("10")) {
+            };
+            assertEquals("SELECT id FROM users OFFSET 10", new SubQuery("users", List.of("id"), customOffset).toSql(NamingPolicy.NO_CHANGE));
+
+            // Standard clause subclasses spoofing a non-Criteria clause operator (OFFSET) must be rejected.
+            final List<Clause> disguisedClauses = List.of(new Where(Filters.eq("a", 1)) {
+                @Override
+                public Operator operator() {
+                    return Operator.OFFSET;
+                }
+            }, new GroupBy("a") {
+                @Override
+                public Operator operator() {
+                    return Operator.OFFSET;
+                }
+            }, new Having(Filters.gt("cnt", 1)) {
+                @Override
+                public Operator operator() {
+                    return Operator.OFFSET;
+                }
+            }, new OrderBy("a") {
+                @Override
+                public Operator operator() {
+                    return Operator.OFFSET;
+                }
+            }, new Limit(5) {
+                @Override
+                public Operator operator() {
+                    return Operator.OFFSET;
+                }
+            }, new Union(new SubQuery("SELECT 1")) {
+                @Override
+                public Operator operator() {
+                    return Operator.OFFSET;
+                }
+            });
+            for (final Clause disguised : disguisedClauses) {
+                assertThrows(IllegalArgumentException.class, () -> new SubQuery("users", List.of("id"), disguised));
+            }
+
+            // A non-Clause AbstractCondition reporting a non-Criteria clause operator (OFFSET) is also rejected (L2189).
+            final AbstractCondition nonClauseOffset = new AbstractCondition(Operator.OFFSET) {
+                @Override
+                public com.landawn.abacus.util.ImmutableList<Object> parameters() {
+                    return com.landawn.abacus.util.ImmutableList.empty();
+                }
+
+                @Override
+                public String toSql(final NamingPolicy namingPolicy) {
+                    return "OFFSET 10";
+                }
+            };
+            assertThrows(IllegalArgumentException.class, () -> new SubQuery("users", List.of("id"), nonClauseOffset));
         }
     }
 
@@ -2758,6 +2939,20 @@ public class SubQueryTest extends TestBase {
             assertEquals("SELECT id, name, email, age FROM users WHERE ((status = 'active') AND (age BETWEEN 18 AND 65))",
                     subQuery.toSql(NamingPolicy.NO_CHANGE));
             assertEquals(Arrays.asList("active", 18, 65), subQuery.parameters());
+        }
+
+        @Test
+        void testToSqlEmptyPropNamesListAndEqualsFieldDiffs() throws Exception {
+            final SubQuery emptyProps = new SubQuery();
+            final Field propNamesField = SubQuery.class.getDeclaredField("propNames");
+            propNamesField.setAccessible(true);
+            propNamesField.set(emptyProps, List.of());
+            assertEquals("SELECT *", emptyProps.toSql(NamingPolicy.NO_CHANGE));
+
+            final SubQuery base = new SubQuery("users", List.of("id"), Filters.eq("active", true));
+            assertNotEquals(base, new SubQuery("users", List.of("name"), Filters.eq("active", true)));
+            assertNotEquals(base, new SubQuery("users", List.of("id"), Filters.eq("active", false)));
+            assertNotEquals(new SubQuery("SELECT ?", List.of(1)), new SubQuery("SELECT ?", List.of(2)));
         }
     }
 

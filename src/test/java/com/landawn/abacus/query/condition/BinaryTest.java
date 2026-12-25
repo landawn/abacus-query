@@ -575,6 +575,38 @@ public class BinaryTest extends TestBase {
             assertEquals(1, parameters.size());
             assertEquals("ACTIVE", parameters.get(0));
         }
+
+        @Test
+        void testInternalMembershipNonListAndNullValueNonNullOperatorAndOverflowCapacityHint() {
+            // Package-private trusted constructor with a non-List Collection for IN exercises the non-List fallback in parameters().
+            final Set<Integer> membershipSet = new LinkedHashSet<>(Arrays.asList(10, 20));
+            final Binary nonListIn = new Binary("id", Operator.IN, membershipSet, false, false, false);
+            assertEquals(List.of(10, 20), nonListIn.parameters());
+
+            // A subclass reporting a non-null-safe operator (e.g. GREATER_THAN) on a null propValue does not omit its binding.
+            final Binary nullWithGt = new Equal("score", null) {
+                @Override
+                public Operator operator() {
+                    return Operator.GREATER_THAN;
+                }
+            };
+            assertEquals(Collections.singletonList(null), nullWithGt.parameters());
+
+            // A membership collection whose reported size() overflows the StringBuilder capacity estimate still renders safely.
+            final Collection<Integer> hugeSizeHint = new AbstractCollection<>() {
+                @Override
+                public Iterator<Integer> iterator() {
+                    return Collections.singletonList(42).iterator();
+                }
+
+                @Override
+                public int size() {
+                    return Integer.MAX_VALUE;
+                }
+            };
+            final Binary overflowHintIn = new Binary("id", Operator.IN, hugeSizeHint, false, false, false);
+            assertEquals("id IN (42)", overflowHintIn.toSql(NamingPolicy.NO_CHANGE));
+        }
     }
 
     @Nested

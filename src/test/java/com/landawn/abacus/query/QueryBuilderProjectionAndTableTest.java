@@ -7,6 +7,7 @@ import static com.landawn.abacus.query.QueryTestSupport.assertSql;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -31,6 +32,7 @@ import com.landawn.abacus.query.condition.Criteria;
 import com.landawn.abacus.query.condition.Exists;
 import com.landawn.abacus.query.condition.SubQuery;
 import com.landawn.abacus.query.entity.Account;
+import com.landawn.abacus.util.ImmutableMap;
 import com.landawn.abacus.util.NamingPolicy;
 import com.landawn.abacus.util.OperationType;
 
@@ -137,6 +139,82 @@ class QueryBuilderProjectionAndTableTest extends TestBase {
                 assertSql("INSERT INTO archive (output_alias, first_name) SELECT [:\u2160, '] , b'] AS outputAlias, first_name AS name FROM t", List.of(),
                         dsl.select("[:\u2160, '] , b'] AS outputAlias, firstName AS name").into("archive").from("t").build());
             }
+        }
+
+        @Test
+        void testImplicitAliasWhenEmittedWhitespaceOrLengthDiffersFromInput() {
+            assertSql("SELECT id_val + 1 AS \"id + 1\" FROM prefixed_item", List.of(), PSC.select("id + 1").from(PrefixedColumnEntity.class).build());
+            assertSql("SELECT code + 1 AS \"codeLong + 1\" FROM prefixed_item", List.of(), PSC.select("codeLong + 1").from(PrefixedColumnEntity.class).build());
+            assertSql("SELECT 1 + id_val AS \"1 + id\" FROM prefixed_item", List.of(), PSC.select("1 + id").from(PrefixedColumnEntity.class).build());
+            assertSql("SELECT 1 + code AS \"1 + codeLong\" FROM prefixed_item", List.of(), PSC.select("1 + codeLong").from(PrefixedColumnEntity.class).build());
+        }
+
+        @Test
+        void testMapSelectionIdentifiersAndDialectPseudoColumns() {
+            final Selection fields = Selection.builder(Map.class)
+                    .tableAlias("m")
+                    .includedPropNames(List.of("_id", "1bad", "a-b", "NULL", "rownum", "utc_timestamp", "user", "firstName AS fn"))
+                    .build();
+            assertSql("SELECT m._id AS \"_id\", 1bad, a-b, NULL, rownum, utc_timestamp, user, m.first_name AS fn FROM items m", List.of(),
+                    PSC.select(fields).from("items m").build());
+            assertSql("SELECT m._id AS \"_id\", 1bad, a-b, NULL, rownum, m.utc_timestamp AS \"utc_timestamp\", user, m.first_name AS fn FROM items m",
+                    List.of(), dialect("Oracle").select(fields).from("items m").build());
+            assertSql("SELECT m._id AS `_id`, 1bad, a-b, NULL, m.rownum AS `rownum`, utc_timestamp, m.user AS `user`, m.first_name AS fn FROM items m",
+                    List.of(), dialect("MySQL").select(fields).from("items m").build());
+            assertSql(
+                    "SELECT m._id AS \"_id\", 1bad, a-b, NULL, m.rownum AS \"rownum\", m.utc_timestamp AS \"utc_timestamp\", user, m.first_name AS fn FROM items m",
+                    List.of(), dialect("PostgreSQL").select(fields).from("items m").build());
+            assertSql(
+                    "SELECT m._id AS \"_id\", 1bad, a-b, NULL, m.rownum AS \"rownum\", m.utc_timestamp AS \"utc_timestamp\", m.user AS \"user\", m.first_name AS fn FROM items m",
+                    List.of(), dialect("SQLite").select(fields).from("items m").build());
+
+            final Selection unaliased = Selection.builder(Map.class).includedPropNames(List.of("firstName")).build();
+            assertSql("SELECT first_name AS \"firstName\" FROM items", List.of(), PSC.select(unaliased).from("items").build());
+        }
+
+        @Test
+        void testCamelCasePlainIdentifierNormalizationBranches() {
+            final String plain = new String("firstName");
+            final String withDigit = new String("id2");
+            assertSame(plain, AbstractQueryBuilder.normalizeColumnName(plain, NamingPolicy.CAMEL_CASE));
+            assertSame(withDigit, AbstractQueryBuilder.normalizeColumnName(withDigit, NamingPolicy.CAMEL_CASE));
+            assertEquals("aB", AbstractQueryBuilder.normalizeColumnName("a_b", NamingPolicy.CAMEL_CASE));
+            for (final String word : List.of("firstA", "aBC", "a2B", "aB_", "1abc", "aB~")) {
+                assertEquals(QueryUtil.convertIdentifier(word, NamingPolicy.CAMEL_CASE),
+                        AbstractQueryBuilder.normalizeColumnName(word, NamingPolicy.CAMEL_CASE), word);
+            }
+        }
+
+        @Test
+        void testDottedInlineAliasRetentionAndDroppingAcrossTableAliases() {
+            assertSql("SELECT a.id AS a.id FROM account", List.of(), PSC.select("a.id AS a.id").from("account").build());
+            assertSql("SELECT ab.id AS ab.id FROM account a", List.of(), PSC.select("ab.id AS ab.id").from("account a").build());
+            assertSql("SELECT b.id AS b.id FROM account a", List.of(), PSC.select("b.id AS b.id").from("account a").build());
+            assertSql("SELECT a.id FROM account a", List.of(), PSC.select("a.id AS a.id").from("account a").build());
+            assertSql("SELECT a.id AS \"a.id\" FROM account a", List.of(), PSC.select(Map.of("a.id", "a.id")).from("account a").build());
+            assertSql("SELECT id AS x.y FROM account a", List.of(), PSC.select("id AS x.y").from("account a").build());
+
+            final SqlBuilder nonSelect = new SqlBuilder(PSC.sqlDialect()) {
+            };
+            try {
+                nonSelect.appendColumnName(Account.class, ParserUtil.getBeanInfo(Account.class), null, "a", "id", "id", false, null, false, true);
+                assertEquals("id", nonSelect._sb.toString());
+            } finally {
+                nonSelect.releaseResources();
+            }
+        }
+
+        @Test
+        void testH2SelectModifierDistinctOnVariantsAndTrailingWildcardPadding() {
+            final Dsl h2 = dialect("H2");
+            assertEquals("SELECT DISTINCT ON (a) // note\n id FROM t", h2.select("id").selectModifier("DISTINCT ON (a) // note").from("t").build().query());
+            assertEquals("SELECT TOP (10 // c)\n id FROM t", h2.select("id").selectModifier("TOP (10 // c)").from("t").build().query());
+            assertEquals("SELECT DISTINCT(a // c)\n id FROM t", h2.select("id").selectModifier("DISTINCT(a // c)").from("t").build().query());
+            assertEquals("SELECT DISTINCT ALL (a // c)\n id FROM t", h2.select("id").selectModifier("DISTINCT ALL (a // c)").from("t").build().query());
+            assertEquals("SELECT DISTINCT ON a // c)\n id FROM t", h2.select("id").selectModifier("DISTINCT ON a // c)").from("t").build().query());
+            assertEquals("SELECT DISTINCT ON (a // c\n) id FROM t", h2.select("id").selectModifier("DISTINCT  ON  (a // c)").from("t").build().query());
+
+            assertSql("INSERT INTO dst SELECT * FROM src", List.of(), PSC.select(" *  ").into("dst").from("src").build());
         }
     }
 
@@ -255,6 +333,70 @@ class QueryBuilderProjectionAndTableTest extends TestBase {
                     PSC.select(names).from(Employee.class, "e").orderByDesc("manager").build());
             assertSql("SELECT e.id AS \"employee\" FROM employee e ORDER BY m.id DESC", List.of(),
                     PSC.select(Map.of("id", "employee")).from(Employee.class, "e").orderByDesc("manager").build());
+        }
+
+        @Test
+        void testCompoundOrderByDottedLabelWithoutEntityInfoSkipsQualifierCheck() {
+            assertSql("SELECT name AS \"devices.name\" FROM account UNION SELECT name FROM account ORDER BY \"devices.name\"", List.of(),
+                    PSC.select(Map.of("name", "devices.name")).from("account").union("SELECT name FROM account").orderBy("devices.name").build());
+
+            final ImmutableMap<String, QueryUtil.ColumnInfo> customColumns = ImmutableMap.of("x.y", new QueryUtil.ColumnInfo("x.y", false), "x",
+                    new QueryUtil.ColumnInfo("x", true));
+            final SqlBuilder helper = new SqlBuilder(PSC.sqlDialect()) {
+            };
+            try {
+                helper._tableAlias = "a";
+                assertEquals("x.y", helper.normalizeColumnName(customColumns, "x.y"));
+                assertEquals("a.x", helper.normalizeColumnName(customColumns, "x"));
+                helper._tableAlias = "";
+                assertEquals("x", helper.normalizeColumnName(customColumns, "x"));
+            } finally {
+                helper.releaseResources();
+            }
+        }
+
+        @Test
+        void testSubEntityDiscoveryWithDialectCommentsQuotesAndCustomTokenizer() {
+            final Dsl customTokenizer = Dsl
+                    .forDialect(PSC.sqlDialect().toBuilder().tokenizerConfig(SqlParser.TokenizerConfig.builder().withSeparator("::").build()).build());
+            final Selection customSel = Selection.builder(Employee.class).tableAlias("e").includedPropNames(List.of("  id  ", "manager.id + 1")).build();
+            assertSql("SELECT e.id AS \"id\", m.id + 1 AS \"manager.id + 1\" FROM employee e, manager m", List.of(),
+                    customTokenizer.selectFrom(customSel).build());
+
+            assertTables("H2", "/* outer /* inner */ manager.id */ id // supervisor.id");
+            assertTables("H2", "'a' || manager.id // supervisor.id", "employee e", "manager m");
+            assertTables("MySQL", "`a` + \"b\" + 'c' # manager.id");
+            assertTables("SQLite", "[a] + id -- c\r + manager.id");
+            assertTables("SQLite", "[manager.id] + id");
+        }
+
+        @Test
+        void testQualifiedSubEntityColumnExpansionAndUnquotedAliasBranch() {
+            assertSql("SELECT q.label AS \"child.label\" FROM qualified_parent", List.of(), PSC.select("child").from(QualifiedParent.class).build());
+
+            final SqlBuilder unquoted = new SqlBuilder(PSC.sqlDialect()) {
+            };
+            try {
+                unquoted.appendColumnName(QualifiedParent.class, ParserUtil.getBeanInfo(QualifiedParent.class), null, null, "child", null, false, null, true,
+                        false);
+                assertEquals("q.label AS child.label", unquoted._sb.toString());
+            } finally {
+                unquoted.releaseResources();
+            }
+        }
+
+        @Test
+        void testCompoundOrderBySubEntityLabelResolutionBranches() {
+            assertSql("SELECT a.id AS devices FROM account a UNION SELECT id FROM account ORDER BY devices", List.of(),
+                    PSC.select("id AS devices").from(Account.class, "a").union("SELECT id FROM account").orderBy("devices").build());
+            assertSql("SELECT a.id AS devices FROM account a UNION SELECT id FROM account ORDER BY devices", List.of(),
+                    PSC.select("id AS devices").from(Account.class, "a").union("SELECT id FROM account").orderBy(" devices ").build());
+            final String expanded = PSC.select("id AS other").from(Account.class, "a").union("SELECT id FROM account").orderBy("devices").build().query();
+            assertTrue(expanded.contains("ORDER BY device."), expanded);
+
+            assertSql("SELECT a.id AS \"id\" FROM account a ORDER BY a.id", List.of(), PSC.select("id").from(Account.class, "a").orderBy(" id ").build());
+            assertSql("SELECT a.id AS \"id\" FROM account a JOIN other account ON account.id = a.id ORDER BY account.devices", List.of(),
+                    PSC.select("id").from(Account.class, "a").join("other account").on("account.id = a.id").orderBy("account.devices").build());
         }
 
         @Test
@@ -980,6 +1122,28 @@ class QueryBuilderProjectionAndTableTest extends TestBase {
             assertSql("SELECT id FROM fn('a')", List.of(), PSC.select("id").from("fn('a')").build());
             assertSql("SELECT id FROM t VERSION(1)", List.of(), PSC.select("id").from("t VERSION(1)").build());
         }
+
+        @Test
+        void testProtectedAppendOperationBeforeFromSkipsLeadingPaddingAtAliasBoundary() {
+            for (final Map.Entry<String, String> testCase : List.of(Map.entry("  account a", "a"), Map.entry("\u00A0account a", "a"),
+                    Map.entry("  account \u00A0a", ""), Map.entry("  account a\u00A0", ""))) {
+                final SqlBuilder builder = new SqlBuilder(PSC.sqlDialect()) {
+                };
+                try {
+                    builder._op = OperationType.QUERY;
+                    builder._propOrColumnNames = List.of("firstName");
+                    builder.setEntityClass(Account.class);
+                    builder.appendOperationBeforeFrom(testCase.getKey());
+                    if (testCase.getValue().isEmpty()) {
+                        assertNull(builder._tableAlias, testCase.getKey());
+                    } else {
+                        assertEquals(testCase.getValue(), builder._tableAlias, testCase.getKey());
+                    }
+                } finally {
+                    builder.releaseResources();
+                }
+            }
+        }
     }
 
     @Nested
@@ -1053,6 +1217,12 @@ class QueryBuilderProjectionAndTableTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> builder.orderByAsc((String[]) null));
             assertThrows(IllegalArgumentException.class, () -> builder.orderByAsc(new String[] { "id", null }));
             assertEquals("SELECT * FROM t ORDER BY id ASC, name ASC", builder.orderByAsc("id", "name").build().query());
+        }
+
+        @Test
+        void testCompoundOrderBySubEntityWithoutFirstSelectLabelsFallsBackToColumns() {
+            assertSql("SELECT id FROM employee UNION SELECT id FROM employee ORDER BY m.id DESC", List.of(),
+                    Dsl.PSB.select("id").from(Employee.class).unionSelect(List.of("id")).from(Employee.class).orderByDesc("manager").build());
         }
     }
 
@@ -1292,6 +1462,66 @@ class QueryBuilderProjectionAndTableTest extends TestBase {
 
         public void setId(final int value) {
             id = value;
+        }
+    }
+
+    @Table(name = "prefixed_item")
+    public static class PrefixedColumnEntity {
+        @Column("id_val")
+        private int id;
+        @Column("code")
+        private String codeLong;
+
+        public int getId() {
+            return id;
+        }
+
+        public void setId(final int value) {
+            id = value;
+        }
+
+        public String getCodeLong() {
+            return codeLong;
+        }
+
+        public void setCodeLong(final String value) {
+            codeLong = value;
+        }
+    }
+
+    @Table(name = "qualified_child")
+    public static class QualifiedChild {
+        @Column("q.label")
+        private String label;
+
+        public String getLabel() {
+            return label;
+        }
+
+        public void setLabel(final String value) {
+            label = value;
+        }
+    }
+
+    @Table(name = "qualified_parent")
+    public static class QualifiedParent {
+        private int id;
+        private QualifiedChild child;
+
+        public int getId() {
+            return id;
+        }
+
+        public void setId(final int value) {
+            id = value;
+        }
+
+        public QualifiedChild getChild() {
+            return child;
+        }
+
+        public void setChild(final QualifiedChild value) {
+            child = value;
         }
     }
 }

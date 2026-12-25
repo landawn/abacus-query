@@ -228,6 +228,41 @@ public class SqlBuilderTest extends TestBase {
         }
 
         @Test
+        void testBinaryNullValueOperatorsRenderIsNotNullOrBindNull() {
+            assertSql("SELECT * FROM t WHERE col IS NOT NULL", List.of(),
+                    PSC.select("*").from("t").where(Filters.binary("col", Operator.NOT_EQUAL, null)).build());
+            assertSql("SELECT * FROM t WHERE col IS NOT NULL", List.of(),
+                    PSC.select("*").from("t").where(Filters.binary("col", Operator.NOT_EQUAL_ANSI, null)).build());
+            assertSql("SELECT * FROM t WHERE col IS NOT NULL", List.of(),
+                    PSC.select("*").from("t").where(Filters.binary("col", Operator.IS_NOT, null)).build());
+            final Binary customNullGreaterThan = new Binary("col", Operator.GREATER_THAN, 1) {
+                @Override
+                public Object propValue() {
+                    return null;
+                }
+            };
+            assertSql("SELECT * FROM t WHERE col > ?", Collections.singletonList(null), PSC.select("*").from("t").where(customNullGreaterThan).build());
+            assertSql("SELECT * FROM t WHERE col != ?", List.of(5), PSC.select("*").from("t").where(Filters.binary("col", Operator.NOT_EQUAL, 5)).build());
+        }
+
+        @Test
+        void testCustomMultiColumnAbstractInWithoutRowValueFlagUsesMultiColumnPath() {
+            final com.landawn.abacus.query.condition.AbstractIn custom = new com.landawn.abacus.query.condition.AbstractIn("a", Operator.IN, List.of(1)) {
+                @Override
+                public ImmutableList<String> propNames() {
+                    return ImmutableList.of("a", "b");
+                }
+
+                @Override
+                public ImmutableList<?> values() {
+                    return ImmutableList.of(List.of(1, 2), List.of(3, 4));
+                }
+            };
+            assertFalse(custom.usesRowValueConstructor());
+            assertSql("SELECT * FROM t WHERE (a, b) IN ((?, ?), (?, ?))", List.of(1, 2, 3, 4), PSC.select("*").from("t").where(custom).build());
+        }
+
+        @Test
         void testNullOperatorRejectsBeforeMutatingBufferAndRollsBackOnWhere() {
             final List<Condition> nullOpConditions = List.of(new com.landawn.abacus.query.condition.Equal("status", "active") {
                 @Override
@@ -879,6 +914,15 @@ public class SqlBuilderTest extends TestBase {
             assertFalse(sql2.contains(":u.status"), sql2);
             assertTrue(sql2.contains(":status1"), sql2);
             assertTrue(sql2.contains(":status2"), sql2);
+        }
+
+        @Test
+        void testLargeNamedMultiColumnInAfterExistingNamedParameterSkipsInitialReservation() {
+            final List<List<Integer>> rows = List.of(List.of(1, 10), List.of(2, 20), List.of(3, 30), List.of(4, 40), List.of(5, 50), List.of(6, 60));
+            final SP sp = NSC.select("*").from("t").where(Filters.and(Filters.eq("x", 0), Filters.in(List.of("a", "b"), rows))).build();
+
+            assertEquals("SELECT * FROM t WHERE (x = :x) AND ((a, b) IN ((:a1, :b1), (:a2, :b2), (:a3, :b3), (:a4, :b4), (:a5, :b5), (:a6, :b6)))", sp.query());
+            assertEquals(List.of(0, 1, 10, 2, 20, 3, 30, 4, 40, 5, 50, 6, 60), sp.parameters());
         }
 
         @Test

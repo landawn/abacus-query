@@ -879,6 +879,25 @@ public class AbstractInTest extends TestBase {
             final In scalar = new In("a", List.of(1, now));
             assertEquals(List.of(1), scalar.parameters());
             assertSame(scalar.parameters(), scalar.parameters());
+
+            // Nested inside And so appendParametersTo runs directly (without cachedParameters) for both
+            // non-plain row-value and non-plain scalar IN conditions.
+            final In uncachedNonPlainRows = new In(List.of("a", "b"), List.of(List.of(1, SqlExpression.of("NOW()")), List.of(2, 3)));
+            final In uncachedNonPlainScalar = new In("a", List.of(1, SqlExpression.of("NOW()")));
+            assertEquals(List.of(1, 2, 3, 1), Filters.and(uncachedNonPlainRows, uncachedNonPlainScalar).parameters());
+        }
+
+        @Test
+        void testRowValueBeanWithMultiplePropChainsAndGetterChains() {
+            final HybridRowAccount bean = new HybridRowAccount();
+            bean.setId(7L);
+            bean.setChild(new ChildBean(42));
+            bean.setContact(new AccountContact(99));
+
+            // Two walkable PropInfo chains (reusing propChains) + two getter-fallback chains (reusing getterChains
+            // and falling through propChains != null && propChains[i] == null in readTuple).
+            final In in = new In(List.of("child.code", "child.code", "contact.id", "contact.id"), List.of(bean));
+            assertEquals(List.of(42, 42, 99L, 99L), in.parameters());
         }
     }
 
@@ -1324,6 +1343,21 @@ public class AbstractInTest extends TestBase {
 
         public void setTenantId(final int tenantId) {
             this.storedTenant = tenantId;
+        }
+    }
+
+    public static class HybridRowAccount extends Account {
+        private ChildBean child;
+
+        public HybridRowAccount() {
+        }
+
+        public ChildBean getChild() {
+            return child;
+        }
+
+        public void setChild(final ChildBean child) {
+            this.child = child;
         }
     }
 }

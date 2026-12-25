@@ -36,6 +36,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.logging.Level;
+import java.util.logging.Logger;
 
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
@@ -768,6 +769,45 @@ public class SqlMapperTest extends TestBase {
             assertEquals("SQL mapper XML warning: line 2, column 3: ambiguous namespace", records.get(0).getMessage());
             assertEquals("SQL mapper XML error: line 4, column 5: invalid attribute", records.get(1).getMessage());
         }
+
+        @Test
+        void testLoadFromStringPathRejectsDirectory() {
+            final IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> SqlMapper.loadFrom(tempDir.getAbsolutePath()));
+            assertTrue(e.getMessage().contains("No file found for path:"), e.getMessage());
+
+            for (final String specialPath : Arrays.asList("NUL", "\\\\.\\NUL", "/dev/null")) {
+                final File specialFile = new File(specialPath);
+                if (specialFile.exists() && !specialFile.isDirectory() && !specialFile.isFile()) {
+                    final IllegalArgumentException specialErr = assertThrows(IllegalArgumentException.class, () -> SqlMapper.loadFrom(specialPath));
+                    assertTrue(specialErr.getMessage().contains("No file found for path:"), specialErr.getMessage());
+                }
+            }
+        }
+
+        @Test
+        void testLoadFromFileWhenInfoLoggingDisabled() throws IOException {
+            final File xmlFile = new File(tempDir, "quiet-load.xml");
+            Files.writeString(xmlFile.toPath(), "<sqlMapper><sql id=\"q\">SELECT 1</sql></sqlMapper>", StandardCharsets.UTF_8);
+
+            final Logger julLogger = Logger.getLogger(SqlMapper.class.getName());
+            final Level previousLevel = julLogger.getLevel();
+            julLogger.setLevel(Level.WARNING);
+            try {
+                final SqlMapper mapper = SqlMapper.loadFrom(xmlFile);
+                assertEquals("SELECT 1", mapper.get("q").originalSql());
+            } finally {
+                julLogger.setLevel(previousLevel);
+            }
+        }
+
+        @Test
+        void testLoadFromXmlIgnoresAllXmlWhitespaceBetweenSqlElements() {
+            final String xml = "<sqlMapper> \t\n&#13;<sql id=\"q1\">SELECT 1</sql>&#13;\n\t <sql id=\"q2\">SELECT 2</sql></sqlMapper>";
+            final SqlMapper mapper = SqlMapper.loadFrom(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
+
+            assertEquals("SELECT 1", mapper.get("q1").originalSql());
+            assertEquals("SELECT 2", mapper.get("q2").originalSql());
+        }
     }
 
     @Nested
@@ -1312,6 +1352,7 @@ public class SqlMapperTest extends TestBase {
             final SqlMapper mapper = new SqlMapper();
             final Map<String, String> attrs = new LinkedHashMap<>();
             attrs.put("_flag", "true");
+            attrs.put("Timeout", "15");
             attrs.put("data-id", "42");
             attrs.put("v1.0_beta", "yes");
             attrs.put("résumé", "ok");
@@ -1322,7 +1363,7 @@ public class SqlMapperTest extends TestBase {
             final ImmutableMap<String, String> stored = mapper.attributes("q");
             assertEquals(attrs, stored);
 
-            for (final String invalid : Arrays.asList("-bad", ".bad", "0bad", "a/b", "a@b", "a\u2070")) {
+            for (final String invalid : Arrays.asList("-bad", ".bad", "0bad", "[bad", "`bad", "{bad", "a/b", "a@b", "a\u2070")) {
                 final IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> mapper.add("invalid", "SELECT 1", Map.of(invalid, "1")),
                         invalid);
                 assertEquals("Invalid XML attribute name: " + invalid, e.getMessage());

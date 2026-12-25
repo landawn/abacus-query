@@ -735,6 +735,66 @@ public class DynamicQueryTest extends TestBase {
             }
         }
 
+        @Test
+        void testGluedPrefixAndPostfixFragmentFlagAndContinuationBranches() {
+            // Joined '-', '/' and '*' boundaries in appendFragment / mayOpenLineComment / mayEndInsideLineComment.
+            final Builder dashNonDash = DynamicQuery.builder();
+            dashNonDash.where().append("a -").appendPlaceholders(1, "'x'", "");
+            assertEquals("WHERE a -'x'?", dashNonDash.build());
+
+            final Builder slashNonComment = DynamicQuery.builder();
+            slashNonComment.where().append("a /").appendPlaceholders(1, "'x'", "");
+            assertEquals("WHERE a /'x'?", slashNonComment.build());
+
+            final Builder slashBlock = DynamicQuery.builder();
+            slashBlock.where().append("a /").appendPlaceholders(1, "* ok */", "");
+            assertEquals("WHERE a /* ok */?", slashBlock.build());
+
+            final Builder dashCommentClosed = DynamicQuery.builder();
+            dashCommentClosed.where().append("a -").appendPlaceholders(1, "- note\n", "");
+            assertEquals("WHERE a -- note\n?", dashCommentClosed.build());
+
+            final Builder dashCommentOpen = DynamicQuery.builder();
+            dashCommentOpen.where().append("a -").appendPlaceholders(1, "- note", "");
+            assertEquals("WHERE a -- note\n?", dashCommentOpen.build());
+
+            // mayContinuePrecedingToken with and without region terminators after '?' and escaping prefixes.
+            final Builder hashNoTerminator = DynamicQuery.builder();
+            hashNoTerminator.where().append("a = ").appendPlaceholders(1, "", "#x");
+            assertEquals("WHERE a = ?#x\n", hashNoTerminator.build());
+
+            final Builder hashOpenQuote = DynamicQuery.builder();
+            hashOpenQuote.where().append("a = ").appendPlaceholders(1, "", "#'open");
+            assertEquals("WHERE a = ?#'open\n", hashOpenQuote.build());
+
+            final Builder hashClosedQuote = DynamicQuery.builder();
+            hashClosedQuote.where().append("a = ").appendPlaceholders(1, "", "#'closed'");
+            assertEquals("WHERE a = ?#'closed'\n", hashClosedQuote.build());
+
+            assertFalse(continues("x", "'a'"));
+            assertTrue(continues("E", "'a'"));
+            assertTrue(continues(" E", "'a'"));
+            assertFalse(continues("xE", "'a'"));
+            assertFalse(continues("$E", "'a'"));
+
+            // scanFragmentFlags with before == '#' (not '{') and before == '\\' (not "#{"):
+            final Builder hashNonBrace = DynamicQuery.builder();
+            hashNonBrace.where().append("a = '#").appendPlaceholders(1, "'x'", "");
+            assertEquals("WHERE a = '#'x'?", hashNonBrace.build());
+
+            final Builder backslashNonHash = DynamicQuery.builder();
+            backslashNonHash.where().append("a = '\\").appendPlaceholders(1, "'x'", "");
+            assertEquals("WHERE a = '\\'x'?", backslashNonHash.build());
+
+            final Builder backslashSingleHash = DynamicQuery.builder();
+            backslashSingleHash.where().append("a = '\\").appendPlaceholders(1, "#", "");
+            assertEquals("WHERE a = '\\#\n?", backslashSingleHash.build());
+
+            final Builder backslashHashOther = DynamicQuery.builder();
+            backslashHashOther.where().append("a = '\\").appendPlaceholders(1, "#x", "");
+            assertEquals("WHERE a = '\\#x\n?", backslashHashOther.build());
+        }
+
         private static Builder withAmbiguousPrefix(final String initial, final boolean merge) {
             final Builder builder = DynamicQuery.builder();
             if (merge) {
@@ -1401,6 +1461,75 @@ public class DynamicQueryTest extends TestBase {
             b.groupBy().append("'#");
             b.append("=");
             assertEquals("SELECT c WHERE |?#'\\'\n GROUP BY '#\n =", b.build());
+        }
+
+        @Test
+        void testMayEndInsideOpenRegionWithMyBatisHashCommentReadings() {
+            // Backslash escape inside single/double quotes vs backtick under hash-comment MyBatis reading.
+            assertTrue(DynamicQuery.mayEndInsideOpenRegion("#{a}\n'\\'"));
+            assertTrue(DynamicQuery.mayEndInsideOpenRegion("#{a}\n\"\\\""));
+            assertTrue(DynamicQuery.mayEndInsideOpenRegion("#{a}\n`\\`"));
+            assertFalse(DynamicQuery.mayEndInsideOpenRegion("#{a}\n`x`"));
+            assertFalse(DynamicQuery.mayEndInsideOpenRegion("#{a}\n\"x\""));
+
+            // CR-only line endings (no LF) exercise the crEndsLine=true passes and the 4th (true, true) check.
+            assertTrue(DynamicQuery.mayEndInsideOpenRegion("#{a} '\r'"));
+            assertTrue(DynamicQuery.mayEndInsideOpenRegion("#{a}\r'\\'"));
+            assertFalse(DynamicQuery.mayEndInsideOpenRegion("#{a}\r'ok'"));
+
+            // Dash comments (space, CR, DEL, compact, EOF) and closed block comments under hash-comment reading.
+            assertFalse(DynamicQuery.mayEndInsideOpenRegion("#{a}\n-- note\n'ok'"));
+            assertFalse(DynamicQuery.mayEndInsideOpenRegion("#{a}\r-- note\r'ok'"));
+            assertFalse(DynamicQuery.mayEndInsideOpenRegion("#{a}\n--\u007Fnote\n'ok'"));
+            assertFalse(DynamicQuery.mayEndInsideOpenRegion("#{a}\n--x\n'ok'"));
+            assertFalse(DynamicQuery.mayEndInsideOpenRegion("#{a}\n'ok' - 1"));
+            assertFalse(DynamicQuery.mayEndInsideOpenRegion("#{a}\n'ok'-"));
+            assertFalse(DynamicQuery.mayEndInsideOpenRegion("#{a}\n'ok' --"));
+            assertFalse(DynamicQuery.mayEndInsideOpenRegion("#{a}\n/* ok */ 'x'"));
+            assertFalse(DynamicQuery.mayEndInsideOpenRegion("#{a}\n'x' / 2"));
+            assertFalse(DynamicQuery.mayEndInsideOpenRegion("#{a}\n'x'/"));
+        }
+
+        @Test
+        void testMayEndInsideBracketAndDollarQuoteCommentBranches() {
+            // mayEndInsideBracket: "//" without region openers (with and without LF) and single '/'.
+            assertFalse(DynamicQuery.mayEndInsideOpenRegion("[a] = 1 // comment"));
+            assertFalse(DynamicQuery.mayEndInsideOpenRegion("a // comment\n[b] = 1"));
+            assertTrue(DynamicQuery.mayEndInsideOpenRegion("a // comment\n[b"));
+            assertFalse(DynamicQuery.mayEndInsideOpenRegion("[a] / 2"));
+            assertFalse(DynamicQuery.mayEndInsideOpenRegion("[a] /"));
+
+            // mayEndInsideDollarQuote: '-', "//", '/' and '#' line endings.
+            assertFalse(DynamicQuery.mayEndInsideOpenRegion("$$ok$$ -"));
+            assertFalse(DynamicQuery.mayEndInsideOpenRegion("$$ok$$ - 1"));
+            assertFalse(DynamicQuery.mayEndInsideOpenRegion("$$ok$$ // note\n"));
+            assertFalse(DynamicQuery.mayEndInsideOpenRegion("$$ok$$ / 2"));
+            assertTrue(DynamicQuery.mayEndInsideOpenRegion("$$ok$$ # 'open\n"));
+            assertTrue(DynamicQuery.mayEndInsideOpenRegion("$$ok$$ # plain\r"));
+            assertTrue(DynamicQuery.mayEndInsideOpenRegion("$$ok$$ # plain\rx"));
+            assertFalse(DynamicQuery.mayEndInsideOpenRegion("$$ok$$ # plain\r\n"));
+            assertFalse(DynamicQuery.mayEndInsideOpenRegion("$$ok$$ # plain\n"));
+            assertFalse(DynamicQuery.mayEndInsideOpenRegion("$$ok$$ # plain"));
+        }
+
+        @Test
+        void testQuotedCommentMarkerEdgeCasesAndPunctuation() {
+            final List<String> fragments = List.of("c = '-- '", "c='-- '", "c:'-- '", "c IN ('#aa', '#bb')", "c IN ('-- ', '-- ')", "c = '#aa' AND d='#bb'",
+                    "c IN ('#aa', ''", "c IN ('#aa', 'bb')", "c IN ('#aa', '# ')", "c = 'a--x-", "c = 'a--", "c = 'a-b--c'", "\"col\" = '-- '", "`col` = '-- '",
+                    "c = '-- \"x\"'", "c = '-- `x`'", "\"\" = '-- '", "c = '-- ' AND \"col", "\"col \" = '-- '", "a\"col\" = '-- '", "\"col\"a = '-- '",
+                    "c = '-- ' AND \"col\"", "(\"col\") = '-- '", "'-- '\"col\"", "\"col\"\" = '-- '", "\"col\"` = '-- '", "a@!~^|<>;:.?,() = '-- &%+'",
+                    "a & b = '-- '", "a % b = '-- '", "a + b = '-- '", "a * b = '-- '", "b = 'c # d'");
+
+            for (final String frag : fragments) {
+                final Builder b = DynamicQuery.builder();
+                b.where().append("a = 'open").and(frag);
+                assertEquals("WHERE a = 'open AND " + frag + "\n", b.build(), frag);
+            }
+
+            // Glued fragment after open quote (before != ' ') bypasses quotedCommentMarker.
+            final Builder glued = DynamicQuery.builder();
+            glued.where().append("a = 'open").appendPlaceholders(1, "'--'", "");
+            assertEquals("WHERE a = 'open'--'\n?", glued.build());
         }
     }
 
@@ -2894,6 +3023,46 @@ public class DynamicQueryTest extends TestBase {
             assertEquals(mark, from.snapshot());
             assertEquals("FROM items #{key\n", builder.build());
         }
+
+        @Test
+        void testFromClauseSnapshotAndRollbackPreservesBlockAndMyBatisFlags() {
+            // Preserve mayHaveOpenBlock, mayHaveContextSensitiveMyBatisMarker, pendingMarkerCheck,
+            // and mayHaveOpenMyBatisMarker across a rejected FROM append rollback.
+            final Builder rollback = DynamicQuery.builder();
+            final DynamicQuery.FromClause from = rollback.from();
+            from.append("t '/*'");
+            from.append("u #{a[0]}");
+            from.append("v #{open");
+            final String before = from.sb.toString();
+            final long snapshotBefore = from.snapshot();
+
+            assertThrows(IllegalArgumentException.class, () -> from.append("w 'x'}"));
+            assertEquals(before, from.sb.toString());
+            assertEquals(snapshotBefore, from.snapshot());
+            assertEquals("FROM t '/*', u #{a[0]}, v #{open\n", rollback.build());
+
+            // Non-throwing composed checks: open block without MyBatis, open block + MyBatis without open region,
+            // backslash/hash endings, and context + marker.
+            final Builder openBlockOnly = DynamicQuery.builder();
+            openBlockOnly.from().append("t '/*'").append("u");
+            assertEquals("FROM t '/*', u", openBlockOnly.build());
+
+            final Builder openBlockWithMyBatis = DynamicQuery.builder();
+            openBlockWithMyBatis.from().append("t '/*'").append("u #{x}");
+            assertEquals("FROM t '/*', u #{x}", openBlockWithMyBatis.build());
+
+            final Builder trailingBackslash = DynamicQuery.builder();
+            trailingBackslash.from().append("t\\").append("u");
+            assertEquals("FROM t\\, u", trailingBackslash.build());
+
+            final Builder trailingHashInQuote = DynamicQuery.builder();
+            trailingHashInQuote.from().append("t '#").append("u'");
+            assertEquals("FROM t '#, u'", trailingHashInQuote.build());
+
+            final Builder contextWithMarker = DynamicQuery.builder();
+            contextWithMarker.from().append("t 'ok'").append("u #{x}");
+            assertEquals("FROM t 'ok', u #{x}", contextWithMarker.build());
+        }
     }
 
     @Nested
@@ -3971,6 +4140,83 @@ public class DynamicQueryTest extends TestBase {
             assertTrue(havingIdx < orderIdx, "HAVING must come before ORDER BY");
             assertTrue(orderIdx < limitIdx, "ORDER BY must come before LIMIT");
         }
+
+        @Test
+        void testMergeClauseReplaysRemainingPlaceholdersAfterClosingPriorQuote() {
+            // Closing an open quote on boundary 0 (with "-- " so all dialects including MySQL read the comment)
+            // satisfies closedUnderAllReadings and replays later negative placeholder boundaries while skipping positive ones.
+            final Builder replayed = DynamicQuery.builder();
+            replayed.select().append("a = 'open");
+            replayed.where().append("b = '-- '").appendPlaceholders(2, " AND c IN (", ")").and("d = '-- '").appendPlaceholders(1, " AND e = ", "");
+            assertEquals("SELECT a = 'open WHERE b = '-- '\n AND c IN (?, ?) AND d = '-- ' AND e = ?", replayed.build());
+
+            // Escaped bracket rescan on a fragment ending in a line comment: mayEndInsideOpenRegion is false,
+            // while QueryUtil.isClosedUnderDialectReadings returns false (closedUnderAllReadings second operand).
+            final Builder bracketWithLineComment = DynamicQuery.builder();
+            bracketWithLineComment.where().append("[a]]b]").and("c = 'x' -- note");
+            assertEquals("WHERE [a]]b] AND c = 'x' -- note\n", bracketWithLineComment.build());
+
+            // Comma-separated clause (GROUP BY) with multiple boundaries after an open quote that stays open.
+            final Builder commaGroup = DynamicQuery.builder();
+            commaGroup.select().append("a = \"open");
+            commaGroup.groupBy().append("x = '-- '").append("y = '-- '");
+            assertEquals("SELECT a = \"open GROUP BY x = '-- ', y = '-- '", commaGroup.build());
+
+            // Non-space/non-comma boundary start (after placeholder '?') and comma not followed by space.
+            final Builder gluedAfterPlaceholder = DynamicQuery.builder();
+            gluedAfterPlaceholder.select().append("a = \"open");
+            gluedAfterPlaceholder.where().append("b = ").appendPlaceholders(1, "", "x = '-- '");
+            assertEquals("SELECT a = \"open WHERE b = ?x = '-- '", gluedAfterPlaceholder.build());
+
+            final Builder commaNoSpace = DynamicQuery.builder();
+            commaNoSpace.select().append("a = \"open");
+            commaNoSpace.where().append("b = '-- '").appendPlaceholders(1, ",'-- '", "");
+            assertEquals("SELECT a = \"open WHERE b = '-- ','-- '?", commaNoSpace.build());
+
+            // checkMergedPlaceholderPrefix: skipped re-check, "#{", "}", and "/*" paths after checkedThrough > 0.
+            final Builder contextPlaceholders = DynamicQuery.builder();
+            contextPlaceholders.select().append("a = 'ok'");
+            contextPlaceholders.where()
+                    .append("b = #{m[0]} AND c = ")
+                    .appendPlaceholders(1)
+                    .and("d = ")
+                    .appendPlaceholders(1)
+                    .and("e = #{y} AND f = ")
+                    .appendPlaceholders(1)
+                    .and("g = } AND h = ")
+                    .appendPlaceholders(1)
+                    .and("/* ok */ i = ")
+                    .appendPlaceholders(1);
+            assertEquals("SELECT a = 'ok' WHERE b = #{m[0]} AND c = ? AND d = ? AND e = #{y} AND f = ? AND g = } AND h = ? AND /* ok */ i = ?",
+                    contextPlaceholders.build());
+
+            // Prior MyBatis state combinations when MERGE_OPEN == 0.
+            final Builder priorMyBatisNoBlock = DynamicQuery.builder();
+            priorMyBatisNoBlock.select().append("a #{x}");
+            priorMyBatisNoBlock.where().append("b = ").appendPlaceholders(1);
+            assertEquals("SELECT a #{x} WHERE b = ?", priorMyBatisNoBlock.build());
+
+            final Builder priorMyBatisWithBlock = DynamicQuery.builder();
+            priorMyBatisWithBlock.select().append("a #{x}");
+            priorMyBatisWithBlock.where().append("b = '/*' AND c = ").appendPlaceholders(1);
+            assertEquals("SELECT a #{x} WHERE b = '/*' AND c = ?", priorMyBatisWithBlock.build());
+
+            final Builder priorContextNoSensitive = DynamicQuery.builder();
+            priorContextNoSensitive.select().append("a = 'ok'");
+            priorContextNoSensitive.where().append("b = ").appendPlaceholders(1);
+            assertEquals("SELECT a = 'ok' WHERE b = ?", priorContextNoSensitive.build());
+
+            // MERGE_OPEN != 0 with open and closed MyBatis markers in the merged WHERE clause.
+            final Builder openQuoteWithOpenMyBatis = DynamicQuery.builder();
+            openQuoteWithOpenMyBatis.select().append("a = 'open");
+            openQuoteWithOpenMyBatis.where().append("b = #{x AND c = ").appendPlaceholders(1);
+            assertEquals("SELECT a = 'open WHERE b = #{x AND c = \n?", openQuoteWithOpenMyBatis.build());
+
+            final Builder openQuoteWithClosedMyBatis = DynamicQuery.builder();
+            openQuoteWithClosedMyBatis.select().append("a = 'open");
+            openQuoteWithClosedMyBatis.where().append("b = #{x} AND c = ").appendPlaceholders(1);
+            assertEquals("SELECT a = 'open WHERE b = #{x} AND c = ?", openQuoteWithClosedMyBatis.build());
+        }
     }
 
     @Nested
@@ -4928,6 +5174,59 @@ public class DynamicQueryTest extends TestBase {
             ambiguous.where().append("a = #{x").and("b = '1'}");
             assertThrows(IllegalArgumentException.class, () -> ambiguous.where().appendPlaceholders(1, "", ""));
             assertThrows(IllegalArgumentException.class, ambiguous::build);
+        }
+
+        @Test
+        void testPlaceholderChecksCoverJoinedOpenerAndMyBatisContextBranches() {
+            // pendingMarkerCheck == true without prior MyBatis context (multiline marker).
+            final Builder multilineMarker = DynamicQuery.builder();
+            multilineMarker.where().append("a = #{x,\n y} AND b = ").appendPlaceholders(1);
+            assertEquals("WHERE a = #{x,\n y} AND b = ?", multilineMarker.build());
+
+            // hasAnyBlockOpener joined with '-', non-'-', '/', non-'/'.
+            final Builder blockDash = DynamicQuery.builder();
+            blockDash.where().append("a = '/*' -").appendPlaceholders(1, "- ok\n AND b = ", "");
+            assertEquals("WHERE a = '/*' -- ok\n AND b = ?", blockDash.build());
+
+            final Builder blockDashNonDash = DynamicQuery.builder();
+            blockDashNonDash.where().append("a = '/*' -").appendPlaceholders(1, " 1 AND b = ", "");
+            assertEquals("WHERE a = '/*' - 1 AND b = ?", blockDashNonDash.build());
+
+            final Builder blockSlash = DynamicQuery.builder();
+            blockSlash.where().append("a = '/*' /").appendPlaceholders(1, "/ ok\n AND b = ", "");
+            assertEquals("WHERE a = '/*' // ok\n AND b = ?", blockSlash.build());
+
+            final Builder blockSlashNonSlash = DynamicQuery.builder();
+            blockSlashNonSlash.where().append("a = '/*' /").appendPlaceholders(1, " 2 AND b = ", "");
+            assertEquals("WHERE a = '/*' / 2 AND b = ?", blockSlashNonSlash.build());
+
+            // Split "\#{" rejected; trailing '\' or '#' with non-MyBatis prefix accepted.
+            final Builder escapedMyBatis = DynamicQuery.builder();
+            escapedMyBatis.where().append("a = '\\");
+            assertThrows(IllegalArgumentException.class, () -> escapedMyBatis.where().appendPlaceholders(1, "#{x}", ""));
+            assertEquals("WHERE a = '\\", escapedMyBatis.build());
+
+            final Builder backslashNonMyBatis = DynamicQuery.builder();
+            backslashNonMyBatis.where().append("a = '\\").appendPlaceholders(1, "' AND b = ", "");
+            assertEquals("WHERE a = '\\' AND b = ?", backslashNonMyBatis.build());
+
+            final Builder hashNonBrace = DynamicQuery.builder();
+            hashNonBrace.where().append("a = '#").appendPlaceholders(1, "' AND b = ", "");
+            assertEquals("WHERE a = '#' AND b = ?", hashNonBrace.build());
+
+            // spansFragments == true with prefixHasMyBatis == true.
+            final Builder spansWithMyBatis = DynamicQuery.builder();
+            spansWithMyBatis.where().append("a = 'open").and("b = 'close").appendPlaceholders(1, " AND c = #{x} AND d = ", "");
+            assertEquals("WHERE a = 'open AND b = 'close AND c = #{x} AND d = ?", spansWithMyBatis.build());
+
+            // prefixHasMyBatis == true without prior context: mayContinuePrecedingToken true (E + '...) and false.
+            final Builder gluedEPrefix = DynamicQuery.builder();
+            gluedEPrefix.where().append("a = E").appendPlaceholders(1, "'#{x}' AND b = ", "");
+            assertEquals("WHERE a = E'#{x}' AND b = ?", gluedEPrefix.build());
+
+            final Builder plainPrefixMyBatis = DynamicQuery.builder();
+            plainPrefixMyBatis.where().append("a = 1").appendPlaceholders(1, " AND b = #{x} AND c = ", "");
+            assertEquals("WHERE a = 1 AND b = #{x} AND c = ?", plainPrefixMyBatis.build());
         }
     }
 

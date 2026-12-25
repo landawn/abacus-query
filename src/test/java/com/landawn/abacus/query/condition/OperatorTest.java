@@ -27,6 +27,10 @@ public class OperatorTest extends TestBase {
         assertNull(Operator.of("li\u212Ae"));
         assertNull(Operator.of("IS\u0130NOT"));
         assertNull(Operator.of("GREATER_THAN_OR_EQUAL_EXTRA"));
+        // ASCII characters above 'z' ('{', '|', '}', '~') must not be treated as lowercase ASCII letters.
+        assertNull(Operator.of("And~"));
+        assertNull(Operator.of("a{b"));
+        assertNull(Operator.of("OR|"));
     }
 
     @ParameterizedTest(name = "[{index}] unknown or untrimmed token: {0}")

@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -26,6 +27,38 @@ class ConditionValuesTest extends TestBase {
     void testBoxPrimitiveArrayRejectsEmptyNumericAndBooleanInputs() {
         assertThrows(IllegalArgumentException.class, () -> ConditionValues.boxPrimitiveArray(new int[0], "values"));
         assertThrows(IllegalArgumentException.class, () -> ConditionValues.boxPrimitiveArray(new boolean[0], "values"));
+        assertThrows(IllegalArgumentException.class, () -> ConditionValues.boxPrimitiveArray(null, "values"));
+        assertThrows(AssertionError.class, () -> ConditionValues.boxPrimitiveArrayInto(new Object[1], new Object[1]));
+    }
+
+    @Test
+    void testStoreSnapshotHandlesNullAndWidenedDateClones() {
+        class WideningDate extends Date {
+            private static final long serialVersionUID = 1L;
+            private final boolean returnNull;
+
+            WideningDate(final long time, final boolean returnNull) {
+                super(time);
+                this.returnNull = returnNull;
+            }
+
+            @Override
+            public Object clone() {
+                return returnNull ? null : new Date(getTime());
+            }
+        }
+
+        // A Date subclass returning base Date from clone() widens the narrow subclass array to Object[].
+        final WideningDate[] widenedInput = { new WideningDate(1_000L, false) };
+        final Object[] widenedSnapshot = ConditionValues.copyArray(widenedInput).values();
+        assertSame(Object[].class, widenedSnapshot.getClass());
+        assertEquals(new Date(1_000L), widenedSnapshot[0]);
+
+        // A Date subclass returning null from clone() stores null without widening the array.
+        final WideningDate[] nullCloneInput = { new WideningDate(2_000L, true) };
+        final Object[] nullCloneSnapshot = ConditionValues.copyArray(nullCloneInput).values();
+        assertSame(WideningDate[].class, nullCloneSnapshot.getClass());
+        assertNull(nullCloneSnapshot[0]);
     }
 
     @Test

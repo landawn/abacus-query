@@ -286,6 +286,9 @@ public class AbstractInSubQueryTest extends TestBase {
     @Test
     void testCapacityForSqlDoesNotOverflowInt() {
         assertEquals(78, AbstractInSubQuery.capacityForSql(2, 30));
+        // Negative/non-positive estimates fall back to the default capacity hint of 64.
+        assertEquals(64, AbstractInSubQuery.capacityForSql(-1, 0));
+        assertEquals(64, AbstractInSubQuery.capacityForSql(-2, 0));
         // Previously safeCapacity(Integer.MAX_VALUE / 16, 16, 64) + subQueryLength + 16 overflowed int to negative.
         assertEquals(64, AbstractInSubQuery.capacityForSql(Integer.MAX_VALUE / 16, 100));
         assertEquals(64, AbstractInSubQuery.capacityForSql(2, Integer.MAX_VALUE - 20));

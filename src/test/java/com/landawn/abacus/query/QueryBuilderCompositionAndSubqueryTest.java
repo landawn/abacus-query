@@ -323,6 +323,122 @@ class QueryBuilderCompositionAndSubqueryTest extends TestBase {
                 builder.releaseResources();
             }
         }
+
+        @Test
+        void testProjectionForLabelScanHandlesDialectCommentsTempTablesOperatorsAndUnquoting() throws ReflectiveOperationException {
+            // SQLite bracket label vs invalid doubled-bracket label, plus '--' comment spanning lone '\r'.
+            final Dsl sqlite = dialect("SQLite");
+            final SqlBuilder sqliteLabels = rawProjection(sqlite,
+                    "SELECT id AS [myLabel], name AS [my]]Bad], x -- c\r AS hidden\n, y AS realLabel FROM t UNION SELECT 1, 2, 3, 4 FROM u");
+            try {
+                assertEquals(Set.of("myLabel", "realLabel"), resultLabels(sqliteLabels));
+            } finally {
+                sqliteLabels.releaseResources();
+            }
+
+            // SQL Server unescapes doubled ']]' in bracket labels and masks #tmp / ##tmp identifiers.
+            final Dsl sqlServer = dialect("SQL Server");
+            final SqlBuilder msLabels = rawProjection(sqlServer, "SELECT #tmp.a AS [my]]Label], ##tmp.b AS twoHash FROM #tmp UNION SELECT 1, 2 FROM u");
+            try {
+                assertEquals(Set.of("my]Label", "twoHash"), resultLabels(msLabels));
+            } finally {
+                msLabels.releaseResources();
+            }
+
+            // PostgreSQL '#' and '##' operators and dollar-quoted / backslash strings.
+            final Dsl pg = dialect("PostgreSQL");
+            final SqlBuilder pgLabels = rawProjection(pg,
+                    "SELECT a # b AS xorLabel, a ## b AS pairLabel, $$x$$ AS dollarLabel, 'C:\\' AS strLabel FROM t UNION SELECT 1, 2, 3, 4 FROM u");
+            try {
+                assertEquals(Set.of("xorLabel", "pairLabel", "dollarLabel", "strLabel"), resultLabels(pgLabels));
+            } finally {
+                pgLabels.releaseResources();
+            }
+
+            // H2 '//' comment inside projection.
+            final Dsl h2 = dialect("H2");
+            final SqlBuilder h2Labels = rawProjection(h2, "SELECT a // comment\n AS h2Label FROM t UNION SELECT 1 FROM u");
+            try {
+                assertEquals(Set.of("h2Label"), resultLabels(h2Labels));
+            } finally {
+                h2Labels.releaseResources();
+            }
+
+            // MySQL backtick identifier with backslash and non-ANSI double-quoted label kept quoted.
+            final Dsl mysql = dialect("MySQL");
+            final SqlBuilder mysqlLabels = rawProjection(mysql, "SELECT `a\\b` AS `tickLabel`, id AS \"litLabel\" FROM t UNION SELECT 1, 2 FROM u");
+            try {
+                assertEquals(Set.of("tickLabel", "\"litLabel\""), resultLabels(mysqlLabels));
+            } finally {
+                mysqlLabels.releaseResources();
+            }
+
+            // Shortened buffer below selectKeywordEnd returns empty label set.
+            final SqlBuilder shortened = rawProjection(PSC, "SEL");
+            try {
+                assertEquals(Set.of(), resultLabels(shortened));
+            } finally {
+                shortened.releaseResources();
+            }
+        }
+
+        @Test
+        void testProjectionEndBoundaryGuardAndDialectMaskingEdgeCases() throws ReflectiveOperationException {
+            // Mutate every position of the " FROM " boundary to cover every guard in firstOperandProjectionEnd.
+            final int[] offsets = { -1, 0, 1, 2, 3, 4 };
+            for (final int offset : offsets) {
+                final SqlBuilder builder = Dsl.PSB.select(Map.of("coalesce(id, 0)", "result"))
+                        .from("t")
+                        .where("payload = '" + "x".repeat(64) + "'")
+                        .union("SELECT id FROM u");
+                try {
+                    final int fromStart = builder._sb.indexOf(" FROM t") + 1;
+                    builder._sb.setCharAt(fromStart + offset, 'X');
+                    assertEquals(builder._sb.length(), projectionEnd(builder), "offset=" + offset);
+                } finally {
+                    builder.releaseResources();
+                }
+            }
+
+            // MySQL non-ANSI backslash without backtick, MySQL ANSI backslash without quotes, and SQLite backslash without lone CR.
+            final Dsl mysql = dialect("MySQL");
+            final Dsl mysqlAnsi = Dsl.forDialect(PSC.sqlDialect()
+                    .toBuilder()
+                    .productInfo(SqlDialect.ProductInfo.of("MySQL"))
+                    .identifierQuote(SqlDialect.IdentifierQuote.DOUBLE_QUOTE)
+                    .build());
+            for (final Map.Entry<Dsl, String> tc : List.of(Map.entry(mysql, "SELECT 'a\\'b' AS x FROM t UNION SELECT 1 FROM u"),
+                    Map.entry(mysqlAnsi, "SELECT 'a\\'b' AS x FROM t UNION SELECT 1 FROM u"),
+                    Map.entry(dialect("SQLite"), "SELECT 'C:\\' AS [a], id AS `b` FROM t UNION SELECT 1, 2 FROM u"),
+                    Map.entry(dialect("Oracle"), "SELECT id AS `b`, x AS k FROM t UNION SELECT 1, 2 FROM u"),
+                    Map.entry(dialect("PostgreSQL"), "SELECT a #> b AS lbl, `a\\b` AS q FROM t UNION SELECT 1, 2 FROM u"),
+                    Map.entry(dialect("PostgreSQL"), "SELECT a #"),
+                    Map.entry(dialect("SQL Server"), "SELECT a ### b, #tmp.c AS lbl FROM t UNION SELECT 1, 2 FROM u"),
+                    Map.entry(dialect("H2"), "SELECT a / b // note\n AS h2 FROM t UNION SELECT 1 FROM u"),
+                    Map.entry(mysql, "SELECT a # c\r hidden\n, b -- plain\n AS kept FROM t UNION SELECT 1, 2 FROM u"),
+                    Map.entry(mysql, "SELECT `plain` AS p, 'a\\'b' AS q FROM t UNION SELECT 1, 2 FROM u"))) {
+                final SqlBuilder b = rawProjection(tc.getKey(), tc.getValue());
+                try {
+                    resultLabels(b);
+                } finally {
+                    b.releaseResources();
+                }
+            }
+
+            // checkIfAlreadyCalled(ORDER_BY) when _hasSetOperation is true and _firstOperand is null.
+            final SqlBuilder noFirstOp = new SqlBuilder(PSC.sqlDialect()) {
+            };
+            try {
+                noFirstOp._op = OperationType.QUERY;
+                noFirstOp._hasFromBeenSet = true;
+                noFirstOp._hasSetOperation = true;
+                noFirstOp._sb.append("SELECT id FROM t UNION SELECT id FROM u");
+                noFirstOp.checkIfAlreadyCalled("ORDER BY");
+                assertTrue(noFirstOp.isClauseAppended("ORDER BY"));
+            } finally {
+                noFirstOp.releaseResources();
+            }
+        }
     }
 
     @Nested
@@ -628,6 +744,74 @@ class QueryBuilderCompositionAndSubqueryTest extends TestBase {
             final SqlBuilder open = PSC.select("id").from("t #{open");
             assertThrows(IllegalArgumentException.class, () -> open.union("SELECT 1} FROM u"));
             open.releaseResources();
+        }
+
+        @Test
+        void testInlineQuerySupportsClickHouseWithExceptMinusFunctionAndQueryGroupFollowers() throws Exception {
+            final Dsl clickHouse = dialect("ClickHouse");
+            assertTrue(invokeIsInlineQueryForDialect(clickHouse, "WITH cte AS (SELECT 1) SELECT * FROM cte"));
+            assertTrue(invokeIsInlineQueryForDialect(clickHouse, "SELECT (a, b) EXCEPT (b) FROM t"));
+            assertTrue(invokeIsInlineQueryForDialect(clickHouse, "SELECT * EXCEPT (b) FROM t"));
+
+            for (final String query : List.of("SELECT minus(a, b) FROM t", "SELECT DISTINCT minus(a, b) FROM t", "SELECT ALL minus(a, b) FROM t",
+                    "SELECT 1 FROM t WHERE minus(a, b) > 0", "SELECT 1 FROM t GROUP BY minus(a, b) HAVING minus(a, b) > 0",
+                    "SELECT CASE WHEN minus(a, b) > 0 THEN minus(a, b) ELSE minus(b, a) END FROM t",
+                    "SELECT 1 FROM t WHERE a = 1 AND minus(a, b) > 0 OR minus(b, a) > 0", "SELECT 1 FROM t JOIN u ON minus(t.a, u.b) = 0",
+                    "SELECT 1 FROM minus(a, b) JOIN minus(c, d) ON 1 = 1")) {
+                assertTrue(invokeIsInlineQueryForDialect(PSC, query), query);
+            }
+
+            for (final String query : List.of("(SELECT 1 FROM t) UNION DISTINCT (SELECT 2 FROM u)", "(SELECT 1 FROM t) INTERSECT (SELECT 2 FROM u)",
+                    "(SELECT 1 FROM t) EXCEPT (SELECT 2 FROM u)", "(SELECT 1 FROM t) MINUS (SELECT 2 FROM u)", "(SELECT 1 FROM t) UNION ((SELECT 2 FROM u))",
+                    "(SELECT 1 FROM t) UNION (VALUES (2))", "(SELECT 1 FROM t) LIMIT 5", "(SELECT 1 FROM t) OFFSET 1",
+                    "(SELECT 1 FROM t) FETCH FIRST 1 ROWS ONLY", "(SELECT 1 FROM t) FOR UPDATE")) {
+                assertTrue(invokeIsInlineQueryForDialect(PSC, query), query);
+            }
+        }
+
+        @Test
+        void testSetOperationIsolationCoversAllCriteriaAndClauseOperators() {
+            final SubQuery criteriaLimitOnly = Filters.subQuery("u", List.of("id"), Criteria.builder().limit(5).build());
+            final SubQuery criteriaSetOpOnly = Filters.subQuery("u", List.of("id"), Criteria.builder().union(Filters.subQuery("SELECT id FROM v")).build());
+            final SubQuery criteriaWhereOnly = Filters.subQuery("u", List.of("id"), Criteria.builder().where(Filters.eq("active", 1)).build());
+            final SubQuery orderByClause = Filters.subQuery("u", List.of("id"), Filters.orderBy("id"));
+            final SubQuery limitClause = Filters.subQuery("u", List.of("id"), Filters.limit(5));
+            final SubQuery unionClause = Filters.subQuery("u", List.of("id"), Filters.union(Filters.subQuery("SELECT id FROM v")));
+            final SubQuery whereClause = Filters.subQuery("u", List.of("id"), Filters.where(Filters.eq("active", 1)));
+
+            for (final SubQuery rejected : List.of(criteriaLimitOnly, criteriaSetOpOnly, orderByClause, limitClause, unionClause)) {
+                final SqlBuilder builder = PSC.select("id").from("t");
+                try {
+                    assertThrows(IllegalArgumentException.class, () -> builder.append(Filters.union(rejected)));
+                } finally {
+                    builder.releaseResources();
+                }
+            }
+
+            assertSql("SELECT id FROM t UNION SELECT id FROM u WHERE active = ?", List.of(1),
+                    PSC.select("id").from("t").append(Filters.union(criteriaWhereOnly)).build());
+            assertSql("SELECT id FROM t UNION SELECT id FROM u WHERE active = ?", List.of(1),
+                    PSC.select("id").from("t").append(Filters.union(whereClause)).build());
+        }
+
+        @Test
+        void testInlineQueryDialectPrefixCustomTokenAndExceptBranches() throws Exception {
+            assertTrue(invokeIsInlineQueryForDialect(PSC, "select 1 from t"));
+            assertTrue(invokeIsInlineQueryForDialect(PSC, "-- lead\nSELECT 1 FROM t"));
+            assertTrue(invokeIsInlineQueryForDialect(PSC, "/* lead */ SELECT 1 FROM t"));
+            assertTrue(invokeIsInlineQueryForDialect(PSC, "# lead\nSELECT 1 FROM t"));
+            assertTrue(invokeIsInlineQueryForDialect(PSC, "SELECT a$b FROM t"));
+            assertTrue(invokeIsInlineQueryForDialect(PSC, "(SELECT 1 FROM t) UNION ALL (TABLE u)"));
+            assertTrue(invokeIsInlineQueryForDialect(PSC, "(SELECT 1 FROM t) UNION (WITH x AS (SELECT 1) SELECT * FROM x)"));
+            assertFalse(invokeIsInlineQueryForDialect(PSC, "SELECT (a, b) EXCEPT (b) FROM t"));
+            assertFalse(invokeIsInlineQueryForDialect(PSC, "SELECT a EXCEPT (b) FROM t"));
+            assertTrue(invokeIsInlineQueryForDialect(PSC, "(SELECT 1 FROM t) UNION "));
+
+            // Custom '#' token inside a SubQuerySnapshot passes evaluateSelectOperand with non-null tokens index.
+            final Dsl hashTokenDsl = Dsl.forDialect(NSC.sqlDialect().toBuilder().namedParameterHandler((sb, name) -> sb.append('#').append(name)).build());
+            final SubQuery hashSub = hashTokenDsl.select("id").from("u").where(Filters.eq("id", 2)).toSubQuery();
+            assertSql("SELECT id FROM t WHERE id = #id UNION SELECT id FROM u WHERE id = #id_2\n", List.of(1, 2),
+                    hashTokenDsl.select("id").from("t").where(Filters.eq("id", 1)).append(Filters.union(hashSub)).build());
         }
     }
 
@@ -1231,6 +1415,144 @@ class QueryBuilderCompositionAndSubqueryTest extends TestBase {
                     parent.union(child).build());
             assertEquals(List.of("a_3", "a_2", "a_2_2"), calls);
         }
+
+        @Test
+        void testChildWithGeneratedNamesButEmptyOccurrencesReturnsUnchangedSql() {
+            final SqlBuilder child = new SqlBuilder(NSC.sqlDialect()) {
+            };
+            child._op = OperationType.QUERY;
+            child._propOrColumnNames = List.of("id");
+            child.from("u");
+            child._generatedNamedParameterNames = new HashSet<>(Set.of("orphan"));
+            final SubQuery sub = child.toSubQuery();
+
+            assertSql("SELECT id FROM t WHERE EXISTS (SELECT id FROM u)", List.of(), NSC.select("id").from("t").where(Filters.exists(sub)).build());
+        }
+
+        @Test
+        void testParameterizedChildWithRecordedOccurrencesReturnsUnchangedSql() {
+            final SqlBuilder child = new SqlBuilder(PSC.sqlDialect()) {
+            };
+            child._op = OperationType.QUERY;
+            child._propOrColumnNames = List.of("id");
+            child.from("u");
+            assertEquals("id", child.nextNamedParameterName("id"));
+            final SubQuery sub = child.toSubQuery();
+
+            assertSql("SELECT id FROM t WHERE EXISTS (SELECT id FROM u)", List.of(), PSC.select("id").from("t").where(Filters.exists(sub)).build());
+        }
+
+        @Test
+        void testCustomNamedParameterHandlerChainedRenameReturningToOriginalTokenSkipsRewrite() {
+            final Dsl parentDsl = Dsl
+                    .forDialect(NSC.sqlDialect().toBuilder().namedParameterHandler((sb, name) -> sb.append("x_2_2".equals(name) ? ":x" : "@" + name)).build());
+            final SqlBuilder parent = new SqlBuilder(parentDsl.sqlDialect()) {
+            };
+            parent._op = OperationType.QUERY;
+            parent._propOrColumnNames = List.of("id");
+            parent.from("t").where(Filters.eq("x", 10));
+            parent._namedParameterNameOccurrences.put("x_2", 1);
+
+            final SqlBuilder child = NSC.select("id").from("u").where(Filters.and(Filters.eq("x", 1), Filters.eq("x", 2), Filters.eq("x_2", 3)));
+            assertSql("SELECT id FROM t WHERE x = @x UNION SELECT id FROM u WHERE (x = :x) AND (x = @x_3) AND (x_2 = @x_2_3)", List.of(10, 1, 2, 3),
+                    parent.union(child).build());
+        }
+
+        @Test
+        void testSubscriptOffsetAdvancesPastSkippedLineCommentSubscriptDuringRename() {
+            final SqlBuilder child = NSC.select("id").from("u").where(Filters.eq("id", 2)).append("-- c\r AND arr[1] = 1\n AND arr[2] = 2");
+            final SqlBuilder parent = NSC.select("id").from("t").where(Filters.eq("id", 1));
+            assertSql("SELECT id FROM t WHERE id = :id UNION SELECT id FROM u WHERE id = :id_2 -- c\r AND arr[1] = 1\n AND arr[2] = 2", List.of(1, 2),
+                    parent.union(child).build());
+        }
+
+        @Test
+        void testCustomTokenIndexHandlesBroadFirstCharacterSetAndSharedPrefixes() {
+            final List<String> names = List.of("a", "b", "c", "d", "e", "f", "g", "h", "i", "i_sub");
+            final Dsl customChildDsl = Dsl.forDialect(NSC.sqlDialect().toBuilder().namedParameterHandler((sb, name) -> sb.append(name + "_tok")).build());
+            final Dsl customParentDsl = Dsl.forDialect(NSC.sqlDialect().toBuilder().namedParameterHandler((sb, name) -> sb.append("@" + name)).build());
+
+            final List<Condition> parentConds = new ArrayList<>();
+            final List<Condition> childConds = new ArrayList<>();
+            for (int idx = 0; idx < names.size(); idx++) {
+                parentConds.add(Filters.eq(names.get(idx), idx));
+                childConds.add(Filters.eq(names.get(idx), idx + 100));
+            }
+            final SqlBuilder child = customChildDsl.select("id").from("u").where(Filters.and(childConds));
+            final SP result = customParentDsl.select("id").from("t").where(Filters.and(parentConds)).union(child).build();
+            assertEquals(20, result.parameters().size());
+            assertTrue(result.query().contains("@i_2") && result.query().contains("@i_sub_2"), result.query());
+        }
+
+        @Test
+        void testIbatisAndNamedChildPlaceholderRewriteEdgeCases() {
+            // IBATIS_SQL child with '##{id}', ':', '#', '#{id#x}', '#{a\nb}', '#{a\rb}', '#{p#{id}', and trailing '#{' during collision rename.
+            final SqlBuilder ibatisChild = new SqlBuilder(MSC.sqlDialect()) {
+            };
+            ibatisChild._op = OperationType.QUERY;
+            ibatisChild._propOrColumnNames = List.of("id");
+            ibatisChild.from("u").where(Filters.eq("id", 2));
+            ibatisChild._sb.append(" AND a::int = 1 AND b = ##{id} AND c = #{id#x} AND d = #{a\nb} AND e = #{a\rb} AND f = #{p#{id}");
+            final SP ibatisResult = MSC.select("id").from("t").where(Filters.eq("id", 1)).union(ibatisChild).build();
+            assertEquals(List.of(1, 2), ibatisResult.parameters());
+            assertTrue(ibatisResult.query().contains("id = #{id_2}") && ibatisResult.query().contains("##{id_2}"), ibatisResult.query());
+
+            final SqlBuilder trailingUnclosed = MSC.select("id").from("u").where(Filters.eq("id", 2)).append("AND x = #{");
+            final SP trailingResult = MSC.select("id").from("t").where(Filters.eq("id", 1)).union(trailingUnclosed).build();
+            assertTrue(trailingResult.query().contains("id = #{id_2}"), trailingResult.query());
+
+            // PostgreSQL legacy hash-comment fallback when child SQL ends in a PostgreSQL quote.
+            final Dsl pgNamed = dialect(NSC, "PostgreSQL");
+            final SqlBuilder pgLegacy = pgNamed.select("id").from("u").where(Filters.eq("id", 2)).append("AND t #it's\n AND k = 1");
+            assertSql("SELECT id FROM t WHERE id = :id UNION SELECT id FROM u WHERE id = :id_2 AND t #it's\n AND k = 1", List.of(1, 2),
+                    pgNamed.select("id").from("t").where(Filters.eq("id", 1)).union(pgLegacy).build());
+
+            // Custom-only rename (byName is empty) where child SQL also contains a ':' character and triggers multi-reading DEFAULT scan.
+            final Dsl customAt = Dsl.forDialect(NSC.sqlDialect().toBuilder().namedParameterHandler((sb, name) -> sb.append('@').append(name)).build());
+            final SqlBuilder customChild = customAt.select("id").from("u").where(Filters.eq("id", 2)).append("AND a = 'C:\\' AND b::int = 1");
+            assertSql("SELECT id FROM t WHERE id = @id UNION SELECT id FROM u WHERE id = @id_2 AND a = 'C:\\' AND b::int = 1", List.of(1, 2),
+                    customAt.select("id").from("t").where(Filters.eq("id", 1)).union(customChild).build());
+        }
+
+        @Test
+        void testSeedStructuredAndDirectNamedParameterStateEdgeCases() {
+            // Parent with only _generatedNamedParameterNames (empty occurrences) and parent with only _renderedNamedParameterTokens.
+            final SqlBuilder namesOnly = new SqlBuilder(NSC.sqlDialect()) {
+            };
+            final SqlBuilder tokensOnly = new SqlBuilder(NSC.sqlDialect()) {
+            };
+            final SqlBuilder target = new SqlBuilder(NSC.sqlDialect()) {
+            };
+            final SqlBuilder seededChild = new SqlBuilder(NSC.sqlDialect()) {
+            };
+            final SqlBuilder customParent = new SqlBuilder(
+                    NSC.sqlDialect().toBuilder().namedParameterHandler((sb, name) -> sb.append('@').append(name)).build()) {
+            };
+            try {
+                namesOnly._generatedNamedParameterNames = new HashSet<>(Set.of("onlyName"));
+                namesOnly.seedNamedParameterOccurrences(target);
+                assertTrue(target._generatedNamedParameterNames.contains("onlyName"));
+
+                tokensOnly._renderedNamedParameterTokens = new LinkedHashMap<>(Map.of("tok", "@tok"));
+                tokensOnly.seedNamedParameterOccurrences(target);
+                assertEquals("@tok", target._renderedNamedParameterTokens.get("tok"));
+
+                // seedStructuredNamedParameterOccurrences falls back when child already has state or parent has custom handler.
+                seededChild._generatedNamedParameterNames = new HashSet<>(Set.of("pre"));
+                namesOnly.seedStructuredNamedParameterOccurrences(seededChild);
+                assertTrue(seededChild._generatedNamedParameterNames.contains("onlyName"));
+
+                customParent.nextNamedParameterName("p");
+                customParent.seedStructuredNamedParameterOccurrences(target);
+                assertEquals(1, target._namedParameterNameOccurrences.get("p"));
+            } finally {
+                namesOnly.releaseResources();
+                tokensOnly.releaseResources();
+                target.releaseResources();
+                seededChild.releaseResources();
+                customParent.releaseResources();
+            }
+        }
     }
 
     @Nested
@@ -1392,6 +1714,97 @@ class QueryBuilderCompositionAndSubqueryTest extends TestBase {
             assertEquals("SELECT id FROM orders WHERE id IN (" + "?, ".repeat(1000) + "NULL" + ", ?".repeat(1001) + ")", result.query());
             values.remove(1000);
             assertEquals(values, result.parameters());
+        }
+
+        @Test
+        void testRawSubQueryPlaceholderRewritingCoversSpacingNegativeLiteralsAndOpenMyBatisMarker() {
+            assertSql("SELECT id FROM t WHERE EXISTS (  SELECT id FROM u WHERE a=:param AND b=:param_2 AND c=:param_3)", List.of(1, 2, 3),
+                    NSC.select("id").from("t").where(Filters.exists(new SubQuery("  SELECT id FROM u WHERE a=? AND b=?AND c=?", List.of(1, 2, 3)))).build());
+            assertSql("SELECT id FROM t WHERE EXISTS (SELECT id FROM u WHERE x$ :param=1 AND arr[1: :param_2] = 2)", List.of(1, 2),
+                    NSC.select("id").from("t").where(Filters.exists(new SubQuery("SELECT id FROM u WHERE x$?=1 AND arr[1:?] = 2", List.of(1, 2)))).build());
+            assertSql("SELECT id FROM t WHERE EXISTS (SELECT id FROM u WHERE a = - -5)", List.of(),
+                    Dsl.SCSB.select("id").from("t").where(Filters.exists(new SubQuery("SELECT id FROM u WHERE a = -?", List.of(-5)))).build());
+
+            // MySQL RAW_SQL literal doubles backslashes in strings while leaving numbers and booleans unquoted.
+            assertSql("SELECT id FROM t WHERE (p = 'C:\\\\dir') AND (n = 42) AND (b = true)", List.of(),
+                    dialect(Dsl.SCSB, "MySQL").select("id")
+                            .from("t")
+                            .where(Filters.and(Filters.eq("p", "C:\\dir"), Filters.eq("n", 42), Filters.eq("b", true)))
+                            .build());
+
+            // RAW_SQL value containing '}' cannot close an unclosed '#{' inside the subquery or in the parent SQL.
+            final SqlBuilder subOpen = Dsl.SCSB.select("id").from("t");
+            try {
+                assertThrows(IllegalArgumentException.class,
+                        () -> subOpen.where(Filters.exists(new SubQuery("SELECT '#{open' FROM u WHERE a = ?", List.of("}")))));
+            } finally {
+                subOpen.releaseResources();
+            }
+            final SqlBuilder parentOpen = Dsl.SCSB.select("'#{open' AS label").from("t");
+            try {
+                assertThrows(IllegalArgumentException.class,
+                        () -> parentOpen.where(Filters.exists(new SubQuery("SELECT id FROM u WHERE a = ?", List.of("}")))));
+            } finally {
+                parentOpen.releaseResources();
+            }
+        }
+
+        @Test
+        void testJournalConversionGrowsReplacedAliasMapsAcrossNestedCheckpoints() throws ReflectiveOperationException {
+            final Method mutateAtomically = AbstractQueryBuilder.class.getDeclaredMethod("mutateAtomically", boolean.class, Runnable.class);
+            mutateAtomically.setAccessible(true);
+
+            final SqlBuilder builder = PSC.select("id").from(Account.class, "a");
+            final SqlBuilder donor = PSC.select("id").from("u");
+            try {
+                builder.nextNamedParameterName("seed");
+                final Map<String, Map<String, QueryUtil.ColumnInfo>> originalAliases = builder._aliasPropColumnNameMap;
+                final Map<String, Map<String, QueryUtil.ColumnInfo>> map1 = new LinkedHashMap<>(originalAliases);
+                final Map<String, Map<String, QueryUtil.ColumnInfo>> map2 = new LinkedHashMap<>(originalAliases);
+                final Map<String, Map<String, QueryUtil.ColumnInfo>> map3 = new LinkedHashMap<>(originalAliases);
+                final Map<String, Map<String, QueryUtil.ColumnInfo>> map4 = new LinkedHashMap<>(originalAliases);
+
+                final Runnable level4 = () -> {
+                    builder._aliasPropColumnNameMap = map4;
+                    builder.adoptNamedParameterOccurrences(donor);
+                    throw new IllegalStateException("rollback");
+                };
+                final Runnable level3 = () -> {
+                    builder._aliasPropColumnNameMap = map3;
+                    invokeMutate(mutateAtomically, builder, level4);
+                };
+                final Runnable level2Duplicate = () -> {
+                    builder._aliasPropColumnNameMap = map1;
+                    invokeMutate(mutateAtomically, builder, level3);
+                };
+                final Runnable level1 = () -> {
+                    builder._aliasPropColumnNameMap = map2;
+                    invokeMutate(mutateAtomically, builder, level2Duplicate);
+                };
+                final Runnable level0 = () -> {
+                    builder._aliasPropColumnNameMap = map1;
+                    invokeMutate(mutateAtomically, builder, level1);
+                };
+
+                assertThrows(IllegalStateException.class, () -> invokeMutate(mutateAtomically, builder, level0));
+                assertEquals(originalAliases, builder._aliasPropColumnNameMap);
+                assertSql("SELECT a.id AS \"id\" FROM account a", List.of(), builder.build());
+            } finally {
+                donor.releaseResources();
+            }
+        }
+
+        private void invokeMutate(final Method mutateAtomically, final SqlBuilder builder, final Runnable action) {
+            try {
+                mutateAtomically.invoke(builder, false, action);
+            } catch (final InvocationTargetException e) {
+                if (e.getCause() instanceof final RuntimeException runtimeException) {
+                    throw runtimeException;
+                }
+                throw new AssertionError(e.getCause());
+            } catch (final ReflectiveOperationException e) {
+                throw new AssertionError(e);
+            }
         }
     }
 

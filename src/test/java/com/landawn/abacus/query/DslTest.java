@@ -379,6 +379,22 @@ class DslTest extends TestBase {
             }
             assertEquals("SELECT id AS \" name \" FROM t", PSC.select(Map.of("id", " name ")).from("t").build().query());
         }
+
+        @Test
+        void testSelectHugeProjectionExceedingIntMaxCapacitySkipsEnsureCapacity() {
+            final String longColumn = "a".repeat(1_000_000);
+            final String[] columns = new String[2_000];
+            Arrays.fill(columns, longColumn);
+            final SqlBuilder builder = PSC.select(columns);
+            try {
+                assertNotNull(builder._sb);
+                assertEquals(columns.length, builder._propOrColumnNames.size());
+                assertTrue(builder._sb.capacity() <= QueryUtil.MAX_SQL_BUFFER_CAPACITY);
+            } finally {
+                builder.releaseResources();
+            }
+            assertNull(builder._sb);
+        }
     }
 
     @Nested
@@ -737,6 +753,15 @@ class DslTest extends TestBase {
             }
 
             assertEquals("SELECT id FROM account", PSC.select("id").from("account").build().query());
+        }
+
+        @Test
+        void testReleaseFailedBuilderSuppressesCleanupFailureOnOriginalThrowable() {
+            final IllegalStateException originalFailure = new IllegalStateException("setup failed");
+            Dsl.releaseFailedBuilder(null, originalFailure);
+
+            assertEquals(1, originalFailure.getSuppressed().length);
+            assertTrue(originalFailure.getSuppressed()[0] instanceof NullPointerException);
         }
     }
 

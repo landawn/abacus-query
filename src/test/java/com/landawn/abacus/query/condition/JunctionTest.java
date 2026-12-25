@@ -592,6 +592,38 @@ public class JunctionTest extends TestBase {
 
             assertThrows(UnsupportedOperationException.class, () -> conditions.add(Filters.eq("test", "value")));
         }
+
+        @Test
+        void testHasValidatedOperandsAndDeserializedAppendedOperandsFlattening() throws Exception {
+            // Even if setOperandsValidated() is called on a custom Junction subclass, hasValidatedOperands() stays false.
+            final Junction custom = new Junction(Operator.AND, Filters.eq("a", 1)) {
+            };
+            custom.setOperandsValidated();
+            assertFalse(custom.hasValidatedOperands());
+
+            // A deserialized AppendedOperands (last == null) at the base of nested AppendedOperands links flattens cleanly.
+            final Class<?> appendedClass = Class.forName("com.landawn.abacus.query.condition.Junction$AppendedOperands");
+            final var noArgCtor = appendedClass.getDeclaredConstructor();
+            noArgCtor.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            final List<Condition> deserializedBase = (List<Condition>) noArgCtor.newInstance();
+            final Condition first = Filters.eq("a", 1);
+            final Condition second = Filters.eq("b", 2);
+            final Condition third = Filters.eq("c", 3);
+            deserializedBase.add(first);
+
+            final var pairCtor = appendedClass.getDeclaredConstructor(List.class, Condition.class);
+            pairCtor.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            final List<Condition> mid = (List<Condition>) pairCtor.newInstance(deserializedBase, second);
+            @SuppressWarnings("unchecked")
+            final List<Condition> outer = (List<Condition>) pairCtor.newInstance(mid, third);
+
+            assertEquals(3, outer.size());
+            assertEquals(first, outer.get(0));
+            assertEquals(second, outer.get(1));
+            assertEquals(third, outer.get(2));
+        }
     }
 
     @Nested
@@ -1289,6 +1321,56 @@ public class JunctionTest extends TestBase {
             assertEquals(left.hashCode(), right.hashCode());
             assertTrue(value.comparisons > 0 && value.comparisons <= 12, "leaf comparisons: " + value.comparisons);
             assertTrue(value.hashes > 0 && value.hashes <= 12, "leaf hashes: " + value.hashes);
+        }
+
+        @Test
+        void testEqualsAndHashCodeWithCustomJunctionSiblingsNullRightAndNestedMismatches() {
+            // Custom Junction subclass sibling exercises sibling instanceof Junction && !isStandardJunction(sibling).
+            final Junction customSibling = new Junction(Operator.OR, Filters.eq("b", 2)) {
+            };
+            final And withCustomSibling1 = new And(new Or(Filters.eq("a", 1)), customSibling);
+            final And withCustomSibling2 = new And(new Or(Filters.eq("a", 1)), customSibling);
+            assertEquals(withCustomSibling1, withCustomSibling2);
+            assertEquals(withCustomSibling1.hashCode(), withCustomSibling2.hashCode());
+
+            // Nested standard Junctions of the same class with different operators or different sizes.
+            assertNotEquals(new And(new Junction(Operator.AND, Filters.eq("a", 1))), new And(new Junction(Operator.OR, Filters.eq("a", 1))));
+            assertNotEquals(new And(new Junction(Operator.AND, Filters.eq("a", 1))),
+                    new And(new Junction(Operator.AND, Filters.eq("a", 1), Filters.eq("b", 2))));
+
+            // Custom Junction subclass exposing a null child on the right exercises b == null in equals().
+            final class CustomConditionsJunction extends Junction {
+                private final List<Condition> exposed;
+
+                CustomConditionsJunction(final List<Condition> exposed) {
+                    super(Operator.AND, Filters.eq("placeholder", 1));
+                    this.exposed = exposed;
+                }
+
+                @Override
+                public ImmutableList<Condition> conditions() {
+                    return ImmutableList.wrap(exposed);
+                }
+            }
+            final CustomConditionsJunction leftWithNested = new CustomConditionsJunction(List.of(new Or(Filters.eq("a", 1))));
+            final CustomConditionsJunction rightWithNull = new CustomConditionsJunction(Collections.singletonList(null));
+            assertNotEquals(leftWithNested, rightWithNull);
+
+            // Many nested standard Junction children exercise HashSet<Comparison> bucket collisions in equals()
+            // for both left != pair.left and (left == pair.left && right != pair.right).
+            final List<Condition> distinctLeft = new ArrayList<>();
+            final List<Condition> distinctRight = new ArrayList<>();
+            final List<Condition> sharedLeft = new ArrayList<>();
+            final List<Condition> distinctRightForShared = new ArrayList<>();
+            final Or shared = new Or(Filters.eq("k", 0));
+            for (int i = 0; i < 40; i++) {
+                distinctLeft.add(new Or(Filters.eq("k", i)));
+                distinctRight.add(new Or(Filters.eq("k", i)));
+                sharedLeft.add(shared);
+                distinctRightForShared.add(new Or(Filters.eq("k", 0)));
+            }
+            assertEquals(new And(distinctLeft), new And(distinctRight));
+            assertEquals(new And(sharedLeft), new And(distinctRightForShared));
         }
     }
 

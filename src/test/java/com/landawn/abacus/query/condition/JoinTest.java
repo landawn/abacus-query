@@ -1222,6 +1222,94 @@ public class JoinTest extends TestBase {
 
             // Legitimate SQL Server bracket alias containing ON stays accepted.
             assertDoesNotThrow(() -> new CrossJoin("(SELECT 1) [a ON 1=1]"));
+
+            // Array-subscript reading combined with disabled escape strings / non-Oracle q'...' (hits array-subscript retry arms L417, L422-425).
+            assertThrows(IllegalArgumentException.class, () -> new CrossJoin("(SELECT arr[']'], E'\\') session ON 1=1"));
+            assertDoesNotThrow(() -> new CrossJoin("(SELECT arr[']'], E'\\') session"));
+            assertThrows(IllegalArgumentException.class, () -> new CrossJoin("(SELECT arr[']('], E'\\'', Q'!a') session ON 1=1"));
+            assertDoesNotThrow(() -> new CrossJoin("(SELECT arr[']'], E'\\'', Q'!a') session"));
+            assertDoesNotThrow(() -> new CrossJoin("(SELECT q'!a!') session"));
+            assertDoesNotThrow(() -> new CrossJoin("(SELECT 'a\\') session"));
+
+            // CockroachDB array-subscript reading with b'...' / B'...' byte strings (L462/L464), leading quote (quoteIndex == 0),
+            // quoteIndex == 1, and non-standalone prefix (ab'...').
+            assertThrows(IllegalArgumentException.class, () -> new CrossJoin("(SELECT arr[']('], b'\\'') session ON 1=1"));
+            assertDoesNotThrow(() -> new CrossJoin("(SELECT arr[']'], B'\\'', ab'ok', x'ok') session"));
+            assertDoesNotThrow(() -> new CrossJoin("(SELECT b'\\'') session"));
+            assertDoesNotThrow(() -> new CrossJoin("'a' (SELECT b'\\'') session"));
+            assertDoesNotThrow(() -> new CrossJoin("b'\\'' (SELECT 1) session"));
+
+            // Nested block comment that is unclosed under nested-comment dialects is rejected upfront by entity validation.
+            assertThrows(IllegalArgumentException.class, () -> new CrossJoin("(SELECT /* /* */ 1) session"));
+
+            // BigQuery unclosed backslash-escaped quote beside triple-quoted literal, plus backslash + hash / compact-dash triggers.
+            assertDoesNotThrow(() -> new CrossJoin("(SELECT '''ok''', 'a\\') session"));
+            assertDoesNotThrow(() -> new CrossJoin("(SELECT 'a\\', 1 # c\n) session"));
+            assertDoesNotThrow(() -> new CrossJoin("(SELECT 'a\\', 1 --x\n) session"));
+
+            // Hash comment terminated by lone CR (both exposing and not exposing a top-level connector).
+            assertThrows(IllegalArgumentException.class, () -> new CrossJoin("(SELECT 1 # c\r) session ON 1=1"));
+            assertDoesNotThrow(() -> new CrossJoin("(SELECT 1 # c\r) session"));
+
+            // Double-quoted identifier under disabled escape strings, nested arrays, BigQuery array literal,
+            // trailing punctuation ('-', '/', ']', ')'), and unbalanced trailing array bracket after ON.
+            assertDoesNotThrow(() -> new CrossJoin("(SELECT \"col\", E'\\') session"));
+            assertDoesNotThrow(() -> new CrossJoin("(SELECT ARRAY[ARRAY[1]]) session"));
+            assertDoesNotThrow(() -> new CrossJoin("(SELECT '''x''', [1, 2]) session"));
+            assertDoesNotThrow(() -> new CrossJoin("(SELECT 1 - 2) session-"));
+            assertDoesNotThrow(() -> new CrossJoin("(SELECT 4 / 2, $$a$$) session/"));
+            assertDoesNotThrow(() -> new CrossJoin("(SELECT 1) session]"));
+            assertDoesNotThrow(() -> new CrossJoin("session)"));
+            assertDoesNotThrow(() -> new CrossJoin("(SELECT arr[']']) session ON arr[1"));
+
+            // Hash-prefixed operators/markers/identifiers, keyword-boundary code points, and ON at end or glued to # comment / marker.
+            assertDoesNotThrow(() -> new CrossJoin("(SELECT #{id}, a #> b, a #- b, #tmp) session"));
+            assertDoesNotThrow(() -> new CrossJoin("(SELECT 1) session $ON #ON ON$"));
+            assertThrows(IllegalArgumentException.class, () -> new CrossJoin("(SELECT 1) session ON"));
+            assertThrows(IllegalArgumentException.class, () -> new CrossJoin("(SELECT 1) session ON#c\n 1=1"));
+            assertThrows(IllegalArgumentException.class, () -> new CrossJoin("(SELECT 1) session ON#{id}"));
+            assertThrows(IllegalArgumentException.class, () -> new CrossJoin("(SELECT 1 --x )\n session ON#{id}"));
+            assertThrows(IllegalArgumentException.class, () -> new CrossJoin("(SELECT 1) session ON\u0007"));
+        }
+
+        @Test
+        void testSnapshotForRenderingAndNullJoinEntitiesOverride() {
+            // Exercise snapshotForRendering with non-null prepare on CROSS JOIN (null condition),
+            // validated USING, and ON join.
+            final Join cross = new CrossJoin("orders");
+            assertSame(cross, cross.snapshotForRendering(s -> s));
+            final Join usingJoin = new InnerJoin("orders", new Using("id"));
+            assertSame(usingJoin, usingJoin.snapshotForRendering(s -> s));
+            final Join onJoin = new InnerJoin("orders", ON_AB);
+            assertSame(onJoin, onJoin.snapshotForRendering(s -> s));
+
+            // Subclass overriding joinEntities() to return null exercises null-entities branches in toSql, hashCode, equals.
+            class NullEntitiesJoin extends Join {
+                private final List<String> overrideEntities;
+
+                NullEntitiesJoin(final List<String> overrideEntities) {
+                    super(Operator.CROSS_JOIN, "orders", null);
+                    this.overrideEntities = overrideEntities;
+                }
+
+                @Override
+                public com.landawn.abacus.util.ImmutableList<String> joinEntities() {
+                    return overrideEntities == null ? null : com.landawn.abacus.util.ImmutableList.wrap(overrideEntities);
+                }
+            }
+
+            final NullEntitiesJoin nullEntities1 = new NullEntitiesJoin(null);
+            final NullEntitiesJoin nullEntities2 = new NullEntitiesJoin(null);
+            final NullEntitiesJoin emptyEntities = new NullEntitiesJoin(List.of());
+            final NullEntitiesJoin nonEmptyEntities = new NullEntitiesJoin(List.of("orders"));
+
+            assertEquals("CROSS JOIN", nullEntities1.toSql(NamingPolicy.NO_CHANGE));
+            assertEquals(nullEntities1.hashCode(), nullEntities2.hashCode());
+            assertEquals(nullEntities1.hashCode(), emptyEntities.hashCode());
+            assertEquals(nullEntities1, nullEntities2);
+            assertEquals(nullEntities1, emptyEntities);
+            assertNotEquals(nullEntities1, nonEmptyEntities);
+            assertNotEquals(nonEmptyEntities, nullEntities1);
         }
 
         @Test

@@ -1089,6 +1089,68 @@ public class SqlExpressionTest extends TestBase {
             // Matches the grouping of a built-in predicate operand.
             assertEquals("a = (x = 1)", SqlExpression.equal("a", Filters.eq("x", 1)));
         }
+
+        @Test
+        void testSubclassedStandardRenderersAndCustomOnUsingOperatorInRenderOperand() {
+            // Subclasses inheriting built-in toSql(NamingPolicy) exercise every arm of STANDARD_OPERAND_RENDERER.
+            final Binary subBinary = new Binary("x", Operator.EQUAL, 1) {
+            };
+            final Between subBetween = new Between("x", 1, 2) {
+            };
+            final In subIn = new In("x", List.of(1, 2)) {
+            };
+            final InSubQuery subInSubQuery = new InSubQuery("x", Filters.subQuery("SELECT id FROM t")) {
+            };
+            final Not subNot = new Not(Filters.eq("x", 1)) {
+            };
+            final And subJunction = new And(Filters.eq("x", 1)) {
+            };
+            final Cell subCell = new Cell(Operator.EQUAL, Filters.eq("x", 1)) {
+            };
+            final ComposableCell subComposableCell = new ComposableCell(Operator.EQUAL, Filters.eq("x", 1)) {
+            };
+
+            assertEquals("a = (x = 1)", SqlExpression.equal("a", subBinary));
+            assertEquals("a = (x BETWEEN 1 AND 2)", SqlExpression.equal("a", subBetween));
+            assertEquals("a = (x IN (1, 2))", SqlExpression.equal("a", subIn));
+            assertEquals("a = (x IN (SELECT id FROM t))", SqlExpression.equal("a", subInSubQuery));
+            assertEquals("a = (NOT (x = 1))", SqlExpression.equal("a", subNot));
+            assertEquals("a = (((x = 1)))", SqlExpression.equal("a", subJunction));
+            assertEquals("a = (= x = 1)", SqlExpression.equal("a", subCell));
+            assertEquals("a = (= (x = 1))", SqlExpression.equal("a", subComposableCell));
+
+            // Subclasses overriding toSql(NamingPolicy) bypass standardRenderer even when they extend Not or Junction.
+            final Not customRenderNot = new Not(Filters.eq("x", 1)) {
+                @Override
+                public String toSql(final NamingPolicy namingPolicy) {
+                    return "CUSTOM_NOT";
+                }
+            };
+            final And customRenderJunction = new And(Filters.eq("x", 1)) {
+                @Override
+                public String toSql(final NamingPolicy namingPolicy) {
+                    return "CUSTOM_AND";
+                }
+            };
+            assertEquals("a = (CUSTOM_NOT)", SqlExpression.equal("a", customRenderNot));
+            assertEquals("a = (CUSTOM_AND)", SqlExpression.equal("a", customRenderJunction));
+
+            // A custom Condition reporting ON or USING (without extending On/Using) is rejected as a join connector.
+            for (final Operator joinConnectorOp : List.of(Operator.ON, Operator.USING)) {
+                final Condition fakeConnector = new AbstractCondition(joinConnectorOp) {
+                    @Override
+                    public ImmutableList<Object> parameters() {
+                        return ImmutableList.empty();
+                    }
+
+                    @Override
+                    public String toSql(final NamingPolicy namingPolicy) {
+                        return "a.id = b.id";
+                    }
+                };
+                assertThrows(IllegalArgumentException.class, () -> SqlExpression.equal("a", fakeConnector));
+            }
+        }
     }
 
     @Nested

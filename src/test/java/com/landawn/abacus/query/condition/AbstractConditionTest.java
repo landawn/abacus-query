@@ -408,6 +408,106 @@ public class AbstractConditionTest extends TestBase {
             assertEquals("x = offset + a :: rows", Filters.eq("x", SqlExpression.of("offset + a :: rows")).toSql(NamingPolicy.NO_CHANGE));
             assertEquals("ORDER BY offset + a :: rows", new OrderBy("offset + a :: rows").toSql(NamingPolicy.NO_CHANGE));
         }
+
+        @Test
+        void testCollationSortKeyFollowersAndRejectedKeywords() {
+            // Bare reserved-word sort keys with EOF, comma, quoted/underscore collations, and spaced/glued dots.
+            assertEquals("ORDER BY where", new OrderBy(Filters.expr("where")).toString());
+            assertEquals("ORDER BY where, id", new OrderBy(Filters.expr("where, id")).toString());
+            assertEquals("ORDER BY where COLLATE 'utf8'", new OrderBy(Filters.expr("where COLLATE 'utf8'")).toString());
+            assertEquals("ORDER BY where COLLATE `utf8`", new OrderBy(Filters.expr("where COLLATE `utf8`")).toString());
+            assertEquals("ORDER BY where COLLATE [utf8]", new OrderBy(Filters.expr("where COLLATE [utf8]")).toString());
+            assertEquals("ORDER BY where COLLATE \"utf8\"", new OrderBy(Filters.expr("where COLLATE \"utf8\"")).toString());
+            assertEquals("ORDER BY where COLLATE _my_coll", new OrderBy(Filters.expr("where COLLATE _my_coll")).toString());
+            assertEquals("ORDER BY where COLLATE \"pg_catalog\" . \"default\"",
+                    new OrderBy(Filters.expr("where COLLATE \"pg_catalog\" . \"default\"")).toString());
+            assertEquals("ORDER BY where COLLATE pg_catalog. \"default\"", new OrderBy(Filters.expr("where COLLATE pg_catalog. \"default\"")).toString());
+
+            // Invalid collation names after spaced dot, glued dot, trailing dot, or digit-led token are rejected as clauses.
+            for (final String bad : List.of("where COLLATE 123", "where COLLATE \"pg_catalog\" . ASC", "where COLLATE \"pg_catalog\".ASC",
+                    "where COLLATE pg_catalog. ASC")) {
+                assertThrows(IllegalArgumentException.class, () -> new OrderBy(Filters.expr(bad)), bad);
+            }
+
+            // Every SQL keyword disallowed as a bare collation name is rejected.
+            for (final String kw : List.of("ASC", "DESC", "NULLS", "AND", "OR", "NOT", "IS", "IN", "LIKE", "ILIKE", "BETWEEN", "ISNULL", "NOTNULL", "REGEXP",
+                    "RLIKE", "GLOB", "MATCH", "SIMILAR", "SOUNDS")) {
+                assertThrows(IllegalArgumentException.class, () -> new OrderBy(Filters.expr("where COLLATE " + kw)), kw);
+            }
+        }
+
+        @Test
+        void testClauseDetectionEdgeBranchesForOperatorsSurrogatesAndSetQueries() {
+            // isClause(Condition) and isOnOrUsing(Condition) null / non-clause / clause / connector paths.
+            assertFalse(AbstractCondition.isClause((Condition) null));
+            assertFalse(AbstractCondition.isClause(Filters.eq("a", 1)));
+            assertFalse(AbstractCondition.isClause(Filters.expr("a = 1")));
+            assertTrue(AbstractCondition.isClause(Filters.expr("WHERE a = 1")));
+            assertTrue(AbstractCondition.isClause(Filters.where(Filters.eq("a", 1))));
+            assertFalse(AbstractCondition.isOnOrUsing((Condition) null));
+            assertFalse(AbstractCondition.isOnOrUsing(Filters.eq("a", 1)));
+            assertFalse(AbstractCondition.isOnOrUsing(Filters.expr("a = 1")));
+            assertTrue(AbstractCondition.isOnOrUsing(Filters.on("a.id", "b.id")));
+            assertTrue(AbstractCondition.isOnOrUsing(Filters.expr("ON a.id = b.id")));
+
+            // @@ operator boundaries: non-pagination, EOF right after @@, space after @@, valid pagination variable.
+            assertFalse(AbstractCondition.isClause(Filters.expr("MINUS @@foo")));
+            assertFalse(AbstractCondition.isClause(Filters.expr("LIMIT @@")));
+            assertFalse(AbstractCondition.isClause(Filters.expr("LIMIT @@ 1")));
+            assertTrue(AbstractCondition.isClause(Filters.expr("LIMIT @@ROWCOUNT")));
+
+            // Unpaired UTF-16 surrogates vs valid supplementary letter after ':' following JSON '?'.
+            assertTrue(AbstractCondition.isClause(Filters.expr("offset ? :\uDC00")));
+            assertTrue(AbstractCondition.isClause(Filters.expr("offset ? :\uD800")));
+            assertTrue(AbstractCondition.isClause(Filters.expr("offset ? :\uD800a")));
+            assertFalse(AbstractCondition.isClause(Filters.expr("offset ? :\uD835\uDC00")));
+
+            // FORMAT / SETTINGS followers after pagination '?'.
+            assertFalse(AbstractCondition.isClause(Filters.expr("LIMIT ? FORMAT")));
+            assertFalse(AbstractCondition.isClause(Filters.expr("LIMIT ? FORMAT 123")));
+            assertFalse(AbstractCondition.isClause(Filters.expr("LIMIT ? FORMAT ISNULL")));
+            assertTrue(AbstractCondition.isClause(Filters.expr("LIMIT ? FORMAT JSON")));
+
+            // Scalar expression continuations (COLLATE, AT, DIV, MOD) in SCALAR position.
+            for (final String expr : List.of("offset COLLATE utf8", "offset AT TIME ZONE 'UTC'", "offset DIV 2", "offset MOD 2")) {
+                assertEquals(expr, AbstractCondition.validateScalarExpression(Filters.expr(expr), "v"), expr);
+            }
+
+            // Comma handling in hasClauseOperand for OFFSET, afterValue == false (SCALAR), SORT_KEY bareName vs non-bare, SCALAR PREDICATE.
+            assertFalse(AbstractCondition.isClause(Filters.expr("OFFSET match, 10")));
+            assertEquals("LIMIT + , 10", AbstractCondition.validateScalarExpression(Filters.expr("LIMIT + , 10"), "v"));
+            assertThrows(IllegalArgumentException.class, () -> new OrderBy(Filters.expr("LIMIT match, 10")));
+            assertEquals("ORDER BY LIMIT (1), id", new OrderBy(Filters.expr("LIMIT (1), id")).toString());
+            assertThrows(IllegalArgumentException.class, () -> AbstractCondition.validateScalarExpression(Filters.expr("LIMIT (1), 10"), "v"));
+
+            // expectsOperandAfter branches (TO, non-keyword 2-char word, GLOB, FROM, ILIKE, RLIKE, MATCH, BETWEEN, COLLATE) in SCALAR position.
+            for (final String expr : List.of("OFFSET + a SIMILAR TO rows", "OFFSET + id", "OFFSET + a GLOB rows", "OFFSET + a FROM rows",
+                    "OFFSET + a ILIKE rows", "OFFSET + a RLIKE rows", "OFFSET + a MATCH rows", "OFFSET + a BETWEEN rows AND 1", "OFFSET + a COLLATE rows")) {
+                assertEquals(expr, AbstractCondition.validateScalarExpression(Filters.expr(expr), "v"), expr);
+            }
+
+            // startsSetQuery heads (SELECT, WITH, VALUES, TABLE) in SCALAR position.
+            for (final String expr : List.of("MINUS (SELECT 1)", "MINUS (WITH c AS (SELECT 1) SELECT * FROM c)", "MINUS (VALUES (1))", "MINUS (TABLE t)")) {
+                assertThrows(IllegalArgumentException.class, () -> AbstractCondition.validateScalarExpression(Filters.expr(expr), "v"), expr);
+            }
+
+            // isPredicateOperatorToken negation flips and SIMILAR TO glued/unmatched forms.
+            assertTrue(AbstractCondition.isClause(Filters.expr("offset MATCH LIKE 'a'")));
+            assertTrue(AbstractCondition.isClause(Filters.expr("offset MATCH GLOB'x'")));
+            assertTrue(AbstractCondition.isClause(Filters.expr("offset SIMILAR'x'")));
+            assertTrue(AbstractCondition.isClause(Filters.expr("offset SIMILAR x")));
+            assertFalse(AbstractCondition.isClause(Filters.expr("offset SIMILAR TO 'x'")));
+
+            // Non-tokenizer space checks, normalizeSpacesForTokenChecks no-op path, and control-prefixed non-empty literal.
+            assertFalse(AbstractCondition.containsNonAsciiSpace("\t\n\r\f"));
+            assertTrue(AbstractCondition.containsNonAsciiSpace("\u000B"));
+            assertTrue(AbstractCondition.containsNonAsciiSpace("\u00A0"));
+            assertTrue(AbstractCondition.containsNonAsciiSpace("\u2003"));
+            assertFalse(AbstractCondition.containsNonAsciiSpace("\u00E9"));
+            assertSame("plain ascii", AbstractCondition.normalizeSpacesForTokenChecks("plain ascii"));
+            assertEquals(AbstractCondition.SQL_EXPR_VALID, AbstractCondition.classifyPredicateLiteral("\u0007 a = 1"));
+            assertEquals(AbstractCondition.SQL_EXPR_EMPTY, AbstractCondition.classifyPredicateLiteral("\u0007"));
+        }
     }
 
     @Nested
@@ -659,6 +759,125 @@ public class AbstractConditionTest extends TestBase {
             assertEquals("NOT (active = 1 -- trailing comment\n)", new Not(condition).toString());
             assertEquals("((active = 1 -- trailing comment\n) AND (id = 1))", new And(condition, new Equal("id", 1)).toString());
             assertEquals("score BETWEEN active = 1 -- trailing comment\n AND 10", new Between("score", condition, 10).toString());
+        }
+
+        @Test
+        void testSnapshotPredicateCyclesRebuildsAndDialectPreparerBranches() {
+            final SubQuery sq = Filters.subQuery("SELECT 1");
+
+            // Exact Exists / NotExists and subclasses under capture.
+            assertSame(sq, ((Exists) AbstractCondition.snapshotPredicate(new Exists(sq), "WHERE", null)).condition());
+            assertSame(sq, ((NotExists) AbstractCondition.snapshotPredicate(new NotExists(sq), "WHERE", null)).condition());
+            assertEquals(Exists.class, AbstractCondition.snapshotPredicate(new Exists(sq) {
+            }, "WHERE", null).getClass());
+            assertEquals(NotExists.class, AbstractCondition.snapshotPredicate(new NotExists(sq) {
+            }, "WHERE", null).getClass());
+
+            // Exists cycle detection: sub == current, sub == root, visited.get(sub) == root, and non-cyclic visited node.
+            final Exists selfCycle = new Exists(sq) {
+                @Override
+                public Condition condition() {
+                    return this;
+                }
+            };
+            assertThrows(IllegalArgumentException.class, () -> AbstractCondition.containsNonPredicateComponent(selfCycle));
+
+            final Condition[] rootHolder = new Condition[1];
+            final Exists rootCycle = new Exists(sq) {
+                @Override
+                public Condition condition() {
+                    return rootHolder[0] == null ? sq : rootHolder[0];
+                }
+            };
+            rootHolder[0] = new And(Filters.eq("a", 1), rootCycle);
+            assertThrows(IllegalArgumentException.class, () -> AbstractCondition.containsNonPredicateComponent(rootHolder[0]));
+
+            // Construct And before arming armedMidCycle so construction succeeds and traversal hits visited.get(sub) == root.
+            final Condition[] armedMid = new Condition[1];
+            final Exists armedMidCycle = new Exists(sq) {
+                @Override
+                public Condition condition() {
+                    return armedMid[0] == null ? sq : armedMid[0];
+                }
+            };
+            final Not midNot = new Not(armedMidCycle);
+            final And treeWithMidCycle = new And(Filters.eq("a", 1), midNot);
+            armedMid[0] = midNot;
+            assertThrows(IllegalArgumentException.class, () -> AbstractCondition.containsNonPredicateComponent(treeWithMidCycle));
+
+            final Not finishedSibling = new Not(Filters.eq("b", 2));
+            final Condition[] visitedTarget = { sq };
+            final Exists pointsToVisited = new Exists(sq) {
+                @Override
+                public Condition condition() {
+                    return visitedTarget[0];
+                }
+            };
+            // Nest inside Not under And so visited != null while visited.get(sub) != root.
+            final And treeWithVisitedTarget = new And(Filters.eq("a", 1), new Not(pointsToVisited));
+            visitedTarget[0] = finishedSibling;
+            assertTrue(AbstractCondition.containsNonPredicateComponent(treeWithVisitedTarget));
+
+            // Empty standard vs custom Junction under snapshotPredicate with null and non-null prepare.
+            final And emptyAnd = new And(List.of());
+            assertSame(emptyAnd, AbstractCondition.snapshotPredicate(emptyAnd, "WHERE", null));
+            assertSame(emptyAnd, AbstractCondition.snapshotPredicate(emptyAnd, "WHERE", s -> s));
+            final Junction emptyCustom = new Junction(Operator.OR) {
+            };
+            assertEquals("1 = 0", AbstractCondition.snapshotPredicate(emptyCustom, "WHERE", null).toSql(NamingPolicy.NO_CHANGE));
+
+            // Subclasses overriding operator() exercise non-matching operator arms in PredicateFrame.rebuild.
+            final And andReportingOr = new And(Filters.eq("a", 1)) {
+                @Override
+                public Operator operator() {
+                    return Operator.OR;
+                }
+            };
+            assertEquals(Operator.OR, AbstractCondition.snapshotPredicate(andReportingOr, "WHERE", null).operator());
+            final Or orReportingAnd = new Or(Filters.eq("a", 1)) {
+                @Override
+                public Operator operator() {
+                    return Operator.AND;
+                }
+            };
+            assertEquals(Operator.AND, AbstractCondition.snapshotPredicate(orReportingAnd, "WHERE", null).operator());
+            final Not notReportingNotOp = new Not(Filters.eq("a", 1)) {
+                @Override
+                public Operator operator() {
+                    return Operator.NOT_OP;
+                }
+            };
+            assertEquals(Operator.NOT_OP, AbstractCondition.snapshotPredicate(notReportingNotOp, "WHERE", null).operator());
+
+            // withoutNestedComments with two non-nested block comments (including executable comment preserved by tokenizer) returns original literal unchanged.
+            final String twoSeparateComments = "/* a */ /* b */ x = 1";
+            assertSame(twoSeparateComments, AbstractCondition.withoutNestedComments(twoSeparateComments));
+            final String execAndPlainComments = "/*! a */ /* b */ x = 1";
+            assertSame(execAndPlainComments, AbstractCondition.withoutNestedComments(execAndPlainComments));
+
+            // DialectExpressionPreparer, null literal, executable comment hiding delimiter, and MyBatis marker defects.
+            final AbstractCondition.DialectExpressionPreparer identityDialect = s -> s;
+            assertThrows(IllegalArgumentException.class, () -> AbstractCondition.snapshotPredicate(SqlExpression.of("/* open"), "WHERE", identityDialect));
+            assertThrows(IllegalArgumentException.class, () -> AbstractCondition.snapshotPredicate(SqlExpression.of("/*! ' */"), "WHERE", null));
+            final SqlExpression nullLiteral = new SqlExpression("a = 1") {
+                @Override
+                public String literal() {
+                    return null;
+                }
+            };
+            assertTrue(AbstractCondition.containsNonPredicateComponent(nullLiteral));
+            assertThrows(IllegalArgumentException.class, () -> AbstractCondition.snapshotPredicate(nullLiteral, "WHERE", null));
+            assertThrows(IllegalArgumentException.class, () -> AbstractCondition.snapshotPredicate(SqlExpression.of("WHERE a = #{b}"), "WHERE", null));
+            assertThrows(IllegalArgumentException.class, () -> AbstractCondition.snapshotPredicate(SqlExpression.of("WHERE a = #{b'}"), "WHERE", null));
+            assertThrows(IllegalArgumentException.class,
+                    () -> AbstractCondition.snapshotPredicate(SqlExpression.of("WHERE a = #{b'}"), "WHERE", identityDialect));
+
+            // unterminatedBlockCommentDefect branches (null, safe MyBatis marker, open executable comment, non-matching '!').
+            assertEquals("an unterminated block comment", AbstractCondition.unterminatedBlockCommentDefect(null));
+            assertEquals("an unterminated block comment", AbstractCondition.unterminatedBlockCommentDefect("a = #{b} /* open"));
+            assertEquals("an unterminated block comment", AbstractCondition.unterminatedBlockCommentDefect("/*! open"));
+            assertEquals("an unterminated block comment", AbstractCondition.unterminatedBlockCommentDefect("a != 1"));
+            assertTrue(AbstractCondition.unterminatedBlockCommentDefect("/*! ' */").contains("executable comment"));
         }
     }
 
@@ -1244,6 +1463,45 @@ public class AbstractConditionTest extends TestBase {
             final SubQuery wildcardAfterExtraClose = new SubQuery("t", "a), *", null);
             assertDoesNotThrow(() -> new Equal("id", wildcardAfterExtraClose));
         }
+
+        @Test
+        void testScanProjectionItemsAndWildcardModifierEdgeBranches() {
+            // Unterminated block comment in gap scanned by skipsHashLineWithComma returns false safely (L1719).
+            assertEquals(2, AbstractCondition.scanProjectionItems("a, /* open # x", null));
+            // CR-terminated '#' and '--' comments and EOF '#' comment in skipsHashLineWithComma.
+            assertEquals(2, AbstractCondition.scanProjectionItems("a # c\r\n, b", null));
+            assertEquals(2, AbstractCondition.scanProjectionItems("a, b # c", null));
+            assertEquals(2, AbstractCondition.scanProjectionItems("a -- c\r\n, b # d", null));
+            // Non-marker '#' before '}' inside token, '//' comment without comma, quotes before '$' in same token, backslash before quotes.
+            assertEquals(2, AbstractCondition.scanProjectionItems("#temp, #{x}", null));
+            assertEquals(2, AbstractCondition.scanProjectionItems("a // comment\n, b", null));
+            assertEquals(2, AbstractCondition.scanProjectionItems("a, arr['x', $y]", null));
+            assertEquals(2, AbstractCondition.scanProjectionItems("a, arr[\"x\", $y]", null));
+            assertEquals(2, AbstractCondition.scanProjectionItems("a, arr[`x`, $y]", null));
+            assertEquals(-1, AbstractCondition.scanProjectionItems("a, 'x\\'', b", null));
+            assertEquals(-1, AbstractCondition.scanProjectionItems("a, \"x\\\"\", b", null));
+            assertEquals(-1, AbstractCondition.scanProjectionItems("a, `x\\``, b", null));
+            assertEquals(3, AbstractCondition.scanProjectionItems("a, x\\n, b", null));
+
+            // Wildcard modifiers: DISTINCTROW *, ALL *, * EXCLUDE (various column forms), * EXCEPT col vs * EXCEPT (col),
+            // * REPLACE (expr AS col) after non-null prev token vs multiplication by REPLACE(str, a, b), and comma before/after '*'.
+            for (final String wildcardItem : List.of("DISTINCTROW *", "ALL *", "* EXCLUDE col", "* EXCLUDE _col", "* EXCLUDE \"col\"", "* EXCLUDE `col`",
+                    "* EXCLUDE [col]", "TOP 10 * REPLACE (price + 1 AS price)", "*, id")) {
+                assertDoesNotThrow(() -> new InSubQuery(List.of("a", "b"), new SubQuery("t", List.of(wildcardItem), null)), wildcardItem);
+            }
+            for (final String unsplitWildcard : List.of("a *, id", "id, *")) {
+                final SubQuery customProjection = new SubQuery("SELECT 1") {
+                    @Override
+                    public ImmutableList<String> selectPropNames() {
+                        return ImmutableList.of(unsplitWildcard);
+                    }
+                };
+                assertDoesNotThrow(() -> AbstractCondition.validateSubQuerySelectArity(2, customProjection), unsplitWildcard);
+            }
+            for (final String scalarItem : List.of("price * EXCLUDE AS x", "price * EXCEPT col", "price * REPLACE(name, 'a', 'b')")) {
+                assertThrows(IllegalArgumentException.class, () -> new InSubQuery(List.of("a", "b"), new SubQuery("t", List.of(scalarItem), null)), scalarItem);
+            }
+        }
     }
 
     @Nested
@@ -1761,6 +2019,27 @@ public class AbstractConditionTest extends TestBase {
             assertTrue(appended.isEmpty());
             assertEquals(List.of(), AbstractCondition.snapshotPredicate(subclass, "WHERE", null).parameters());
             assertEquals(List.of(2), AbstractCondition.snapshotPredicate(and, "WHERE", null).parameters());
+
+            // Non-AbstractCondition implementation uses parameters() fallback in appendParametersOf.
+            final Condition nonAbstract = new Condition() {
+                @Override
+                public Operator operator() {
+                    return Operator.EQUAL;
+                }
+
+                @Override
+                public ImmutableList<Object> parameters() {
+                    return ImmutableList.of("direct");
+                }
+
+                @Override
+                public String toSql(final NamingPolicy namingPolicy) {
+                    return "x = 'direct'";
+                }
+            };
+            final List<Object> out = new ArrayList<>();
+            AbstractCondition.appendParametersOf(nonAbstract, out);
+            assertEquals(List.of("direct"), out);
         }
     }
 

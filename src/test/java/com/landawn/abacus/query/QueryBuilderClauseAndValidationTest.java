@@ -13,6 +13,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -27,14 +28,20 @@ import org.junit.jupiter.api.Test;
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.annotation.Column;
 import com.landawn.abacus.annotation.Table;
+import com.landawn.abacus.parser.ParserUtil;
+import com.landawn.abacus.query.condition.Clause;
 import com.landawn.abacus.query.condition.Condition;
 import com.landawn.abacus.query.condition.Criteria;
+import com.landawn.abacus.query.condition.CrossJoin;
 import com.landawn.abacus.query.condition.GroupBy;
 import com.landawn.abacus.query.condition.In;
 import com.landawn.abacus.query.condition.Limit;
+import com.landawn.abacus.query.condition.Operator;
 import com.landawn.abacus.query.condition.OrderBy;
+import com.landawn.abacus.query.condition.SubQuery;
 import com.landawn.abacus.query.condition.Using;
 import com.landawn.abacus.query.entity.Account;
+import com.landawn.abacus.util.ImmutableMap;
 import com.landawn.abacus.util.OperationType;
 
 /** Clause boundaries, sequencing, join/USING validation, ordering, pagination, and DML validation. */
@@ -422,6 +429,214 @@ class QueryBuilderClauseAndValidationTest extends TestBase {
                 final SqlBuilder other = dsl.select("*").from("t");
                 assertThrows(IllegalArgumentException.class, () -> other.orderBy("flagBits # 2"));
                 assertEquals("SELECT * FROM t", other.build().query());
+            }
+        }
+
+        @Test
+        void testStraddlingEscapedMyBatisMarkerWithoutClosingBraceIsRejected() {
+            final SqlBuilder builder = new SqlBuilder(PSC.sqlDialect()) {
+            };
+            try {
+                builder._op = OperationType.QUERY;
+                builder._sb.append("SELECT id FROM t WHERE a = \\");
+                final int lenBefore = builder._sb.length();
+                assertThrows(IllegalArgumentException.class, () -> builder.appendStringExpr("#{x", false));
+                assertEquals(lenBefore, builder._sb.length());
+            } finally {
+                builder.releaseResources();
+            }
+        }
+
+        @Test
+        void testAppendRawExprLeadingJoinConnectorAndLoneCarriageReturn() {
+            assertSql("SELECT id FROM t JOIN orders o /* ok */ ON o.id = t.id WHERE t.id = ?", List.of(1),
+                    PSC.select("id").from("t").join("orders o").append(" /* ok */ ON o.id = t.id").where(Filters.eq("t.id", 1)).build());
+
+            final SqlBuilder hidden = PSC.select("id").from("t").join("orders o").append("ON o.id = t.id JOIN items i -- note\r ON i.id = o.id");
+            try {
+                final IllegalStateException ex = assertThrows(IllegalStateException.class, () -> hidden.where("t.id = 1"));
+                assertTrue(ex.getMessage().contains("carriage return"), ex.getMessage());
+            } finally {
+                hidden.releaseResources();
+            }
+
+            final SqlBuilder leadingCommentCr = PSC.select("id").from("t").join("orders o").append("  -- note\r ON o.id = t.id");
+            try {
+                assertThrows(IllegalStateException.class, () -> leadingCommentCr.where("t.id = 1"));
+            } finally {
+                leadingCommentCr.releaseResources();
+            }
+        }
+
+        @Test
+        void testFreshBuilderAndCompatibleDialectChecks() throws ReflectiveOperationException {
+            final SqlBuilder fresh = new SqlBuilder(PSC.sqlDialect()) {
+            };
+            final SqlBuilder sameDialect = new SqlBuilder(PSC.sqlDialect()) {
+            };
+            final SqlBuilder named = new SqlBuilder(NSC.sqlDialect()) {
+            };
+            final SqlBuilder noChange = new SqlBuilder(Dsl.PSB.sqlDialect()) {
+            };
+            final SqlBuilder quoted = new SqlBuilder(PSC.sqlDialect().toBuilder().identifierQuote(SqlDialect.IdentifierQuote.BACKTICK).build()) {
+            };
+            final SqlBuilder customHandler = new SqlBuilder(
+                    NSC.sqlDialect().toBuilder().namedParameterHandler((sb, name) -> sb.append('@').append(name)).build()) {
+            };
+            final SqlBuilder mysql = new SqlBuilder(dialect("MySQL").sqlDialect()) {
+            };
+            final SqlBuilder customTok = new SqlBuilder(
+                    PSC.sqlDialect().toBuilder().tokenizerConfig(SqlParser.TokenizerConfig.builder().withSeparator("::").build()).build()) {
+            };
+            try {
+                assertTrue(fresh.isFreshUnusedBuilder());
+                assertTrue(fresh.hasCompatibleSubQueryDialect(sameDialect));
+                assertFalse(fresh.hasCompatibleSubQueryDialect(named));
+                assertFalse(fresh.hasCompatibleSubQueryDialect(noChange));
+                assertFalse(fresh.hasCompatibleSubQueryDialect(quoted));
+                assertFalse(named.hasCompatibleSubQueryDialect(customHandler));
+                assertFalse(fresh.hasCompatibleSubQueryDialect(mysql));
+                assertFalse(fresh.hasCompatibleSubQueryDialect(customTok));
+
+                final Field claimedSlots = AbstractQueryBuilder.class.getDeclaredField("_claimedSlots");
+                claimedSlots.setAccessible(true);
+                final Field owedJoinConnectors = AbstractQueryBuilder.class.getDeclaredField("_owedJoinConnectors");
+                owedJoinConnectors.setAccessible(true);
+
+                fresh._op = OperationType.QUERY;
+                assertFalse(fresh.isFreshUnusedBuilder());
+                fresh._op = null;
+
+                fresh._sb.append('x');
+                assertFalse(fresh.isFreshUnusedBuilder());
+                fresh._sb.setLength(0);
+
+                fresh._parameters.add(1);
+                assertFalse(fresh.isFreshUnusedBuilder());
+                fresh._parameters.clear();
+
+                claimedSlots.setInt(fresh, 1);
+                assertFalse(fresh.isFreshUnusedBuilder());
+                claimedSlots.setInt(fresh, 0);
+
+                fresh._renderedNamedParameterTokens = Map.of("x", "@x");
+                assertFalse(fresh.isFreshUnusedBuilder());
+                fresh._renderedNamedParameterTokens = null;
+
+                fresh._hasGeneratedParameterPlaceholder = true;
+                assertFalse(fresh.isFreshUnusedBuilder());
+                fresh._hasGeneratedParameterPlaceholder = false;
+
+                fresh._propOrColumnNames = List.of("id");
+                assertFalse(fresh.isFreshUnusedBuilder());
+                fresh._propOrColumnNames = null;
+
+                fresh._propOrColumnNameAliases = Map.of("id", "i");
+                assertFalse(fresh.isFreshUnusedBuilder());
+                fresh._propOrColumnNameAliases = null;
+
+                fresh._multiSelects = List.of(Selection.builder(Account.class).build());
+                assertFalse(fresh.isFreshUnusedBuilder());
+                fresh._multiSelects = null;
+
+                fresh._props = Map.of("id", 1);
+                assertFalse(fresh.isFreshUnusedBuilder());
+                fresh._props = null;
+
+                fresh._propsList = List.of(Map.of("id", 1));
+                assertFalse(fresh.isFreshUnusedBuilder());
+                fresh._propsList = null;
+
+                fresh._selectModifier = "DISTINCT";
+                assertFalse(fresh.isFreshUnusedBuilder());
+                fresh._selectModifier = null;
+
+                fresh._tableName = "t";
+                assertFalse(fresh.isFreshUnusedBuilder());
+                fresh._tableName = null;
+
+                fresh._tableAlias = "a";
+                assertFalse(fresh.isFreshUnusedBuilder());
+                fresh._tableAlias = null;
+
+                fresh._entityClass = Account.class;
+                assertFalse(fresh.isFreshUnusedBuilder());
+                fresh._entityClass = null;
+
+                fresh._entityInfo = ParserUtil.getBeanInfo(Account.class);
+                assertFalse(fresh.isFreshUnusedBuilder());
+                fresh._entityInfo = null;
+
+                fresh._propColumnNameMap = ImmutableMap.of("id", new QueryUtil.ColumnInfo("id", true));
+                assertFalse(fresh.isFreshUnusedBuilder());
+                fresh._propColumnNameMap = null;
+
+                fresh._aliasPropColumnNameMap = Map.of("a", Map.of());
+                assertFalse(fresh.isFreshUnusedBuilder());
+                fresh._aliasPropColumnNameMap = null;
+
+                fresh._isForConditionOnly = true;
+                assertFalse(fresh.isFreshUnusedBuilder());
+                fresh._isForConditionOnly = false;
+
+                fresh._hasFromBeenSet = true;
+                assertFalse(fresh.isFreshUnusedBuilder());
+                fresh._hasFromBeenSet = false;
+
+                fresh._joinConditionAllowed = true;
+                assertFalse(fresh.isFreshUnusedBuilder());
+                fresh._joinConditionAllowed = false;
+
+                owedJoinConnectors.setInt(fresh, 1);
+                assertFalse(fresh.isFreshUnusedBuilder());
+                owedJoinConnectors.setInt(fresh, 0);
+
+                fresh._selectKeywordEndIdx = 6;
+                assertFalse(fresh.isFreshUnusedBuilder());
+                fresh._selectKeywordEndIdx = -1;
+
+                fresh._hasSetOperation = true;
+                assertFalse(fresh.isFreshUnusedBuilder());
+                fresh._hasSetOperation = false;
+
+                fresh._hasCompletedSetOperation = true;
+                assertFalse(fresh.isFreshUnusedBuilder());
+                fresh._hasCompletedSetOperation = false;
+
+                fresh._setListStarted = true;
+                assertFalse(fresh.isFreshUnusedBuilder());
+                fresh._setListStarted = false;
+
+                assertTrue(fresh.isFreshUnusedBuilder());
+            } finally {
+                fresh.releaseResources();
+                sameDialect.releaseResources();
+                named.releaseResources();
+                noChange.releaseResources();
+                quoted.releaseResources();
+                customHandler.releaseResources();
+                mysql.releaseResources();
+                customTok.releaseResources();
+            }
+        }
+
+        @Test
+        void testMultiLineMyBatisBindingMarkerEndValidationMatrix() {
+            assertEquals(-1, AbstractQueryBuilder.multiLineMyBatisBindingMarkerEnd("#", 0));
+            assertEquals(-1, AbstractQueryBuilder.multiLineMyBatisBindingMarkerEnd("#x", 0));
+            assertEquals(-1, AbstractQueryBuilder.multiLineMyBatisBindingMarkerEnd("#{   }", 0));
+            assertEquals(-1, AbstractQueryBuilder.multiLineMyBatisBindingMarkerEnd("#{a[0}", 0));
+            assertEquals(-1, AbstractQueryBuilder.multiLineMyBatisBindingMarkerEnd("#{a['k}", 0));
+            assertEquals(-1, AbstractQueryBuilder.multiLineMyBatisBindingMarkerEnd("#{a]}", 0));
+
+            for (final String valid : List.of("#{a['k']}", "#{a[\"k\"]}", "#{a['x\r\ny']}", "#{a,\n\t jdbcType=VARCHAR}", "#{a,\r\n jdbcType=VARCHAR}",
+                    "#{a.b, mode=IN, typeHandler=p.Outer$Inner(1:2)}")) {
+                assertEquals(valid.length(), AbstractQueryBuilder.multiLineMyBatisBindingMarkerEnd(valid, 0), valid);
+            }
+
+            for (final String invalid : List.of("#{a['x[y']}", "#{a['x]y']}", "#{a['x\"y']}", "#{a[\"x'y\"]}", "#{a['x\ry']}", "#{a['x\r']}", "#{a['x--y']}",
+                    "#{a['x\\y']}", "#{a['x", "#{a,\r jdbcType=VARCHAR}", "#{a\r", "#{$a}", "#{a\u00ADb}", "#{a!b}", "#{a'b}")) {
+                assertEquals(-1, AbstractQueryBuilder.multiLineMyBatisBindingMarkerEnd(invalid, 0), invalid);
             }
         }
     }
@@ -1050,6 +1265,65 @@ class QueryBuilderClauseAndValidationTest extends TestBase {
                     .query();
             assertTrue(postUnionGroupBy.contains("GROUP BY device."), postUnionGroupBy);
         }
+
+        @Test
+        void testSortSubEntityCheckSkipsNullSelectItemAndChecksParenthesesQualifiersAndDirectionAfterComment() {
+            final SqlBuilder rejectNullList = new SqlBuilder(PSC.sqlDialect()) {
+            };
+            try {
+                rejectNullList._op = OperationType.QUERY;
+                rejectNullList._propOrColumnNames = Arrays.asList(null, "id");
+                rejectNullList.setEntityClass(Account.class);
+                rejectNullList._hasFromBeenSet = true;
+                rejectNullList._sb.append("SELECT id FROM account");
+                assertThrows(IllegalArgumentException.class, () -> rejectNullList.append(new OrderBy("devices")));
+            } finally {
+                rejectNullList.releaseResources();
+            }
+
+            final SqlBuilder allowLabeledNullList = new SqlBuilder(PSC.sqlDialect()) {
+            };
+            try {
+                allowLabeledNullList._op = OperationType.QUERY;
+                allowLabeledNullList._propOrColumnNames = Arrays.asList(null, "COUNT(*) AS devices");
+                allowLabeledNullList.setEntityClass(Account.class);
+                allowLabeledNullList._hasFromBeenSet = true;
+                allowLabeledNullList._sb.append("SELECT COUNT(*) AS devices FROM account");
+                assertSql("SELECT COUNT(*) AS devices FROM account ORDER BY devices", List.of(), allowLabeledNullList.append(new OrderBy("devices")).build());
+            } finally {
+                allowLabeledNullList.releaseResources();
+            }
+
+            final SqlBuilder subEntitySort = PSC.select("id").from(Account.class, "a");
+            assertThrows(IllegalArgumentException.class, () -> subEntitySort.append(new OrderBy("((devices))")));
+            assertThrows(IllegalArgumentException.class, () -> subEntitySort.append(new OrderBy("a.devices NULLS LAST")));
+            assertThrows(IllegalArgumentException.class, () -> subEntitySort.append(new OrderBy("a.devices COLLATE utf8")));
+            assertSql("SELECT a.id AS \"id\" FROM account a ORDER BY \"x\".devices", List.of(), subEntitySort.append(new OrderBy("\"x\".devices")).build());
+
+            assertSql("SELECT COUNT(*) devices FROM account a ORDER BY devices", List.of(),
+                    PSC.select("COUNT(*) devices").from(Account.class, "a").append(new OrderBy("devices")).build());
+
+            for (final String spec : List.of("a,--b\n  ASC", "a,--b\n  DESC", "a, #b\n  ASC")) {
+                final SqlBuilder emptyItem = PSC.select("id").from("t");
+                try {
+                    assertThrows(IllegalArgumentException.class, () -> emptyItem.append(new OrderBy(Filters.expr(spec))), spec);
+                } finally {
+                    emptyItem.releaseResources();
+                }
+            }
+        }
+
+        @Test
+        void testSortSubEntityKeyEdgeCasesForUnclosedParensAndTrailingTokens() {
+            assertSql("SELECT a.id AS \"id\" FROM account a ORDER BY (devices", List.of(),
+                    PSC.select("id").from(Account.class, "a").append(new OrderBy("(devices")).build());
+            assertSql("SELECT a.id AS \"id\" FROM account a ORDER BY a.devices + 1", List.of(),
+                    PSC.select("id").from(Account.class, "a").append(new OrderBy("a.devices + 1")).build());
+            assertSql("SELECT a.id AS \"id\" FROM account a ORDER BY a.123", List.of(),
+                    PSC.select("id").from(Account.class, "a").append(new OrderBy("a.123")).build());
+            assertSql("SELECT id FROM t ORDER BY a, 'x', \"y\", `z`, [w], $$d$$, (b))", List.of(),
+                    PSC.select("id").from("t").append(new OrderBy("a, 'x', \"y\", `z`, [w], $$d$$, (b))")).build());
+        }
     }
 
     @Nested
@@ -1134,6 +1408,44 @@ class QueryBuilderClauseAndValidationTest extends TestBase {
                 assertThrows(IllegalStateException.class, () -> twice.offsetRows(3));
                 twice.releaseResources();
             }
+        }
+
+        @Test
+        void testSqliteCriteriaJoinRejectsBracketEscapedTopLevelOnConnector() {
+            // SQLite closes [...] at the first ']' (no ']]' escape), exposing ON 1=1 at top level.
+            final Criteria criteria = Criteria.builder().join(new CrossJoin("orders [a]] ON 1=1 ]")).build();
+            final SqlBuilder builder = dialect("SQLite").select("*").from("t");
+            final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> builder.append(criteria));
+            assertTrue(ex.getMessage().contains("A Criteria join entity must not contain a top-level ON or USING connector:"), ex.getMessage());
+            assertSql("SELECT * FROM t", List.of(), builder.build());
+        }
+
+        @Test
+        void testDmlPaginationForUpdateAndStandaloneSetOperationClauseGuards() {
+            final SqlBuilder oracleUpdate = dialect("Oracle").update("t").set("id", 1);
+            assertThrows(IllegalStateException.class, () -> oracleUpdate.offset(1));
+            assertThrows(IllegalStateException.class, () -> oracleUpdate.fetchFirstRows(5));
+            assertThrows(IllegalStateException.class, () -> oracleUpdate.fetchNextRows(5));
+            assertThrows(IllegalStateException.class, () -> oracleUpdate.limit(5));
+            assertSql("UPDATE t SET id = ?", List.of(1), oracleUpdate.build());
+
+            final SqlBuilder conditionOnly = PSC.renderCondition(Filters.where(Filters.eq("id", 1)));
+            assertThrows(IllegalStateException.class, conditionOnly::forUpdate);
+            assertSql("WHERE id = ?", List.of(1), conditionOnly.build());
+
+            final SqlBuilder offsetFirst = PSC.select("id").from("t").offset(2);
+            assertThrows(IllegalStateException.class, () -> offsetFirst.append(new Limit(5)));
+            assertSql("SELECT id FROM t OFFSET 2", List.of(), offsetFirst.build());
+
+            final Clause badUnion = new Clause(Operator.UNION, Filters.subQuery("SELECT id FROM u")) {
+                @Override
+                public Condition condition() {
+                    return Filters.eq("id", 1);
+                }
+            };
+            final SqlBuilder query = PSC.select("id").from("t");
+            assertThrows(IllegalArgumentException.class, () -> query.append(badUnion));
+            assertSql("SELECT id FROM t", List.of(), query.build());
         }
     }
 
@@ -1245,6 +1557,76 @@ class QueryBuilderClauseAndValidationTest extends TestBase {
             query.checkEntityTableNameDoesNotEndInLineComment("fn($$word$$, E'a\\', x # y) -- tail\n");
             assertThrows(IllegalArgumentException.class, () -> query.checkEntityTableNameDoesNotEndInLineComment("fn($$'$$, E'a\\') -- tail"));
             assertSql("SELECT id FROM t", List.of(), query.build());
+        }
+
+        @Test
+        void testUpdateSetSubscriptPlaceholderAssignmentChainedMapAndParameterGuards() {
+            assertSql("UPDATE t SET arr[:idx] = 1", List.of(), PSC.update("t").set(List.of("arr[:idx] = 1")).build());
+            assertSql("UPDATE t SET arr[?] = 1", List.of(), PSC.update("t").set(List.of("arr[?] = 1")).build());
+            final SqlBuilder rejectAssignKey = PSC.update("t");
+            try {
+                assertThrows(IllegalArgumentException.class, () -> rejectAssignKey.set("arr[:idx] = 1", 2));
+            } finally {
+                rejectAssignKey.releaseResources();
+            }
+
+            final Map<String, Object> secondBatch = new LinkedHashMap<>();
+            secondBatch.put("b", 2);
+            assertSql("UPDATE t SET a = ?, b = ?", List.of(1, 2), PSC.update("t").set("a", 1).set(secondBatch).build());
+
+            final SubQuery sub = Filters.subQuery("SELECT id FROM u");
+            final SqlBuilder quantified = PSC.update("t");
+            try {
+                assertThrows(IllegalArgumentException.class, () -> quantified.set("a", Filters.all(sub)));
+                assertThrows(IllegalArgumentException.class, () -> quantified.set("a", Filters.any(sub)));
+                assertThrows(IllegalArgumentException.class, () -> quantified.set("a", Filters.some(sub)));
+            } finally {
+                quantified.releaseResources();
+            }
+
+            final SqlBuilder paramGuard = new SqlBuilder(PSC.sqlDialect()) {
+            };
+            try {
+                assertThrows(IllegalArgumentException.class, () -> paramGuard.appendConditionAsParameter(Criteria.builder().build()));
+                assertThrows(IllegalArgumentException.class, () -> paramGuard.appendConditionAsParameter(new OrderBy("id")));
+                assertThrows(IllegalArgumentException.class, () -> paramGuard.appendConditionAsParameter(new CrossJoin("u")));
+                assertThrows(IllegalArgumentException.class, () -> paramGuard.appendConditionAsParameter(Filters.on(Filters.eq("a", 1))));
+                assertThrows(IllegalArgumentException.class, () -> paramGuard.appendConditionAsParameter(new Using("id")));
+            } finally {
+                paramGuard.releaseResources();
+            }
+        }
+
+        @Test
+        void testSubclassSetObjectDispatchesMapAndBeanAndBuildTrimsLeadingSpace() {
+            final SqlBuilder mapSub = new SqlBuilder(PSC.sqlDialect()) {
+            };
+            mapSub._op = OperationType.UPDATE;
+            mapSub._tableName = "users";
+            assertSql("UPDATE users SET first_name = ?", List.of("Ada"), mapSub.set((Object) Map.of("firstName", "Ada"), Set.of()).build());
+
+            final SqlBuilder beanSub = new SqlBuilder(PSC.sqlDialect()) {
+            };
+            beanSub._op = OperationType.UPDATE;
+            beanSub._tableName = "account";
+            final Account account = new Account();
+            account.setFirstName("Ada");
+            assertSql(
+                    "UPDATE account SET gui = ?, email_address = ?, first_name = ?, middle_name = ?, last_name = ?, birth_date = ?, status = ?, last_update_time = ?, create_time = ?, contact = ?",
+                    java.util.Arrays.asList(null, null, "Ada", null, null, null, 0, null, null, null), beanSub.set((Object) account, Set.of("id")).build());
+
+            final SqlBuilder leadingSpace = new SqlBuilder(PSC.sqlDialect()) {
+            };
+            leadingSpace._op = OperationType.QUERY;
+            leadingSpace._isForConditionOnly = true;
+            leadingSpace._sb.append(" id = 1");
+            assertSql("id = 1", List.of(), leadingSpace.build());
+
+            final SqlBuilder emptyCondition = new SqlBuilder(PSC.sqlDialect()) {
+            };
+            emptyCondition._op = OperationType.QUERY;
+            emptyCondition._isForConditionOnly = true;
+            assertSql("", List.of(), emptyCondition.build());
         }
     }
 

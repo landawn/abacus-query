@@ -98,6 +98,12 @@ public class CellTest extends TestBase {
     }
 
     @Test
+    void testToSqlSortClauseWithNonSqlExpressionCondition() {
+        assertEquals("GROUP BY user_id = 1", new TestCell(Operator.GROUP_BY, Filters.eq("userId", 1)).toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("ORDER BY user_id = 1", new TestCell(Operator.ORDER_BY, Filters.eq("userId", 1)).toSql(NamingPolicy.SNAKE_CASE));
+    }
+
+    @Test
     void testHashCode() {
         final TestCell left = new TestCell(Operator.WHERE, Filters.eq("status", "ACTIVE"));
         final TestCell right = new TestCell(Operator.WHERE, Filters.eq("status", "ACTIVE"));

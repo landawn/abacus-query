@@ -401,6 +401,29 @@ public class CriteriaTest extends TestBase {
             assertSame(criteria.orderBy(), criteria.findConditions(Operator.ORDER_BY).get(0));
             assertEquals(1, criteria.findConditions(Operator.LIMIT).size());
             assertSame(criteria.limit(), criteria.findConditions(Operator.LIMIT).get(0));
+
+            // Three matching joins exercise appending to an already-allocated result list (result != null).
+            final LeftJoin left3 = Filters.leftJoin("t3", Filters.on("a.id", "t3.id"));
+            final Criteria threeLeftJoins = Criteria.builder().add(left1).add(left2).add(left3).build();
+            assertEquals(List.of(left1, left2, left3), threeLeftJoins.findConditions(Operator.LEFT_JOIN));
+        }
+
+        @Test
+        void testJoinCountRestoresAfterDeserializationWithOnlyJoinsAndWithTrailingClauses() throws Exception {
+            final java.lang.reflect.Field joinCountField = Criteria.class.getDeclaredField("joinCount");
+            joinCountField.setAccessible(true);
+
+            final Criteria onlyJoins = Criteria.builder()
+                    .leftJoin("orders o", Filters.on("u.id", "o.user_id"))
+                    .innerJoin("items i", Filters.on("o.id", "i.order_id"))
+                    .build();
+            joinCountField.setInt(onlyJoins, 0);
+            assertEquals(2, onlyJoins.joins().size());
+
+            final Criteria joinsAndWhere = Criteria.builder().leftJoin("orders o", Filters.on("u.id", "o.user_id")).where(Filters.eq("u.active", true)).build();
+            joinCountField.setInt(joinsAndWhere, 0);
+            assertEquals(1, joinsAndWhere.joins().size());
+            assertNotNull(joinsAndWhere.where());
         }
     }
 
@@ -3072,6 +3095,10 @@ public class CriteriaTest extends TestBase {
         void testClearWhereAlsoRemovesPendingPredicates() {
             final Criteria clearedPending = Criteria.builder().add(Filters.eq("a", 1)).add(Filters.eq("b", 2)).clearWhere().build();
             assertTrue(clearedPending.conditions().isEmpty());
+
+            // Clearing absent singleton clauses is a safe no-op (index < 0).
+            final Criteria clearedEmpty = Criteria.builder().clearWhere().clearGroupBy().clearHaving().clearOrderBy().clearLimit().build();
+            assertTrue(clearedEmpty.conditions().isEmpty());
         }
 
         @Test
@@ -3233,6 +3260,18 @@ public class CriteriaTest extends TestBase {
         void testBuildMarksStableConjunctionsValidated() {
             final Criteria allStableCriteria = Criteria.builder().add(Filters.eq("a", 1)).add(Filters.eq("b", 2)).build();
             assertTrue(((And) allStableCriteria.where().condition()).hasValidatedOperands());
+        }
+
+        @Test
+        void testPendingPredicateChecksDeduplicatesRepeatedAndRetainsDistinctCustomPredicates() {
+            final SqlExpression firstCustom = new SqlExpression("a = 1") {
+            };
+            final SqlExpression secondCustom = new SqlExpression("b = 2") {
+            };
+            // Adding firstCustom, then secondCustom (pendingPredicateCheck != predicate), then firstCustom again
+            // (pendingPredicateCheck == predicate -> early return) exercises both branches of deduplication.
+            final Criteria criteria = Criteria.builder().add(firstCustom).add(secondCustom).add(firstCustom).build();
+            assertEquals(" WHERE ((a = 1) AND (b = 2) AND (a = 1))", criteria.toSql(NamingPolicy.NO_CHANGE));
         }
     }
 

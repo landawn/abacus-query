@@ -2,6 +2,7 @@ package com.landawn.abacus.query;
 
 import static com.landawn.abacus.query.Dsl.NSC;
 import static com.landawn.abacus.query.Dsl.PSC;
+import static com.landawn.abacus.query.QueryTestSupport.assertRejectedProjection;
 import static com.landawn.abacus.query.QueryTestSupport.assertSql;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -264,6 +265,17 @@ class QueryBuilderDialectLexicalTest extends TestBase {
                 assertTrue(dsl.select("*").from("t").where(Filters.not(Filters.expr(prefix + "a = 1"))).build().query().contains("a = 1"));
             }
         }
+
+        @Test
+        void testDefaultDialectQuoteScanRecognizesLineFeedOnlyCommentOpenerPastLoneCarriageReturn() {
+            // Under DEFAULT, 'C:\' stops tokenization verbatim and preserves the lone '\r'.
+            // The trailing open '"' closes only under the LF-only reading with '//' or '#' as a line comment opener.
+            final String slashSql = PSC.select("id").from("t").where("a = 'C:\\' // c\r \"unclosed").build().query();
+            assertTrue(slashSql.startsWith("SELECT id FROM t WHERE a = 'C:\\' // c\r \"unclosed"), slashSql);
+
+            final String hashSql = PSC.select("id").from("t").where("a = 'C:\\' ## c\r \"unclosed").build().query();
+            assertTrue(hashSql.startsWith("SELECT id FROM t WHERE a = 'C:\\' ## c\r \"unclosed"), hashSql);
+        }
     }
 
     @Nested
@@ -362,6 +374,45 @@ class QueryBuilderDialectLexicalTest extends TestBase {
             final String expr = "-- Keep comments\nx :: mySchema " + "/* c */ ".repeat(16000) + ". myType = firstName";
             final String sql = assertTimeout(Duration.ofSeconds(2), () -> PSC.select("*").from("t").where(expr).build().query());
             assertTrue(sql.endsWith(". myType = first_name"), sql);
+        }
+
+        @Test
+        void testMySqlDashOperatorScanStopsAtMultilineDollarBrace() {
+            final Dsl mysql = dialect("MySQL");
+            final String closed = mysql.select("id").from("t").where("a = 1--2 AND b = ${ok} AND c = 3--4").build().query();
+            assertTrue(closed.contains("a = 1- -2") && closed.contains("c = 3- -4"), closed);
+
+            final String lf = mysql.select("id").from("t").where("a = 1--2 AND b = ${foo\n} AND c = 3--4").build().query();
+            assertTrue(lf.contains("a = 1- -2"), lf);
+            assertFalse(lf.contains("3- -4"), lf);
+
+            final String cr = mysql.select("id").from("t").where("a = 1--2 AND b = ${foo\r} AND c = 3--4").build().query();
+            assertTrue(cr.contains("a = 1- -2"), cr);
+            assertFalse(cr.contains("3- -4"), cr);
+
+            final String withBlock = mysql.select("id").from("t").where("a = 1--2 /* note */ AND b = 3--4").build().query();
+            assertTrue(withBlock.contains("a = 1- -2") && withBlock.contains("b = 3- -4"), withBlock);
+        }
+
+        @Test
+        void testMysqlRetainedTrailingHashCommentsAndDashOperatorBoundaries() {
+            final Dsl mysql = dialect("MySQL");
+            for (final String comment : List.of("#> tail", "#- tail", "#_ tail", "#$ tail", "#1 tail", "# space")) {
+                final String sql = mysql.select("id").from("t").where("firstName = 1 " + comment).orderBy("id").build().query();
+                assertTrue(sql.startsWith("SELECT id FROM t WHERE first_name = 1"), sql);
+                assertTrue(sql.endsWith("ORDER BY id"), sql);
+            }
+
+            final String trailingCr = mysql.select("id").from("t").where("firstName = 1 # tail\r").orderBy("id").build().query();
+            assertTrue(trailingCr.endsWith("\n ORDER BY id"), trailingCr);
+
+            final String leadingHash = mysql.select("id").from("t").where("# leading\nfirstName = 1").build().query();
+            assertTrue(leadingHash.contains("first_name = 1"), leadingHash);
+
+            for (final String expr : List.of("a = $1 AND b = 1--2", "a = x / y AND b = 1--2", "a = x - y AND b = 1--2", "a = 1--2 --", "a = 1--2 --\u007F")) {
+                final String sql = mysql.select("id").from("t").where(expr).build().query();
+                assertTrue(sql.contains("1- -2"), sql);
+            }
         }
     }
 
@@ -628,6 +679,68 @@ class QueryBuilderDialectLexicalTest extends TestBase {
                     .identifierQuote(SqlDialect.IdentifierQuote.DOUBLE_QUOTE)
                     .build());
             assertSql("UPDATE t SET \"metric\\\" = 1", List.of(), mysqlAnsi.update("t").set("\"metric\\\" = 1").build());
+        }
+
+        @Test
+        void testPlainEscapeStringVerbatimFallbackAfterRepeatedOccurrencesAndHints() {
+            final Dsl oracle = dialect("Oracle");
+            // Four earlier occurrences inside a kept optimizer hint exceed the attempt cap, falling back to verbatim from 0.
+            final String fourHints = "/*+ E'\\' -- ' E'\\' -- ' E'\\' -- ' E'\\' -- ' */ firstName = E'\\' -- '";
+            assertEquals("SELECT id FROM t WHERE " + fourHints + "\n", oracle.select("id").from("t").where(fourHints).build().query());
+
+            // One earlier occurrence inside a kept hint finds the real token after the hint and preserves the space after */.
+            final String oneHint = "firstName = 1 AND /*+ E'\\' -- ' */E'\\' -- '";
+            final String oneHintSql = oracle.select("id").from("t").where(oneHint).build().query();
+            assertTrue(oneHintSql.startsWith("SELECT id FROM t WHERE first_name = 1 AND"), oneHintSql);
+            assertTrue(oneHintSql.endsWith("E'\\' -- '\n"), oneHintSql);
+
+            // Quoted identifiers and MyBatis markers before E'...' are skipped by renderedEscapeStringQuote.
+            final String withMarkerAndQuote = "\"col\" = #{x} AND firstName = E'\\' -- '";
+            final String markerSql = oracle.select("id").from("t").where(withMarkerAndQuote).build().query();
+            assertTrue(markerSql.contains("\"col\" = #{x} AND first_name = E'\\' -- '"), markerSql);
+
+            // On H2, a '//' comment starting immediately after a token pulls plainEscapeStringFrom back and inserts a space.
+            final String h2Sql = dialect("H2").select("id").from("t").where("firstName = 1// note\n AND b = E'\\' -- '").build().query();
+            assertEquals("SELECT id FROM t WHERE first_name = 1 // note\n AND b = E'\\' -- '\n", h2Sql);
+        }
+
+        @Test
+        void testCommentTokenDetectionAcrossDialectQuotesAndEscapeStrings() {
+            final Dsl h2 = dialect("H2");
+            assertRejectedProjection(h2.select("a // b"), q -> q.from("t"));
+            assertRejectedProjection(h2.select("a /* b */"), q -> q.from("t"));
+
+            final Dsl sqlServer = dialect("SQL Server");
+            assertSql("SELECT ##tmp.first_name AS fn FROM ##tmp", List.of(), sqlServer.select("##tmp.firstName AS fn").from("##tmp").build());
+            assertSql("SELECT id FROM t WHERE ##tmp.firstName = 1", List.of(), sqlServer.select("id").from("t").where("##tmp.firstName = 1").build());
+            assertRejectedProjection(sqlServer.select("###bad"), q -> q.from("t"));
+
+            assertRejectedProjection(PSC.select("$$x$$ || 'C:\\' -- note"), q -> q.from("t"));
+            assertRejectedProjection(PSC.select("\"a\\\"\" -- note"), q -> q.from("t"));
+            assertRejectedProjection(PSC.select("$$x$$ || E'\\' -- note"), q -> q.from("t"));
+        }
+
+        @Test
+        void testDollarQuotedPlainEscapeStringCommentDetectionAndBlockCommentScan() {
+            // $$'$$ hides the apostrophe from dollar-quote readings while E'\' closes under plain-E, exposing -- note.
+            assertRejectedProjection(PSC.select("$$'$$ || E'\\' -- note"), q -> q.from("t"));
+            assertRejectedProjection(dialect("H2").select("$$'$$ || E'\\' -- note"), q -> q.from("t"));
+
+            // With -- safely inside the dollar quote and no comment after E'\', the same path returns false and accepts.
+            assertSql("SELECT $$'--'$$ || E'\\' FROM t", List.of(), PSC.select("$$'--'$$ || E'\\'").from("t").build());
+            assertSql("SELECT $$'--'$$ || E'\\' FROM t", List.of(), dialect("H2").select("$$'--'$$ || E'\\'").from("t").build());
+
+            // Non-MySQL vs MySQL '#' handling inside leavesBlockCommentOpen.
+            assertSql("SELECT id FROM t WHERE a = 'x'", List.of(), dialect("Oracle").select("id").from("t").where("a = 'x' # /* c */").build());
+            assertSql("SELECT id FROM t WHERE a = #{x}", List.of(), dialect("MySQL").select("id").from("t").where("a = #{x} /* c */").build());
+
+            // SQL Server temp-identifier boundary checks (short/trailing '#' and non-identifier char after '#').
+            final SqlBuilder sqlServer = dialect("SQL Server").select("id").from("t");
+            try {
+                assertThrows(IllegalArgumentException.class, () -> sqlServer.where("#a + # + #+ = 1"));
+            } finally {
+                sqlServer.releaseResources();
+            }
         }
     }
 
