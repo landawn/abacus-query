@@ -891,7 +891,7 @@ public abstract class AbstractIn extends ComposableCondition {
                         if (c > 0) {
                             sb.append(SK.COMMA_SPACE);
                         }
-                        sb.append(formatParameter(row.get(c), effectiveNamingPolicy));
+                        appendMembershipLiteral(sb, row.get(c), effectiveNamingPolicy);
                     }
                     sb.append(SK._PARENTHESIS_R);
                 }
@@ -911,7 +911,7 @@ public abstract class AbstractIn extends ComposableCondition {
                 if (i > 0) {
                     sb.append(SK.COMMA_SPACE);
                 }
-                sb.append(formatParameter(values.get(i), effectiveNamingPolicy));
+                appendMembershipLiteral(sb, values.get(i), effectiveNamingPolicy);
             }
         }
 

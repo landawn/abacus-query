@@ -24,13 +24,6 @@ import com.landawn.abacus.util.NamingPolicy;
 public class GroupByTest extends TestBase {
 
     @Test
-    void testAmbiguousHashCommentCannotEraseAGroupingKey() {
-        assertThrows(IllegalArgumentException.class, () -> Filters.groupBy("#tmp ## x", "b").toString());
-        assertThrows(IllegalArgumentException.class, () -> Filters.groupBy("a", "#tmp ## x", "b").toSql(NamingPolicy.SNAKE_CASE));
-        assertEquals("GROUP BY coalesce(a, '#,,'), b", Filters.groupBy("coalesce(a, '#,,')", "b").toString());
-    }
-
-    @Test
     void testCommentOnlyPropertyNameRejected() {
         // A comment-only name would be stripped at render time, leaving "GROUP BY ASC" / "GROUP BY , name".
         assertThrows(IllegalArgumentException.class, () -> new GroupBy("/* x */", SortDirection.ASC));
@@ -49,180 +42,11 @@ public class GroupByTest extends TestBase {
     }
 
     @Test
-    void testConstructorRejectsBlankPropertyNames() {
-        Map<String, SortDirection> orders = new LinkedHashMap<>();
-        orders.put("   ", SortDirection.ASC);
-
-        assertThrows(IllegalArgumentException.class, () -> new GroupBy("   "));
-        assertThrows(IllegalArgumentException.class, () -> new GroupBy("   ", SortDirection.ASC));
-        assertThrows(IllegalArgumentException.class, () -> new GroupBy(Arrays.asList("department", "   "), SortDirection.ASC));
-        assertThrows(IllegalArgumentException.class, () -> new GroupBy(orders));
-    }
-
-    @Test
-    void testConstructorWithCollectionAndDirection() {
-        List<String> props = Arrays.asList("region", "category");
-        GroupBy groupBy = new GroupBy(props, SortDirection.DESC);
-        String result = groupBy.toString();
-
-        assertEquals("GROUP BY region DESC, category DESC", result);
-        assertEquals(List.of(), groupBy.parameters());
-    }
-
-    @Test
-    void testConstructorWithCollectionOfOne() {
-        List<String> props = Arrays.asList("singleCol");
-        GroupBy groupBy = new GroupBy(props, SortDirection.DESC);
-
-        assertTrue(groupBy.toString().contains("singleCol"));
-    }
-
-    @Test
     void testConstructorWithCondition() {
         GroupBy groupBy = new GroupBy(Filters.expr("department"));
 
         assertNotNull(groupBy);
         assertEquals(Operator.GROUP_BY, groupBy.operator());
-    }
-
-    @Test
-    void testConstructorWithEmptyMap() {
-        Map<String, SortDirection> orders = new LinkedHashMap<>();
-        assertThrows(IllegalArgumentException.class, () -> {
-            new GroupBy(orders);
-        });
-    }
-
-    @Test
-    void testConstructorWithMap() {
-        Map<String, SortDirection> orders = new LinkedHashMap<>();
-        orders.put("department", SortDirection.ASC);
-        orders.put("salary", SortDirection.DESC);
-
-        GroupBy groupBy = new GroupBy(orders);
-        String result = groupBy.toString();
-
-        assertTrue(result.contains("department"));
-        assertTrue(result.contains("salary"));
-        assertTrue(result.contains("ASC"));
-        assertTrue(result.contains("DESC"));
-    }
-
-    @Test
-    void testConstructorWithMultipleProperties() {
-        GroupBy groupBy = new GroupBy("department", "location", "year");
-        String result = groupBy.toString();
-
-        assertTrue(result.contains("department"));
-        assertTrue(result.contains("location"));
-        assertTrue(result.contains("year"));
-    }
-
-    @Test
-    void testConstructorWithPropertyAndAscDirection() {
-        GroupBy groupBy = new GroupBy("name", SortDirection.ASC);
-        String result = groupBy.toString();
-
-        assertEquals("GROUP BY name ASC", result);
-        assertEquals(List.of(), groupBy.parameters());
-    }
-
-    @Test
-    void testConstructorWithPropertyAndDirection() {
-        GroupBy groupBy = new GroupBy("salary", SortDirection.DESC);
-        String result = groupBy.toString();
-
-        assertEquals("GROUP BY salary DESC", result);
-        assertEquals(List.of(), groupBy.parameters());
-    }
-
-    @Test
-    void testConstructorWithPropNameAndDirection() {
-        GroupBy groupBy = new GroupBy("sales_amount", SortDirection.DESC);
-
-        String result = groupBy.toString();
-
-        assertEquals("GROUP BY sales_amount DESC", result);
-        assertEquals(List.of(), groupBy.parameters());
-    }
-
-    @Test
-    void testConstructorWithSingleProperty() {
-        GroupBy groupBy = new GroupBy("department");
-
-        assertEquals("GROUP BY department", groupBy.toString());
-        assertEquals(List.of(), groupBy.parameters());
-    }
-
-    @Test
-    void testConstructorWithSinglePropName() {
-        GroupBy groupBy = new GroupBy("category");
-
-        String result = groupBy.toString();
-
-        assertEquals("GROUP BY category", result);
-        assertEquals(List.of(), groupBy.parameters());
-    }
-
-    @Test
-    void testConstructorWithVarArgs() {
-        GroupBy groupBy = new GroupBy("department", "location");
-
-        assertNotNull(groupBy);
-        assertEquals(Operator.GROUP_BY, groupBy.operator());
-        String result = groupBy.toString();
-        assertTrue(result.contains("department"));
-        assertTrue(result.contains("location"));
-    }
-
-    @Test
-    void testEmptyParameterList() {
-        List<String> props = Arrays.asList("col1", "col2", "col3");
-        GroupBy groupBy = new GroupBy(props, SortDirection.ASC);
-
-        // GroupBy should not have parameters
-        assertEquals(0, groupBy.parameters().size());
-    }
-
-    @Test
-    void testEmptyPropNames() {
-        assertThrows(IllegalArgumentException.class, () -> new GroupBy(new String[0]));
-    }
-
-    @Test
-    void testEquals() {
-        GroupBy groupBy1 = new GroupBy("department");
-        GroupBy groupBy2 = new GroupBy("department");
-        GroupBy groupBy3 = new GroupBy("location");
-
-        assertEquals(groupBy1, groupBy2);
-        assertNotEquals(groupBy1, groupBy3);
-    }
-
-    @Test
-    void testEquals_DifferentClass() {
-        GroupBy groupBy = new GroupBy("column");
-        OrderBy orderBy = new OrderBy("column");
-        assertNotEquals(groupBy, orderBy);
-    }
-
-    @Test
-    void testEqualsWithDirection() {
-        GroupBy groupBy1 = new GroupBy("salary", SortDirection.DESC);
-        GroupBy groupBy2 = new GroupBy("salary", SortDirection.DESC);
-        GroupBy groupBy3 = new GroupBy("salary", SortDirection.ASC);
-
-        assertEquals(groupBy1, groupBy2);
-        assertNotEquals(groupBy1, groupBy3);
-    }
-
-    @Test
-    void testGetCondition() {
-        SqlExpression condition = Filters.expr("department, location");
-        GroupBy groupBy = new GroupBy(condition);
-
-        Condition retrieved = groupBy.condition();
-        assertEquals(condition, retrieved);
     }
 
     @Test
@@ -255,20 +79,139 @@ public class GroupByTest extends TestBase {
     }
 
     @Test
-    void testHashCode() {
-        GroupBy groupBy1 = new GroupBy("department");
-        GroupBy groupBy2 = new GroupBy("department");
+    void testEveryOverloadRejectsDuplicatePropertyNames() {
+        assertEquals("Duplicate property name: a", assertThrows(IllegalArgumentException.class, () -> new GroupBy("a", "b", "a")).getMessage());
+        assertEquals("Duplicate property name: a", assertThrows(IllegalArgumentException.class, () -> new GroupBy(List.of("a", "a"))).getMessage());
+        assertEquals("Duplicate property name: a",
+                assertThrows(IllegalArgumentException.class, () -> new GroupBy(List.of("a", "a"), SortDirection.ASC)).getMessage());
+        assertEquals("Duplicate property name: a",
+                assertThrows(IllegalArgumentException.class, () -> GroupBy.of("a", SortDirection.ASC, "a", SortDirection.DESC)).getMessage());
 
-        assertEquals(groupBy1.hashCode(), groupBy2.hashCode());
+        assertEquals("GROUP BY a, b", new GroupBy("a", "b").toSql(NamingPolicy.NO_CHANGE));
     }
 
     @Test
-    void testHashCodeConsistency() {
-        GroupBy groupBy = new GroupBy("category", SortDirection.ASC);
-        int hash1 = groupBy.hashCode();
-        int hash2 = groupBy.hashCode();
+    void testConstructorRejectsBlankPropertyNames() {
+        Map<String, SortDirection> orders = new LinkedHashMap<>();
+        orders.put("   ", SortDirection.ASC);
 
-        assertEquals(hash1, hash2);
+        assertThrows(IllegalArgumentException.class, () -> new GroupBy("   "));
+        assertThrows(IllegalArgumentException.class, () -> new GroupBy("   ", SortDirection.ASC));
+        assertThrows(IllegalArgumentException.class, () -> new GroupBy(Arrays.asList("department", "   "), SortDirection.ASC));
+        assertThrows(IllegalArgumentException.class, () -> new GroupBy(orders));
+    }
+
+    @Test
+    void testConstructorWithMultipleProperties() {
+        GroupBy groupBy = new GroupBy("department", "location", "year");
+        String result = groupBy.toString();
+
+        assertTrue(result.contains("department"));
+        assertTrue(result.contains("location"));
+        assertTrue(result.contains("year"));
+    }
+
+    @Test
+    void testConstructorWithSingleProperty() {
+        GroupBy groupBy = new GroupBy("department");
+
+        assertEquals("GROUP BY department", groupBy.toString());
+        assertEquals(List.of(), groupBy.parameters());
+    }
+
+    @Test
+    void testConstructorWithSinglePropName() {
+        GroupBy groupBy = new GroupBy("category");
+
+        String result = groupBy.toString();
+
+        assertEquals("GROUP BY category", result);
+        assertEquals(List.of(), groupBy.parameters());
+    }
+
+    @Test
+    void testConstructorWithVarArgs() {
+        GroupBy groupBy = new GroupBy("department", "location");
+
+        assertNotNull(groupBy);
+        assertEquals(Operator.GROUP_BY, groupBy.operator());
+        String result = groupBy.toString();
+        assertTrue(result.contains("department"));
+        assertTrue(result.contains("location"));
+    }
+
+    @Test
+    void testConstructorWithCollectionOfOne() {
+        List<String> props = Arrays.asList("singleCol");
+        GroupBy groupBy = new GroupBy(props, SortDirection.DESC);
+
+        assertTrue(groupBy.toString().contains("singleCol"));
+    }
+
+    @Test
+    void testConstructorWithPropertyAndAscDirection() {
+        GroupBy groupBy = new GroupBy("name", SortDirection.ASC);
+        String result = groupBy.toString();
+
+        assertEquals("GROUP BY name ASC", result);
+        assertEquals(List.of(), groupBy.parameters());
+    }
+
+    @Test
+    void testConstructorWithPropertyAndDirection() {
+        GroupBy groupBy = new GroupBy("salary", SortDirection.DESC);
+        String result = groupBy.toString();
+
+        assertEquals("GROUP BY salary DESC", result);
+        assertEquals(List.of(), groupBy.parameters());
+    }
+
+    @Test
+    void testConstructorWithPropNameAndDirection() {
+        GroupBy groupBy = new GroupBy("sales_amount", SortDirection.DESC);
+
+        String result = groupBy.toString();
+
+        assertEquals("GROUP BY sales_amount DESC", result);
+        assertEquals(List.of(), groupBy.parameters());
+    }
+
+    @Test
+    void testConstructorWithCollectionAndDirection() {
+        List<String> props = Arrays.asList("region", "category");
+        GroupBy groupBy = new GroupBy(props, SortDirection.DESC);
+        String result = groupBy.toString();
+
+        assertEquals("GROUP BY region DESC, category DESC", result);
+        assertEquals(List.of(), groupBy.parameters());
+    }
+
+    @Test
+    void testConstructorWithEmptyMap() {
+        Map<String, SortDirection> orders = new LinkedHashMap<>();
+        assertThrows(IllegalArgumentException.class, () -> {
+            new GroupBy(orders);
+        });
+    }
+
+    @Test
+    void testConstructorWithMap() {
+        Map<String, SortDirection> orders = new LinkedHashMap<>();
+        orders.put("department", SortDirection.ASC);
+        orders.put("salary", SortDirection.DESC);
+
+        GroupBy groupBy = new GroupBy(orders);
+        String result = groupBy.toString();
+
+        assertTrue(result.contains("department"));
+        assertTrue(result.contains("salary"));
+        assertTrue(result.contains("ASC"));
+        assertTrue(result.contains("DESC"));
+    }
+
+    @Test
+    void testEmptyPropNames() {
+        assertThrows(IllegalArgumentException.class, () -> new GroupBy(new String[0]));
     }
 
     @Test
@@ -304,31 +247,6 @@ public class GroupByTest extends TestBase {
     }
 
     @Test
-    void testMultiplePropNamesWithSortDirection() {
-        GroupBy groupBy = new GroupBy(Arrays.asList("col1", "col2", "col3"), SortDirection.ASC);
-        String result = groupBy.toString();
-
-        assertEquals("GROUP BY col1 ASC, col2 ASC, col3 ASC", result);
-        assertEquals(List.of(), groupBy.parameters());
-    }
-
-    @Test
-    void testOperatorType() {
-        GroupBy groupBy = new GroupBy("column");
-
-        assertEquals(Operator.GROUP_BY, groupBy.operator());
-        assertNotEquals(Operator.ORDER_BY, groupBy.operator());
-    }
-
-    @Test
-    void testParameters() {
-        GroupBy groupBy = new GroupBy("department");
-
-        assertNotNull(groupBy.parameters());
-        assertTrue(groupBy.parameters().isEmpty());
-    }
-
-    @Test
     void testPropertyNameWithCommentAndRealTokenAccepted() {
         // Comments are stripped at render time, but the real token keeps the entry well-formed.
         assertEquals("GROUP BY dept ASC", new GroupBy("dept /* d */", SortDirection.ASC).toString());
@@ -347,6 +265,137 @@ public class GroupByTest extends TestBase {
         String result = groupBy.toString();
 
         assertEquals("GROUP BY first DESC, second ASC, third DESC", result);
+        assertEquals(List.of(), groupBy.parameters());
+    }
+
+    // A keyword-named grouping column is accepted in every position, like the query builders accept it.
+    @Test
+    void testKeywordNamedGroupingColumnAcceptedInAnyPosition() {
+        assertEquals("GROUP BY minus, b", new GroupBy("minus", "b").toString());
+        assertEquals("GROUP BY limit DESC", new GroupBy("limit", SortDirection.DESC).toString());
+        final Map<String, SortDirection> groupings = new LinkedHashMap<>();
+        groupings.put("offset", SortDirection.ASC);
+        assertEquals("GROUP BY offset ASC", new GroupBy(groupings).toString());
+        assertEquals("GROUP BY where", Filters.groupBy("where").toString());
+    }
+
+    @Test
+    void testOfTwoAndThreePairOverloads() {
+        // 2-pair overload: normal rendering, naming policy, equality with Map constructor.
+        final GroupBy twoPairs = GroupBy.of("firstName", SortDirection.ASC, "lastName", SortDirection.DESC);
+        assertEquals(Operator.GROUP_BY, twoPairs.operator());
+        assertTrue(twoPairs.parameters().isEmpty());
+        assertEquals("GROUP BY firstName ASC, lastName DESC", twoPairs.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("GROUP BY first_name ASC, last_name DESC", twoPairs.toSql(NamingPolicy.SNAKE_CASE));
+
+        final Map<String, SortDirection> twoMap = new LinkedHashMap<>();
+        twoMap.put("firstName", SortDirection.ASC);
+        twoMap.put("lastName", SortDirection.DESC);
+        final GroupBy fromTwoMap = new GroupBy(twoMap);
+        assertEquals(fromTwoMap, twoPairs);
+        assertEquals(fromTwoMap.hashCode(), twoPairs.hashCode());
+
+        // 2-pair trailing "--" comments terminate before the direction so later tokens are preserved.
+        final GroupBy twoCommented = GroupBy.of("firstName -- primary", SortDirection.ASC, "lastName -- secondary", SortDirection.DESC);
+        assertEquals("firstName -- primary\n ASC, lastName -- secondary\n DESC", ((SqlExpression) twoCommented.condition()).literal());
+        assertEquals("GROUP BY firstName ASC, lastName DESC", twoCommented.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("GROUP BY first_name ASC, last_name DESC", twoCommented.toSql(NamingPolicy.SNAKE_CASE));
+
+        // 2-pair duplicate property names and invalid inputs.
+        final IllegalArgumentException dup2 = assertThrows(IllegalArgumentException.class,
+                () -> GroupBy.of("dept", SortDirection.ASC, "dept", SortDirection.DESC));
+        assertEquals("Duplicate property name: dept", dup2.getMessage());
+        final IllegalArgumentException nullDir2First = assertThrows(IllegalArgumentException.class, () -> GroupBy.of("dept", null, "", SortDirection.ASC));
+        assertEquals("SortDirection for 'dept' must not be null", nullDir2First.getMessage());
+        final IllegalArgumentException nullDir2Second = assertThrows(IllegalArgumentException.class, () -> GroupBy.of("dept", SortDirection.ASC, "team", null));
+        assertEquals("SortDirection for 'team' must not be null", nullDir2Second.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> GroupBy.of(" ", SortDirection.ASC, "team", SortDirection.DESC));
+        assertThrows(IllegalArgumentException.class, () -> GroupBy.of("dept", SortDirection.ASC, "team /* open", SortDirection.DESC));
+
+        // 3-pair overload: normal rendering, naming policy, equality with Map constructor.
+        final GroupBy threePairs = GroupBy.of("countryCode", SortDirection.ASC, "stateName", SortDirection.DESC, "cityName", SortDirection.ASC);
+        assertEquals(Operator.GROUP_BY, threePairs.operator());
+        assertTrue(threePairs.parameters().isEmpty());
+        assertEquals("GROUP BY countryCode ASC, stateName DESC, cityName ASC", threePairs.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("GROUP BY country_code ASC, state_name DESC, city_name ASC", threePairs.toSql(NamingPolicy.SNAKE_CASE));
+
+        final Map<String, SortDirection> threeMap = new LinkedHashMap<>();
+        threeMap.put("countryCode", SortDirection.ASC);
+        threeMap.put("stateName", SortDirection.DESC);
+        threeMap.put("cityName", SortDirection.ASC);
+        final GroupBy fromThreeMap = new GroupBy(threeMap);
+        assertEquals(fromThreeMap, threePairs);
+        assertEquals(fromThreeMap.hashCode(), threePairs.hashCode());
+
+        // 3-pair trailing "--" comments terminate before each direction.
+        final GroupBy threeCommented = GroupBy.of("firstName -- c1", SortDirection.ASC, "middleName -- c2", SortDirection.DESC, "lastName -- c3",
+                SortDirection.ASC);
+        assertEquals("firstName -- c1\n ASC, middleName -- c2\n DESC, lastName -- c3\n ASC", ((SqlExpression) threeCommented.condition()).literal());
+        assertEquals("GROUP BY firstName ASC, middleName DESC, lastName ASC", threeCommented.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("GROUP BY first_name ASC, middle_name DESC, last_name ASC", threeCommented.toSql(NamingPolicy.SNAKE_CASE));
+
+        // 3-pair duplicate property names (all three pair combinations) and invalid inputs.
+        assertEquals("Duplicate property name: a",
+                assertThrows(IllegalArgumentException.class, () -> GroupBy.of("a", SortDirection.ASC, "a", SortDirection.DESC, "c", SortDirection.ASC))
+                        .getMessage());
+        assertEquals("Duplicate property name: a",
+                assertThrows(IllegalArgumentException.class, () -> GroupBy.of("a", SortDirection.ASC, "b", SortDirection.DESC, "a", SortDirection.ASC))
+                        .getMessage());
+        assertEquals("Duplicate property name: b",
+                assertThrows(IllegalArgumentException.class, () -> GroupBy.of("a", SortDirection.ASC, "b", SortDirection.DESC, "b", SortDirection.ASC))
+                        .getMessage());
+        assertEquals("SortDirection for 'c' must not be null",
+                assertThrows(IllegalArgumentException.class, () -> GroupBy.of("a", SortDirection.ASC, "b", SortDirection.DESC, "c", null)).getMessage());
+        assertThrows(IllegalArgumentException.class, () -> GroupBy.of("a", SortDirection.ASC, "b", SortDirection.DESC, "c /* open", SortDirection.ASC));
+    }
+
+    @Test
+    void testOperatorType() {
+        GroupBy groupBy = new GroupBy("column");
+
+        assertEquals(Operator.GROUP_BY, groupBy.operator());
+        assertNotEquals(Operator.ORDER_BY, groupBy.operator());
+    }
+
+    @Test
+    void testGetCondition() {
+        SqlExpression condition = Filters.expr("department, location");
+        GroupBy groupBy = new GroupBy(condition);
+
+        Condition retrieved = groupBy.condition();
+        assertEquals(condition, retrieved);
+    }
+
+    @Test
+    void testEmptyParameterList() {
+        List<String> props = Arrays.asList("col1", "col2", "col3");
+        GroupBy groupBy = new GroupBy(props, SortDirection.ASC);
+
+        // GroupBy should not have parameters
+        assertEquals(0, groupBy.parameters().size());
+    }
+
+    @Test
+    void testParameters() {
+        GroupBy groupBy = new GroupBy("department");
+
+        assertNotNull(groupBy.parameters());
+        assertTrue(groupBy.parameters().isEmpty());
+    }
+
+    @Test
+    void testAmbiguousHashCommentCannotEraseAGroupingKey() {
+        assertThrows(IllegalArgumentException.class, () -> Filters.groupBy("#tmp ## x", "b").toString());
+        assertThrows(IllegalArgumentException.class, () -> Filters.groupBy("a", "#tmp ## x", "b").toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("GROUP BY coalesce(a, '#,,'), b", Filters.groupBy("coalesce(a, '#,,')", "b").toString());
+    }
+
+    @Test
+    void testMultiplePropNamesWithSortDirection() {
+        GroupBy groupBy = new GroupBy(Arrays.asList("col1", "col2", "col3"), SortDirection.ASC);
+        String result = groupBy.toString();
+
+        assertEquals("GROUP BY col1 ASC, col2 ASC, col3 ASC", result);
         assertEquals(List.of(), groupBy.parameters());
     }
 
@@ -429,96 +478,47 @@ public class GroupByTest extends TestBase {
         assertEquals("groupings must not be empty", assertThrows(IllegalArgumentException.class, () -> new GroupBy(emptyOnIterate)).getMessage());
     }
 
-    // R22-1: a keyword-named grouping column is accepted in every position, like the query builders accept it.
     @Test
-    public void testKeywordNamedGroupingColumnAcceptedInAnyPosition() {
-        assertEquals("GROUP BY minus, b", new GroupBy("minus", "b").toString());
-        assertEquals("GROUP BY limit DESC", new GroupBy("limit", SortDirection.DESC).toString());
-        final Map<String, SortDirection> groupings = new LinkedHashMap<>();
-        groupings.put("offset", SortDirection.ASC);
-        assertEquals("GROUP BY offset ASC", new GroupBy(groupings).toString());
-        assertEquals("GROUP BY where", Filters.groupBy("where").toString());
+    void testHashCode() {
+        GroupBy groupBy1 = new GroupBy("department");
+        GroupBy groupBy2 = new GroupBy("department");
+
+        assertEquals(groupBy1.hashCode(), groupBy2.hashCode());
     }
 
     @Test
-    void testOfTwoAndThreePairOverloads() {
-        // 2-pair overload: normal rendering, naming policy, equality with Map constructor.
-        final GroupBy twoPairs = GroupBy.of("firstName", SortDirection.ASC, "lastName", SortDirection.DESC);
-        assertEquals(Operator.GROUP_BY, twoPairs.operator());
-        assertTrue(twoPairs.parameters().isEmpty());
-        assertEquals("GROUP BY firstName ASC, lastName DESC", twoPairs.toSql(NamingPolicy.NO_CHANGE));
-        assertEquals("GROUP BY first_name ASC, last_name DESC", twoPairs.toSql(NamingPolicy.SNAKE_CASE));
+    void testHashCodeConsistency() {
+        GroupBy groupBy = new GroupBy("category", SortDirection.ASC);
+        int hash1 = groupBy.hashCode();
+        int hash2 = groupBy.hashCode();
 
-        final Map<String, SortDirection> twoMap = new LinkedHashMap<>();
-        twoMap.put("firstName", SortDirection.ASC);
-        twoMap.put("lastName", SortDirection.DESC);
-        final GroupBy fromTwoMap = new GroupBy(twoMap);
-        assertEquals(fromTwoMap, twoPairs);
-        assertEquals(fromTwoMap.hashCode(), twoPairs.hashCode());
-
-        // 2-pair trailing "--" comments terminate before the direction so later tokens are preserved.
-        final GroupBy twoCommented = GroupBy.of("firstName -- primary", SortDirection.ASC, "lastName -- secondary", SortDirection.DESC);
-        assertEquals("firstName -- primary\n ASC, lastName -- secondary\n DESC", ((SqlExpression) twoCommented.condition()).literal());
-        assertEquals("GROUP BY firstName ASC, lastName DESC", twoCommented.toSql(NamingPolicy.NO_CHANGE));
-        assertEquals("GROUP BY first_name ASC, last_name DESC", twoCommented.toSql(NamingPolicy.SNAKE_CASE));
-
-        // 2-pair duplicate property names and invalid inputs.
-        final IllegalArgumentException dup2 = assertThrows(IllegalArgumentException.class,
-                () -> GroupBy.of("dept", SortDirection.ASC, "dept", SortDirection.DESC));
-        assertEquals("Duplicate property name: dept", dup2.getMessage());
-        final IllegalArgumentException nullDir2First = assertThrows(IllegalArgumentException.class, () -> GroupBy.of("dept", null, "", SortDirection.ASC));
-        assertEquals("SortDirection for 'dept' must not be null", nullDir2First.getMessage());
-        final IllegalArgumentException nullDir2Second = assertThrows(IllegalArgumentException.class, () -> GroupBy.of("dept", SortDirection.ASC, "team", null));
-        assertEquals("SortDirection for 'team' must not be null", nullDir2Second.getMessage());
-        assertThrows(IllegalArgumentException.class, () -> GroupBy.of(" ", SortDirection.ASC, "team", SortDirection.DESC));
-        assertThrows(IllegalArgumentException.class, () -> GroupBy.of("dept", SortDirection.ASC, "team /* open", SortDirection.DESC));
-
-        // 3-pair overload: normal rendering, naming policy, equality with Map constructor.
-        final GroupBy threePairs = GroupBy.of("countryCode", SortDirection.ASC, "stateName", SortDirection.DESC, "cityName", SortDirection.ASC);
-        assertEquals(Operator.GROUP_BY, threePairs.operator());
-        assertTrue(threePairs.parameters().isEmpty());
-        assertEquals("GROUP BY countryCode ASC, stateName DESC, cityName ASC", threePairs.toSql(NamingPolicy.NO_CHANGE));
-        assertEquals("GROUP BY country_code ASC, state_name DESC, city_name ASC", threePairs.toSql(NamingPolicy.SNAKE_CASE));
-
-        final Map<String, SortDirection> threeMap = new LinkedHashMap<>();
-        threeMap.put("countryCode", SortDirection.ASC);
-        threeMap.put("stateName", SortDirection.DESC);
-        threeMap.put("cityName", SortDirection.ASC);
-        final GroupBy fromThreeMap = new GroupBy(threeMap);
-        assertEquals(fromThreeMap, threePairs);
-        assertEquals(fromThreeMap.hashCode(), threePairs.hashCode());
-
-        // 3-pair trailing "--" comments terminate before each direction.
-        final GroupBy threeCommented = GroupBy.of("firstName -- c1", SortDirection.ASC, "middleName -- c2", SortDirection.DESC, "lastName -- c3",
-                SortDirection.ASC);
-        assertEquals("firstName -- c1\n ASC, middleName -- c2\n DESC, lastName -- c3\n ASC", ((SqlExpression) threeCommented.condition()).literal());
-        assertEquals("GROUP BY firstName ASC, middleName DESC, lastName ASC", threeCommented.toSql(NamingPolicy.NO_CHANGE));
-        assertEquals("GROUP BY first_name ASC, middle_name DESC, last_name ASC", threeCommented.toSql(NamingPolicy.SNAKE_CASE));
-
-        // 3-pair duplicate property names (all three pair combinations) and invalid inputs.
-        assertEquals("Duplicate property name: a",
-                assertThrows(IllegalArgumentException.class, () -> GroupBy.of("a", SortDirection.ASC, "a", SortDirection.DESC, "c", SortDirection.ASC))
-                        .getMessage());
-        assertEquals("Duplicate property name: a",
-                assertThrows(IllegalArgumentException.class, () -> GroupBy.of("a", SortDirection.ASC, "b", SortDirection.DESC, "a", SortDirection.ASC))
-                        .getMessage());
-        assertEquals("Duplicate property name: b",
-                assertThrows(IllegalArgumentException.class, () -> GroupBy.of("a", SortDirection.ASC, "b", SortDirection.DESC, "b", SortDirection.ASC))
-                        .getMessage());
-        assertEquals("SortDirection for 'c' must not be null",
-                assertThrows(IllegalArgumentException.class, () -> GroupBy.of("a", SortDirection.ASC, "b", SortDirection.DESC, "c", null)).getMessage());
-        assertThrows(IllegalArgumentException.class, () -> GroupBy.of("a", SortDirection.ASC, "b", SortDirection.DESC, "c /* open", SortDirection.ASC));
+        assertEquals(hash1, hash2);
     }
 
     @Test
-    void testEveryOverloadRejectsDuplicatePropertyNames() {
-        assertEquals("Duplicate property name: a", assertThrows(IllegalArgumentException.class, () -> new GroupBy("a", "b", "a")).getMessage());
-        assertEquals("Duplicate property name: a", assertThrows(IllegalArgumentException.class, () -> new GroupBy(List.of("a", "a"))).getMessage());
-        assertEquals("Duplicate property name: a",
-                assertThrows(IllegalArgumentException.class, () -> new GroupBy(List.of("a", "a"), SortDirection.ASC)).getMessage());
-        assertEquals("Duplicate property name: a",
-                assertThrows(IllegalArgumentException.class, () -> GroupBy.of("a", SortDirection.ASC, "a", SortDirection.DESC)).getMessage());
+    void testEquals() {
+        GroupBy groupBy1 = new GroupBy("department");
+        GroupBy groupBy2 = new GroupBy("department");
+        GroupBy groupBy3 = new GroupBy("location");
 
-        assertEquals("GROUP BY a, b", new GroupBy("a", "b").toSql(NamingPolicy.NO_CHANGE));
+        assertEquals(groupBy1, groupBy2);
+        assertNotEquals(groupBy1, groupBy3);
+    }
+
+    @Test
+    void testEquals_DifferentClass() {
+        GroupBy groupBy = new GroupBy("column");
+        OrderBy orderBy = new OrderBy("column");
+        assertNotEquals(groupBy, orderBy);
+    }
+
+    @Test
+    void testEqualsWithDirection() {
+        GroupBy groupBy1 = new GroupBy("salary", SortDirection.DESC);
+        GroupBy groupBy2 = new GroupBy("salary", SortDirection.DESC);
+        GroupBy groupBy3 = new GroupBy("salary", SortDirection.ASC);
+
+        assertEquals(groupBy1, groupBy2);
+        assertNotEquals(groupBy1, groupBy3);
     }
 }

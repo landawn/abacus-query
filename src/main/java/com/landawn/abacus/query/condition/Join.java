@@ -388,8 +388,10 @@ public class Join extends AbstractCondition {
         final boolean hasNestedBlock = firstBlock >= 0 && sql.indexOf("/*", firstBlock + 2) >= 0;
         final boolean hasCompactDashes = hasNonMySqlCommentDashes(sql);
         final boolean hasLoneCr = hasLoneCarriageReturn(sql);
-        final boolean hasQuotes = sql.indexOf('\'') >= 0 || sql.indexOf('"') >= 0 || sql.indexOf('`') >= 0;
-        final QueryUtil.QuotedRegions quotes = hasQuotes ? new QueryUtil.QuotedRegions(sql) : null;
+        // The scanner also asks for the end of a dollar quote at every '$', so a name such as "conn$x" needs the
+        // quoted regions even without a quote character. Without them it failed with a NullPointerException.
+        final boolean needsQuotedRegions = hasDollar || sql.indexOf('\'') >= 0 || sql.indexOf('"') >= 0 || sql.indexOf('`') >= 0;
+        final QueryUtil.QuotedRegions quotes = needsQuotedRegions ? new QueryUtil.QuotedRegions(sql) : null;
         IntPredicate hashIdentifiers = null;
 
         // Standard SQL reading with SQL Server bracket-quoted identifiers (e.g. "(SELECT id FROM orders) [a'b] ON 1=1").
@@ -1081,15 +1083,17 @@ public class Join extends AbstractCondition {
         final String opStr = (op == null) ? Strings.NULL : op.toString();
         final int entityCount = noEntities ? 0 : entities.size();
 
-        if (entityCount == 1 && cond == null) {
-            return opStr + _SPACE + QueryUtil.terminateLineComment(String.valueOf(entities.get(0)));
+        final String conditionString = cond == null ? null : cond.toSql(effectiveNamingPolicy);
+        // Only explicit connectors provide their own keyword. A custom predicate's operator()
+        // can change after construction or even during the rendering above.
+        final String connector = cond instanceof On || cond instanceof Using ? " " : " ON ";
+        if (entityCount == 1) {
+            final String entity = QueryUtil.terminateLineComment(String.valueOf(entities.get(0)));
+            return cond == null ? opStr + _SPACE + entity : opStr + _SPACE + entity + connector + conditionString;
         }
 
-        final String conditionString = cond == null ? null : cond.toSql(effectiveNamingPolicy);
         long estimatedCapacity = opStr.length() + (conditionString == null ? 0L : conditionString.length() + 5L);
-        if (entityCount == 1) {
-            estimatedCapacity += 1L + String.valueOf(entities.get(0)).length();
-        } else if (entityCount > 1) {
+        if (entityCount > 1) {
             estimatedCapacity += 3L + (entityCount - 1) * 12L;
             for (int i = 0; i < entityCount; i++) {
                 estimatedCapacity += String.valueOf(entities.get(i)).length();
@@ -1104,13 +1108,7 @@ public class Join extends AbstractCondition {
         }
 
         if (cond != null) {
-            sb.append(_SPACE);
-            // Only explicit connectors provide their own keyword. A custom predicate's operator()
-            // can change after construction or even during the rendering above.
-            if (!(cond instanceof On || cond instanceof Using)) {
-                sb.append(Operator.ON).append(_SPACE);
-            }
-            sb.append(conditionString);
+            sb.append(connector).append(conditionString);
         }
 
         return sb.toString();
@@ -1122,11 +1120,6 @@ public class Join extends AbstractCondition {
      */
     private static void appendJoinEntitiesTo(final StringBuilder sb, final List<String> entities) {
         final int size = entities.size();
-
-        if (size == 1) {
-            sb.append(QueryUtil.terminateLineComment(String.valueOf(entities.get(0))));
-            return;
-        }
 
         sb.append('(');
 

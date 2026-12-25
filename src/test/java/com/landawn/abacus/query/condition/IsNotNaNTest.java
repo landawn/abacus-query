@@ -10,27 +10,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.util.NamingPolicy;
 
 public class IsNotNaNTest extends TestBase {
-
-    @Test
-    void testAnd() {
-        IsNotNaN cond1 = new IsNotNaN("temp1");
-        IsNotNaN cond2 = new IsNotNaN("temp2");
-        And result = cond1.and(cond2);
-        assertEquals(Integer.valueOf(2), result.conditions().size());
-    }
-
-    @Test
-    void testComplexPropertyName() {
-        IsNotNaN condition = new IsNotNaN("user.profile.score");
-        assertEquals("user.profile.score", condition.propName());
-        String str = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(str.contains("user.profile.score"));
-    }
 
     @Test
     void testConstructor() {
@@ -39,14 +26,11 @@ public class IsNotNaNTest extends TestBase {
         assertEquals(Operator.IS_NOT, condition.operator());
     }
 
-    @Test
-    void testConstructor_EmptyPropertyName() {
-        assertThrows(IllegalArgumentException.class, () -> new IsNotNaN(""));
-    }
-
-    @Test
-    void testConstructor_NullPropertyName() {
-        assertThrows(IllegalArgumentException.class, () -> new IsNotNaN(null));
+    @ParameterizedTest(name = "[{index}] invalid property name {0}")
+    @NullSource
+    @ValueSource(strings = { "" })
+    void testConstructorRejectsMissingPropertyName(final String property) {
+        assertThrows(IllegalArgumentException.class, () -> new IsNotNaN(property));
     }
 
     @Test
@@ -69,60 +53,18 @@ public class IsNotNaNTest extends TestBase {
     }
 
     @Test
-    void testDoublePropertyName() {
-        IsNotNaN condition = new IsNotNaN("calculationResult");
-        assertEquals("calculationResult", condition.propName());
-    }
-
-    @Test
-    void testEquals() {
-        IsNotNaN condition1 = new IsNotNaN("field1");
-        IsNotNaN condition2 = new IsNotNaN("field1");
-        IsNotNaN condition3 = new IsNotNaN("field2");
-
-        assertEquals(condition1, condition1);
-        assertEquals(condition1, condition2);
-        assertNotEquals(condition1, condition3);
-        assertNotEquals(condition1, null);
-        assertNotEquals(condition1, "string");
-    }
-
-    @Test
-    void testEquals_DifferentClass() {
-        IsNotNaN condition = new IsNotNaN("field");
-        assertNotEquals(condition, "string");
-    }
-
-    @Test
-    void testEquals_DifferentPropName() {
-        IsNotNaN cond1 = new IsNotNaN("field1");
-        IsNotNaN cond2 = new IsNotNaN("field2");
-        assertNotEquals(cond1, cond2);
-    }
-
-    @Test
-    void testEquals_EqualObjects() {
-        IsNotNaN cond1 = new IsNotNaN("temperature");
-        IsNotNaN cond2 = new IsNotNaN("temperature");
-        assertEquals(cond1, cond2);
-    }
-
-    @Test
-    void testEquals_Null() {
-        IsNotNaN condition = new IsNotNaN("field");
-        assertNotEquals(null, condition);
-    }
-
-    @Test
-    void testEquals_SameObject() {
-        IsNotNaN condition = new IsNotNaN("field");
-        assertEquals(condition, condition);
-    }
-
-    @Test
     void testGetOperator() {
         IsNotNaN condition = new IsNotNaN("field");
         assertEquals(Operator.IS_NOT, condition.operator());
+    }
+
+    @Test
+    void testInheritance() {
+        IsNotNaN condition = new IsNotNaN("field");
+        assertTrue(condition instanceof IsNot);
+        assertTrue(condition instanceof Binary);
+        assertTrue(condition instanceof AbstractCondition);
+        assertTrue(condition instanceof Condition);
     }
 
     @Test
@@ -139,26 +81,24 @@ public class IsNotNaNTest extends TestBase {
     }
 
     @Test
-    void testHashCode() {
-        IsNotNaN cond1 = new IsNotNaN("value");
-        IsNotNaN cond2 = new IsNotNaN("value");
-        assertEquals(cond1.hashCode(), cond2.hashCode());
+    void testPropValueAs() {
+        IsNotNaN condition = new IsNotNaN("calculatedValue");
+        SqlExpression value = condition.propValueAs(SqlExpression.class);
+        assertNotNull(value);
     }
 
     @Test
-    void testHashCode_DifferentValues() {
-        IsNotNaN cond1 = new IsNotNaN("value1");
-        IsNotNaN cond2 = new IsNotNaN("value2");
-        assertNotEquals(cond1.hashCode(), cond2.hashCode());
+    void testParameters() {
+        IsNotNaN condition = new IsNotNaN("temperature");
+        List<Object> params = condition.parameters();
+        assertNotNull(params);
+        assertTrue(params.isEmpty());
     }
 
     @Test
-    void testInheritance() {
-        IsNotNaN condition = new IsNotNaN("field");
-        assertTrue(condition instanceof IsNot);
-        assertTrue(condition instanceof Binary);
-        assertTrue(condition instanceof AbstractCondition);
-        assertTrue(condition instanceof Condition);
+    void testDoublePropertyName() {
+        IsNotNaN condition = new IsNotNaN("calculationResult");
+        assertEquals("calculationResult", condition.propName());
     }
 
     @Test
@@ -180,37 +120,6 @@ public class IsNotNaNTest extends TestBase {
         assertNotEquals(cond1, cond2);
         assertNotEquals(cond2, cond3);
         assertNotEquals(cond1, cond3);
-    }
-
-    @Test
-    void testNot() {
-        IsNotNaN condition = new IsNotNaN("field");
-        Not result = condition.not();
-        assertNotNull(result);
-        assertEquals(Operator.NOT, result.operator());
-    }
-
-    @Test
-    void testOr() {
-        IsNotNaN cond1 = new IsNotNaN("value1");
-        IsNotNaN cond2 = new IsNotNaN("value2");
-        Or result = cond1.or(cond2);
-        assertEquals(Integer.valueOf(2), result.conditions().size());
-    }
-
-    @Test
-    void testParameters() {
-        IsNotNaN condition = new IsNotNaN("temperature");
-        List<Object> params = condition.parameters();
-        assertNotNull(params);
-        assertTrue(params.isEmpty());
-    }
-
-    @Test
-    void testPropValueAs() {
-        IsNotNaN condition = new IsNotNaN("calculatedValue");
-        SqlExpression value = condition.propValueAs(SqlExpression.class);
-        assertNotNull(value);
     }
 
     @Test
@@ -268,6 +177,14 @@ public class IsNotNaNTest extends TestBase {
     }
 
     @Test
+    void testComplexPropertyName() {
+        IsNotNaN condition = new IsNotNaN("user.profile.score");
+        assertEquals("user.profile.score", condition.propName());
+        String str = condition.toSql(NamingPolicy.NO_CHANGE);
+        assertTrue(str.contains("user.profile.score"));
+    }
+
+    @Test
     void testWithVariousPropNames() {
         String[] propNames = { "temperature", "ratio", "calculated_value", "sensor_reading", "percentage" };
 
@@ -283,5 +200,88 @@ public class IsNotNaNTest extends TestBase {
             assertTrue(result.contains("IS NOT"));
             assertTrue(result.contains("NAN"));
         }
+    }
+
+    @Test
+    void testHashCode() {
+        IsNotNaN cond1 = new IsNotNaN("value");
+        IsNotNaN cond2 = new IsNotNaN("value");
+        assertEquals(cond1.hashCode(), cond2.hashCode());
+    }
+
+    @Test
+    void testHashCode_DifferentValues() {
+        IsNotNaN cond1 = new IsNotNaN("value1");
+        IsNotNaN cond2 = new IsNotNaN("value2");
+        assertNotEquals(cond1.hashCode(), cond2.hashCode());
+    }
+
+    @Test
+    void testEquals() {
+        IsNotNaN condition1 = new IsNotNaN("field1");
+        IsNotNaN condition2 = new IsNotNaN("field1");
+        IsNotNaN condition3 = new IsNotNaN("field2");
+
+        assertEquals(condition1, condition1);
+        assertEquals(condition1, condition2);
+        assertNotEquals(condition1, condition3);
+        assertNotEquals(condition1, null);
+        assertNotEquals(condition1, "string");
+    }
+
+    @Test
+    void testEquals_DifferentClass() {
+        IsNotNaN condition = new IsNotNaN("field");
+        assertNotEquals(condition, "string");
+    }
+
+    @Test
+    void testEquals_DifferentPropName() {
+        IsNotNaN cond1 = new IsNotNaN("field1");
+        IsNotNaN cond2 = new IsNotNaN("field2");
+        assertNotEquals(cond1, cond2);
+    }
+
+    @Test
+    void testEquals_EqualObjects() {
+        IsNotNaN cond1 = new IsNotNaN("temperature");
+        IsNotNaN cond2 = new IsNotNaN("temperature");
+        assertEquals(cond1, cond2);
+    }
+
+    @Test
+    void testEquals_Null() {
+        IsNotNaN condition = new IsNotNaN("field");
+        assertNotEquals(null, condition);
+    }
+
+    @Test
+    void testEquals_SameObject() {
+        IsNotNaN condition = new IsNotNaN("field");
+        assertEquals(condition, condition);
+    }
+
+    @Test
+    void testNot() {
+        IsNotNaN condition = new IsNotNaN("field");
+        Not result = condition.not();
+        assertNotNull(result);
+        assertEquals(Operator.NOT, result.operator());
+    }
+
+    @Test
+    void testAnd() {
+        IsNotNaN cond1 = new IsNotNaN("temp1");
+        IsNotNaN cond2 = new IsNotNaN("temp2");
+        And result = cond1.and(cond2);
+        assertEquals(Integer.valueOf(2), result.conditions().size());
+    }
+
+    @Test
+    void testOr() {
+        IsNotNaN cond1 = new IsNotNaN("value1");
+        IsNotNaN cond2 = new IsNotNaN("value2");
+        Or result = cond1.or(cond2);
+        assertEquals(Integer.valueOf(2), result.conditions().size());
     }
 }

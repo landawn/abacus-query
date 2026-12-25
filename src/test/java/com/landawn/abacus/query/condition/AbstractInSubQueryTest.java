@@ -24,6 +24,15 @@ import com.landawn.abacus.util.NamingPolicy;
 public class AbstractInSubQueryTest extends TestBase {
 
     @Test
+    void testDefaultConstructor_EmptyState() {
+        final TestAbstractInSubQuery condition = new TestAbstractInSubQuery();
+
+        assertEquals(null, condition.propName());
+        assertTrue(condition.propNames().isEmpty());
+        assertTrue(condition.parameters().isEmpty());
+    }
+
+    @Test
     void testConstructor_AllowsStructuredWildcardProjectionWithUnknownArity() {
         SubQuery wildcard = new SubQuery("users", Arrays.asList("*"), null);
         InSubQuery condition = new InSubQuery(Arrays.asList("id", "name"), wildcard);
@@ -56,41 +65,32 @@ public class AbstractInSubQueryTest extends TestBase {
     }
 
     @Test
-    void testDefaultConstructor_EmptyState() {
-        final TestAbstractInSubQuery condition = new TestAbstractInSubQuery();
-
-        assertEquals(null, condition.propName());
-        assertTrue(condition.propNames().isEmpty());
-        assertTrue(condition.parameters().isEmpty());
+    void testRejectsUnsupportedOperator() {
+        SubQuery one = Filters.subQuery("SELECT id FROM users");
+        assertThrows(IllegalArgumentException.class, () -> new TestAbstractInSubQuery("id", Operator.EQUAL, one));
+        assertThrows(IllegalArgumentException.class,
+                () -> new TestAbstractInSubQuery(Arrays.asList("a", "b"), Operator.EQUAL, Filters.subQuery("SELECT a, b FROM t")));
+        // A null operator is an IllegalArgumentException (previously threw NullPointerException).
+        assertThrows(IllegalArgumentException.class, () -> new TestAbstractInSubQuery("id", null, one));
+        assertThrows(IllegalArgumentException.class,
+                () -> new TestAbstractInSubQuery(Arrays.asList("a", "b"), (Operator) null, Filters.subQuery("SELECT a, b FROM t")));
     }
 
     @Test
-    void testDefaultConstructorToString() {
-        final TestAbstractInSubQuery condition = new TestAbstractInSubQuery();
+    void testValidateSubQuerySelectArity_NullProjectionNameDoesNotNpe() {
+        // A projection containing null is not a wildcard; arity is still checked without NPE.
+        final SubQuery withNullProp = new SubQuery("SELECT 1") {
+            @Override
+            public com.landawn.abacus.util.ImmutableList<String> selectPropNames() {
+                final java.util.List<String> props = new java.util.ArrayList<>();
+                props.add(null);
+                props.add("id");
+                return com.landawn.abacus.util.ImmutableList.wrap(props);
+            }
+        };
 
-        final String sql = condition.toSql(NamingPolicy.NO_CHANGE);
-
-        assertNotNull(sql);
-    }
-
-    @Test
-    void testEquals() {
-        final TestAbstractInSubQuery left = new TestAbstractInSubQuery("user_id",
-                Filters.subQuery("users", Arrays.asList("id"), Filters.eq("status", "ACTIVE")));
-        final TestAbstractInSubQuery right = new TestAbstractInSubQuery("user_id",
-                Filters.subQuery("users", Arrays.asList("id"), Filters.eq("status", "ACTIVE")));
-
-        assertEquals(left, right);
-    }
-
-    @Test
-    void testEquals_DifferentSubQuery() {
-        final TestAbstractInSubQuery left = new TestAbstractInSubQuery("user_id",
-                Filters.subQuery("users", Arrays.asList("id"), Filters.eq("status", "ACTIVE")));
-        final TestAbstractInSubQuery right = new TestAbstractInSubQuery("user_id",
-                Filters.subQuery("users", Arrays.asList("id"), Filters.eq("status", "INACTIVE")));
-
-        assertNotEquals(left, right);
+        assertDoesNotThrow(() -> AbstractCondition.validateSubQuerySelectArity(2, withNullProp));
+        assertThrows(IllegalArgumentException.class, () -> AbstractCondition.validateSubQuerySelectArity(1, withNullProp));
     }
 
     @Test
@@ -128,23 +128,27 @@ public class AbstractInSubQueryTest extends TestBase {
     }
 
     @Test
-    void testHashCode() {
-        final SubQuery subQuery = Filters.subQuery("users", Arrays.asList("id"), Filters.eq("status", "ACTIVE"));
-        final TestAbstractInSubQuery left = new TestAbstractInSubQuery("user_id", subQuery);
-        final TestAbstractInSubQuery right = new TestAbstractInSubQuery("user_id",
-                Filters.subQuery("users", Arrays.asList("id"), Filters.eq("status", "ACTIVE")));
+    void testSubQueryConditionSnapshotsMutableArrayValue() {
+        // The nested Binary snapshots its array value at construction, so mutating the caller's array
+        // afterwards must not change the rendered SQL, the hash, or equality with the {1} variant.
+        final byte[] value = { 1 };
+        final TestAbstractInSubQuery condition = new TestAbstractInSubQuery("user_id",
+                Filters.subQuery("users", Arrays.asList("id"), Filters.eq("payload", value)));
 
-        assertEquals(left.hashCode(), right.hashCode());
-    }
+        final int hashBeforeMutation = condition.hashCode();
+        value[0] = 2;
 
-    @Test
-    void testHashCode_DifferentSubQuery() {
-        final TestAbstractInSubQuery left = new TestAbstractInSubQuery("user_id",
-                Filters.subQuery("users", Arrays.asList("id"), Filters.eq("status", "ACTIVE")));
-        final TestAbstractInSubQuery right = new TestAbstractInSubQuery("user_id",
-                Filters.subQuery("users", Arrays.asList("id"), Filters.eq("status", "INACTIVE")));
+        assertEquals("user_id IN (SELECT id FROM users WHERE payload = '[1]')", condition.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals(hashBeforeMutation, condition.hashCode());
 
-        assertNotEquals(left.hashCode(), right.hashCode());
+        final TestAbstractInSubQuery equalToSnapshot = new TestAbstractInSubQuery("user_id",
+                Filters.subQuery("users", Arrays.asList("id"), Filters.eq("payload", new byte[] { 1 })));
+        assertEquals(condition, equalToSnapshot);
+        assertEquals(condition.hashCode(), equalToSnapshot.hashCode());
+
+        final TestAbstractInSubQuery mutatedVariant = new TestAbstractInSubQuery("user_id",
+                Filters.subQuery("users", Arrays.asList("id"), Filters.eq("payload", new byte[] { 2 })));
+        assertNotEquals(condition, mutatedVariant);
     }
 
     @Test
@@ -169,39 +173,80 @@ public class AbstractInSubQueryTest extends TestBase {
     }
 
     @Test
-    void testRejectsUnsupportedOperator() {
-        SubQuery one = Filters.subQuery("SELECT id FROM users");
-        assertThrows(IllegalArgumentException.class, () -> new TestAbstractInSubQuery("id", Operator.EQUAL, one));
-        assertThrows(IllegalArgumentException.class,
-                () -> new TestAbstractInSubQuery(Arrays.asList("a", "b"), Operator.EQUAL, Filters.subQuery("SELECT a, b FROM t")));
-        // A null operator is an IllegalArgumentException (previously threw NullPointerException).
-        assertThrows(IllegalArgumentException.class, () -> new TestAbstractInSubQuery("id", null, one));
-        assertThrows(IllegalArgumentException.class,
-                () -> new TestAbstractInSubQuery(Arrays.asList("a", "b"), (Operator) null, Filters.subQuery("SELECT a, b FROM t")));
+    void testAppendParametersToDelegatesToSubQuery() {
+        final SubQuery structured = Filters.subQuery("users", List.of("id"), Filters.and(Filters.eq("status", "ACTIVE"), Filters.gt("age", 18)));
+        final InSubQuery inStructured = new InSubQuery("userId", structured);
+
+        final List<Object> out = new java.util.ArrayList<>();
+        inStructured.appendParametersTo(out);
+        assertEquals(List.of("ACTIVE", 18), out);
+
+        // Nested inside And so AbstractCondition.appendParametersOf routes through AbstractInSubQuery.appendParametersTo.
+        assertEquals(List.of("A", "ACTIVE", 18, "B"), Filters.and(Filters.eq("x", "A"), inStructured, Filters.eq("y", "B")).parameters());
+
+        // Raw subquery with mutable array binding hands out fresh defensive copies through appendParametersTo.
+        final InSubQuery inRawArray = new InSubQuery("id", new SubQuery("SELECT id FROM t WHERE bin = ?", List.of(new byte[] { 1, 2 })));
+        final List<Object> firstOut = new java.util.ArrayList<>();
+        inRawArray.appendParametersTo(firstOut);
+        ((byte[]) firstOut.get(0))[0] = 9;
+
+        final List<Object> secondOut = new java.util.ArrayList<>();
+        inRawArray.appendParametersTo(secondOut);
+        assertTrue(Arrays.equals(new byte[] { 1, 2 }, (byte[]) secondOut.get(0)));
+
+        // Uninitialized default-constructed instance appends nothing.
+        final List<Object> emptyOut = new java.util.ArrayList<>();
+        new TestAbstractInSubQuery().appendParametersTo(emptyOut);
+        assertTrue(emptyOut.isEmpty());
     }
 
     @Test
-    void testSubQueryConditionSnapshotsMutableArrayValue() {
-        // The nested Binary snapshots its array value at construction, so mutating the caller's array
-        // afterwards must not change the rendered SQL, the hash, or equality with the {1} variant.
-        final byte[] value = { 1 };
-        final TestAbstractInSubQuery condition = new TestAbstractInSubQuery("user_id",
-                Filters.subQuery("users", Arrays.asList("id"), Filters.eq("payload", value)));
+    void testHashCode() {
+        final SubQuery subQuery = Filters.subQuery("users", Arrays.asList("id"), Filters.eq("status", "ACTIVE"));
+        final TestAbstractInSubQuery left = new TestAbstractInSubQuery("user_id", subQuery);
+        final TestAbstractInSubQuery right = new TestAbstractInSubQuery("user_id",
+                Filters.subQuery("users", Arrays.asList("id"), Filters.eq("status", "ACTIVE")));
 
-        final int hashBeforeMutation = condition.hashCode();
-        value[0] = 2;
+        assertEquals(left.hashCode(), right.hashCode());
+    }
 
-        assertEquals("user_id IN (SELECT id FROM users WHERE payload = '[1]')", condition.toSql(NamingPolicy.NO_CHANGE));
-        assertEquals(hashBeforeMutation, condition.hashCode());
+    @Test
+    void testHashCode_DifferentSubQuery() {
+        final TestAbstractInSubQuery left = new TestAbstractInSubQuery("user_id",
+                Filters.subQuery("users", Arrays.asList("id"), Filters.eq("status", "ACTIVE")));
+        final TestAbstractInSubQuery right = new TestAbstractInSubQuery("user_id",
+                Filters.subQuery("users", Arrays.asList("id"), Filters.eq("status", "INACTIVE")));
 
-        final TestAbstractInSubQuery equalToSnapshot = new TestAbstractInSubQuery("user_id",
-                Filters.subQuery("users", Arrays.asList("id"), Filters.eq("payload", new byte[] { 1 })));
-        assertEquals(condition, equalToSnapshot);
-        assertEquals(condition.hashCode(), equalToSnapshot.hashCode());
+        assertNotEquals(left.hashCode(), right.hashCode());
+    }
 
-        final TestAbstractInSubQuery mutatedVariant = new TestAbstractInSubQuery("user_id",
-                Filters.subQuery("users", Arrays.asList("id"), Filters.eq("payload", new byte[] { 2 })));
-        assertNotEquals(condition, mutatedVariant);
+    @Test
+    void testEquals() {
+        final TestAbstractInSubQuery left = new TestAbstractInSubQuery("user_id",
+                Filters.subQuery("users", Arrays.asList("id"), Filters.eq("status", "ACTIVE")));
+        final TestAbstractInSubQuery right = new TestAbstractInSubQuery("user_id",
+                Filters.subQuery("users", Arrays.asList("id"), Filters.eq("status", "ACTIVE")));
+
+        assertEquals(left, right);
+    }
+
+    @Test
+    void testEquals_DifferentSubQuery() {
+        final TestAbstractInSubQuery left = new TestAbstractInSubQuery("user_id",
+                Filters.subQuery("users", Arrays.asList("id"), Filters.eq("status", "ACTIVE")));
+        final TestAbstractInSubQuery right = new TestAbstractInSubQuery("user_id",
+                Filters.subQuery("users", Arrays.asList("id"), Filters.eq("status", "INACTIVE")));
+
+        assertNotEquals(left, right);
+    }
+
+    @Test
+    void testDefaultConstructorToString() {
+        final TestAbstractInSubQuery condition = new TestAbstractInSubQuery();
+
+        final String sql = condition.toSql(NamingPolicy.NO_CHANGE);
+
+        assertNotNull(sql);
     }
 
     // Verifies both single-column and multi-column SQL rendering.
@@ -229,58 +274,10 @@ public class AbstractInSubQueryTest extends TestBase {
     }
 
     @Test
-    void testValidateSubQuerySelectArity_NullProjectionNameDoesNotNpe() {
-        // A projection containing null is not a wildcard; arity is still checked without NPE.
-        final SubQuery withNullProp = new SubQuery("SELECT 1") {
-            @Override
-            public com.landawn.abacus.util.ImmutableList<String> selectPropNames() {
-                final java.util.List<String> props = new java.util.ArrayList<>();
-                props.add(null);
-                props.add("id");
-                return com.landawn.abacus.util.ImmutableList.wrap(props);
-            }
-        };
+    void testNullNamingPolicyMatchesNoChange() {
+        final InSubQuery condition = new InSubQuery("deptId", new SubQuery("SELECT id FROM departments"));
 
-        assertDoesNotThrow(() -> AbstractCondition.validateSubQuerySelectArity(2, withNullProp));
-        assertThrows(IllegalArgumentException.class, () -> AbstractCondition.validateSubQuerySelectArity(1, withNullProp));
-    }
-
-    @Nested
-    class UncoveredPaths {
-        @Test
-        void testNullNamingPolicyMatchesNoChange() {
-            final InSubQuery condition = new InSubQuery("deptId", new SubQuery("SELECT id FROM departments"));
-
-            assertEquals(condition.toSql(NamingPolicy.NO_CHANGE), condition.toSql(null));
-        }
-
-        @Test
-        void testAppendParametersToDelegatesToSubQuery() {
-            final SubQuery structured = Filters.subQuery("users", List.of("id"), Filters.and(Filters.eq("status", "ACTIVE"), Filters.gt("age", 18)));
-            final InSubQuery inStructured = new InSubQuery("userId", structured);
-
-            final List<Object> out = new java.util.ArrayList<>();
-            inStructured.appendParametersTo(out);
-            assertEquals(List.of("ACTIVE", 18), out);
-
-            // Nested inside And so AbstractCondition.appendParametersOf routes through AbstractInSubQuery.appendParametersTo.
-            assertEquals(List.of("A", "ACTIVE", 18, "B"), Filters.and(Filters.eq("x", "A"), inStructured, Filters.eq("y", "B")).parameters());
-
-            // Raw subquery with mutable array binding hands out fresh defensive copies through appendParametersTo.
-            final InSubQuery inRawArray = new InSubQuery("id", new SubQuery("SELECT id FROM t WHERE bin = ?", List.of(new byte[] { 1, 2 })));
-            final List<Object> firstOut = new java.util.ArrayList<>();
-            inRawArray.appendParametersTo(firstOut);
-            ((byte[]) firstOut.get(0))[0] = 9;
-
-            final List<Object> secondOut = new java.util.ArrayList<>();
-            inRawArray.appendParametersTo(secondOut);
-            assertTrue(Arrays.equals(new byte[] { 1, 2 }, (byte[]) secondOut.get(0)));
-
-            // Uninitialized default-constructed instance appends nothing.
-            final List<Object> emptyOut = new java.util.ArrayList<>();
-            new TestAbstractInSubQuery().appendParametersTo(emptyOut);
-            assertTrue(emptyOut.isEmpty());
-        }
+        assertEquals(condition.toSql(NamingPolicy.NO_CHANGE), condition.toSql(null));
     }
 
     private static final class NominallyNonEmptyCollection<E> extends AbstractCollection<E> {

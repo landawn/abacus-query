@@ -16,6 +16,8 @@ import java.util.Map;
 import java.util.Set;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.query.Filters;
@@ -88,65 +90,12 @@ public class OnTest extends TestBase {
     }
 
     @Test
-    void testComplexCondition() {
-        And complexCondition = new And(new Equal("orders.customer_id", "customers.id"), new GreaterThan("orders.order_date", "customers.registration_date"));
-        On on = new On(complexCondition);
-        assertNotNull(on.condition());
-    }
-
-    @Test
-    void testCompositeKey() {
-        Map<String, String> compositeKey = new LinkedHashMap<>();
-        compositeKey.put("order_items.order_id", "orders.id");
-        compositeKey.put("order_items.customer_id", "orders.customer_id");
-        On on = new On(compositeKey);
-        assertNotNull(on.condition());
-    }
-
-    @Test
-    void testConstructor_SimpleEquality() {
-        On on = new On("orders.customer_id", "customers.id");
-        assertNotNull(on);
-        assertEquals(Operator.ON, on.operator());
-    }
-
-    @Test
     void testConstructor_WithCondition() {
         Equal condition = new Equal("a.id", "b.a_id");
         On on = new On(condition);
         assertNotNull(on);
         assertNotNull(on.condition());
         assertEquals(Operator.ON, on.operator());
-    }
-
-    @Test
-    void testConstructor_WithMap() {
-        Map<String, String> joinMap = new LinkedHashMap<>();
-        joinMap.put("emp.department_id", "dept.id");
-        joinMap.put("emp.location_id", "dept.location_id");
-        On on = new On(joinMap);
-        assertNotNull(on);
-        assertEquals(Operator.ON, on.operator());
-    }
-
-    @Test
-    void testConstructorRejectsBlankPropertyNames() {
-        assertThrows(IllegalArgumentException.class, () -> Filters.on("   ", "orders.user_id"));
-        assertThrows(IllegalArgumentException.class, () -> Filters.on("users.id", "   "));
-    }
-
-    // R21-1: an NBSP- or control-only column was rejected with the misleading "must not consist only of SQL comments" message.
-    @Test
-    void testNonAsciiBlankPropertyNamesReportTheBlankMessage() {
-        final String nbsp = String.valueOf((char) 0xA0);
-        final String control = String.valueOf((char) 0x01);
-
-        assertEquals("leftPropName must not be null, empty, or blank", assertThrows(IllegalArgumentException.class, () -> new On(nbsp, "b")).getMessage());
-        assertEquals("leftPropName must not be null, empty, or blank", assertThrows(IllegalArgumentException.class, () -> new On(control, "b")).getMessage());
-        assertEquals("rightPropName must not be null, empty, or blank",
-                assertThrows(IllegalArgumentException.class, () -> new On("a", nbsp + " " + nbsp)).getMessage());
-        assertEquals("rightPropName must not be null, empty, or blank",
-                assertThrows(IllegalArgumentException.class, () -> new On(java.util.Map.of("a", nbsp))).getMessage());
     }
 
     @Test
@@ -202,6 +151,61 @@ public class OnTest extends TestBase {
     }
 
     @Test
+    void testNullConditionMessageNamesCondition() {
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new On((Condition) null));
+        assertTrue(ex.getMessage().contains("condition"), ex.getMessage());
+    }
+
+    @ParameterizedTest(name = "[{index}] bad left {0}")
+    @ValueSource(strings = { "ON a.id", "USING (id)", "WHERE a.id", "GROUP BY a.id", "ORDER BY a.id", "a.id /*! -- */", "a.id /*! ' */" })
+    void testLeftPropertyRejectsLeadingClausesConnectorsAndHiddenDelimiters(final String badLeft) {
+        assertThrows(IllegalArgumentException.class, () -> new On(badLeft, "b.id"), badLeft);
+        assertThrows(IllegalArgumentException.class, () -> new On(Map.of(badLeft, "b.id")), badLeft);
+    }
+
+    @Test
+    void testConstructor_SimpleEquality() {
+        On on = new On("orders.customer_id", "customers.id");
+        assertNotNull(on);
+        assertEquals(Operator.ON, on.operator());
+    }
+
+    @Test
+    void testConstructorRejectsBlankPropertyNames() {
+        assertThrows(IllegalArgumentException.class, () -> Filters.on("   ", "orders.user_id"));
+        assertThrows(IllegalArgumentException.class, () -> Filters.on("users.id", "   "));
+    }
+
+    @Test
+    void testConstructorWithTableAliases() {
+        On on = Filters.on("u.department_id", "d.id");
+
+        Equal condition = (Equal) on.condition();
+        assertEquals("u.department_id", condition.propName());
+        // The second property becomes an expression
+        assertTrue(condition.propValue() instanceof SqlExpression);
+    }
+
+    @Test
+    void testConstructorWithTwoProperties() {
+        On on = Filters.on("users.id", "posts.user_id");
+
+        assertEquals(Operator.ON, on.operator());
+        assertNotNull(on.condition());
+        assertTrue(on.condition() instanceof Equal);
+    }
+
+    @Test
+    void testConstructor_WithMap() {
+        Map<String, String> joinMap = new LinkedHashMap<>();
+        joinMap.put("emp.department_id", "dept.id");
+        joinMap.put("emp.location_id", "dept.location_id");
+        On on = new On(joinMap);
+        assertNotNull(on);
+        assertEquals(Operator.ON, on.operator());
+    }
+
+    @Test
     void testConstructorWithEmptyMap() {
         Map<String, String> emptyMap = new LinkedHashMap<>();
 
@@ -232,23 +236,53 @@ public class OnTest extends TestBase {
         assertTrue(on.condition() instanceof Equal);
     }
 
+    // An NBSP- or control-only column was rejected with the misleading "must not consist only of SQL comments" message.
     @Test
-    void testConstructorWithTableAliases() {
-        On on = Filters.on("u.department_id", "d.id");
+    void testNonAsciiBlankPropertyNamesReportTheBlankMessage() {
+        final String nbsp = String.valueOf((char) 0xA0);
+        final String control = String.valueOf((char) 0x01);
 
-        Equal condition = (Equal) on.condition();
-        assertEquals("u.department_id", condition.propName());
-        // The second property becomes an expression
-        assertTrue(condition.propValue() instanceof SqlExpression);
+        assertEquals("leftPropName must not be null, empty, or blank", assertThrows(IllegalArgumentException.class, () -> new On(nbsp, "b")).getMessage());
+        assertEquals("leftPropName must not be null, empty, or blank", assertThrows(IllegalArgumentException.class, () -> new On(control, "b")).getMessage());
+        assertEquals("rightPropName must not be null, empty, or blank",
+                assertThrows(IllegalArgumentException.class, () -> new On("a", nbsp + " " + nbsp)).getMessage());
+        assertEquals("rightPropName must not be null, empty, or blank",
+                assertThrows(IllegalArgumentException.class, () -> new On(java.util.Map.of("a", nbsp))).getMessage());
     }
 
     @Test
-    void testConstructorWithTwoProperties() {
-        On on = Filters.on("users.id", "posts.user_id");
+    void testHashTempTableRightPropNameIsAcceptedAndCommentOnlyFiltersOnIsRejected() {
+        // Covers the SQL Server #temp carve-out of the comment-only rightPropName check and the Filters.on entry points.
+        assertNotNull(new On("a.id", "#tmp.id"));
+        assertNotNull(new On(Map.of("a.id", "#tmp.id")));
 
-        assertEquals(Operator.ON, on.operator());
-        assertNotNull(on.condition());
-        assertTrue(on.condition() instanceof Equal);
+        final com.landawn.abacus.query.Dsl sqlServer = com.landawn.abacus.query.Dsl.forDialect(com.landawn.abacus.query.SqlDialect.builder()
+                .productInfo(com.landawn.abacus.query.SqlDialect.ProductInfo.of("Microsoft SQL Server"))
+                .namingPolicy(NamingPolicy.SNAKE_CASE)
+                .sqlPolicy(com.landawn.abacus.query.SqlDialect.SqlPolicy.PARAMETERIZED_SQL)
+                .build());
+        assertEquals("SELECT * FROM a JOIN #tmp ON (a.id = #tmp.id)",
+                sqlServer.select("*").from("a").join("#tmp").on(new On("a.id", "#tmp.id")).build().query());
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.on("a.id", "/* x */"));
+        assertTrue(ex.getMessage().contains("rightPropName"), ex.getMessage());
+
+        ex = assertThrows(IllegalArgumentException.class, () -> Filters.on("a.id", "# x"));
+        assertTrue(ex.getMessage().contains("rightPropName"), ex.getMessage());
+    }
+
+    @Test
+    void testMySqlDashReadingOfUnterminatedBlockCommentPropNames() {
+        // Regression: MySQL reads "a --/*" as "a - -" plus an open block comment (it needs whitespace after "--"); both
+        // sides were accepted and rendered "ON a --/* <newline> = b".
+        assertEquals("leftPropName must not contain an unterminated block comment: a --/*",
+                assertThrows(IllegalArgumentException.class, () -> new On("a --/*", "b")).getMessage());
+        assertEquals("rightPropName must not contain an unterminated block comment: b --/*",
+                assertThrows(IllegalArgumentException.class, () -> new On("a", "b --/*")).getMessage());
+        assertThrows(IllegalArgumentException.class, () -> new On(Map.of("a --x /* y", "b")));
+
+        // With whitespace after "--" every dialect reads a line comment, which the renderer terminates.
+        assertEquals("ON a -- /* x\n = b", new On("a -- /* x", "b").toString());
     }
 
     @Test
@@ -386,6 +420,118 @@ public class OnTest extends TestBase {
     }
 
     @Test
+    void testGetOperator() {
+        On on = Filters.on("a.id", "b.a_id");
+
+        assertEquals(Operator.ON, on.operator());
+    }
+
+    @Test
+    void testGetCondition() {
+        Equal condition = new Equal("users.id", "posts.user_id");
+        On on = new On(condition);
+        Condition retrieved = on.condition();
+        assertNotNull(retrieved);
+    }
+
+    @Test
+    void testParameters_Empty() {
+        On on = new On("a.id", "b.id");
+        List<Object> params = on.parameters();
+        assertNotNull(params);
+    }
+
+    @Test
+    void testParameters_WithValues() {
+        And complexCondition = new And(new Equal("orders.customer_id", "customers.id"), new Equal("orders.status", "active"));
+        On on = new On(complexCondition);
+        List<Object> params = on.parameters();
+        assertEquals(2, params.size());
+        assertEquals("customers.id", params.get(0));
+        assertEquals("active", params.get(1));
+    }
+
+    @Test
+    void testConditionCombinesCustomerAndOrderDateChecks() {
+        And complexCondition = new And(new Equal("orders.customer_id", "customers.id"), new GreaterThan("orders.order_date", "customers.registration_date"));
+        On on = new On(complexCondition);
+        assertNotNull(on.condition());
+    }
+
+    @Test
+    void testCompositeKey() {
+        Map<String, String> compositeKey = new LinkedHashMap<>();
+        compositeKey.put("order_items.order_id", "orders.id");
+        compositeKey.put("order_items.customer_id", "orders.customer_id");
+        On on = new On(compositeKey);
+        assertNotNull(on.condition());
+    }
+
+    @Test
+    void testSimpleEmployeeDepartmentEquality() {
+        // Simple column equality
+        On on = Filters.on("employees.department_id", "departments.id");
+
+        // Would be used like: JOIN departments ON employees.department_id = departments.id
+        String result = on.toString();
+        assertTrue(result.contains("employees.department_id"));
+    }
+
+    @Test
+    void testMultipleJoinKeyMappings() {
+        // Multiple join conditions
+        Map<String, String> joinMap = new LinkedHashMap<>();
+        joinMap.put("orders.customer_id", "customers.id");
+        joinMap.put("orders.region", "customers.region");
+
+        On on = Filters.on(joinMap);
+
+        // Would create: ON orders.customer_id = customers.id AND orders.region = customers.region
+        assertTrue(on.condition() instanceof And);
+    }
+
+    @Test
+    void testCategoryJoinWithAdditionalPredicates() {
+        // Complex join with additional conditions
+        And complexJoin = Filters.and(Filters.eq("products.category_id", Filters.expr("categories.id")), Filters.eq("products.active", true),
+                Filters.gt("products.stock", 0));
+
+        On on = Filters.on(complexJoin);
+
+        assertEquals(complexJoin, on.condition());
+        assertEquals(2, on.condition().parameters().size());
+    }
+
+    @Test
+    void testMultiEntryMapCreatesAndConditionWithValidatedOperandsFlag() {
+        final Map<String, String> propNamePairs = new LinkedHashMap<>();
+        propNamePairs.put("a.userId", "b.userId");
+        propNamePairs.put("a.tenantId", "b.tenantId");
+
+        final On on = new On(propNamePairs);
+        assertTrue(on.condition() instanceof And);
+        final And andCondition = (And) on.condition();
+        assertTrue(andCondition.hasValidatedOperands());
+        assertEquals(2, andCondition.conditions().size());
+        assertEquals("ON ((a.user_id = b.user_id) AND (a.tenant_id = b.tenant_id))", on.toSql(NamingPolicy.SNAKE_CASE));
+
+        // Filters.on(Map) and package-private On.createOnCondition(Map) share the same validated And path.
+        final On fromFilters = Filters.on(propNamePairs);
+        assertTrue(fromFilters.condition() instanceof And);
+        assertTrue(((And) fromFilters.condition()).hasValidatedOperands());
+
+        final Condition created = On.createOnCondition(propNamePairs);
+        assertTrue(created instanceof And);
+        assertTrue(((And) created).hasValidatedOperands());
+
+        // Single-entry map yields an Equal directly rather than wrapping in an And.
+        final Map<String, String> singleEntry = Map.of("a.id", "b.id");
+        final On singleOn = new On(singleEntry);
+        assertTrue(singleOn.condition() instanceof Equal);
+        assertEquals("ON a.id = b.id", singleOn.toSql(NamingPolicy.NO_CHANGE));
+    }
+
+    @Test
     void testEmptyJunctionRendersBooleanIdentity() {
         // An initialized empty junction is a complete predicate, so ON accepts it and renders its identity.
         assertEquals("ON 1 = 1", new On(Filters.and()).toString());
@@ -394,6 +540,41 @@ public class OnTest extends TestBase {
 
         assertThrows(IllegalArgumentException.class, () -> new On(Filters.expr("  ")));
         assertThrows(IllegalArgumentException.class, () -> new On(new And()));
+    }
+
+    @Test
+    void testToString() {
+        On on = new On("orders.customer_id", "customers.id");
+        String result = on.toSql(NamingPolicy.NO_CHANGE);
+        assertTrue(result.contains("ON"));
+    }
+
+    @Test
+    void testQualifiedIdentifiersUseNamingPolicyAndAllowKeywordColumns() {
+        assertEquals("ON orders.user_id = users.id", new On("orders.userId", "users.id").toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("ON t.where = u.on", new On("t.where", "u.on").toSql(NamingPolicy.NO_CHANGE));
+    }
+
+    @Test
+    void testWithAdditionalFilters() {
+        And filteredJoin = new And(new Equal("products.category_id", "categories.id"), new Equal("categories.active", true));
+        On on = new On(filteredJoin);
+        assertEquals(2, on.parameters().size());
+
+        final Map<String, String> pairs = new LinkedHashMap<>();
+        pairs.put("o.customer_id", "c.id");
+        pairs.put("o.tenant_id", "c.tenant_id");
+        final On fromMap = new On(pairs);
+        pairs.clear();
+        assertEquals(List.of(), fromMap.parameters());
+        assertEquals(new On(new And(Filters.eq("o.customer_id", Filters.expr("c.id")), Filters.eq("o.tenant_id", Filters.expr("c.tenant_id")))), fromMap);
+    }
+
+    @Test
+    void testHashCode() {
+        On on1 = new On("a.id", "b.id");
+        On on2 = new On("a.id", "b.id");
+        assertEquals(on1.hashCode(), on2.hashCode());
     }
 
     @Test
@@ -438,186 +619,6 @@ public class OnTest extends TestBase {
     void testEquals_SameObject() {
         On on = new On("a.id", "b.id");
         assertEquals(on, on);
-    }
-
-    @Test
-    void testGetCondition() {
-        Equal condition = new Equal("users.id", "posts.user_id");
-        On on = new On(condition);
-        Condition retrieved = on.condition();
-        assertNotNull(retrieved);
-    }
-
-    @Test
-    void testGetOperator() {
-        On on = Filters.on("a.id", "b.a_id");
-
-        assertEquals(Operator.ON, on.operator());
-    }
-
-    @Test
-    void testHashCode() {
-        On on1 = new On("a.id", "b.id");
-        On on2 = new On("a.id", "b.id");
-        assertEquals(on1.hashCode(), on2.hashCode());
-    }
-
-    @Test
-    void testHashTempTableRightPropNameIsAcceptedAndCommentOnlyFiltersOnIsRejected() {
-        // Covers the SQL Server #temp carve-out of the comment-only rightPropName check and the Filters.on entry points.
-        assertNotNull(new On("a.id", "#tmp.id"));
-        assertNotNull(new On(Map.of("a.id", "#tmp.id")));
-
-        final com.landawn.abacus.query.Dsl sqlServer = com.landawn.abacus.query.Dsl.forDialect(com.landawn.abacus.query.SqlDialect.builder()
-                .productInfo(com.landawn.abacus.query.SqlDialect.ProductInfo.of("Microsoft SQL Server"))
-                .namingPolicy(NamingPolicy.SNAKE_CASE)
-                .sqlPolicy(com.landawn.abacus.query.SqlDialect.SqlPolicy.PARAMETERIZED_SQL)
-                .build());
-        assertEquals("SELECT * FROM a JOIN #tmp ON (a.id = #tmp.id)",
-                sqlServer.select("*").from("a").join("#tmp").on(new On("a.id", "#tmp.id")).build().query());
-
-        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.on("a.id", "/* x */"));
-        assertTrue(ex.getMessage().contains("rightPropName"), ex.getMessage());
-
-        ex = assertThrows(IllegalArgumentException.class, () -> Filters.on("a.id", "# x"));
-        assertTrue(ex.getMessage().contains("rightPropName"), ex.getMessage());
-    }
-
-    @Test
-    void testMySqlDashReadingOfUnterminatedBlockCommentPropNames() {
-        // Regression: MySQL reads "a --/*" as "a - -" plus an open block comment (it needs whitespace after "--"); both
-        // sides were accepted and rendered "ON a --/* <newline> = b".
-        assertEquals("leftPropName must not contain an unterminated block comment: a --/*",
-                assertThrows(IllegalArgumentException.class, () -> new On("a --/*", "b")).getMessage());
-        assertEquals("rightPropName must not contain an unterminated block comment: b --/*",
-                assertThrows(IllegalArgumentException.class, () -> new On("a", "b --/*")).getMessage());
-        assertThrows(IllegalArgumentException.class, () -> new On(Map.of("a --x /* y", "b")));
-
-        // With whitespace after "--" every dialect reads a line comment, which the renderer terminates.
-        assertEquals("ON a -- /* x\n = b", new On("a -- /* x", "b").toString());
-    }
-
-    @Test
-    void testNullConditionMessageNamesCondition() {
-        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new On((Condition) null));
-        assertTrue(ex.getMessage().contains("condition"), ex.getMessage());
-    }
-
-    @Test
-    void testParameters_Empty() {
-        On on = new On("a.id", "b.id");
-        List<Object> params = on.parameters();
-        assertNotNull(params);
-    }
-
-    @Test
-    void testParameters_WithValues() {
-        And complexCondition = new And(new Equal("orders.customer_id", "customers.id"), new Equal("orders.status", "active"));
-        On on = new On(complexCondition);
-        List<Object> params = on.parameters();
-        assertEquals(2, params.size());
-        assertEquals("customers.id", params.get(0));
-        assertEquals("active", params.get(1));
-    }
-
-    @Test
-    void testPracticalExample1() {
-        // Simple column equality
-        On on = Filters.on("employees.department_id", "departments.id");
-
-        // Would be used like: JOIN departments ON employees.department_id = departments.id
-        String result = on.toString();
-        assertTrue(result.contains("employees.department_id"));
-    }
-
-    @Test
-    void testPracticalExample2() {
-        // Multiple join conditions
-        Map<String, String> joinMap = new LinkedHashMap<>();
-        joinMap.put("orders.customer_id", "customers.id");
-        joinMap.put("orders.region", "customers.region");
-
-        On on = Filters.on(joinMap);
-
-        // Would create: ON orders.customer_id = customers.id AND orders.region = customers.region
-        assertTrue(on.condition() instanceof And);
-    }
-
-    @Test
-    void testPracticalExample3() {
-        // Complex join with additional conditions
-        And complexJoin = Filters.and(Filters.eq("products.category_id", Filters.expr("categories.id")), Filters.eq("products.active", true),
-                Filters.gt("products.stock", 0));
-
-        On on = Filters.on(complexJoin);
-
-        assertEquals(complexJoin, on.condition());
-        assertEquals(2, on.condition().parameters().size());
-    }
-
-    @Test
-    void testToString() {
-        On on = new On("orders.customer_id", "customers.id");
-        String result = on.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(result.contains("ON"));
-    }
-
-    @Test
-    void testWithAdditionalFilters() {
-        And filteredJoin = new And(new Equal("products.category_id", "categories.id"), new Equal("categories.active", true));
-        On on = new On(filteredJoin);
-        assertEquals(2, on.parameters().size());
-
-        final Map<String, String> pairs = new LinkedHashMap<>();
-        pairs.put("o.customer_id", "c.id");
-        pairs.put("o.tenant_id", "c.tenant_id");
-        final On fromMap = new On(pairs);
-        pairs.clear();
-        assertEquals(List.of(), fromMap.parameters());
-        assertEquals(new On(new And(Filters.eq("o.customer_id", Filters.expr("c.id")), Filters.eq("o.tenant_id", Filters.expr("c.tenant_id")))), fromMap);
-    }
-
-    @Test
-    void testMultiEntryMapCreatesAndConditionWithValidatedOperandsFlag() {
-        final Map<String, String> propNamePairs = new LinkedHashMap<>();
-        propNamePairs.put("a.userId", "b.userId");
-        propNamePairs.put("a.tenantId", "b.tenantId");
-
-        final On on = new On(propNamePairs);
-        assertTrue(on.condition() instanceof And);
-        final And andCondition = (And) on.condition();
-        assertTrue(andCondition.hasValidatedOperands());
-        assertEquals(2, andCondition.conditions().size());
-        assertEquals("ON ((a.user_id = b.user_id) AND (a.tenant_id = b.tenant_id))", on.toSql(NamingPolicy.SNAKE_CASE));
-
-        // Filters.on(Map) and package-private On.createOnCondition(Map) share the same validated And path.
-        final On fromFilters = Filters.on(propNamePairs);
-        assertTrue(fromFilters.condition() instanceof And);
-        assertTrue(((And) fromFilters.condition()).hasValidatedOperands());
-
-        final Condition created = On.createOnCondition(propNamePairs);
-        assertTrue(created instanceof And);
-        assertTrue(((And) created).hasValidatedOperands());
-
-        // Single-entry map yields an Equal directly rather than wrapping in an And.
-        final Map<String, String> singleEntry = Map.of("a.id", "b.id");
-        final On singleOn = new On(singleEntry);
-        assertTrue(singleOn.condition() instanceof Equal);
-        assertEquals("ON a.id = b.id", singleOn.toSql(NamingPolicy.NO_CHANGE));
-    }
-
-    @Test
-    void testDeepReviewSymmetricLeftPropNameValidationAndFastPath() {
-        // JOU-F2 & JOU-F6: leftPropName is validated symmetrically with rightPropName (rejecting leading clauses,
-        // ON/USING connectors, and executable comments hiding delimiters).
-        for (final String badLeft : List.of("ON a.id", "USING (id)", "WHERE a.id", "GROUP BY a.id", "ORDER BY a.id", "a.id /*! -- */", "a.id /*! ' */")) {
-            assertThrows(IllegalArgumentException.class, () -> new On(badLeft, "b.id"), badLeft);
-            assertThrows(IllegalArgumentException.class, () -> new On(Map.of(badLeft, "b.id")), badLeft);
-        }
-
-        // JOU-F9: valid simple qualified identifiers take the fast path; qualified keyword columns stay accepted.
-        assertEquals("ON orders.user_id = users.id", new On("orders.userId", "users.id").toSql(NamingPolicy.SNAKE_CASE));
-        assertEquals("ON t.where = u.on", new On("t.where", "u.on").toSql(NamingPolicy.NO_CHANGE));
     }
 
     private static final class TestComposableWrapper extends ComposableCell {

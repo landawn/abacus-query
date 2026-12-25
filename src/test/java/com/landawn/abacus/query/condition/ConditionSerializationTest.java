@@ -1,11 +1,13 @@
 package com.landawn.abacus.query.condition;
 
+import static com.landawn.abacus.util.NamingPolicy.SNAKE_CASE;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.reflect.Field;
 import java.util.Date;
 import java.util.List;
 
@@ -21,23 +23,20 @@ import com.landawn.abacus.query.ParsedSql;
 import com.landawn.abacus.util.NamingPolicy;
 
 class ConditionSerializationTest {
-    private static Kryo serializer() {
-        final Kryo kryo = new Kryo();
-        kryo.setRegistrationRequired(false);
-        return kryo;
-    }
 
-    private static <T extends Condition> T roundTrip(final T original) {
-        final Output output = new Output(256, -1);
-        serializer().writeClassAndObject(output, original);
-        // A new reader cannot reuse the writer's class registrations or cached objects.
-        @SuppressWarnings("unchecked")
-        final T restored = (T) serializer().readClassAndObject(new Input(output.toBytes()));
-        assertNotSame(original, restored);
-        assertEquals(original, restored);
-        assertEquals(original.hashCode(), restored.hashCode());
-        assertEquals(original.toSql(NamingPolicy.SNAKE_CASE), restored.toSql(NamingPolicy.SNAKE_CASE));
-        return restored;
+    @Test
+    void testCriteriaRebuildsTransientViewsAndKeepsClauseOrder() {
+        final Criteria original = Criteria.builder()
+                .orderBy("t.id")
+                .where(Filters.eq("t.state", 1).and(Filters.eq("u.state", 2)).and(Filters.eq("t.id", 3)))
+                .join(new Join("u", new On("t.id", "u.id")))
+                .build();
+        final SP expected = Dsl.PSC.select("*").from("t").append(original).build();
+        final Criteria restored = roundTrip(original);
+        assertEquals(1, restored.joins().size());
+        assertTrue(restored.setOperations().isEmpty());
+        assertEquals(List.of(1, 2, 3), restored.parameters());
+        assertEquals(expected, Dsl.PSC.select("*").from("t").append(restored).build());
     }
 
     @Test
@@ -118,6 +117,29 @@ class ConditionSerializationTest {
     }
 
     @Test
+    void testPartiallyInitializedNotFallsBackToCellSemantics() throws ReflectiveOperationException {
+        // Simulate incomplete deserialization without relaxing the public constructor checks.
+        final Field operator = AbstractCondition.class.getDeclaredField("operator");
+        operator.setAccessible(true);
+        final Not inner = new Not(Filters.eq("a", 1));
+        final Not a = new Not(inner);
+        final Not b = new Not(inner);
+        operator.set(a, null);
+        operator.set(b, null);
+        assertEquals(a, b);
+        assertEquals(a.hashCode(), b.hashCode());
+        assertEquals("null (NOT (a = 1))", a.toSql(SNAKE_CASE));
+
+        final Not outer = new Not(inner);
+        final And junction = new And(inner, Filters.eq("b", 2));
+        final Field operand = ComposableCell.class.getDeclaredField("condition");
+        operand.setAccessible(true);
+        operand.set(inner, null);
+        assertEquals("NOT (NOT ())", outer.toSql(SNAKE_CASE));
+        assertTrue(junction.toSql(SNAKE_CASE).contains("NOT ()"));
+    }
+
+    @Test
     void testNamedSnapshotRetainsCustomTokensAndSetOperationIsolation() {
         final Dsl custom = Dsl
                 .forDialect(Dsl.NSC.sqlDialect().toBuilder().namedParameterHandler((sb, name) -> sb.append("#{").append(name).append('}')).build());
@@ -147,18 +169,22 @@ class ConditionSerializationTest {
         assertEquals(built.rawSql(), snapshot.rawSql());
     }
 
-    @Test
-    void testCriteriaRebuildsTransientViewsAndKeepsClauseOrder() {
-        final Criteria original = Criteria.builder()
-                .orderBy("t.id")
-                .where(Filters.eq("t.state", 1).and(Filters.eq("u.state", 2)).and(Filters.eq("t.id", 3)))
-                .join(new Join("u", new On("t.id", "u.id")))
-                .build();
-        final SP expected = Dsl.PSC.select("*").from("t").append(original).build();
-        final Criteria restored = roundTrip(original);
-        assertEquals(1, restored.joins().size());
-        assertTrue(restored.setOperations().isEmpty());
-        assertEquals(List.of(1, 2, 3), restored.parameters());
-        assertEquals(expected, Dsl.PSC.select("*").from("t").append(restored).build());
+    private static Kryo serializer() {
+        final Kryo kryo = new Kryo();
+        kryo.setRegistrationRequired(false);
+        return kryo;
+    }
+
+    private static <T extends Condition> T roundTrip(final T original) {
+        final Output output = new Output(256, -1);
+        serializer().writeClassAndObject(output, original);
+        // A new reader cannot reuse the writer's class registrations or cached objects.
+        @SuppressWarnings("unchecked")
+        final T restored = (T) serializer().readClassAndObject(new Input(output.toBytes()));
+        assertNotSame(original, restored);
+        assertEquals(original, restored);
+        assertEquals(original.hashCode(), restored.hashCode());
+        assertEquals(original.toSql(NamingPolicy.SNAKE_CASE), restored.toSql(NamingPolicy.SNAKE_CASE));
+        return restored;
     }
 }

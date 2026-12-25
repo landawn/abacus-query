@@ -58,10 +58,140 @@ public class NotExistsTest extends TestBase {
     }
 
     @Test
+    void testNullSubQueryMessageNamesSubQuery() {
+        final IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> new NotExists(null));
+        assertTrue(e.getMessage().contains("subQuery"), e.getMessage());
+    }
+
+    @Test
+    void testGetOperator() {
+        SubQuery subQuery = Filters.subQuery("SELECT 1 FROM products");
+        NotExists condition = new NotExists(subQuery);
+        assertEquals(Operator.NOT_EXISTS, condition.operator());
+    }
+
+    @Test
+    void testGetCondition() {
+        SubQuery subQuery = Filters.subQuery("SELECT id FROM users WHERE active = false");
+        NotExists condition = new NotExists(subQuery);
+        SubQuery retrieved = (SubQuery) condition.condition();
+        assertNotNull(retrieved);
+        assertEquals(subQuery, retrieved);
+    }
+
+    @Test
+    void testParameters() {
+        // Simple SubQuery without parameters should return empty list
+        assertNotNull(notExistsCondition.parameters());
+    }
+
+    @Test
+    void testParameters_EmptyForRawSQL() {
+        SubQuery subQuery = Filters.subQuery("SELECT 1 FROM orders");
+        NotExists condition = new NotExists(subQuery);
+        List<Object> params = condition.parameters();
+        assertNotNull(params);
+        assertTrue(params.isEmpty());
+    }
+
+    @Test
+    void testParameters_WithConditionParameters() {
+        Condition whereCondition = new Equal("status", "cancelled");
+        SubQuery subQuery = Filters.subQuery("orders", Arrays.asList("id"), whereCondition);
+        NotExists condition = new NotExists(subQuery);
+        List<Object> params = condition.parameters();
+        assertNotNull(params);
+        assertEquals(1, params.size());
+        assertEquals("cancelled", params.get(0));
+    }
+
+    @Test
     void testEmployeesWithoutProjects() {
         SubQuery subQuery = Filters.subQuery("SELECT 1 FROM project_assignments WHERE project_assignments.employee_id = employees.id");
         NotExists condition = new NotExists(subQuery);
         assertNotNull(condition);
+    }
+
+    @Test
+    void testOrphanedRecordsCheck() {
+        SubQuery subQuery = Filters.subQuery("SELECT 1 FROM parent_table WHERE parent_table.id = child_table.parent_id");
+        NotExists condition = new NotExists(subQuery);
+        String sql = condition.toSql(NamingPolicy.NO_CHANGE);
+        assertTrue(sql.contains("NOT EXISTS"));
+        assertTrue(sql.contains("parent_id"));
+    }
+
+    @Test
+    void testSubQueryWithMultipleConditions() {
+        And andCondition = new And(Arrays.asList(new Equal("cancelled", true), new LessThan("amount", 10)));
+        SubQuery subQuery = Filters.subQuery("orders", Arrays.asList("id"), andCondition);
+        NotExists condition = new NotExists(subQuery);
+        List<Object> params = condition.parameters();
+        assertEquals(2, params.size());
+    }
+
+    @Test
+    void testToString() {
+        String result = notExistsCondition.toString();
+
+        assertNotNull(result);
+        // Should contain NOT EXISTS in the output
+        // Note: specific format may vary based on implementation
+    }
+
+    @Test
+    void testToString_NoChange() {
+        SubQuery subQuery = Filters.subQuery("SELECT 1 FROM orders WHERE status = 'cancelled'");
+        NotExists condition = new NotExists(subQuery);
+        String result = condition.toSql(NamingPolicy.NO_CHANGE);
+        assertEquals("NOT EXISTS (SELECT 1 FROM orders WHERE status = 'cancelled')", result);
+    }
+
+    @Test
+    void testToString_WithStructuredQuery() {
+        Condition whereCondition = new Equal("deleted", true);
+        SubQuery subQuery = Filters.subQuery("users", Arrays.asList("id"), whereCondition);
+        NotExists condition = new NotExists(subQuery);
+        String result = condition.toSql(NamingPolicy.NO_CHANGE);
+        assertTrue(result.contains("NOT EXISTS"));
+        assertTrue(result.contains("SELECT"));
+        assertTrue(result.contains("users"));
+    }
+
+    @Test
+    void testFindCustomersWithoutOrders() {
+        SubQuery subQuery = Filters.subQuery("SELECT 1 FROM orders WHERE orders.customer_id = customers.id");
+        NotExists condition = new NotExists(subQuery);
+        String sql = condition.toSql(NamingPolicy.NO_CHANGE);
+        assertTrue(sql.contains("NOT EXISTS"));
+        assertTrue(sql.contains("customer_id"));
+    }
+
+    @Test
+    void testFindProductsWithoutReviews() {
+        SubQuery subQuery = Filters.subQuery("SELECT 1 FROM reviews WHERE reviews.product_id = products.id");
+        NotExists condition = new NotExists(subQuery);
+        assertNotNull(condition);
+        String sql = condition.toSql(NamingPolicy.NO_CHANGE);
+        assertTrue(sql.contains("NOT EXISTS"));
+    }
+
+    @Test
+    void testHashCode() {
+        SubQuery subQuery1 = Filters.subQuery("SELECT 1 FROM orders");
+        SubQuery subQuery2 = Filters.subQuery("SELECT 1 FROM orders");
+        NotExists cond1 = new NotExists(subQuery1);
+        NotExists cond2 = new NotExists(subQuery2);
+        assertEquals(cond1.hashCode(), cond2.hashCode());
+    }
+
+    @Test
+    void testHashCode_DifferentSubQueries() {
+        SubQuery subQuery1 = Filters.subQuery("SELECT 1 FROM orders");
+        SubQuery subQuery2 = Filters.subQuery("SELECT 1 FROM products");
+        NotExists cond1 = new NotExists(subQuery1);
+        NotExists cond2 = new NotExists(subQuery2);
+        assertNotEquals(cond1.hashCode(), cond2.hashCode());
     }
 
     @Test
@@ -101,135 +231,5 @@ public class NotExistsTest extends TestBase {
         SubQuery subQuery = Filters.subQuery("SELECT 1 FROM orders");
         NotExists condition = new NotExists(subQuery);
         assertEquals(condition, condition);
-    }
-
-    @Test
-    void testFindCustomersWithoutOrders() {
-        SubQuery subQuery = Filters.subQuery("SELECT 1 FROM orders WHERE orders.customer_id = customers.id");
-        NotExists condition = new NotExists(subQuery);
-        String sql = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(sql.contains("NOT EXISTS"));
-        assertTrue(sql.contains("customer_id"));
-    }
-
-    @Test
-    void testFindProductsWithoutReviews() {
-        SubQuery subQuery = Filters.subQuery("SELECT 1 FROM reviews WHERE reviews.product_id = products.id");
-        NotExists condition = new NotExists(subQuery);
-        assertNotNull(condition);
-        String sql = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(sql.contains("NOT EXISTS"));
-    }
-
-    @Test
-    void testGetCondition() {
-        SubQuery subQuery = Filters.subQuery("SELECT id FROM users WHERE active = false");
-        NotExists condition = new NotExists(subQuery);
-        SubQuery retrieved = (SubQuery) condition.condition();
-        assertNotNull(retrieved);
-        assertEquals(subQuery, retrieved);
-    }
-
-    @Test
-    void testGetOperator() {
-        SubQuery subQuery = Filters.subQuery("SELECT 1 FROM products");
-        NotExists condition = new NotExists(subQuery);
-        assertEquals(Operator.NOT_EXISTS, condition.operator());
-    }
-
-    @Test
-    void testHashCode() {
-        SubQuery subQuery1 = Filters.subQuery("SELECT 1 FROM orders");
-        SubQuery subQuery2 = Filters.subQuery("SELECT 1 FROM orders");
-        NotExists cond1 = new NotExists(subQuery1);
-        NotExists cond2 = new NotExists(subQuery2);
-        assertEquals(cond1.hashCode(), cond2.hashCode());
-    }
-
-    @Test
-    void testHashCode_DifferentSubQueries() {
-        SubQuery subQuery1 = Filters.subQuery("SELECT 1 FROM orders");
-        SubQuery subQuery2 = Filters.subQuery("SELECT 1 FROM products");
-        NotExists cond1 = new NotExists(subQuery1);
-        NotExists cond2 = new NotExists(subQuery2);
-        assertNotEquals(cond1.hashCode(), cond2.hashCode());
-    }
-
-    @Test
-    void testNullSubQueryMessageNamesSubQuery() {
-        final IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> new NotExists(null));
-        assertTrue(e.getMessage().contains("subQuery"), e.getMessage());
-    }
-
-    @Test
-    void testOrphanedRecordsCheck() {
-        SubQuery subQuery = Filters.subQuery("SELECT 1 FROM parent_table WHERE parent_table.id = child_table.parent_id");
-        NotExists condition = new NotExists(subQuery);
-        String sql = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(sql.contains("NOT EXISTS"));
-        assertTrue(sql.contains("parent_id"));
-    }
-
-    @Test
-    void testParameters() {
-        // Simple SubQuery without parameters should return empty list
-        assertNotNull(notExistsCondition.parameters());
-    }
-
-    @Test
-    void testParameters_EmptyForRawSQL() {
-        SubQuery subQuery = Filters.subQuery("SELECT 1 FROM orders");
-        NotExists condition = new NotExists(subQuery);
-        List<Object> params = condition.parameters();
-        assertNotNull(params);
-        assertTrue(params.isEmpty());
-    }
-
-    @Test
-    void testParameters_WithConditionParameters() {
-        Condition whereCondition = new Equal("status", "cancelled");
-        SubQuery subQuery = Filters.subQuery("orders", Arrays.asList("id"), whereCondition);
-        NotExists condition = new NotExists(subQuery);
-        List<Object> params = condition.parameters();
-        assertNotNull(params);
-        assertEquals(1, params.size());
-        assertEquals("cancelled", params.get(0));
-    }
-
-    @Test
-    void testSubQueryWithMultipleConditions() {
-        And andCondition = new And(Arrays.asList(new Equal("cancelled", true), new LessThan("amount", 10)));
-        SubQuery subQuery = Filters.subQuery("orders", Arrays.asList("id"), andCondition);
-        NotExists condition = new NotExists(subQuery);
-        List<Object> params = condition.parameters();
-        assertEquals(2, params.size());
-    }
-
-    @Test
-    void testToString() {
-        String result = notExistsCondition.toString();
-
-        assertNotNull(result);
-        // Should contain NOT EXISTS in the output
-        // Note: specific format may vary based on implementation
-    }
-
-    @Test
-    void testToString_NoChange() {
-        SubQuery subQuery = Filters.subQuery("SELECT 1 FROM orders WHERE status = 'cancelled'");
-        NotExists condition = new NotExists(subQuery);
-        String result = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertEquals("NOT EXISTS (SELECT 1 FROM orders WHERE status = 'cancelled')", result);
-    }
-
-    @Test
-    void testToString_WithStructuredQuery() {
-        Condition whereCondition = new Equal("deleted", true);
-        SubQuery subQuery = Filters.subQuery("users", Arrays.asList("id"), whereCondition);
-        NotExists condition = new NotExists(subQuery);
-        String result = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(result.contains("NOT EXISTS"));
-        assertTrue(result.contains("SELECT"));
-        assertTrue(result.contains("users"));
     }
 }

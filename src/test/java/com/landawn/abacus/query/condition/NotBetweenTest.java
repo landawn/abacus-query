@@ -10,21 +10,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.query.Filters;
 import com.landawn.abacus.util.NamingPolicy;
 
 public class NotBetweenTest extends TestBase {
-
-    @Test
-    void testAnd() {
-        NotBetween cond1 = new NotBetween("age", 18, 65);
-        NotBetween cond2 = new NotBetween("salary", 30000, 100000);
-        And result = cond1.and(cond2);
-        assertNotNull(result);
-        assertEquals(Integer.valueOf(2), result.conditions().size());
-    }
 
     @Test
     void testConstructor() {
@@ -37,9 +31,11 @@ public class NotBetweenTest extends TestBase {
         assertEquals(Operator.NOT_BETWEEN, notBetween.operator());
     }
 
-    @Test
-    void testConstructor_BlankPropName() {
-        assertThrows(IllegalArgumentException.class, () -> new NotBetween("   ", 1, 10));
+    @ParameterizedTest(name = "[{index}] invalid property name {0}")
+    @NullSource
+    @ValueSource(strings = { "   ", "" })
+    void testConstructorRejectsMissingPropertyName(final String property) {
+        assertThrows(IllegalArgumentException.class, () -> new NotBetween(property, 1, 10));
     }
 
     @Test
@@ -49,16 +45,6 @@ public class NotBetweenTest extends TestBase {
         assertEquals("order_date", condition.propName());
         assertEquals("2024-01-01", condition.minValue());
         assertEquals("2024-12-31", condition.maxValue());
-    }
-
-    @Test
-    void testConstructor_EmptyPropName() {
-        assertThrows(IllegalArgumentException.class, () -> new NotBetween("", 1, 10));
-    }
-
-    @Test
-    void testConstructor_NullPropName() {
-        assertThrows(IllegalArgumentException.class, () -> new NotBetween(null, 1, 10));
     }
 
     @Test
@@ -119,86 +105,17 @@ public class NotBetweenTest extends TestBase {
         assertEquals("2023-12-31", notBetween.maxValue());
     }
 
-    @Test
-    void testConstructorWithEmptyPropName() {
-        assertThrows(IllegalArgumentException.class, () -> {
-            Filters.notBetween("", 1, 10);
-        });
+    @ParameterizedTest(name = "[{index}] invalid property name {0}")
+    @NullSource
+    @ValueSource(strings = "")
+    void testFiltersRejectsMissingPropertyName(final String property) {
+        assertThrows(IllegalArgumentException.class, () -> Filters.notBetween(property, 1, 10));
     }
 
     @Test
-    void testConstructorWithNullPropName() {
-        assertThrows(IllegalArgumentException.class, () -> {
-            Filters.notBetween(null, 1, 10);
-        });
-    }
-
-    @Test
-    void testEquals() {
-        NotBetween notBetween1 = Filters.notBetween("age", 18, 65);
-        NotBetween notBetween2 = Filters.notBetween("age", 18, 65);
-        NotBetween notBetween3 = Filters.notBetween("age", 18, 70);
-        NotBetween notBetween4 = Filters.notBetween("age", 20, 65);
-        NotBetween notBetween5 = Filters.notBetween("height", 18, 65);
-
-        assertTrue(notBetween1.equals(notBetween1));
-        assertTrue(notBetween1.equals(notBetween2));
-        assertFalse(notBetween1.equals(notBetween3));
-        assertFalse(notBetween1.equals(notBetween4));
-        assertFalse(notBetween1.equals(notBetween5));
-        assertFalse(notBetween1.equals(null));
-        assertFalse(notBetween1.equals("not a NotBetween"));
-    }
-
-    @Test
-    void testEquals_DifferentMaxValue() {
-        NotBetween c1 = new NotBetween("age", 18, 65);
-        NotBetween c2 = new NotBetween("age", 18, 70);
-
-        assertNotEquals(c1, c2);
-    }
-
-    @Test
-    void testEquals_DifferentMinValue() {
-        NotBetween c1 = new NotBetween("age", 18, 65);
-        NotBetween c2 = new NotBetween("age", 20, 65);
-
-        assertNotEquals(c1, c2);
-    }
-
-    @Test
-    void testEquals_DifferentPropName() {
-        NotBetween c1 = new NotBetween("age", 18, 65);
-        NotBetween c2 = new NotBetween("score", 18, 65);
-
-        assertNotEquals(c1, c2);
-    }
-
-    @Test
-    void testEquals_DifferentType() {
-        NotBetween condition = new NotBetween("age", 18, 65);
-        String other = "not a NotBetween";
-        assertNotEquals(condition, other);
-    }
-
-    @Test
-    void testEquals_EqualObjects() {
-        NotBetween c1 = new NotBetween("age", 18, 65);
-        NotBetween c2 = new NotBetween("age", 18, 65);
-
-        assertEquals(c1, c2);
-    }
-
-    @Test
-    void testEquals_Null() {
-        NotBetween condition = new NotBetween("age", 18, 65);
-        assertNotEquals(null, condition);
-    }
-
-    @Test
-    void testEquals_SameObject() {
-        NotBetween condition = new NotBetween("age", 18, 65);
-        assertEquals(condition, condition);
+    void testPredicateBoundsAreRejected() {
+        assertThrows(IllegalArgumentException.class, () -> new NotBetween("score", Filters.eq("x", 1), 100));
+        assertThrows(IllegalArgumentException.class, () -> new NotBetween("score", 0, Filters.exists(Filters.subQuery("SELECT 1"))));
     }
 
     @Test
@@ -208,9 +125,9 @@ public class NotBetweenTest extends TestBase {
     }
 
     @Test
-    void testGetMaxValue() {
-        NotBetween condition = new NotBetween("age", 18, 65);
-        assertEquals(Integer.valueOf(65), condition.maxValue());
+    void testGetPropName() {
+        NotBetween condition = new NotBetween("temperature", 36.0, 37.5);
+        assertEquals("temperature", condition.propName());
     }
 
     @Test
@@ -220,54 +137,9 @@ public class NotBetweenTest extends TestBase {
     }
 
     @Test
-    void testGetPropName() {
-        NotBetween condition = new NotBetween("temperature", 36.0, 37.5);
-        assertEquals("temperature", condition.propName());
-    }
-
-    @Test
-    void testHashCode() {
-        NotBetween notBetween1 = Filters.notBetween("age", 18, 65);
-        NotBetween notBetween2 = Filters.notBetween("age", 18, 65);
-        NotBetween notBetween3 = Filters.notBetween("age", 18, 70);
-        NotBetween notBetween4 = Filters.notBetween("height", 18, 65);
-
-        assertEquals(notBetween1.hashCode(), notBetween2.hashCode());
-        assertNotEquals(notBetween1.hashCode(), notBetween3.hashCode());
-        assertNotEquals(notBetween1.hashCode(), notBetween4.hashCode());
-    }
-
-    @Test
-    void testHashCode_Different() {
-        NotBetween c1 = new NotBetween("age", 18, 65);
-        NotBetween c2 = new NotBetween("age", 20, 65);
-
-        assertNotEquals(c1.hashCode(), c2.hashCode());
-    }
-
-    @Test
-    void testHashCode_Equal() {
-        NotBetween c1 = new NotBetween("age", 18, 65);
-        NotBetween c2 = new NotBetween("age", 18, 65);
-
-        assertEquals(c1.hashCode(), c2.hashCode());
-    }
-
-    @Test
-    void testNot() {
+    void testGetMaxValue() {
         NotBetween condition = new NotBetween("age", 18, 65);
-        Not result = condition.not();
-        assertNotNull(result);
-        assertEquals(Operator.NOT, result.operator());
-    }
-
-    @Test
-    void testOr() {
-        NotBetween cond1 = new NotBetween("age", 18, 30);
-        NotBetween cond2 = new NotBetween("age", 50, 65);
-        Or result = cond1.or(cond2);
-        assertNotNull(result);
-        assertEquals(Integer.valueOf(2), result.conditions().size());
+        assertEquals(Integer.valueOf(65), condition.maxValue());
     }
 
     @Test
@@ -311,7 +183,7 @@ public class NotBetweenTest extends TestBase {
     }
 
     @Test
-    void testPracticalExamples() {
+    void testExcludedWorkingHoursAndPriceRanges() {
         // Exclude normal working hours
         NotBetween notWorkHours = Filters.notBetween("hour", 9, 17);
         assertEquals(9, (Integer) notWorkHours.minValue());
@@ -321,12 +193,6 @@ public class NotBetweenTest extends TestBase {
         NotBetween extremePrices = Filters.notBetween("price", 100.0, 1000.0);
         assertEquals(100.0, extremePrices.minValue());
         assertEquals(1000.0, extremePrices.maxValue());
-    }
-
-    @Test
-    void testPredicateBoundsAreRejected() {
-        assertThrows(IllegalArgumentException.class, () -> new NotBetween("score", Filters.eq("x", 1), 100));
-        assertThrows(IllegalArgumentException.class, () -> new NotBetween("score", 0, Filters.exists(Filters.subQuery("SELECT 1"))));
     }
 
     @Test
@@ -407,5 +273,127 @@ public class NotBetweenTest extends TestBase {
 
         assertTrue(sql.contains("order_hour"));
         assertTrue(sql.contains("NOT BETWEEN"));
+    }
+
+    @Test
+    void testHashCode() {
+        NotBetween notBetween1 = Filters.notBetween("age", 18, 65);
+        NotBetween notBetween2 = Filters.notBetween("age", 18, 65);
+        NotBetween notBetween3 = Filters.notBetween("age", 18, 70);
+        NotBetween notBetween4 = Filters.notBetween("height", 18, 65);
+
+        assertEquals(notBetween1.hashCode(), notBetween2.hashCode());
+        assertNotEquals(notBetween1.hashCode(), notBetween3.hashCode());
+        assertNotEquals(notBetween1.hashCode(), notBetween4.hashCode());
+    }
+
+    @Test
+    void testHashCode_Different() {
+        NotBetween c1 = new NotBetween("age", 18, 65);
+        NotBetween c2 = new NotBetween("age", 20, 65);
+
+        assertNotEquals(c1.hashCode(), c2.hashCode());
+    }
+
+    @Test
+    void testHashCode_Equal() {
+        NotBetween c1 = new NotBetween("age", 18, 65);
+        NotBetween c2 = new NotBetween("age", 18, 65);
+
+        assertEquals(c1.hashCode(), c2.hashCode());
+    }
+
+    @Test
+    void testEquals() {
+        NotBetween notBetween1 = Filters.notBetween("age", 18, 65);
+        NotBetween notBetween2 = Filters.notBetween("age", 18, 65);
+        NotBetween notBetween3 = Filters.notBetween("age", 18, 70);
+        NotBetween notBetween4 = Filters.notBetween("age", 20, 65);
+        NotBetween notBetween5 = Filters.notBetween("height", 18, 65);
+
+        assertTrue(notBetween1.equals(notBetween1));
+        assertTrue(notBetween1.equals(notBetween2));
+        assertFalse(notBetween1.equals(notBetween3));
+        assertFalse(notBetween1.equals(notBetween4));
+        assertFalse(notBetween1.equals(notBetween5));
+        assertFalse(notBetween1.equals(null));
+        assertFalse(notBetween1.equals("not a NotBetween"));
+    }
+
+    @Test
+    void testEquals_DifferentMaxValue() {
+        NotBetween c1 = new NotBetween("age", 18, 65);
+        NotBetween c2 = new NotBetween("age", 18, 70);
+
+        assertNotEquals(c1, c2);
+    }
+
+    @Test
+    void testEquals_DifferentMinValue() {
+        NotBetween c1 = new NotBetween("age", 18, 65);
+        NotBetween c2 = new NotBetween("age", 20, 65);
+
+        assertNotEquals(c1, c2);
+    }
+
+    @Test
+    void testEquals_DifferentPropName() {
+        NotBetween c1 = new NotBetween("age", 18, 65);
+        NotBetween c2 = new NotBetween("score", 18, 65);
+
+        assertNotEquals(c1, c2);
+    }
+
+    @Test
+    void testEquals_DifferentType() {
+        NotBetween condition = new NotBetween("age", 18, 65);
+        String other = "not a NotBetween";
+        assertNotEquals(condition, other);
+    }
+
+    @Test
+    void testEquals_EqualObjects() {
+        NotBetween c1 = new NotBetween("age", 18, 65);
+        NotBetween c2 = new NotBetween("age", 18, 65);
+
+        assertEquals(c1, c2);
+    }
+
+    @Test
+    void testEquals_Null() {
+        NotBetween condition = new NotBetween("age", 18, 65);
+        assertNotEquals(null, condition);
+    }
+
+    @Test
+    void testEquals_SameObject() {
+        NotBetween condition = new NotBetween("age", 18, 65);
+        assertEquals(condition, condition);
+    }
+
+    @Test
+    void testNot() {
+        NotBetween condition = new NotBetween("age", 18, 65);
+        Not result = condition.not();
+        assertNotNull(result);
+        assertEquals(Operator.NOT, result.operator());
+    }
+
+    @Test
+    void testAnd() {
+        NotBetween cond1 = new NotBetween("age", 18, 65);
+        NotBetween cond2 = new NotBetween("salary", 30000, 100000);
+        And result = cond1.and(cond2);
+        assertNotNull(result);
+        assertEquals(Integer.valueOf(2), result.conditions().size());
+    }
+
+    @Test
+    void testOr() {
+        NotBetween cond1 = new NotBetween("age", 18, 30);
+        NotBetween cond2 = new NotBetween("age", 50, 65);
+        Or result = cond1.or(cond2);
+        assertNotNull(result);
+        assertEquals(Integer.valueOf(2), result.conditions().size());
     }
 }

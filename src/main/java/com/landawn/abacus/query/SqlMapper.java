@@ -885,20 +885,8 @@ public final class SqlMapper {
             return ImmutableMap.empty();
         }
 
-        final Map<String, String> copy = QueryUtil.copyDistinctKeys(attributes, cs.attributes);
-        if (copy.isEmpty()) {
-            return ImmutableMap.empty();
-        }
-        if (copy.size() == 1) {
-            // Inspect via wildcard Entry<?, ?> so raw Maps containing non-String keys/values reach validateAttributes
-            // (which throws IllegalArgumentException) instead of failing with a synthetic ClassCastException here.
-            final Map.Entry<?, ?> entry = copy.entrySet().iterator().next();
-            if (entry.getKey() instanceof final String key && entry.getValue() instanceof final String value) {
-                return ImmutableMap.wrap(Collections.singletonMap(key, value));
-            }
-        }
-
-        return ImmutableMap.wrap(copy);
+        final Map<String, String> copy = QueryUtil.copyDistinctKeys(attributes, cs.attributes, null, true);
+        return copy.isEmpty() ? ImmutableMap.empty() : ImmutableMap.wrap(copy);
     }
 
     /** Validates the immutable snapshot before publishing either entry. The caller has already checked the id. */

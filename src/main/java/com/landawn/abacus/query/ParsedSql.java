@@ -409,7 +409,8 @@ public final class ParsedSql {
         // "x['a', :b]['c', :d]", "x[?] ['c', ?]") is a chained subscript: the tokenizer emits it as a
         // standalone "[...]" token, but it is inspected exactly like that first group. Computed up front in
         // one pass so the per-token lookup below stays O(1).
-        final byte[] bracketKinds = this.sql.indexOf('[') >= 0 ? classifyBracketTokens(words) : null;
+        final boolean hasBrackets = this.sql.indexOf('[') >= 0;
+        final byte[] bracketKinds = hasBrackets ? classifyBracketTokens(words) : null;
         // Classify the original tokens once, before named/MyBatis conversion changes their text or joins
         // split bindings. The same forward state machine handles bracket interiors below.
         // Every token is a substring of this.sql, so without "#{" in it no token holds a MyBatis binding and the
@@ -573,7 +574,7 @@ public final class ParsedSql {
                 final boolean chainedSubscript = bracketKinds != null && bracketKinds[i] == CHAINED_SUBSCRIPT;
                 final boolean quotedIdentifier = bracketKinds != null && bracketKinds[i] == QUALIFIED_BRACKET;
 
-                if (outerClassifier != null && !quotedIdentifier) {
+                if (outerClassifier != null && hasBrackets && !quotedIdentifier) {
                     // Positional placeholders embedded in a subscript-shaped token ("ARRAY[?]", "arr[?, ?]",
                     // standalone "[?]", "#{a:VARCHAR[1]}[?]"): skip any leading "#{...}" markers so brackets
                     // inside a MyBatis property path or metadata ("#{map[?]}", "#{a:t[?") are never mistaken
@@ -695,7 +696,7 @@ public final class ParsedSql {
 
                             // The split join advanced i past the closing token; inspect any trailing glued
                             // subscript on that closing token (e.g. "#{ a }[?]", "#{ }[?]") for positional '?'.
-                            if (outerClassifier != null) {
+                            if (outerClassifier != null && hasBrackets) {
                                 final int[] embedded = subscriptMarkers(words.get(i), joinedBraceOffset + 1, false, mayHoldIbatisMarker, outerClassifier);
 
                                 if (embedded.length > 0) {
@@ -812,7 +813,9 @@ public final class ParsedSql {
                         if (namedParameterList == null) {
                             namedParameterList = new ArrayList<>(2);
                         }
-                        namedParameterList.add(word.substring(1));
+                        final String previous = namedParameterList.isEmpty() ? null : namedParameterList.getLast();
+                        namedParameterList
+                                .add(previous != null && previous.length() == word.length() - 1 && word.startsWith(previous, 1) ? previous : word.substring(1));
                         word = (trailingQuestionMarkCount(sb) & 1) == 0 ? SK.QUESTION_MARK : " ?";
                         paramCount++;
                         type |= NAMED_PARAMETER_TYPE;
@@ -1052,10 +1055,10 @@ public final class ParsedSql {
      * without it), so one is kept there.
      */
     private static String normalizeOtherSql(final String sql) {
-        final String normalized = normalizeSql(sql);
+        final int from = normalizedSqlStart(sql);
+        final int end = normalizedSqlEnd(sql, from);
+        final String normalized = sql.substring(from, end);
         // Both ends of a trimmed SQL can still hold Unicode whitespace, so look for a stripped ';' behind the kept text.
-        final int end = normalizedSqlStart(sql) + normalized.length();
-
         if (sql.indexOf(';', end) < 0 || !startsProceduralBlock(normalized)) {
             return normalized;
         }
@@ -1094,7 +1097,7 @@ public final class ParsedSql {
         if (semicolon < 0) {
             return sql.strip();
         }
-        return containsLineBreak(sql, end, semicolon) ? sql.substring(end - normalized.length(), semicolon + 1) : normalized + ';';
+        return containsLineBreak(sql, end, semicolon) ? sql.substring(from, semicolon + 1) : normalized + ';';
     }
 
     /** Whether the statement starts a PL/SQL block or creates a stored unit. */
@@ -2598,11 +2601,12 @@ public final class ParsedSql {
         if (opWord.length() > 1) {
             // Glued form: the tokenizer emits "{call" / "{CALL", or a return slot glued to the brace
             // ("{:result", "{#{result,"), as one word.
-            if (equalsAsciiIgnoreCase(keywordPart(opWord.substring(1)), "CALL")) {
+            final String afterBrace = opWord.substring(1);
+            if (equalsAsciiIgnoreCase(keywordPart(afterBrace), "CALL")) {
                 return "CALL";
             }
 
-            idx = jdbcCallReturnSlotEnd(opWord.substring(1), words, nextIndex - 1);
+            idx = jdbcCallReturnSlotEnd(afterBrace, words, nextIndex - 1);
         } else {
             idx = nextNonCommentWord(words, nextIndex);
 
@@ -3881,6 +3885,7 @@ public final class ParsedSql {
          *         a prospective colon-style marker is preceded by one
          */
         private int[] classify() {
+            int firstIndex = -1;
             IntList indexes = null;
             boolean previousIsOperand = false;
             boolean previousOperandUnknown = false;
@@ -4074,11 +4079,15 @@ public final class ParsedSql {
                     final boolean placeholder = !binaryOperator && !unaryOperator && !explicitOperator;
 
                     if (placeholder) {
-                        if (indexes == null) {
-                            indexes = new IntList();
+                        if (firstIndex < 0) {
+                            firstIndex = i;
+                        } else {
+                            if (indexes == null) {
+                                indexes = new IntList();
+                                indexes.add(firstIndex);
+                            }
+                            indexes.add(i);
                         }
-
-                        indexes.add(i);
                     }
 
                     // A bare binding finishes an operand except when it supplies the row count.
@@ -4105,7 +4114,7 @@ public final class ParsedSql {
                         || previousIsSelectHead && (equalsAsciiIgnoreCase(word, "DISTINCT") || equalsAsciiIgnoreCase(word, "ALL"));
             }
 
-            return indexes == null ? N.EMPTY_INT_ARRAY : indexes.toArray();
+            return firstIndex < 0 ? N.EMPTY_INT_ARRAY : indexes == null ? new int[] { firstIndex } : indexes.toArray();
         }
 
         // These words still introduce clauses after a completed query. Only allow the
@@ -5464,8 +5473,8 @@ public final class ParsedSql {
             if (closingParentheses == null) {
                 final int size = words.size();
                 closingParentheses = new int[size];
-                int[] stack = new int[8];
-                int count = 0;
+                // Until a group closes, its slot can hold the enclosing group's opening index.
+                int top = -1;
 
                 for (int i = 0; i < size; i++) {
                     if (isCommentOrSpaceToken(words.get(i))) {
@@ -5482,14 +5491,20 @@ public final class ParsedSql {
                     final String word = words.get(i);
 
                     if (word.equals("(")) {
-                        if (count == stack.length) {
-                            stack = Arrays.copyOf(stack, count * 2);
-                        }
-
-                        stack[count++] = i;
-                    } else if (word.equals(")") && count > 0) {
-                        closingParentheses[stack[--count]] = i;
+                        closingParentheses[i] = top;
+                        top = i;
+                    } else if (word.equals(")") && top >= 0) {
+                        final int open = top;
+                        top = closingParentheses[open];
+                        closingParentheses[open] = i;
                     }
+                }
+
+                // Unmatched openings use the same zero sentinel as non-parenthesis tokens.
+                while (top >= 0) {
+                    final int open = top;
+                    top = closingParentheses[open];
+                    closingParentheses[open] = 0;
                 }
             }
 

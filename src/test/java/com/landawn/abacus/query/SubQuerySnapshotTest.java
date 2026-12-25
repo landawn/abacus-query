@@ -34,6 +34,25 @@ import com.landawn.abacus.util.N;
 public class SubQuerySnapshotTest extends TestBase {
 
     @Test
+    void testConstructorRejectsNullPolicyAndPlaceholderMetadata() {
+        final IllegalArgumentException nullPolicy = assertThrows(IllegalArgumentException.class,
+                () -> new SubQuerySnapshot("SELECT id FROM users", List.of(), null, false, false, Map.of(), Set.of(), Map.of()));
+        assertEquals("'sqlPolicy' cannot be null", nullPolicy.getMessage());
+
+        final IllegalArgumentException nullOccurrences = assertThrows(IllegalArgumentException.class,
+                () -> new SubQuerySnapshot("SELECT id FROM users", List.of(), SqlPolicy.NAMED_SQL, false, false, null, Set.of(), Map.of()));
+        assertEquals("'namedParameterNameOccurrences' cannot be null", nullOccurrences.getMessage());
+
+        final IllegalArgumentException nullGeneratedNames = assertThrows(IllegalArgumentException.class,
+                () -> new SubQuerySnapshot("SELECT id FROM users", List.of(), SqlPolicy.NAMED_SQL, false, false, Map.of(), null, Map.of()));
+        assertEquals("'generatedNamedParameterNames' cannot be null", nullGeneratedNames.getMessage());
+
+        final IllegalArgumentException nullRenderedTokens = assertThrows(IllegalArgumentException.class,
+                () -> new SubQuerySnapshot("SELECT id FROM users", List.of(), SqlPolicy.NAMED_SQL, false, false, Map.of(), Set.of(), null));
+        assertEquals("'renderedNamedParameterTokens' cannot be null", nullRenderedTokens.getMessage());
+    }
+
+    @Test
     void testBuilderSnapshotRetainsBindingStructureAfterCallerMutation() {
         final List<Integer> ids = new java.util.ArrayList<>(List.of(1, 2));
         final SubQuery subquery = Dsl.PSC.select("id").from("users").where(Filters.in("id", ids)).toSubQuery();
@@ -41,6 +60,60 @@ public class SubQuerySnapshotTest extends TestBase {
 
         assertEquals(List.of(1, 2), subquery.parameters());
         assertThrows(UnsupportedOperationException.class, () -> subquery.parameters().clear());
+    }
+
+    @Test
+    void testSnapshotReadsBindingValuesOnlyOnce() {
+        final byte[] mutable = { 1 };
+        final List<Object> changing = new java.util.AbstractList<>() {
+            private int reads;
+
+            @Override
+            public Object get(final int index) {
+                return reads++ == 0 ? "first" : mutable;
+            }
+
+            @Override
+            public int size() {
+                return 1;
+            }
+        };
+
+        // The decision to make defensive copies must describe the actual bindings stored in the snapshot.
+        assertEquals(List.of("first"), snapshot(changing).parameters());
+    }
+
+    @Test
+    void testSnapshotRejectsDirectObjectArrayCycle() {
+        final Object[] cycle = new Object[1];
+        cycle[0] = cycle;
+
+        // Exercise the constructor's documented rejection, not only the shared value-copying helper.
+        assertThrows(IllegalArgumentException.class, () -> snapshot(List.of((Object) cycle)));
+    }
+
+    @Test
+    void testSnapshotRejectsIndirectObjectArrayCycle() {
+        final Object[] first = new Object[1];
+        final Object[] second = new Object[] { first };
+        first[0] = second;
+
+        assertThrows(IllegalArgumentException.class, () -> snapshot(List.of((Object) first)));
+    }
+
+    @Test
+    void testScalarBindingsKeepStableListWithoutCopyingOpaqueObjects() {
+        final Object opaque = new StringBuilder("application value");
+        final List<Object> callerParameters = new ArrayList<>(Arrays.asList(1, null, "active", opaque));
+        final SubQuerySnapshot value = snapshot(callerParameters);
+        callerParameters.clear();
+
+        assertEquals(Arrays.asList(1, null, "active", opaque), value.parameters());
+        assertSame(value.parameters(), value.parameters());
+        // All other values, including mutable JDK types such as StringBuilder, remain shared by reference.
+        assertSame(opaque, value.parameters().get(3));
+        assertEquals(List.of(), snapshot(null).parameters());
+        assertEquals(List.of(), snapshot(List.of()).parameters());
     }
 
     @ParameterizedTest(name = "{0}")
@@ -100,60 +173,6 @@ public class SubQuerySnapshotTest extends TestBase {
     }
 
     @Test
-    void testScalarBindingsKeepStableListWithoutCopyingOpaqueObjects() {
-        final Object opaque = new StringBuilder("application value");
-        final List<Object> callerParameters = new ArrayList<>(Arrays.asList(1, null, "active", opaque));
-        final SubQuerySnapshot value = snapshot(callerParameters);
-        callerParameters.clear();
-
-        assertEquals(Arrays.asList(1, null, "active", opaque), value.parameters());
-        assertSame(value.parameters(), value.parameters());
-        // All other values, including mutable JDK types such as StringBuilder, remain shared by reference.
-        assertSame(opaque, value.parameters().get(3));
-        assertEquals(List.of(), snapshot(null).parameters());
-        assertEquals(List.of(), snapshot(List.of()).parameters());
-    }
-
-    @Test
-    void testSnapshotReadsBindingValuesOnlyOnce() {
-        final byte[] mutable = { 1 };
-        final List<Object> changing = new java.util.AbstractList<>() {
-            private int reads;
-
-            @Override
-            public Object get(final int index) {
-                return reads++ == 0 ? "first" : mutable;
-            }
-
-            @Override
-            public int size() {
-                return 1;
-            }
-        };
-
-        // The decision to make defensive copies must describe the actual bindings stored in the snapshot.
-        assertEquals(List.of("first"), snapshot(changing).parameters());
-    }
-
-    @Test
-    void testSnapshotRejectsDirectObjectArrayCycle() {
-        final Object[] cycle = new Object[1];
-        cycle[0] = cycle;
-
-        // Exercise the constructor's documented rejection, not only the shared value-copying helper.
-        assertThrows(IllegalArgumentException.class, () -> snapshot(List.of((Object) cycle)));
-    }
-
-    @Test
-    void testSnapshotRejectsIndirectObjectArrayCycle() {
-        final Object[] first = new Object[1];
-        final Object[] second = new Object[] { first };
-        first[0] = second;
-
-        assertThrows(IllegalArgumentException.class, () -> snapshot(List.of((Object) first)));
-    }
-
-    @Test
     void testEqualsSelfReturnsTrue() {
         final SubQuerySnapshot value = new SubQuerySnapshot("SELECT id FROM users WHERE id = :id", Arrays.asList(1, new byte[] { 2, 3 }), SqlPolicy.NAMED_SQL,
                 true, true, Map.of("id", 1), Set.of("id"), Map.of("id", "#{id}"));
@@ -199,25 +218,6 @@ public class SubQuerySnapshotTest extends TestBase {
     void testEqualsRetainsMetadataNeededForParentComposition(final String scenario, final SubQuerySnapshot other) {
         assertNotEquals(snapshot(List.of()), other, scenario);
         assertNotEquals(other, snapshot(List.of()), scenario);
-    }
-
-    @Test
-    void testConstructorRejectsNullPolicyAndPlaceholderMetadata() {
-        final IllegalArgumentException nullPolicy = assertThrows(IllegalArgumentException.class,
-                () -> new SubQuerySnapshot("SELECT id FROM users", List.of(), null, false, false, Map.of(), Set.of(), Map.of()));
-        assertEquals("'sqlPolicy' cannot be null", nullPolicy.getMessage());
-
-        final IllegalArgumentException nullOccurrences = assertThrows(IllegalArgumentException.class,
-                () -> new SubQuerySnapshot("SELECT id FROM users", List.of(), SqlPolicy.NAMED_SQL, false, false, null, Set.of(), Map.of()));
-        assertEquals("'namedParameterNameOccurrences' cannot be null", nullOccurrences.getMessage());
-
-        final IllegalArgumentException nullGeneratedNames = assertThrows(IllegalArgumentException.class,
-                () -> new SubQuerySnapshot("SELECT id FROM users", List.of(), SqlPolicy.NAMED_SQL, false, false, Map.of(), null, Map.of()));
-        assertEquals("'generatedNamedParameterNames' cannot be null", nullGeneratedNames.getMessage());
-
-        final IllegalArgumentException nullRenderedTokens = assertThrows(IllegalArgumentException.class,
-                () -> new SubQuerySnapshot("SELECT id FROM users", List.of(), SqlPolicy.NAMED_SQL, false, false, Map.of(), Set.of(), null));
-        assertEquals("'renderedNamedParameterTokens' cannot be null", nullRenderedTokens.getMessage());
     }
 
     private static Stream<Arguments> mutableBindings() {

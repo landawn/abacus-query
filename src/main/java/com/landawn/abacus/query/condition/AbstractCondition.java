@@ -2296,11 +2296,24 @@ public abstract class AbstractCondition implements Condition {
             return QueryUtil.terminateLineComment(first).concat(suffix);
         }
 
+        final String second = it.next();
+        checkSortPropName(second);
+        final String firstKey = sortKey(first);
+        final String secondKey = sortKey(second);
+        if (firstKey.equals(secondKey)) {
+            throw new IllegalArgumentException("Duplicate property name: " + second);
+        }
+
+        if (!it.hasNext()) {
+            return QueryUtil.terminateLineComment(first) + suffix + COMMA_SPACE + QueryUtil.terminateLineComment(second) + suffix;
+        }
+
         final int countHint = nameCountHint(propNames);
         final StringBuilder sb = new StringBuilder(safeCapacity(countHint, 16 + suffix.length(), 64));
         final Set<String> seen = N.newHashSet(countHint);
-        seen.add(sortKey(first));
-        sb.append(QueryUtil.terminateLineComment(first)).append(suffix);
+        seen.add(firstKey);
+        seen.add(secondKey);
+        sb.append(QueryUtil.terminateLineComment(first)).append(suffix).append(COMMA_SPACE).append(QueryUtil.terminateLineComment(second)).append(suffix);
 
         do {
             final String next = it.next();
@@ -2649,6 +2662,28 @@ public abstract class AbstractCondition implements Condition {
         }
 
         return condition instanceof final Binary binary && binary.hasPlainMembershipList();
+    }
+
+    /** Writes common IN-list literals directly into the output buffer without a temporary string for each element. */
+    static void appendMembershipLiteral(final StringBuilder sb, final Object value, final NamingPolicy namingPolicy) {
+        if (value instanceof final Integer number) {
+            sb.append(number.intValue());
+        } else if (value instanceof final Long number) {
+            sb.append(number.longValue());
+        } else if (value instanceof Short || value instanceof Byte) {
+            sb.append(((Number) value).intValue());
+        } else if (value instanceof final String text) {
+            sb.append(SK._SINGLE_QUOTE);
+            int start = 0;
+            for (int quote = text.indexOf(SK._SINGLE_QUOTE); quote >= 0; quote = text.indexOf(SK._SINGLE_QUOTE, start)) {
+                sb.append(text, start, quote + 1).append(SK._SINGLE_QUOTE);
+                start = quote + 1;
+            }
+            sb.append(text, start, text.length()).append(SK._SINGLE_QUOTE);
+        } else {
+            // Preserve finite-number checks, custom Number validation and nested condition rendering.
+            sb.append(formatParameter(value, namingPolicy));
+        }
     }
 
     /**

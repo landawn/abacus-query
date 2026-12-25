@@ -698,7 +698,7 @@ public class Binary extends ComposableCondition {
                 sb.append(SK.COMMA_SPACE);
             }
 
-            sb.append(formatParameter(value, namingPolicy));
+            appendMembershipLiteral(sb, value, namingPolicy);
         }
 
         sb.append(SK._PARENTHESIS_R);

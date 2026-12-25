@@ -23,38 +23,6 @@ public class FullJoinTest extends TestBase {
     private static final On ON_AB = Filters.on("a.id", "b.id");
 
     @Test
-    void testAllRowsFromBothTables() {
-        FullJoin join = new FullJoin("orders", new Equal("users.id", "orders.user_id"));
-        assertNotNull(join);
-        assertEquals(Operator.FULL_JOIN, join.operator());
-    }
-
-    @Test
-    void testComplexCondition() {
-        Or complexCondition = Filters.or(Filters.and(Filters.eq("dept.active", true), Filters.isNotNull("emp.id")), Filters.isNull("dept.closed_date"));
-
-        FullJoin join = Filters.fullJoin("employees emp", complexCondition);
-
-        String result = join.toString();
-        assertTrue(result.contains("FULL JOIN"));
-        assertTrue(result.contains("employees emp"));
-        assertTrue(result.contains("dept.active = true"));
-        assertTrue(result.contains("emp.id IS NOT NULL"));
-        assertTrue(result.contains("dept.closed_date IS NULL"));
-        assertTrue(result.contains("OR"));
-        assertTrue(result.contains("AND"));
-    }
-
-    @Test
-    void testConstructor_MultipleEntities() {
-        List<String> entities = Arrays.asList("employees", "contractors");
-        FullJoin join = new FullJoin(entities, new Equal("departments.id", "person.dept_id"));
-        assertNotNull(join);
-        assertEquals(2, join.joinEntities().size());
-        assertEquals(Operator.FULL_JOIN, join.operator());
-    }
-
-    @Test
     void testConstructor_Simple() {
         FullJoin join = new FullJoin("departments", ON_AB);
         assertNotNull(join);
@@ -93,19 +61,6 @@ public class FullJoinTest extends TestBase {
     }
 
     @Test
-    void testConstructorWithMultipleEntities() {
-        List<String> entities = Arrays.asList("employees", "contractors");
-        Equal eq = Filters.eq("departments.id", "person.dept_id");
-        FullJoin join = Filters.fullJoin(entities, eq);
-
-        assertNotNull(join);
-        assertEquals(Operator.FULL_JOIN, join.operator());
-        assertEquals(2, join.joinEntities().size());
-        assertTrue(join.joinEntities().containsAll(entities));
-        assertEquals(eq, join.condition());
-    }
-
-    @Test
     @SuppressWarnings("deprecation")
     void testDeprecatedSingleArgConstructorAlwaysThrows() {
         final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new FullJoin("orders", (Condition) null));
@@ -130,55 +85,49 @@ public class FullJoinTest extends TestBase {
         assertTrue(ex.getMessage().contains(entityMessage), ex.getMessage());
     }
 
+    @SuppressWarnings("deprecation")
     @Test
-    void testEquals() {
-        Equal eq1 = Filters.eq("dept.id", "emp.dept_id");
-        Equal eq2 = Filters.eq("dept.id", "emp.dept_id");
-
-        FullJoin join1 = Filters.fullJoin("employees", eq1);
-        FullJoin join2 = Filters.fullJoin("employees", eq2);
-        FullJoin join3 = Filters.fullJoin("departments", eq1);
-        FullJoin join4 = Filters.fullJoin("employees", Filters.eq("dept.id", "other"));
-
-        assertEquals(join1, join1);
-        assertEquals(join1, join2);
-        assertNotEquals(join1, join3); // Different entity
-        assertNotEquals(join1, join4); // Different condition
-        assertNotEquals(join1, null);
-        assertNotEquals(join1, "string");
+    void testUnterminatedBlockCommentInJoinEntityIsRejected() {
+        // An open "/*" in the entity would comment out the ON predicate and everything rendered after the join.
+        assertEquals("joinEntity must not contain an unterminated block comment: t /* x",
+                assertThrows(IllegalArgumentException.class, () -> new FullJoin("t /* x", ON_AB)).getMessage());
+        assertEquals("joinEntity in joinEntities must not contain an unterminated block comment: t /* x",
+                assertThrows(IllegalArgumentException.class, () -> new FullJoin(List.of("a", "t /* x"), ON_AB)).getMessage());
+        assertEquals("joinEntity must not contain an unterminated block comment: t /* x",
+                assertThrows(IllegalArgumentException.class, () -> new FullJoin("t /* x", (Condition) null)).getMessage());
+        assertEquals("FULL JOIN t /* x */ ON a.id = b.id", new FullJoin("t /* x */", ON_AB).toString());
     }
 
     @Test
-    void testEquals_DifferentEntities() {
-        FullJoin join1 = new FullJoin("orders", ON_AB);
-        FullJoin join2 = new FullJoin("products", ON_AB);
-        assertNotEquals(join1, join2);
-    }
-
-    @Test
-    void testEquals_EqualObjects() {
-        FullJoin join1 = new FullJoin("orders o", new Equal("a", "b"));
-        FullJoin join2 = new FullJoin("orders o", new Equal("a", "b"));
-        assertEquals(join1, join2);
-    }
-
-    @Test
-    void testEquals_Null() {
-        FullJoin join = new FullJoin("orders", ON_AB);
-        assertNotEquals(null, join);
-    }
-
-    @Test
-    void testEquals_SameObject() {
-        FullJoin join = new FullJoin("orders", ON_AB);
-        assertEquals(join, join);
-    }
-
-    @Test
-    void testFindDataMismatches() {
-        FullJoin join = new FullJoin("warehouse_inventory", new Equal("online_inventory.product_id", "warehouse_inventory.product_id"));
-        assertNotNull(join.condition());
+    void testConstructor_MultipleEntities() {
+        List<String> entities = Arrays.asList("employees", "contractors");
+        FullJoin join = new FullJoin(entities, new Equal("departments.id", "person.dept_id"));
+        assertNotNull(join);
+        assertEquals(2, join.joinEntities().size());
         assertEquals(Operator.FULL_JOIN, join.operator());
+    }
+
+    @Test
+    void testConstructorWithMultipleEntities() {
+        List<String> entities = Arrays.asList("employees", "contractors");
+        Equal eq = Filters.eq("departments.id", "person.dept_id");
+        FullJoin join = Filters.fullJoin(entities, eq);
+
+        assertNotNull(join);
+        assertEquals(Operator.FULL_JOIN, join.operator());
+        assertEquals(2, join.joinEntities().size());
+        assertTrue(join.joinEntities().containsAll(entities));
+        assertEquals(eq, join.condition());
+    }
+
+    @Test
+    void testGetJoinEntities() {
+        List<String> entities = Arrays.asList("table1", "table2");
+        FullJoin join = new FullJoin(entities, Filters.on("table1.id", "table2.id"));
+        List<String> result = join.joinEntities();
+        assertEquals(2, result.size());
+        assertTrue(result.contains("table1"));
+        assertTrue(result.contains("table2"));
     }
 
     @Test
@@ -197,30 +146,6 @@ public class FullJoinTest extends TestBase {
         assertTrue(ex.getMessage().contains("FULL JOIN requires a non-null ON/USING predicate"), ex.getMessage());
         assertThrows(IllegalArgumentException.class, () -> new FullJoin("departments", null));
         assertThrows(IllegalArgumentException.class, () -> new FullJoin(Arrays.asList("departments", "teams"), null));
-    }
-
-    @Test
-    void testGetJoinEntities() {
-        List<String> entities = Arrays.asList("table1", "table2");
-        FullJoin join = new FullJoin(entities, Filters.on("table1.id", "table2.id"));
-        List<String> result = join.joinEntities();
-        assertEquals(2, result.size());
-        assertTrue(result.contains("table1"));
-        assertTrue(result.contains("table2"));
-    }
-
-    @Test
-    void testHashCode() {
-        FullJoin join1 = new FullJoin("orders", new Equal("a", "b"));
-        FullJoin join2 = new FullJoin("orders", new Equal("a", "b"));
-        assertEquals(join1.hashCode(), join2.hashCode());
-    }
-
-    @Test
-    void testMultiTableFullJoin() {
-        List<String> tables = Arrays.asList("system_a_data", "system_b_data");
-        FullJoin join = new FullJoin(tables, new Equal("master_data.record_id", "source.record_id"));
-        assertEquals(2, join.joinEntities().size());
     }
 
     @Test
@@ -257,6 +182,36 @@ public class FullJoinTest extends TestBase {
         List<Object> params = join.parameters();
         assertNotNull(params);
         assertTrue(params.isEmpty());
+    }
+
+    @Test
+    void testAllRowsFromBothTables() {
+        FullJoin join = new FullJoin("orders", new Equal("users.id", "orders.user_id"));
+        assertNotNull(join);
+        assertEquals(Operator.FULL_JOIN, join.operator());
+    }
+
+    @Test
+    void testJoinConditionCombinesActiveAndUnclosedDepartments() {
+        Or complexCondition = Filters.or(Filters.and(Filters.eq("dept.active", true), Filters.isNotNull("emp.id")), Filters.isNull("dept.closed_date"));
+
+        FullJoin join = Filters.fullJoin("employees emp", complexCondition);
+
+        String result = join.toString();
+        assertTrue(result.contains("FULL JOIN"));
+        assertTrue(result.contains("employees emp"));
+        assertTrue(result.contains("dept.active = true"));
+        assertTrue(result.contains("emp.id IS NOT NULL"));
+        assertTrue(result.contains("dept.closed_date IS NULL"));
+        assertTrue(result.contains("OR"));
+        assertTrue(result.contains("AND"));
+    }
+
+    @Test
+    void testMultiTableFullJoin() {
+        List<String> tables = Arrays.asList("system_a_data", "system_b_data");
+        FullJoin join = new FullJoin(tables, new Equal("master_data.record_id", "source.record_id"));
+        assertEquals(2, join.joinEntities().size());
     }
 
     @Test
@@ -330,16 +285,61 @@ public class FullJoinTest extends TestBase {
         assertTrue(result.contains("employee_dept_id"));
     }
 
-    @SuppressWarnings("deprecation")
     @Test
-    void testUnterminatedBlockCommentInJoinEntityIsRejected() {
-        // An open "/*" in the entity would comment out the ON predicate and everything rendered after the join.
-        assertEquals("joinEntity must not contain an unterminated block comment: t /* x",
-                assertThrows(IllegalArgumentException.class, () -> new FullJoin("t /* x", ON_AB)).getMessage());
-        assertEquals("joinEntity in joinEntities must not contain an unterminated block comment: t /* x",
-                assertThrows(IllegalArgumentException.class, () -> new FullJoin(List.of("a", "t /* x"), ON_AB)).getMessage());
-        assertEquals("joinEntity must not contain an unterminated block comment: t /* x",
-                assertThrows(IllegalArgumentException.class, () -> new FullJoin("t /* x", (Condition) null)).getMessage());
-        assertEquals("FULL JOIN t /* x */ ON a.id = b.id", new FullJoin("t /* x */", ON_AB).toString());
+    void testFindDataMismatches() {
+        FullJoin join = new FullJoin("warehouse_inventory", new Equal("online_inventory.product_id", "warehouse_inventory.product_id"));
+        assertNotNull(join.condition());
+        assertEquals(Operator.FULL_JOIN, join.operator());
+    }
+
+    @Test
+    void testHashCode() {
+        FullJoin join1 = new FullJoin("orders", new Equal("a", "b"));
+        FullJoin join2 = new FullJoin("orders", new Equal("a", "b"));
+        assertEquals(join1.hashCode(), join2.hashCode());
+    }
+
+    @Test
+    void testEquals() {
+        Equal eq1 = Filters.eq("dept.id", "emp.dept_id");
+        Equal eq2 = Filters.eq("dept.id", "emp.dept_id");
+
+        FullJoin join1 = Filters.fullJoin("employees", eq1);
+        FullJoin join2 = Filters.fullJoin("employees", eq2);
+        FullJoin join3 = Filters.fullJoin("departments", eq1);
+        FullJoin join4 = Filters.fullJoin("employees", Filters.eq("dept.id", "other"));
+
+        assertEquals(join1, join1);
+        assertEquals(join1, join2);
+        assertNotEquals(join1, join3); // Different entity
+        assertNotEquals(join1, join4); // Different condition
+        assertNotEquals(join1, null);
+        assertNotEquals(join1, "string");
+    }
+
+    @Test
+    void testEquals_DifferentEntities() {
+        FullJoin join1 = new FullJoin("orders", ON_AB);
+        FullJoin join2 = new FullJoin("products", ON_AB);
+        assertNotEquals(join1, join2);
+    }
+
+    @Test
+    void testEquals_EqualObjects() {
+        FullJoin join1 = new FullJoin("orders o", new Equal("a", "b"));
+        FullJoin join2 = new FullJoin("orders o", new Equal("a", "b"));
+        assertEquals(join1, join2);
+    }
+
+    @Test
+    void testEquals_Null() {
+        FullJoin join = new FullJoin("orders", ON_AB);
+        assertNotEquals(null, join);
+    }
+
+    @Test
+    void testEquals_SameObject() {
+        FullJoin join = new FullJoin("orders", ON_AB);
+        assertEquals(join, join);
     }
 }

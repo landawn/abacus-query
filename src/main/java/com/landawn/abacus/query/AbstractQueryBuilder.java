@@ -6100,10 +6100,12 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
                         _sb.append(_COMMA_SPACE);
                     }
 
-                    final ImmutableMap<String, ColumnInfo> mapItemColumns = qualifyMapItems ? mapSelectionItemColumns(propName) : null;
-
-                    appendColumnName(selectionEntityClass, selectionBeanInfo, mapItemColumns == null ? selectionPropColumnNameMap : mapItemColumns,
-                            selectionTableAlias, propName, null, selectionWithClassAlias, selectionClassAlias, isForSelect, true);
+                    if (qualifyMapItems) {
+                        appendMapSelectionItem(selectionEntityClass, selectionTableAlias, propName, selectionWithClassAlias, selectionClassAlias, isForSelect);
+                    } else {
+                        appendColumnName(selectionEntityClass, selectionBeanInfo, selectionPropColumnNameMap, selectionTableAlias, propName, null,
+                                selectionWithClassAlias, selectionClassAlias, isForSelect, true);
+                    }
                 }
             }
         }
@@ -7202,15 +7204,14 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     // Reserved SQL keywords (ANSI SQL / PostgreSQL reserved_keyword set plus core join and DML/DDL keywords)
     // that cannot be used as unquoted explicit table aliases. Kept uppercase ASCII for fast zero-allocation lookup
     // on short/numbered aliases and ASCII-only matching.
-    private static final int MAX_RESERVED_TABLE_ALIAS_WORD_LENGTH = 17;
-    private static final Set<String> RESERVED_TABLE_ALIAS_WORDS = Set.of("ALL", "ALTER", "ANALYSE", "ANALYZE", "AND", "ANY", "ARRAY", "AS", "ASC", "ASYMMETRIC",
-            "BETWEEN", "BOTH", "BY", "CASE", "CAST", "CHECK", "COLLATE", "COLUMN", "CONSTRAINT", "CREATE", "CROSS", "CURRENT_CATALOG", "CURRENT_DATE",
-            "CURRENT_ROLE", "CURRENT_TIME", "CURRENT_TIMESTAMP", "CURRENT_USER", "DEFAULT", "DEFERRABLE", "DELETE", "DESC", "DISTINCT", "DO", "DROP", "ELSE",
-            "END", "EXCEPT", "EXISTS", "FALSE", "FETCH", "FOR", "FOREIGN", "FROM", "FULL", "GRANT", "GROUP", "HAVING", "IN", "INITIALLY", "INNER", "INSERT",
-            "INTERSECT", "INTO", "IS", "JOIN", "LATERAL", "LEADING", "LEFT", "LIKE", "LIMIT", "LOCALTIME", "LOCALTIMESTAMP", "NATURAL", "NOT", "NULL", "OFFSET",
-            "ON", "ONLY", "OR", "ORDER", "OUTER", "PLACING", "PRIMARY", "REFERENCES", "RETURNING", "RIGHT", "SELECT", "SESSION_USER", "SET", "SOME",
-            "SYMMETRIC", "SYSTEM_USER", "TABLE", "THEN", "TO", "TRAILING", "TRUE", "UNION", "UNIQUE", "UPDATE", "USER", "USING", "VALUES", "VARIADIC", "WHEN",
-            "WHERE", "WINDOW", "WITH");
+    private static final QueryUtil.KeywordIndex RESERVED_TABLE_ALIAS_WORDS = new QueryUtil.KeywordIndex(Set.of("ALL", "ALTER", "ANALYSE", "ANALYZE", "AND",
+            "ANY", "ARRAY", "AS", "ASC", "ASYMMETRIC", "BETWEEN", "BOTH", "BY", "CASE", "CAST", "CHECK", "COLLATE", "COLUMN", "CONSTRAINT", "CREATE", "CROSS",
+            "CURRENT_CATALOG", "CURRENT_DATE", "CURRENT_ROLE", "CURRENT_TIME", "CURRENT_TIMESTAMP", "CURRENT_USER", "DEFAULT", "DEFERRABLE", "DELETE", "DESC",
+            "DISTINCT", "DO", "DROP", "ELSE", "END", "EXCEPT", "EXISTS", "FALSE", "FETCH", "FOR", "FOREIGN", "FROM", "FULL", "GRANT", "GROUP", "HAVING", "IN",
+            "INITIALLY", "INNER", "INSERT", "INTERSECT", "INTO", "IS", "JOIN", "LATERAL", "LEADING", "LEFT", "LIKE", "LIMIT", "LOCALTIME", "LOCALTIMESTAMP",
+            "NATURAL", "NOT", "NULL", "OFFSET", "ON", "ONLY", "OR", "ORDER", "OUTER", "PLACING", "PRIMARY", "REFERENCES", "RETURNING", "RIGHT", "SELECT",
+            "SESSION_USER", "SET", "SOME", "SYMMETRIC", "SYSTEM_USER", "TABLE", "THEN", "TO", "TRAILING", "TRUE", "UNION", "UNIQUE", "UPDATE", "USER", "USING",
+            "VALUES", "VARIADIC", "WHEN", "WHERE", "WINDOW", "WITH"));
 
     /**
      * Reports whether {@code word} is a reserved SQL keyword (clause, join, set-operation, DML/DDL, or standard
@@ -7219,28 +7220,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * derived-table, or {@link Selection} declarations.
      */
     private static boolean isReservedTableAliasWord(final String word) {
-        final int len = word.length();
-        if (len < 2 || len > MAX_RESERVED_TABLE_ALIAS_WORD_LENGTH) {
-            return false;
-        }
-        char[] upper = null;
-        for (int i = 0; i < len; i++) {
-            final char c = word.charAt(i);
-            if ((c >= 'A' && c <= 'Z') || c == '_') {
-                if (upper != null) {
-                    upper[i] = c;
-                }
-            } else if (c >= 'a' && c <= 'z') {
-                if (upper == null) {
-                    upper = new char[len];
-                    word.getChars(0, i, upper, 0);
-                }
-                upper[i] = (char) (c - ('a' - 'A'));
-            } else {
-                return false;
-            }
-        }
-        return RESERVED_TABLE_ALIAS_WORDS.contains(upper == null ? word : new String(upper));
+        return RESERVED_TABLE_ALIAS_WORDS.lookup(word) != null;
     }
 
     /** Reports whether {@code ch} opens a quoted string or identifier for this builder's alias scanner. */
@@ -7798,9 +7778,6 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         checkEntityMappedTableName(tableName);
         final String normalizedTableName = stripControlAndSpacePadding(tableName);
 
-        // Stripped for the same reason as in from(Class, String): emitted NBSP/control padding would corrupt identifiers.
-        final String tableReference = hasAlias ? normalizedTableName + " " + normalizedAlias : normalizedTableName;
-
         if (hasAlias) {
             // Reuse the identifier already validated by validateEntityFromOrJoinAlias (without re-running
             // findTopLevelAlias over the combined table reference); AS and trailing hints are stripped.
@@ -7810,8 +7787,10 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             }
         }
 
-        _sb.append(joinKeyword);
-        _sb.append(tableReference);
+        _sb.append(joinKeyword).append(normalizedTableName);
+        if (hasAlias) {
+            _sb.append(_SPACE).append(normalizedAlias);
+        }
 
         setOwedJoinConnectors(joinKeyword != _SPACE_CROSS_JOIN_SPACE && joinKeyword != _SPACE_NATURAL_JOIN_SPACE ? 1 : 0);
         _joinConnectorHiddenByLoneCarriageReturn = false;
@@ -10388,14 +10367,17 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         return mutateAtomically(false, () -> {
             beginSortClause(clause);
             int i = 0;
+            boolean padded = false;
             for (final Map.Entry<String, SortDirection> entry : snapshot.entrySet()) {
                 if (i++ > 0) {
                     _sb.append(_COMMA_SPACE);
                 }
-                appendSortKey(clause, entry.getKey(), entry.getValue());
+                final String key = entry.getKey();
+                appendSortKey(clause, key, entry.getValue());
+                padded |= QueryUtil.isControlOrSpaceChar(key.charAt(0)) || QueryUtil.isControlOrSpaceChar(key.charAt(key.length() - 1));
             }
-            // Map keys are distinct, yet "a" and " a" name the same column; reject them like the list overloads.
-            if (snapshot.size() > 1) {
+            // copyDistinctKeys already proved uniqueness unless trimming can change a key.
+            if (padded && snapshot.size() > 1) {
                 checkDistinctSortColumns(snapshot.keySet().toArray(new String[snapshot.size()]));
             }
         });
@@ -10495,7 +10477,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      */
     private void appendLimitClause(final int count) {
         if (usesFetchPagination()) {
-            appendFetchTokens(String.valueOf(count), null);
+            beginFetch(false);
+            _sb.append(count).append(" ROWS ONLY");
         } else {
             checkIfAlreadyCalled(SK.LIMIT);
             _sb.append(_SPACE_LIMIT_SPACE);
@@ -10553,7 +10536,8 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         checkFetchRowCount(count);
 
         if (usesFetchPagination()) {
-            appendFetchTokens(String.valueOf(count), String.valueOf(offset));
+            beginFetch(true);
+            _sb.append(offset).append(" ROWS FETCH NEXT ").append(count).append(" ROWS ONLY");
         } else {
             claimLimitAndOffset();
             _sb.append(_SPACE_LIMIT_SPACE).append(count).append(_SPACE_OFFSET_SPACE).append(offset);
@@ -10565,7 +10549,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     /**
      * Renders a numeric limit in this dialect's syntax. For literals too large for an {@code int}, the
      * builder uses the digits validated by {@link Limit} without narrowing them. SQL Server always renders
-     * via {@link #appendFetchTokens(String, String)} ({@code OFFSET ... FETCH NEXT}), and MySQL, MariaDB and
+     * via {@link #beginFetch(boolean)} ({@code OFFSET ... FETCH NEXT}), and MySQL, MariaDB and
      * SQLite always use {@code LIMIT}. On dialects supporting both forms, unresolved SELECT limits—and resolved
      * {@code FETCH} limits following an already-emitted {@code OFFSET ... ROWS}—retain {@code FETCH} (claiming
      * the FETCH slot as well, plus {@code OFFSET} when no offset was given),
@@ -10668,17 +10652,26 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             checkFetchRowCount(0);
         }
 
+        beginFetch(offsetToken != null);
+        if (offsetToken != null) {
+            _sb.append(offsetToken).append(" ROWS FETCH NEXT ");
+        }
+        _sb.append(countToken).append(" ROWS ONLY");
+    }
+
+    /** Write up to the first numeric token so int arguments can be appended directly. */
+    private void beginFetch(final boolean withOffset) {
         final boolean sqlServer = _dialectFamily == DialectFamily.SQL_SERVER;
         final boolean offsetWritten = (_claimedSlots & OFFSET_SLOT) != 0;
-        claimFetchPagination(offsetToken != null);
-
-        if (offsetToken != null) {
-            _sb.append(_SPACE_OFFSET_SPACE).append(offsetToken).append(_SPACE_ROWS);
-        } else if (sqlServer && !offsetWritten) {
-            _sb.append(" OFFSET 0 ROWS");
+        claimFetchPagination(withOffset);
+        if (withOffset) {
+            _sb.append(_SPACE_OFFSET_SPACE);
+        } else {
+            if (sqlServer && !offsetWritten) {
+                _sb.append(" OFFSET 0 ROWS");
+            }
+            _sb.append(sqlServer ? " FETCH NEXT " : " FETCH FIRST ");
         }
-
-        _sb.append(sqlServer || offsetToken != null ? " FETCH NEXT " : " FETCH FIRST ").append(countToken).append(" ROWS ONLY");
     }
 
     /**
@@ -17122,17 +17115,15 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     /**
      * A first run of plain scalar IN bindings has distinct names by construction. Populate the ordered
      * counts and the generated-name set directly while the builder has no names to collide with.
-     * The caller supplies a sanitized base and one binding per value. Nested mutations and journals
-     * may refer to the original maps, so they keep the regular per-value path.
+     * The caller supplies a sanitized base and one binding per value. Returns {@code false} without writing
+     * anything if {@link #reserveInitialNamedBindings(int)} does.
      */
     final boolean appendInitialNamedInValues(final String base, final List<?> values) {
-        if (_namingParent != null || _mutationJournal != null || _openMutationCheckpoints > 1 || !supportsIncrementalNaming() || !hasNoNamedParameterState()) {
+        final int size = values.size();
+        if (!reserveInitialNamedBindings(size)) {
             return false;
         }
 
-        final int size = values.size();
-        _namedParameterNameOccurrences = LinkedHashMap.newLinkedHashMap(size);
-        _generatedNamedParameterNames = HashSet.newHashSet(size);
         final boolean named = _sqlPolicy == SqlPolicy.NAMED_SQL;
         final int perItem = base.length() + (named ? 5 : 7); // ", :base1" or ", #{base1}"
         final long estimatedCapacity = _sb.length() + (long) size * perItem;
@@ -17154,6 +17145,21 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
             _parameters.add(values.get(i));
         }
         _hasGeneratedParameterPlaceholder = true;
+        return true;
+    }
+
+    /**
+     * Sizes both name indexes together before a large, plain IN list or tuple list is rendered. Returns {@code false}
+     * and keeps the current indexes if this builder already holds names. Nested mutations and journals may refer to
+     * the original maps, so these are not replaced there either.
+     */
+    final boolean reserveInitialNamedBindings(final int size) {
+        if (_namingParent != null || _mutationJournal != null || _openMutationCheckpoints > 1 || !supportsIncrementalNaming() || !hasNoNamedParameterState()) {
+            return false;
+        }
+
+        _namedParameterNameOccurrences = LinkedHashMap.newLinkedHashMap(size);
+        _generatedNamedParameterNames = HashSet.newHashSet(size);
         return true;
     }
 
@@ -17214,7 +17220,7 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
      * Returns {@link #_namedParameterNameOccurrences}, allocating it first if a positional builder left it {@code null}.
      * Once allocated, the field never returns to {@code null}. A rollback snapshot taken while the field
      * was absent or empty can therefore restore it by clearing the current collection, even after
-     * {@link #appendInitialNamedInValues(String, List)} replaced an empty table.
+     * {@link #reserveInitialNamedBindings(int)} replaced an empty table.
      */
     private Map<String, Integer> writableNamedParameterNameOccurrences() {
         if (_namedParameterNameOccurrences == null) {
@@ -19495,12 +19501,11 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     }
 
     /**
-     * Returns a one-entry column mapping for a Map-typed selection's select item whose expression is a plain identifier
-     * ({@code firstName}, {@code " id "}, {@code "x AS y"}), keyed by that identifier, so {@code appendColumnName}
-     * qualifies it with the selection's table alias (resolving padding and an inline alias as for a bean property);
-     * {@code null} for any other item, which is rendered as written.
+     * Qualifies a Map selection's plain identifiers directly. Inline aliases and subclasses still go through
+     * the normal column renderer with the same one-entry mapping as a bean property.
      */
-    private ImmutableMap<String, ColumnInfo> mapSelectionItemColumns(final String selectItem) {
+    private void appendMapSelectionItem(final Class<?> entityClass, final String tableAlias, final String selectItem, final boolean withClassAlias,
+            final String classAlias, final boolean isForSelect) {
         String expr = stripSelectItemPadding(selectItem);
         final TopLevelAlias inlineAlias = findTopLevelAlias(expr, true);
         if (inlineAlias != null) {
@@ -19508,7 +19513,12 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
         }
 
         final ColumnInfo column = mapSelectionColumn(expr);
-        return column == null ? null : ImmutableMap.of(expr, column);
+        if (column != null && inlineAlias == null && getClass() == SqlBuilder.class) {
+            appendMappedColumn(column, tableAlias, expr, null, withClassAlias, classAlias, isForSelect, true, false);
+        } else {
+            appendColumnName(entityClass, null, column == null ? null : ImmutableMap.of(expr, column), tableAlias, selectItem, null, withClassAlias, classAlias,
+                    isForSelect, true);
+        }
     }
 
     /**
@@ -19537,38 +19547,28 @@ public abstract class AbstractQueryBuilder<This extends AbstractQueryBuilder<Thi
     // unambiguous in a join. An unknown (DEFAULT) product excludes them all, as it may be any of these servers.
     // Per-row system columns that do take a qualifier (PostgreSQL's CTID/XMIN/OID/..., Oracle's ROWID/ORA_ROWSCN, SQLite's
     // ROWID/OID/_ROWID_: "m.ctid", "t.rowid") are ordinary columns here and get the table alias.
-    private static final Set<String> STANDARD_NILADIC_NAMES = Set.of("CURRENT_CATALOG", "CURRENT_DATE", "CURRENT_PATH", "CURRENT_ROLE", "CURRENT_SCHEMA",
-            "CURRENT_TIME", "CURRENT_TIMESTAMP", "CURRENT_USER", "LOCALTIME", "LOCALTIMESTAMP", "SESSION_USER", "SYSTEM_USER");
+    private static final String[] STANDARD_NILADIC_NAMES = { "CURRENT_CATALOG", "CURRENT_DATE", "CURRENT_PATH", "CURRENT_ROLE", "CURRENT_SCHEMA",
+            "CURRENT_TIME", "CURRENT_TIMESTAMP", "CURRENT_USER", "LOCALTIME", "LOCALTIMESTAMP", "SESSION_USER", "SYSTEM_USER" };
     // MySQL/MariaDB niladic functions (USER() needs parentheses there, so "user" stays an ordinary column).
-    private static final Set<String> MYSQL_PSEUDO_COLUMN_NAMES = Set.of("UTC_DATE", "UTC_TIME", "UTC_TIMESTAMP");
-    private static final Set<String> ORACLE_PSEUDO_COLUMN_NAMES = Set.of("ROWNUM", "LEVEL", "SYSDATE", "SYSTIMESTAMP", "USER", "UID", "CONNECT_BY_ISLEAF",
-            "CONNECT_BY_ISCYCLE");
-    // PostgreSQL, SQL Server, DB2 and H2 read a bare USER as the current user (SQLite has no such name).
-    private static final Set<String> OTHER_PSEUDO_COLUMN_NAMES = Set.of("USER");
+    private static final String[] MYSQL_PSEUDO_COLUMN_NAMES = { "UTC_DATE", "UTC_TIME", "UTC_TIMESTAMP" };
+    private static final String[] ORACLE_PSEUDO_COLUMN_NAMES = { "ROWNUM", "LEVEL", "SYSDATE", "SYSTIMESTAMP", "USER", "UID", "CONNECT_BY_ISLEAF",
+            "CONNECT_BY_ISCYCLE" };
 
     private boolean isPseudoColumnName(final String name) {
         final int len = name.length();
         if (len > 18) {
             return false;
         }
-        for (int i = 0; i < len; i++) {
-            if (name.charAt(i) > 0x7F) {
-                return false; // ASCII-only: Java's case mapping would fold e.g. a dotless i to 'I'
-            }
-        }
-
-        final String upper = name.toUpperCase(Locale.ROOT);
-
-        if (STANDARD_NILADIC_NAMES.contains(upper)) {
+        if (matchesAnyKeyword(name, 0, len, STANDARD_NILADIC_NAMES)) {
             return true;
         }
 
         return switch (_dialectFamily) {
-            case ORACLE -> ORACLE_PSEUDO_COLUMN_NAMES.contains(upper);
-            case MYSQL -> MYSQL_PSEUDO_COLUMN_NAMES.contains(upper);
-            case LIMIT_STYLE -> !_sqlite && OTHER_PSEUDO_COLUMN_NAMES.contains(upper);
-            case DB2, SQL_SERVER -> OTHER_PSEUDO_COLUMN_NAMES.contains(upper);
-            case DEFAULT -> ORACLE_PSEUDO_COLUMN_NAMES.contains(upper) || MYSQL_PSEUDO_COLUMN_NAMES.contains(upper);
+            case ORACLE -> matchesAnyKeyword(name, 0, len, ORACLE_PSEUDO_COLUMN_NAMES);
+            case MYSQL -> matchesAnyKeyword(name, 0, len, MYSQL_PSEUDO_COLUMN_NAMES);
+            case LIMIT_STYLE -> !_sqlite && QueryUtil.equalsAsciiIgnoreCase(name, "USER");
+            case DB2, SQL_SERVER -> QueryUtil.equalsAsciiIgnoreCase(name, "USER");
+            case DEFAULT -> matchesAnyKeyword(name, 0, len, ORACLE_PSEUDO_COLUMN_NAMES) || matchesAnyKeyword(name, 0, len, MYSQL_PSEUDO_COLUMN_NAMES);
         };
     }
 

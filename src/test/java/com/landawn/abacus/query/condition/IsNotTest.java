@@ -17,18 +17,12 @@ import com.landawn.abacus.util.NamingPolicy;
 public class IsNotTest extends TestBase {
 
     @Test
-    void testBooleanRendersLiteralAndIsReportedAsParameter() {
-        // `x IS NOT ?` is not valid SQL, so a Boolean is rendered as the TRUE/FALSE keyword and never bound.
-        final IsNot condition = new IsNot("enabled", false);
+    void testDefaultConstructorState() {
+        final IsNot condition = new IsNot();
 
-        assertEquals("enabled IS NOT FALSE", condition.toString());
-        assertTrue(condition.parameters().isEmpty());
-        assertEquals(SqlExpression.of("FALSE"), condition.propValueAs(SqlExpression.class));
-
-        final IsNot trueCondition = new IsNot("enabled", true);
-        assertEquals("enabled IS NOT TRUE", trueCondition.toString());
-        assertTrue(trueCondition.parameters().isEmpty());
-        assertEquals(List.of(), Filters.isNot("enabled", true).parameters());
+        assertNull(condition.operator());
+        assertNull(condition.propName());
+        assertNull(condition.propValue());
     }
 
     @Test
@@ -68,27 +62,18 @@ public class IsNotTest extends TestBase {
     }
 
     @Test
-    void testDefaultConstructorState() {
-        final IsNot condition = new IsNot();
+    void testBooleanRendersLiteralAndIsReportedAsParameter() {
+        // `x IS NOT ?` is not valid SQL, so a Boolean is rendered as the TRUE/FALSE keyword and never bound.
+        final IsNot condition = new IsNot("enabled", false);
 
-        assertNull(condition.operator());
-        assertNull(condition.propName());
-        assertNull(condition.propValue());
-    }
+        assertEquals("enabled IS NOT FALSE", condition.toString());
+        assertTrue(condition.parameters().isEmpty());
+        assertEquals(SqlExpression.of("FALSE"), condition.propValueAs(SqlExpression.class));
 
-    @Test
-    void testEqualityHashCodeAndComposition() {
-        final IsNot left = new IsNot("enabled", false);
-        final IsNot equal = new IsNot("enabled", false);
-        final IsNot different = new IsNot("enabled", true);
-
-        assertEquals(left, equal);
-        assertEquals(left.hashCode(), equal.hashCode());
-        assertNotEquals(left, different);
-        assertNotEquals(left, new Is("enabled", false));
-        assertEquals(2, left.and(new IsNot("verified", false)).conditions().size());
-        assertEquals(2, left.or(new IsNot("verified", true)).conditions().size());
-        assertEquals(Operator.NOT, left.not().operator());
+        final IsNot trueCondition = new IsNot("enabled", true);
+        assertEquals("enabled IS NOT TRUE", trueCondition.toString());
+        assertTrue(trueCondition.parameters().isEmpty());
+        assertEquals(List.of(), Filters.isNot("enabled", true).parameters());
     }
 
     @Test
@@ -110,5 +95,20 @@ public class IsNotTest extends TestBase {
 
         assertEquals("deletedAt IS NOT NULL", condition.toString());
         assertTrue(condition.parameters().isEmpty());
+    }
+
+    @Test
+    void testEqualityHashCodeAndComposition() {
+        final IsNot left = new IsNot("enabled", false);
+        final IsNot equal = new IsNot("enabled", false);
+        final IsNot different = new IsNot("enabled", true);
+
+        assertEquals(left, equal);
+        assertEquals(left.hashCode(), equal.hashCode());
+        assertNotEquals(left, different);
+        assertNotEquals(left, new Is("enabled", false));
+        assertEquals(2, left.and(new IsNot("verified", false)).conditions().size());
+        assertEquals(2, left.or(new IsNot("verified", true)).conditions().size());
+        assertEquals(Operator.NOT, left.not().operator());
     }
 }

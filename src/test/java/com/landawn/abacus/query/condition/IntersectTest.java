@@ -55,6 +55,112 @@ public class IntersectTest extends TestBase {
     }
 
     @Test
+    void testGetCondition() {
+        SubQuery subQuery = Filters.subQuery("SELECT customer_id FROM orders");
+        Intersect intersect = new Intersect(subQuery);
+        SubQuery retrieved = (SubQuery) intersect.condition();
+        assertNotNull(retrieved);
+        assertEquals(subQuery, retrieved);
+    }
+
+    @Test
+    void testSubQueryAccessor() {
+        SubQuery subQuery = Filters.subQuery("SELECT id FROM table1");
+        Intersect intersect = new Intersect(subQuery);
+        assertSame(subQuery, intersect.subQuery());
+    }
+
+    @Test
+    void testSubQueryAccessor_DefaultConstructor_ReturnsNull() {
+        // Uninitialized (Kryo) instance: subQuery() must return null without a ClassCastException.
+        Intersect intersect = new Intersect();
+        assertNull(intersect.subQuery());
+    }
+
+    @Test
+    void testParameters() {
+        SubQuery subQuery = Filters.subQuery("SELECT product_id FROM promotions WHERE discount > 0");
+        Intersect intersect = new Intersect(subQuery);
+        List<Object> params = intersect.parameters();
+        // Raw SQL SubQuery has no parameters
+        assertEquals(0, params.size());
+    }
+
+    @Test
+    void testParametersWithMultipleValues() {
+        SubQuery subQuery = Filters.subQuery("SELECT id FROM table WHERE value BETWEEN ? AND ?", Arrays.asList(1, 2));
+        Intersect intersect = new Intersect(subQuery);
+
+        List<Object> params = intersect.parameters();
+
+        assertEquals(Arrays.asList(1, 2), params);
+    }
+
+    @Test
+    void testSetIntersection() {
+        SubQuery onSale = Filters.subQuery("SELECT product_id FROM promotions WHERE discount > 0");
+        Intersect intersect = new Intersect(onSale);
+        // Raw SQL SubQuery has no parameters
+        assertEquals(0, intersect.parameters().size());
+    }
+
+    @Test
+    void testToString() {
+        SubQuery subQuery = Filters.subQuery("SELECT employee_id FROM assignments");
+        Intersect intersect = new Intersect(subQuery);
+        String result = intersect.toSql(NamingPolicy.NO_CHANGE);
+        assertTrue(result.contains("INTERSECT"));
+    }
+
+    @Test
+    void testToString_NoArgs() {
+        SubQuery subQuery = Filters.subQuery("SELECT employee_id FROM assignments");
+        Intersect intersect = new Intersect(subQuery);
+        String result = intersect.toString();
+        assertTrue(result.contains("INTERSECT"));
+    }
+
+    @Test
+    void testToStringWithNamingPolicy() {
+        SubQuery subQuery = Filters.subQuery("SELECT userId FROM userTable");
+        Intersect intersect = new Intersect(subQuery);
+
+        String result = intersect.toSql(NamingPolicy.SCREAMING_SNAKE_CASE);
+
+        assertTrue(result.contains("INTERSECT"));
+        // The SubQuery content might not be affected by naming policy,
+        // but the Intersect operator should be present
+    }
+
+    @Test
+    void testFindCommonElements() {
+        SubQuery activeUsers = Filters.subQuery("SELECT user_id FROM activity WHERE last_login > ?", Arrays.asList("2023-01-01"));
+        Intersect intersect = new Intersect(activeUsers);
+        assertNotNull(intersect);
+        assertEquals(Operator.INTERSECT, intersect.operator());
+    }
+
+    @Test
+    void testWithEmptyParametersSubQuery() {
+        SubQuery subQuery = Filters.subQuery("SELECT id FROM table");
+        Intersect intersect = new Intersect(subQuery);
+
+        List<Object> params = intersect.parameters();
+
+        assertNotNull(params);
+        assertTrue(params.isEmpty());
+    }
+
+    @Test
+    void testHashCode() {
+        SubQuery subQuery1 = Filters.subQuery("SELECT id FROM table1");
+        SubQuery subQuery2 = Filters.subQuery("SELECT id FROM table1");
+        Intersect intersect1 = new Intersect(subQuery1);
+        Intersect intersect2 = new Intersect(subQuery2);
+        assertEquals(intersect1.hashCode(), intersect2.hashCode());
+    }
+
+    @Test
     void testEquals() {
         SubQuery subQuery1 = Filters.subQuery("SELECT id FROM table1");
         SubQuery subQuery2 = Filters.subQuery("SELECT id FROM table1");
@@ -109,111 +215,5 @@ public class IntersectTest extends TestBase {
         SubQuery subQuery = Filters.subQuery("SELECT id FROM table1");
         Intersect intersect = new Intersect(subQuery);
         assertEquals(intersect, intersect);
-    }
-
-    @Test
-    void testFindCommonElements() {
-        SubQuery activeUsers = Filters.subQuery("SELECT user_id FROM activity WHERE last_login > ?", Arrays.asList("2023-01-01"));
-        Intersect intersect = new Intersect(activeUsers);
-        assertNotNull(intersect);
-        assertEquals(Operator.INTERSECT, intersect.operator());
-    }
-
-    @Test
-    void testGetCondition() {
-        SubQuery subQuery = Filters.subQuery("SELECT customer_id FROM orders");
-        Intersect intersect = new Intersect(subQuery);
-        SubQuery retrieved = (SubQuery) intersect.condition();
-        assertNotNull(retrieved);
-        assertEquals(subQuery, retrieved);
-    }
-
-    @Test
-    void testHashCode() {
-        SubQuery subQuery1 = Filters.subQuery("SELECT id FROM table1");
-        SubQuery subQuery2 = Filters.subQuery("SELECT id FROM table1");
-        Intersect intersect1 = new Intersect(subQuery1);
-        Intersect intersect2 = new Intersect(subQuery2);
-        assertEquals(intersect1.hashCode(), intersect2.hashCode());
-    }
-
-    @Test
-    void testParameters() {
-        SubQuery subQuery = Filters.subQuery("SELECT product_id FROM promotions WHERE discount > 0");
-        Intersect intersect = new Intersect(subQuery);
-        List<Object> params = intersect.parameters();
-        // Raw SQL SubQuery has no parameters
-        assertEquals(0, params.size());
-    }
-
-    @Test
-    void testParametersWithMultipleValues() {
-        SubQuery subQuery = Filters.subQuery("SELECT id FROM table WHERE value BETWEEN ? AND ?", Arrays.asList(1, 2));
-        Intersect intersect = new Intersect(subQuery);
-
-        List<Object> params = intersect.parameters();
-
-        assertEquals(Arrays.asList(1, 2), params);
-    }
-
-    @Test
-    void testSetIntersection() {
-        SubQuery onSale = Filters.subQuery("SELECT product_id FROM promotions WHERE discount > 0");
-        Intersect intersect = new Intersect(onSale);
-        // Raw SQL SubQuery has no parameters
-        assertEquals(0, intersect.parameters().size());
-    }
-
-    @Test
-    void testSubQueryAccessor() {
-        SubQuery subQuery = Filters.subQuery("SELECT id FROM table1");
-        Intersect intersect = new Intersect(subQuery);
-        assertSame(subQuery, intersect.subQuery());
-    }
-
-    @Test
-    void testSubQueryAccessor_DefaultConstructor_ReturnsNull() {
-        // Uninitialized (Kryo) instance: subQuery() must return null without a ClassCastException.
-        Intersect intersect = new Intersect();
-        assertNull(intersect.subQuery());
-    }
-
-    @Test
-    void testToString() {
-        SubQuery subQuery = Filters.subQuery("SELECT employee_id FROM assignments");
-        Intersect intersect = new Intersect(subQuery);
-        String result = intersect.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(result.contains("INTERSECT"));
-    }
-
-    @Test
-    void testToString_NoArgs() {
-        SubQuery subQuery = Filters.subQuery("SELECT employee_id FROM assignments");
-        Intersect intersect = new Intersect(subQuery);
-        String result = intersect.toString();
-        assertTrue(result.contains("INTERSECT"));
-    }
-
-    @Test
-    void testToStringWithNamingPolicy() {
-        SubQuery subQuery = Filters.subQuery("SELECT userId FROM userTable");
-        Intersect intersect = new Intersect(subQuery);
-
-        String result = intersect.toSql(NamingPolicy.SCREAMING_SNAKE_CASE);
-
-        assertTrue(result.contains("INTERSECT"));
-        // The SubQuery content might not be affected by naming policy,
-        // but the Intersect operator should be present
-    }
-
-    @Test
-    void testWithEmptyParametersSubQuery() {
-        SubQuery subQuery = Filters.subQuery("SELECT id FROM table");
-        Intersect intersect = new Intersect(subQuery);
-
-        List<Object> params = intersect.parameters();
-
-        assertNotNull(params);
-        assertTrue(params.isEmpty());
     }
 }

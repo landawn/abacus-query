@@ -1,0 +1,250 @@
+package com.landawn.abacus.query.condition;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.List;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import com.landawn.abacus.TestBase;
+import com.landawn.abacus.query.Filters;
+
+/** Composition returns new predicates and keeps the original operands intact, even when callers share them. */
+class ConditionCompositionContractTest extends TestBase {
+
+    private ComposableCondition simpleCondition;
+
+    private ComposableCondition complexCondition;
+
+    @BeforeEach
+    void setUp() {
+        simpleCondition = Filters.eq("name", "John");
+        complexCondition = Filters.and(Filters.gt("age", 18), Filters.eq("status", "active"));
+    }
+
+    @Test
+    void testNotCreatesNotCondition() {
+        Condition result = simpleCondition.not();
+
+        assertNotNull(result);
+        assertEquals(Operator.NOT, result.operator());
+        assertTrue(result instanceof Not);
+    }
+
+    @Test
+    void testNotReturnsNewInstance() {
+        Condition result = simpleCondition.not();
+        assertNotSame(simpleCondition, result);
+    }
+
+    @Test
+    void testNotWithComplexCondition() {
+        Condition result = complexCondition.not();
+
+        assertNotNull(result);
+        assertEquals(Operator.NOT, result.operator());
+    }
+
+    @Test
+    void testAndChaining() {
+        ComposableCondition condition1 = Filters.eq("field1", "value1");
+        ComposableCondition condition2 = Filters.eq("field2", "value2");
+        ComposableCondition condition3 = Filters.eq("field3", "value3");
+
+        Condition result = condition1.and(condition2).and(condition3);
+
+        assertNotNull(result);
+        assertEquals(Operator.AND, result.operator());
+    }
+
+    @Test
+    void testAndCreatesAndCondition() {
+        Condition other = Filters.lt("age", 65);
+        Condition result = simpleCondition.and(other);
+
+        assertNotNull(result);
+        assertEquals(Operator.AND, result.operator());
+        assertTrue(result instanceof And);
+    }
+
+    @Test
+    void testAndReturnsNewInstance() {
+        Condition other = Filters.ne("status", "inactive");
+        Condition result = simpleCondition.and(other);
+
+        assertNotSame(simpleCondition, result);
+        assertNotSame(other, result);
+    }
+
+    @Test
+    void testAndWithSelf() {
+        Condition result = simpleCondition.and(simpleCondition);
+
+        assertNotNull(result);
+        assertEquals(Operator.AND, result.operator());
+        assertNotSame(simpleCondition, result);
+    }
+
+    @Test
+    void testAndChainRetainsAllOneHundredParameters() {
+        // Test performance with long condition chains
+        ComposableCondition chain = Filters.eq("field1", "value1");
+
+        for (int i = 2; i <= 100; i++) {
+            chain = chain.and(Filters.eq("field" + i, "value" + i));
+        }
+
+        assertNotNull(chain);
+        assertEquals(Operator.AND, chain.operator());
+
+        // Should still be able to get parameters
+        List<Object> params = chain.parameters();
+        assertEquals(100, params.size());
+    }
+
+    @Test
+    void testOrChaining() {
+        ComposableCondition condition1 = Filters.eq("status", "active");
+        ComposableCondition condition2 = Filters.eq("status", "pending");
+        ComposableCondition condition3 = Filters.eq("status", "processing");
+
+        Condition result = condition1.or(condition2).or(condition3);
+
+        assertNotNull(result);
+        assertEquals(Operator.OR, result.operator());
+    }
+
+    @Test
+    void testOrCreatesOrCondition() {
+        Condition other = Filters.eq("type", "admin");
+        Condition result = simpleCondition.or(other);
+
+        assertNotNull(result);
+        assertEquals(Operator.OR, result.operator());
+        assertTrue(result instanceof Or);
+    }
+
+    @Test
+    void testOrReturnsNewInstance() {
+        Condition other = Filters.isNull("deleted_at");
+        Condition result = simpleCondition.or(other);
+
+        assertNotSame(simpleCondition, result);
+        assertNotSame(other, result);
+    }
+
+    @Test
+    void testOrWithNullCondition() {
+        assertThrows(IllegalArgumentException.class, () -> simpleCondition.or(null));
+    }
+
+    @Test
+    void testOrWithSelf() {
+        Condition result = simpleCondition.or(simpleCondition);
+
+        assertNotNull(result);
+        assertEquals(Operator.OR, result.operator());
+        assertNotSame(simpleCondition, result);
+    }
+
+    @Test
+    void testXorCreatesOrCondition() {
+        Condition other = Filters.eq("type", "admin");
+        Condition result = simpleCondition.xor(other);
+
+        assertNotNull(result);
+        assertEquals(Operator.OR, result.operator());
+        assertTrue(result instanceof Or);
+    }
+
+    @Test
+    void testXorReturnsNewInstance() {
+        Condition other = Filters.eq("type", "admin");
+        Condition result = simpleCondition.xor(other);
+
+        assertNotSame(simpleCondition, result);
+        assertNotSame(other, result);
+    }
+
+    @Test
+    void testXorSemantics() {
+        // XOR should produce (A AND NOT B) OR (NOT A AND B)
+        ComposableCondition a = Filters.eq("x", 1);
+        ComposableCondition b = Filters.eq("y", 2);
+        Or result = a.xor(b);
+
+        // The result should be an Or with 2 conditions (each an And)
+        assertEquals(2, result.conditions().size());
+        assertTrue(result.conditions().get(0) instanceof And);
+        assertTrue(result.conditions().get(1) instanceof And);
+    }
+
+    @Test
+    void testXorWithNullCondition() {
+        assertThrows(IllegalArgumentException.class, () -> simpleCondition.xor(null));
+    }
+
+    @Test
+    void testCompositionDoesNotMutateOriginalStructure() {
+        List<Object> originalParams = simpleCondition.parameters();
+        Operator originalOperator = simpleCondition.operator();
+
+        // Composable operations should not modify original
+        simpleCondition.and(Filters.eq("other", "value"));
+        simpleCondition.or(Filters.eq("another", "value"));
+        simpleCondition.not();
+
+        // Original should remain unchanged
+        assertEquals(originalParams, simpleCondition.parameters());
+        assertEquals(originalOperator, simpleCondition.operator());
+    }
+
+    @Test
+    void testConcurrentCompositionWithImmutableValuesDoesNotMutateOriginal() {
+        final ComposableCondition condition = Filters.eq("field", "value");
+
+        Thread thread1 = new Thread(() -> {
+            for (int i = 0; i < 100; i++) {
+                condition.and(Filters.gt("age", i));
+            }
+        });
+
+        Thread thread2 = new Thread(() -> {
+            for (int i = 0; i < 100; i++) {
+                condition.or(Filters.lt("score", i));
+            }
+        });
+
+        thread1.start();
+        thread2.start();
+
+        try {
+            thread1.join();
+            thread2.join();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+
+        // Original condition should remain unchanged
+        assertNotNull(condition.parameters());
+        assertEquals(Operator.EQUAL, condition.operator());
+    }
+
+    @Test
+    void testComposableOperationsCombination() {
+        ComposableCondition condition1 = Filters.eq("status", "active");
+        ComposableCondition condition2 = Filters.gt("age", 18);
+        ComposableCondition condition3 = Filters.lt("age", 65);
+
+        // Test complex composable combination
+        Condition result = condition1.and(condition2.or(condition3)).not();
+
+        assertNotNull(result);
+        assertEquals(Operator.NOT, result.operator());
+    }
+}

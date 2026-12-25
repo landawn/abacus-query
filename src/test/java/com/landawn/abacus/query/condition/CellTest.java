@@ -23,6 +23,48 @@ public class CellTest extends TestBase {
     }
 
     @Test
+    void testSortClauseReadsTheSourceLiteralOncePerRender() {
+        for (final Operator op : Arrays.asList(Operator.ORDER_BY, Operator.GROUP_BY)) {
+            final SqlExpression key = new SqlExpression("firstName") {
+                private int reads;
+
+                @Override
+                public String literal() {
+                    return ++reads == 1 ? super.literal() : null;
+                }
+            };
+            assertEquals(op + " first_name", new TestCell(op, key).toSql(NamingPolicy.SNAKE_CASE));
+        }
+    }
+
+    @Test
+    void testGetCondition() {
+        final Equal wrapped = Filters.eq("status", "ACTIVE");
+        final TestCell cell = new TestCell(Operator.WHERE, wrapped);
+
+        assertEquals(wrapped, cell.condition());
+    }
+
+    @Test
+    void testParameters() {
+        final TestCell cell = new TestCell(Operator.WHERE, Filters.between("age", 18, 65));
+
+        assertEquals(Arrays.asList(18, 65), cell.parameters());
+    }
+
+    @Test
+    void testParametersArrayCopyIsNotSharedAcrossCalls() {
+        // Cell.parameters() is not memoized: each call must hand out the wrapped condition's fresh defensive copy.
+        final TestCell cell = new TestCell(Operator.WHERE, Filters.eq("payload", new byte[] { 1 }));
+
+        final byte[] first = (byte[]) cell.parameters().get(0);
+        first[0] = 9;
+
+        assertTrue(Arrays.equals(new byte[] { 1 }, (byte[]) cell.parameters().get(0)));
+        assertEquals("WHERE payload = '[1]'", cell.toString());
+    }
+
+    @Test
     void testDefaultConstructorToString() {
         final EmptyTestCell cell = new EmptyTestCell();
 
@@ -32,27 +74,26 @@ public class CellTest extends TestBase {
     }
 
     @Test
-    void testEquals() {
-        final TestCell left = new TestCell(Operator.WHERE, Filters.eq("status", "ACTIVE"));
-        final TestCell right = new TestCell(Operator.WHERE, Filters.eq("status", "ACTIVE"));
+    void testToString() {
+        final TestCell cell = new TestCell(Operator.WHERE, Filters.eq("userName", "ACTIVE"));
 
-        assertEquals(left, right);
+        final String sql = cell.toSql(NamingPolicy.SNAKE_CASE);
+
+        assertTrue(sql.contains("WHERE"));
+        assertTrue(sql.contains("user_name"));
     }
 
     @Test
-    void testEquals_DifferentCondition() {
-        final TestCell left = new TestCell(Operator.WHERE, Filters.eq("status", "ACTIVE"));
-        final TestCell right = new TestCell(Operator.WHERE, Filters.eq("status", "INACTIVE"));
-
-        assertNotEquals(left, right);
-    }
-
-    @Test
-    void testGetCondition() {
-        final Equal wrapped = Filters.eq("status", "ACTIVE");
-        final TestCell cell = new TestCell(Operator.WHERE, wrapped);
-
-        assertEquals(wrapped, cell.condition());
+    void testCellToSqlRendersNullLiteralExplicitlyWhenWrappedConditionReturnsNull() {
+        // Cell.toSql must stringify null from cond.toSql(...) as "null" rather than silently dropping it.
+        final Condition nullRenderer = new SqlExpression("#tmp") {
+            @Override
+            public String toSql(final NamingPolicy namingPolicy) {
+                return null;
+            }
+        };
+        final TestCell cell = new TestCell(Operator.WHERE, nullRenderer);
+        assertEquals("WHERE null", cell.toSql(NamingPolicy.NO_CHANGE));
     }
 
     @Test
@@ -93,60 +134,19 @@ public class CellTest extends TestBase {
     }
 
     @Test
-    void testParameters() {
-        final TestCell cell = new TestCell(Operator.WHERE, Filters.between("age", 18, 65));
+    void testEquals() {
+        final TestCell left = new TestCell(Operator.WHERE, Filters.eq("status", "ACTIVE"));
+        final TestCell right = new TestCell(Operator.WHERE, Filters.eq("status", "ACTIVE"));
 
-        assertEquals(Arrays.asList(18, 65), cell.parameters());
+        assertEquals(left, right);
     }
 
     @Test
-    void testParametersArrayCopyIsNotSharedAcrossCalls() {
-        // Cell.parameters() is not memoized: each call must hand out the wrapped condition's fresh defensive copy.
-        final TestCell cell = new TestCell(Operator.WHERE, Filters.eq("payload", new byte[] { 1 }));
+    void testEquals_DifferentCondition() {
+        final TestCell left = new TestCell(Operator.WHERE, Filters.eq("status", "ACTIVE"));
+        final TestCell right = new TestCell(Operator.WHERE, Filters.eq("status", "INACTIVE"));
 
-        final byte[] first = (byte[]) cell.parameters().get(0);
-        first[0] = 9;
-
-        assertTrue(Arrays.equals(new byte[] { 1 }, (byte[]) cell.parameters().get(0)));
-        assertEquals("WHERE payload = '[1]'", cell.toString());
-    }
-
-    @Test
-    void testSortClauseReadsTheSourceLiteralOncePerRender() {
-        for (final Operator op : Arrays.asList(Operator.ORDER_BY, Operator.GROUP_BY)) {
-            final SqlExpression key = new SqlExpression("firstName") {
-                private int reads;
-
-                @Override
-                public String literal() {
-                    return ++reads == 1 ? super.literal() : null;
-                }
-            };
-            assertEquals(op + " first_name", new TestCell(op, key).toSql(NamingPolicy.SNAKE_CASE));
-        }
-    }
-
-    @Test
-    void testToString() {
-        final TestCell cell = new TestCell(Operator.WHERE, Filters.eq("userName", "ACTIVE"));
-
-        final String sql = cell.toSql(NamingPolicy.SNAKE_CASE);
-
-        assertTrue(sql.contains("WHERE"));
-        assertTrue(sql.contains("user_name"));
-    }
-
-    @Test
-    void testCellToSqlRendersNullLiteralExplicitlyWhenWrappedConditionReturnsNull() {
-        // CC-F7: Cell.toSql must stringify null from cond.toSql(...) as "null" rather than silently dropping it.
-        final Condition nullRenderer = new SqlExpression("#tmp") {
-            @Override
-            public String toSql(final NamingPolicy namingPolicy) {
-                return null;
-            }
-        };
-        final TestCell cell = new TestCell(Operator.WHERE, nullRenderer);
-        assertEquals("WHERE null", cell.toSql(NamingPolicy.NO_CHANGE));
+        assertNotEquals(left, right);
     }
 
     private static final class TestCell extends Cell {

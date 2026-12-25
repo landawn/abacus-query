@@ -8,38 +8,14 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.util.NamingPolicy;
 
 public class IsNullTest extends TestBase {
-
-    @Test
-    void testAnd() {
-        IsNull cond1 = new IsNull("email");
-        IsNull cond2 = new IsNull("phone");
-        And result = cond1.and(cond2);
-        assertEquals(Integer.valueOf(2), result.conditions().size());
-    }
-
-    @Test
-    void testCommonUseCases() {
-        // Test common fields that are often checked for NULL
-        IsNull missingEmail = new IsNull("email");
-        IsNull unassignedTask = new IsNull("assigned_to");
-        IsNull unprocessedRecord = new IsNull("processed_date");
-        IsNull noDescription = new IsNull("description");
-
-        String result1 = missingEmail.toString();
-        String result2 = unassignedTask.toString();
-        String result3 = unprocessedRecord.toString();
-        String result4 = noDescription.toString();
-
-        assertTrue(result1.contains("email IS NULL"));
-        assertTrue(result2.contains("assigned_to IS NULL"));
-        assertTrue(result3.contains("processed_date IS NULL"));
-        assertTrue(result4.contains("description IS NULL"));
-    }
 
     @Test
     void testConstructor() {
@@ -48,14 +24,11 @@ public class IsNullTest extends TestBase {
         assertEquals(Operator.IS, condition.operator());
     }
 
-    @Test
-    void testConstructor_EmptyPropertyName() {
-        assertThrows(IllegalArgumentException.class, () -> new IsNull(""));
-    }
-
-    @Test
-    void testConstructor_NullPropertyName() {
-        assertThrows(IllegalArgumentException.class, () -> new IsNull(null));
+    @ParameterizedTest(name = "[{index}] invalid property name {0}")
+    @NullSource
+    @ValueSource(strings = { "" })
+    void testConstructorRejectsMissingPropertyName(final String property) {
+        assertThrows(IllegalArgumentException.class, () -> new IsNull(property));
     }
 
     @Test
@@ -82,38 +55,6 @@ public class IsNullTest extends TestBase {
     }
 
     @Test
-    void testEquals() {
-        IsNull c1 = new IsNull("email");
-        IsNull c2 = new IsNull("email");
-        assertEquals(c1, c2);
-    }
-
-    @Test
-    void testEquals_DifferentClass() {
-        IsNull condition = new IsNull("field");
-        assertNotEquals(condition, "string");
-    }
-
-    @Test
-    void testEquals_DifferentPropName() {
-        IsNull c1 = new IsNull("email");
-        IsNull c2 = new IsNull("phone");
-        assertNotEquals(c1, c2);
-    }
-
-    @Test
-    void testEquals_Null() {
-        IsNull condition = new IsNull("field");
-        assertNotEquals(null, condition);
-    }
-
-    @Test
-    void testEquals_SameObject() {
-        IsNull condition = new IsNull("field");
-        assertEquals(condition, condition);
-    }
-
-    @Test
     void testGetOperator() {
         IsNull condition = new IsNull("field");
         assertEquals(Operator.IS, condition.operator());
@@ -126,17 +67,36 @@ public class IsNullTest extends TestBase {
     }
 
     @Test
-    void testHashCode() {
-        IsNull c1 = new IsNull("email");
-        IsNull c2 = new IsNull("email");
-        assertEquals(c1.hashCode(), c2.hashCode());
+    void testPropValueAs() {
+        IsNull condition = new IsNull("field");
+        SqlExpression value = condition.propValueAs(SqlExpression.class);
+        assertNotNull(value);
+        assertEquals(IsNull.NULL, value);
     }
 
     @Test
-    void testHashCode_DifferentPropName() {
-        IsNull c1 = new IsNull("field1");
-        IsNull c2 = new IsNull("field2");
-        assertNotEquals(c1.hashCode(), c2.hashCode());
+    void testParameters() {
+        IsNull condition = new IsNull("field");
+        assertTrue(condition.parameters().isEmpty() || condition.parameters().size() == 1);
+    }
+
+    @Test
+    void testCommonUseCases() {
+        // Test common fields that are often checked for NULL
+        IsNull missingEmail = new IsNull("email");
+        IsNull unassignedTask = new IsNull("assigned_to");
+        IsNull unprocessedRecord = new IsNull("processed_date");
+        IsNull noDescription = new IsNull("description");
+
+        String result1 = missingEmail.toString();
+        String result2 = unassignedTask.toString();
+        String result3 = unprocessedRecord.toString();
+        String result4 = noDescription.toString();
+
+        assertTrue(result1.contains("email IS NULL"));
+        assertTrue(result2.contains("assigned_to IS NULL"));
+        assertTrue(result3.contains("processed_date IS NULL"));
+        assertTrue(result4.contains("description IS NULL"));
     }
 
     @Test
@@ -158,14 +118,6 @@ public class IsNullTest extends TestBase {
         assertSame(condition1.propValue(), condition2.propValue());
         assertEquals(IsNull.NULL, condition1.propValue());
         assertEquals(IsNull.NULL, condition2.propValue());
-    }
-
-    @Test
-    void testNot() {
-        IsNull condition = new IsNull("email");
-        Not result = condition.not();
-        assertNotNull(result);
-        assertEquals(Operator.NOT, result.operator());
     }
 
     @Test
@@ -192,14 +144,6 @@ public class IsNullTest extends TestBase {
     }
 
     @Test
-    void testOr() {
-        IsNull cond1 = new IsNull("email");
-        IsNull cond2 = new IsNull("phone");
-        Or result = cond1.or(cond2);
-        assertEquals(Integer.valueOf(2), result.conditions().size());
-    }
-
-    @Test
     void testOuterJoinScenario() {
         // Common scenario after LEFT JOIN
         IsNull noMatchingRecord = new IsNull("right_table.id");
@@ -210,17 +154,22 @@ public class IsNullTest extends TestBase {
     }
 
     @Test
-    void testParameters() {
-        IsNull condition = new IsNull("field");
-        assertTrue(condition.parameters().isEmpty() || condition.parameters().size() == 1);
-    }
+    void testSentinelFastPathStillValidatesNameAndMatchesGenericIs() {
+        assertThrows(IllegalArgumentException.class, () -> new IsNull(null));
+        assertThrows(IllegalArgumentException.class, () -> new IsNull(" "));
+        assertThrows(IllegalArgumentException.class, () -> new IsNull("a /*"));
+        assertThrows(IllegalArgumentException.class, () -> new IsNaN("/* c */"));
+        assertThrows(IllegalArgumentException.class, () -> new IsInfinite(""));
 
-    @Test
-    void testPropValueAs() {
-        IsNull condition = new IsNull("field");
-        SqlExpression value = condition.propValueAs(SqlExpression.class);
-        assertNotNull(value);
-        assertEquals(IsNull.NULL, value);
+        final IsNull isNull = new IsNull("x");
+        final Is generic = new Is("x", IsNull.NULL);
+        assertEquals(generic.toSql(NamingPolicy.NO_CHANGE), isNull.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals(generic.hashCode(), isNull.hashCode());
+        assertSame(IsNull.NULL, isNull.propValue());
+        assertTrue(isNull.parameters().isEmpty());
+        assertEquals(new IsNull("x"), isNull);
+        assertEquals("x IS NAN", new IsNaN("x").toString());
+        assertEquals("x IS INFINITE", new IsInfinite("x").toString());
     }
 
     @Test
@@ -286,21 +235,72 @@ public class IsNullTest extends TestBase {
     }
 
     @Test
-    void testSentinelFastPathStillValidatesNameAndMatchesGenericIs() {
-        assertThrows(IllegalArgumentException.class, () -> new IsNull(null));
-        assertThrows(IllegalArgumentException.class, () -> new IsNull(" "));
-        assertThrows(IllegalArgumentException.class, () -> new IsNull("a /*"));
-        assertThrows(IllegalArgumentException.class, () -> new IsNaN("/* c */"));
-        assertThrows(IllegalArgumentException.class, () -> new IsInfinite(""));
+    void testHashCode() {
+        IsNull c1 = new IsNull("email");
+        IsNull c2 = new IsNull("email");
+        assertEquals(c1.hashCode(), c2.hashCode());
+    }
 
-        final IsNull isNull = new IsNull("x");
-        final Is generic = new Is("x", IsNull.NULL);
-        assertEquals(generic.toSql(NamingPolicy.NO_CHANGE), isNull.toSql(NamingPolicy.NO_CHANGE));
-        assertEquals(generic.hashCode(), isNull.hashCode());
-        assertSame(IsNull.NULL, isNull.propValue());
-        assertTrue(isNull.parameters().isEmpty());
-        assertEquals(new IsNull("x"), isNull);
-        assertEquals("x IS NAN", new IsNaN("x").toString());
-        assertEquals("x IS INFINITE", new IsInfinite("x").toString());
+    @Test
+    void testHashCode_DifferentPropName() {
+        IsNull c1 = new IsNull("field1");
+        IsNull c2 = new IsNull("field2");
+        assertNotEquals(c1.hashCode(), c2.hashCode());
+    }
+
+    @Test
+    void testEquals() {
+        IsNull c1 = new IsNull("email");
+        IsNull c2 = new IsNull("email");
+        assertEquals(c1, c2);
+    }
+
+    @Test
+    void testEquals_DifferentClass() {
+        IsNull condition = new IsNull("field");
+        assertNotEquals(condition, "string");
+    }
+
+    @Test
+    void testEquals_DifferentPropName() {
+        IsNull c1 = new IsNull("email");
+        IsNull c2 = new IsNull("phone");
+        assertNotEquals(c1, c2);
+    }
+
+    @Test
+    void testEquals_Null() {
+        IsNull condition = new IsNull("field");
+        assertNotEquals(null, condition);
+    }
+
+    @Test
+    void testEquals_SameObject() {
+        IsNull condition = new IsNull("field");
+        assertEquals(condition, condition);
+    }
+
+    @Test
+    void testNot() {
+        IsNull condition = new IsNull("email");
+        Not result = condition.not();
+        assertNotNull(result);
+        assertEquals(Operator.NOT, result.operator());
+    }
+
+    @Test
+    void testAnd() {
+        IsNull cond1 = new IsNull("email");
+        IsNull cond2 = new IsNull("phone");
+        And result = cond1.and(cond2);
+        assertEquals(Integer.valueOf(2), result.conditions().size());
+    }
+
+    @Test
+    void testOr() {
+        IsNull cond1 = new IsNull("email");
+        IsNull cond2 = new IsNull("phone");
+        Or result = cond1.or(cond2);
+        assertEquals(Integer.valueOf(2), result.conditions().size());
     }
 }

@@ -23,22 +23,6 @@ public class LeftJoinTest extends TestBase {
     private static final On ON_AB = Filters.on("a.id", "b.id");
 
     @Test
-    void testComplexCondition() {
-        And andCondition = new And(Arrays.asList(new Equal("customers.id", "o.customer_id"), new Equal("o.status", "active")));
-        LeftJoin join = new LeftJoin("orders o", andCondition);
-        assertEquals(2, join.parameters().size());
-    }
-
-    @Test
-    void testConstructor_MultipleEntities() {
-        List<String> entities = Arrays.asList("orders o", "order_items oi");
-        LeftJoin join = new LeftJoin(entities, new And(Arrays.asList(new Equal("c.id", "o.customer_id"), new Equal("o.id", "oi.order_id"))));
-        assertNotNull(join);
-        assertEquals(2, join.joinEntities().size());
-        assertEquals(Operator.LEFT_JOIN, join.operator());
-    }
-
-    @Test
     void testConstructor_Simple() {
         LeftJoin join = new LeftJoin("orders", ON_AB);
         assertNotNull(join);
@@ -94,18 +78,6 @@ public class LeftJoinTest extends TestBase {
     }
 
     @Test
-    void testConstructorWithMultipleEntities() {
-        List<String> entities = Arrays.asList("orders o", "order_items oi");
-        Condition condition = Filters.and(Filters.eq("c.id", "o.customer_id"), Filters.eq("o.id", "oi.order_id"));
-        LeftJoin join = new LeftJoin(entities, condition);
-
-        assertNotNull(join);
-        assertEquals(2, join.joinEntities().size());
-        assertTrue(join.joinEntities().containsAll(entities));
-        assertEquals(condition, join.condition());
-    }
-
-    @Test
     @SuppressWarnings("deprecation")
     void testDeprecatedSingleArgConstructorAlwaysThrows() {
         final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new LeftJoin("orders", (Condition) null));
@@ -130,53 +102,48 @@ public class LeftJoinTest extends TestBase {
         assertTrue(ex.getMessage().contains(entityMessage), ex.getMessage());
     }
 
+    @SuppressWarnings("deprecation")
     @Test
-    void testEquals() {
-        Condition condition = Filters.eq("a", "b");
-        LeftJoin join1 = new LeftJoin("table", condition);
-        LeftJoin join2 = new LeftJoin("table", condition);
-        LeftJoin join3 = new LeftJoin("other", condition);
-        LeftJoin join4 = new LeftJoin("table", Filters.eq("a", "c"));
-
-        assertEquals(join1, join1);
-        assertEquals(join1, join2);
-        assertNotEquals(join1, join3);
-        assertNotEquals(join1, join4);
-        assertNotEquals(join1, null);
-        assertNotEquals(join1, "string");
+    void testUnterminatedBlockCommentInJoinEntityIsRejected() {
+        // An open "/*" in the entity would comment out the ON predicate and everything rendered after the join.
+        assertEquals("joinEntity must not contain an unterminated block comment: t /* x",
+                assertThrows(IllegalArgumentException.class, () -> new LeftJoin("t /* x", ON_AB)).getMessage());
+        assertEquals("joinEntity in joinEntities must not contain an unterminated block comment: t /* x",
+                assertThrows(IllegalArgumentException.class, () -> new LeftJoin(List.of("a", "t /* x"), ON_AB)).getMessage());
+        assertEquals("joinEntity must not contain an unterminated block comment: t /* x",
+                assertThrows(IllegalArgumentException.class, () -> new LeftJoin("t /* x", (Condition) null)).getMessage());
+        assertEquals("LEFT JOIN t /* x */ ON a.id = b.id", new LeftJoin("t /* x */", ON_AB).toString());
     }
 
     @Test
-    void testEquals_DifferentEntities() {
-        LeftJoin join1 = new LeftJoin("orders", ON_AB);
-        LeftJoin join2 = new LeftJoin("products", ON_AB);
-        assertNotEquals(join1, join2);
-    }
-
-    @Test
-    void testEquals_EqualObjects() {
-        LeftJoin join1 = new LeftJoin("orders o", new Equal("a", "b"));
-        LeftJoin join2 = new LeftJoin("orders o", new Equal("a", "b"));
-        assertEquals(join1, join2);
-    }
-
-    @Test
-    void testEquals_Null() {
-        LeftJoin join = new LeftJoin("orders", ON_AB);
-        assertNotEquals(null, join);
-    }
-
-    @Test
-    void testEquals_SameObject() {
-        LeftJoin join = new LeftJoin("orders", ON_AB);
-        assertEquals(join, join);
-    }
-
-    @Test
-    void testFindMissingRecords() {
-        LeftJoin join = new LeftJoin("orders o", new Equal("c.customer_id", "o.customer_id"));
+    void testConstructor_MultipleEntities() {
+        List<String> entities = Arrays.asList("orders o", "order_items oi");
+        LeftJoin join = new LeftJoin(entities, new And(Arrays.asList(new Equal("c.id", "o.customer_id"), new Equal("o.id", "oi.order_id"))));
         assertNotNull(join);
+        assertEquals(2, join.joinEntities().size());
         assertEquals(Operator.LEFT_JOIN, join.operator());
+    }
+
+    @Test
+    void testConstructorWithMultipleEntities() {
+        List<String> entities = Arrays.asList("orders o", "order_items oi");
+        Condition condition = Filters.and(Filters.eq("c.id", "o.customer_id"), Filters.eq("o.id", "oi.order_id"));
+        LeftJoin join = new LeftJoin(entities, condition);
+
+        assertNotNull(join);
+        assertEquals(2, join.joinEntities().size());
+        assertTrue(join.joinEntities().containsAll(entities));
+        assertEquals(condition, join.condition());
+    }
+
+    @Test
+    void testGetJoinEntities() {
+        List<String> entities = Arrays.asList("table1", "table2");
+        LeftJoin join = new LeftJoin(entities, Filters.on("table1.id", "table2.id"));
+        List<String> result = join.joinEntities();
+        assertEquals(2, result.size());
+        assertTrue(result.contains("table1"));
+        assertTrue(result.contains("table2"));
     }
 
     @Test
@@ -195,23 +162,6 @@ public class LeftJoinTest extends TestBase {
         assertTrue(ex.getMessage().contains("LEFT JOIN requires a non-null ON/USING predicate"), ex.getMessage());
         assertThrows(IllegalArgumentException.class, () -> new LeftJoin("departments", null));
         assertThrows(IllegalArgumentException.class, () -> new LeftJoin(Arrays.asList("departments", "teams"), null));
-    }
-
-    @Test
-    void testGetJoinEntities() {
-        List<String> entities = Arrays.asList("table1", "table2");
-        LeftJoin join = new LeftJoin(entities, Filters.on("table1.id", "table2.id"));
-        List<String> result = join.joinEntities();
-        assertEquals(2, result.size());
-        assertTrue(result.contains("table1"));
-        assertTrue(result.contains("table2"));
-    }
-
-    @Test
-    void testHashCode() {
-        LeftJoin join1 = new LeftJoin("orders", new Equal("a", "b"));
-        LeftJoin join2 = new LeftJoin("orders", new Equal("a", "b"));
-        assertEquals(join1.hashCode(), join2.hashCode());
     }
 
     @Test
@@ -252,10 +202,33 @@ public class LeftJoinTest extends TestBase {
     }
 
     @Test
+    void testJoinConditionChecksCustomerAndOrderStatus() {
+        And andCondition = new And(Arrays.asList(new Equal("customers.id", "o.customer_id"), new Equal("o.status", "active")));
+        LeftJoin join = new LeftJoin("orders o", andCondition);
+        assertEquals(2, join.parameters().size());
+    }
+
+    @Test
     void testPreserveLeftTableRows() {
         LeftJoin join = new LeftJoin("departments d", new Equal("employees.dept_id", "d.id"));
         assertNotNull(join.condition());
         assertEquals(Operator.LEFT_JOIN, join.operator());
+    }
+
+    @Test
+    void testTypicalUseCases() {
+        // Find all customers, including those without orders
+        LeftJoin customerOrders = new LeftJoin("orders o", Filters.eq("c.customer_id", Filters.expr("o.customer_id")));
+
+        String result = customerOrders.toString();
+        assertTrue(result.contains("LEFT JOIN orders o"));
+        assertTrue(result.contains("c.customer_id = o.customer_id"));
+
+        // Include optional data
+        LeftJoin optionalData = new LeftJoin("customer_preferences cp", Filters.eq("c.id", "cp.customer_id"));
+
+        result = optionalData.toString();
+        assertTrue(result.contains("LEFT JOIN customer_preferences cp"));
     }
 
     @Test
@@ -308,32 +281,10 @@ public class LeftJoinTest extends TestBase {
     }
 
     @Test
-    void testTypicalUseCases() {
-        // Find all customers, including those without orders
-        LeftJoin customerOrders = new LeftJoin("orders o", Filters.eq("c.customer_id", Filters.expr("o.customer_id")));
-
-        String result = customerOrders.toString();
-        assertTrue(result.contains("LEFT JOIN orders o"));
-        assertTrue(result.contains("c.customer_id = o.customer_id"));
-
-        // Include optional data
-        LeftJoin optionalData = new LeftJoin("customer_preferences cp", Filters.eq("c.id", "cp.customer_id"));
-
-        result = optionalData.toString();
-        assertTrue(result.contains("LEFT JOIN customer_preferences cp"));
-    }
-
-    @SuppressWarnings("deprecation")
-    @Test
-    void testUnterminatedBlockCommentInJoinEntityIsRejected() {
-        // An open "/*" in the entity would comment out the ON predicate and everything rendered after the join.
-        assertEquals("joinEntity must not contain an unterminated block comment: t /* x",
-                assertThrows(IllegalArgumentException.class, () -> new LeftJoin("t /* x", ON_AB)).getMessage());
-        assertEquals("joinEntity in joinEntities must not contain an unterminated block comment: t /* x",
-                assertThrows(IllegalArgumentException.class, () -> new LeftJoin(List.of("a", "t /* x"), ON_AB)).getMessage());
-        assertEquals("joinEntity must not contain an unterminated block comment: t /* x",
-                assertThrows(IllegalArgumentException.class, () -> new LeftJoin("t /* x", (Condition) null)).getMessage());
-        assertEquals("LEFT JOIN t /* x */ ON a.id = b.id", new LeftJoin("t /* x */", ON_AB).toString());
+    void testFindMissingRecords() {
+        LeftJoin join = new LeftJoin("orders o", new Equal("c.customer_id", "o.customer_id"));
+        assertNotNull(join);
+        assertEquals(Operator.LEFT_JOIN, join.operator());
     }
 
     @Test
@@ -349,5 +300,54 @@ public class LeftJoinTest extends TestBase {
         LeftJoin join = new LeftJoin("employee_departments ed", ON_AB);
         String result = join.toSql(NamingPolicy.NO_CHANGE);
         assertTrue(result.contains("employee_departments ed"));
+    }
+
+    @Test
+    void testHashCode() {
+        LeftJoin join1 = new LeftJoin("orders", new Equal("a", "b"));
+        LeftJoin join2 = new LeftJoin("orders", new Equal("a", "b"));
+        assertEquals(join1.hashCode(), join2.hashCode());
+    }
+
+    @Test
+    void testEquals() {
+        Condition condition = Filters.eq("a", "b");
+        LeftJoin join1 = new LeftJoin("table", condition);
+        LeftJoin join2 = new LeftJoin("table", condition);
+        LeftJoin join3 = new LeftJoin("other", condition);
+        LeftJoin join4 = new LeftJoin("table", Filters.eq("a", "c"));
+
+        assertEquals(join1, join1);
+        assertEquals(join1, join2);
+        assertNotEquals(join1, join3);
+        assertNotEquals(join1, join4);
+        assertNotEquals(join1, null);
+        assertNotEquals(join1, "string");
+    }
+
+    @Test
+    void testEquals_DifferentEntities() {
+        LeftJoin join1 = new LeftJoin("orders", ON_AB);
+        LeftJoin join2 = new LeftJoin("products", ON_AB);
+        assertNotEquals(join1, join2);
+    }
+
+    @Test
+    void testEquals_EqualObjects() {
+        LeftJoin join1 = new LeftJoin("orders o", new Equal("a", "b"));
+        LeftJoin join2 = new LeftJoin("orders o", new Equal("a", "b"));
+        assertEquals(join1, join2);
+    }
+
+    @Test
+    void testEquals_Null() {
+        LeftJoin join = new LeftJoin("orders", ON_AB);
+        assertNotEquals(null, join);
+    }
+
+    @Test
+    void testEquals_SameObject() {
+        LeftJoin join = new LeftJoin("orders", ON_AB);
+        assertEquals(join, join);
     }
 }

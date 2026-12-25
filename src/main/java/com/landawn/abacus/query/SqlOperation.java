@@ -16,12 +16,9 @@
 
 package com.landawn.abacus.query;
 
-import java.util.HashMap;
-import java.util.Locale;
-import java.util.Map;
+import java.util.Arrays;
 
 import com.landawn.abacus.util.SK;
-import com.landawn.abacus.util.Strings;
 
 /**
  * SQL operations recognized by {@link #of(String)} and {@link #fromOrUnknown(String)}.
@@ -160,23 +157,18 @@ public enum SqlOperation {
         this.sqlToken = sqlToken;
     }
 
-    /** Case-insensitive lookup table keyed by SQL token and enum constant name, in both upper and lower case. */
-    private static final Map<String, SqlOperation> operationMap;
+    // An ASCII letter and its lowercase form share the low five bits. Verify the complete word on lookup.
+    // The name of every constant starts with the same letter as its SQL token, so one bucket serves both.
+    private static final SqlOperation[][] BY_INITIAL = new SqlOperation[32][];
 
     static {
-        final SqlOperation[] values = SqlOperation.values();
-        final Map<String, SqlOperation> tempMap = HashMap.newHashMap((values.length + 1) * 2);
-
-        for (final SqlOperation value : values) {
-            tempMap.put(value.sqlToken, value);
-            tempMap.put(value.sqlToken.toLowerCase(Locale.ROOT), value);
-            if (!value.name().equals(value.sqlToken)) {
-                tempMap.put(value.name(), value);
-                tempMap.put(value.name().toLowerCase(Locale.ROOT), value);
-            }
+        for (final SqlOperation value : values()) {
+            final int initial = value.sqlToken.charAt(0) & 31;
+            final SqlOperation[] current = BY_INITIAL[initial];
+            final SqlOperation[] entries = current == null ? new SqlOperation[1] : Arrays.copyOf(current, current.length + 1);
+            entries[entries.length - 1] = value;
+            BY_INITIAL[initial] = entries;
         }
-
-        operationMap = Map.copyOf(tempMap);
     }
 
     /**
@@ -210,14 +202,23 @@ public enum SqlOperation {
      * @see #fromOrUnknown(String)
      */
     public static SqlOperation of(final String name) {
-        if (name == null) {
+        if (name == null || name.isEmpty()) {
             return null;
         }
 
-        final SqlOperation operation = operationMap.get(name);
+        final SqlOperation[] candidates = BY_INITIAL[name.charAt(0) & 31];
+        if (candidates == null) {
+            return null;
+        }
 
-        // Lower-casing maps U+212A (KELVIN SIGN) to 'k', so non-ASCII input must not reach it.
-        return operation != null || !Strings.isAsciiPrintable(name) ? operation : operationMap.get(name.toLowerCase(Locale.ROOT));
+        // Compare mixed-case input in place. Unicode folding would, for example, accept the Kelvin sign as 'K'.
+        for (final SqlOperation candidate : candidates) {
+            if (SqlParser.matchesAsciiKeyword(name, 0, name.length(), candidate.sqlToken)
+                    || !candidate.name().equals(candidate.sqlToken) && SqlParser.matchesAsciiKeyword(name, 0, name.length(), candidate.name())) {
+                return candidate;
+            }
+        }
+        return null;
     }
 
     /**

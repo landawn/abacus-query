@@ -32,6 +32,26 @@ public class NaturalJoinTest extends TestBase {
     }
 
     @Test
+    void testUnterminatedBlockCommentInJoinEntityIsRejected() {
+        // An open "/*" in the entity would comment out everything rendered after the join.
+        assertEquals("joinEntity must not contain an unterminated block comment: t /* x",
+                assertThrows(IllegalArgumentException.class, () -> new NaturalJoin("t /* x")).getMessage());
+        assertEquals("joinEntity in joinEntities must not contain an unterminated block comment: t /* x",
+                assertThrows(IllegalArgumentException.class, () -> new NaturalJoin(Arrays.asList("t /* x"))).getMessage());
+        assertThrows(IllegalArgumentException.class, () -> new NaturalJoin("t --/*"));
+        assertEquals("NATURAL JOIN t /* x */", new NaturalJoin("t /* x */").toString());
+    }
+
+    // A comment-only entity, or one carrying its own USING/ON, rendered an empty or contradictory NATURAL JOIN.
+    @Test
+    void testCommentOnlyOrConnectorCarryingEntityIsRejected() {
+        assertThrows(IllegalArgumentException.class, () -> new NaturalJoin("/* t */"));
+        assertThrows(IllegalArgumentException.class, () -> new NaturalJoin(String.valueOf((char) 0xA0)));
+        assertThrows(IllegalArgumentException.class, () -> new NaturalJoin("orders o USING (id)"));
+        assertThrows(IllegalArgumentException.class, () -> new NaturalJoin(Arrays.asList("a", "b ON a.id = b.id")));
+    }
+
+    @Test
     void testFactories() {
         assertEquals(new NaturalJoin("employees"), Filters.naturalJoin("employees"));
         assertEquals(new NaturalJoin(Arrays.asList("employees", "departments")), Filters.naturalJoin(Arrays.asList("employees", "departments")));
@@ -53,25 +73,5 @@ public class NaturalJoinTest extends TestBase {
         assertNull(join.condition());
         assertTrue(join.parameters().isEmpty());
         assertEquals("NATURAL JOIN employees", join.toSql(NamingPolicy.NO_CHANGE));
-    }
-
-    @Test
-    void testUnterminatedBlockCommentInJoinEntityIsRejected() {
-        // An open "/*" in the entity would comment out everything rendered after the join.
-        assertEquals("joinEntity must not contain an unterminated block comment: t /* x",
-                assertThrows(IllegalArgumentException.class, () -> new NaturalJoin("t /* x")).getMessage());
-        assertEquals("joinEntity in joinEntities must not contain an unterminated block comment: t /* x",
-                assertThrows(IllegalArgumentException.class, () -> new NaturalJoin(Arrays.asList("t /* x"))).getMessage());
-        assertThrows(IllegalArgumentException.class, () -> new NaturalJoin("t --/*"));
-        assertEquals("NATURAL JOIN t /* x */", new NaturalJoin("t /* x */").toString());
-    }
-
-    // R21-1 / R21-3: a comment-only entity, or one carrying its own USING/ON, rendered an empty or contradictory NATURAL JOIN.
-    @Test
-    void testCommentOnlyOrConnectorCarryingEntityIsRejected() {
-        assertThrows(IllegalArgumentException.class, () -> new NaturalJoin("/* t */"));
-        assertThrows(IllegalArgumentException.class, () -> new NaturalJoin(String.valueOf((char) 0xA0)));
-        assertThrows(IllegalArgumentException.class, () -> new NaturalJoin("orders o USING (id)"));
-        assertThrows(IllegalArgumentException.class, () -> new NaturalJoin(Arrays.asList("a", "b ON a.id = b.id")));
     }
 }

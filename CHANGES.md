@@ -17,6 +17,7 @@
 * `Using` stores its column names without surrounding whitespace.
 * `ParsedSql` keeps the final `;` of a procedural block, parses statements that start with `;`, counts both markers of `TOP ? PERCENT ?`, finds the parameters after `ESCAPE '\'` (also with a comment before the `'\'`), and leaves comments out of a `#{...}` name.
 * The `SqlParser` read checks accept bracketed names such as `[Exec Time (UTC)]` and reject `EXPORT`, `IMPORT`, `BACKUP` and `RESTORE` as the body of a CTE.
+* Fixed a `NullPointerException` in `Join` conditions for a table text that contains `$` and the letters `on` or `using` but no quote character, such as `new CrossJoin("conn$x")`.
 
 ## 4.10.0
 * Improvements and bug fixes

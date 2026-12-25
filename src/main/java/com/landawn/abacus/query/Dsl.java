@@ -827,7 +827,8 @@ public final class Dsl {
     @Beta
     public SqlBuilder batchInsert(final Collection<?> entitiesOrPropMaps) {
         N.checkArgNotNull(entitiesOrPropMaps, SqlBuilder.INSERTION_PART_MSG);
-        final List<?> entitySnapshot = new ArrayList<>(entitiesOrPropMaps);
+        // toArray() already gives us a private snapshot. The batch reader never resizes it.
+        final List<?> entitySnapshot = Arrays.asList(entitiesOrPropMaps.toArray());
         N.checkArgNotEmpty(entitySnapshot, SqlBuilder.INSERTION_PART_MSG);
 
         final Optional<?> first = N.firstNonNull(entitySnapshot);

@@ -659,7 +659,20 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
 
             final int len = values.size();
             if (indexedParamName && plain) {
-                QueryUtil.ensureParameterCapacity(_parameters, (long) len * columnCount);
+                final long bindings = (long) len * columnCount;
+                QueryUtil.ensureParameterCapacity(_parameters, bindings);
+                if (bindings > 10 && bindings <= Integer.MAX_VALUE && reserveInitialNamedBindings((int) bindings)) {
+                    // Each row adds "(), " and each cell ", :base1" or ", #{base1}", with at most as many digits as the row count.
+                    final int perCell = (_sqlPolicy == SqlPolicy.NAMED_SQL ? 3 : 5) + String.valueOf(len).length();
+                    long perRow = 4;
+                    for (final String base : baseParamNames) {
+                        perRow += base.length() + perCell;
+                    }
+                    final long estimatedCapacity = _sb.length() + len * perRow;
+                    if (estimatedCapacity <= Integer.MAX_VALUE) {
+                        _sb.ensureCapacity((int) estimatedCapacity);
+                    }
+                }
             }
 
             for (int i = 0; i < len; i++) {
@@ -668,6 +681,20 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
                 }
 
                 final Object rawRow = values.get(i);
+                if (plain) {
+                    // Built-in rows are validated, fixed-width lists. Keep normal parameter naming because
+                    // different columns can sanitize to the same base or collide after numbering.
+                    final List<?> row = (List<?>) rawRow;
+                    _sb.append(SK._PARENTHESIS_L);
+                    for (int c = 0; c < columnCount; c++) {
+                        if (c > 0) {
+                            _sb.append(_COMMA_SPACE);
+                        }
+                        setParameter(indexedParamName ? baseParamNames[c] + (i + 1) : propNames.get(c), row.get(c));
+                    }
+                    _sb.append(SK._PARENTHESIS_R);
+                    continue;
+                }
                 if (!(rawRow instanceof final Collection<?> row)) {
                     throw new IllegalArgumentException(
                             "Each IN value row must be a Collection, but found " + (rawRow == null ? "null" : rawRow.getClass().getName()));

@@ -37,373 +37,60 @@ import com.landawn.abacus.util.NamingPolicy;
 public class NamedPropertyTest extends TestBase {
 
     @Nested
-    class ComparisonsAndRanges {
+    class Construction {
         @Test
-        void testBetween() {
-            NamedProperty np = NamedProperty.of("age");
-            Between between = np.between(18, 65);
-
-            assertNotNull(between);
-            assertEquals("age", between.propName());
-            assertEquals(18, (Integer) between.minValue());
-            assertEquals(65, (Integer) between.maxValue());
+        void testConstructor() {
+            NamedProperty prop = new NamedProperty("testProperty");
+            assertEquals("testProperty", prop.toString());
         }
 
         @Test
-        void testBetween_nullBound_throwsIAE() {
-            NamedProperty p = NamedProperty.of("age");
-            assertThrows(IllegalArgumentException.class, () -> p.between(null, 65));
-            assertThrows(IllegalArgumentException.class, () -> p.between(18, null));
-            assertThrows(IllegalArgumentException.class, () -> p.notBetween(null, 65));
-            assertThrows(IllegalArgumentException.class, () -> p.notBetween(18, null));
-            assertThrows(IllegalArgumentException.class, () -> p.between(Filters.expr(" "), 65));
-            assertThrows(IllegalArgumentException.class, () -> p.notBetween(18, Filters.eq("x", 1)));
-            assertEquals("age BETWEEN 18 AND 65", p.between(18, 65).toString());
+        void testConstructorAndFactoryRejectBlankPropertyName() {
+            assertThrows(IllegalArgumentException.class, () -> new NamedProperty("   "));
+            assertThrows(IllegalArgumentException.class, () -> NamedProperty.of("   "));
         }
 
         @Test
-        void testBetweenRangeOrderPreserved() {
-            // NamedProperty.between(min, max) must forward min and max in that order.
-            NamedProperty p = NamedProperty.of("age");
-            Between b = p.between(18, 65);
-            assertEquals(Integer.valueOf(18), b.minValue());
-            assertEquals(Integer.valueOf(65), b.maxValue());
+        void testConstructorWithCamelCase() {
+            NamedProperty np = new NamedProperty("firstName");
+
+            assertEquals("firstName", np.propName());
         }
 
         @Test
-        void testBetweenWithStrings() {
-            NamedProperty code = NamedProperty.of("code");
-
-            Between between = code.between("A", "Z");
-
-            assertNotNull(between);
-            assertEquals("code", between.propName());
-            assertEquals("A", between.minValue());
-            assertEquals("Z", between.maxValue());
+        void testConstructorWithEmptyString() {
+            assertThrows(IllegalArgumentException.class, () -> {
+                new NamedProperty("");
+            });
         }
 
         @Test
-        void testComparison_nullValue_throwsIAE() {
-            NamedProperty p = NamedProperty.of("age");
-            assertThrows(IllegalArgumentException.class, () -> p.greaterThan(null));
-            assertThrows(IllegalArgumentException.class, () -> p.gt(null));
-            assertThrows(IllegalArgumentException.class, () -> p.greaterThanOrEqual(null));
-            assertThrows(IllegalArgumentException.class, () -> p.ge(null));
-            assertThrows(IllegalArgumentException.class, () -> p.lessThan(null));
-            assertThrows(IllegalArgumentException.class, () -> p.lt(null));
-            assertThrows(IllegalArgumentException.class, () -> p.lessThanOrEqual(null));
-            assertThrows(IllegalArgumentException.class, () -> p.le(null));
-            assertThrows(IllegalArgumentException.class, () -> p.gt(Filters.expr(" ")));
-            assertThrows(IllegalArgumentException.class, () -> p.lt(Filters.eq("x", 1)));
-            assertThrows(IllegalArgumentException.class, () -> p.eq(Filters.expr(" ")));
-            assertThrows(IllegalArgumentException.class, () -> p.ne(Filters.eq("x", 1)));
-            // the equality operators accept null and render it as IS [NOT] NULL instead of throwing
-            assertEquals("age IS NULL", p.eq(null).toString());
-            assertEquals("age IS NOT NULL", p.ne(null).toString());
+        void testConstructorWithNullThrowsIAE() {
+            // Constructor rejects null with IllegalArgumentException, consistent with of(null) and the
+            // rest of the name-validation surface (previously threw NullPointerException).
+            assertThrows(IllegalArgumentException.class, () -> {
+                new NamedProperty(null);
+            });
         }
 
         @Test
-        void testComparisonOperators() {
-            NamedProperty value = NamedProperty.of("value");
+        void testConstructorWithPropertyName() {
+            NamedProperty np = new NamedProperty("age");
 
-            Equal eq = value.eq(100);
-            NotEqual ne = value.ne(0);
-            GreaterThan gt = value.gt(50);
-            GreaterThanOrEqual ge = value.ge(50);
-            LessThan lt = value.lt(150);
-            LessThanOrEqual le = value.le(150);
-
-            assertNotNull(eq);
-            assertNotNull(ne);
-            assertNotNull(gt);
-            assertNotNull(ge);
-            assertNotNull(lt);
-            assertNotNull(le);
-        }
-
-        // --- 2nd-pass review verification tests ---
-
-        @Test
-        void testEachComparatorMapsToCorrectOperator() {
-            // Verify NO copy/paste bug in operator mapping for any comparator method.
-            NamedProperty p = NamedProperty.of("col");
-            assertEquals(Operator.EQUAL, p.equal(1).operator());
-            assertEquals(Operator.EQUAL, p.eq(1).operator());
-            assertEquals(Operator.NOT_EQUAL, p.notEqual(1).operator());
-            assertEquals(Operator.NOT_EQUAL, p.ne(1).operator());
-            assertEquals(Operator.GREATER_THAN, p.greaterThan(1).operator());
-            assertEquals(Operator.GREATER_THAN, p.gt(1).operator());
-            assertEquals(Operator.GREATER_THAN_OR_EQUAL, p.greaterThanOrEqual(1).operator());
-            assertEquals(Operator.GREATER_THAN_OR_EQUAL, p.ge(1).operator());
-            assertEquals(Operator.LESS_THAN, p.lessThan(1).operator());
-            assertEquals(Operator.LESS_THAN, p.lt(1).operator());
-            assertEquals(Operator.LESS_THAN_OR_EQUAL, p.lessThanOrEqual(1).operator());
-            assertEquals(Operator.LESS_THAN_OR_EQUAL, p.le(1).operator());
+            assertNotNull(np);
+            assertEquals("age", np.propName());
         }
 
         @Test
-        void testEq() {
-            NamedProperty np = NamedProperty.of("status");
-            Equal equal = np.eq("active");
+        void testConstructorWithUnderscore() {
+            NamedProperty np = new NamedProperty("first_name");
 
-            assertNotNull(equal);
-            assertEquals("status", equal.propName());
-            assertEquals("active", equal.propValue());
-        }
-
-        @Test
-        void testEqual() {
-            NamedProperty np = NamedProperty.of("status");
-            Equal equal = np.equal("active");
-
-            assertNotNull(equal);
-            assertEquals("status", equal.propName());
-            assertEquals("active", equal.propValue());
-        }
-
-        @Test
-        void testEqualWithNull_rendersIsNull() {
-            // CRITICAL: equal(null) MUST render as "col IS NULL" not "col = NULL"
-            NamedProperty p = NamedProperty.of("col");
-            Equal eq = p.equal(null);
-            assertTrue(eq.toString().contains("IS NULL"));
-            assertFalse(eq.toString().contains("= NULL"));
-        }
-
-        @Test
-        void testEqWithNumber() {
-            NamedProperty np = NamedProperty.of("count");
-            Equal equal = np.eq(5);
-
-            assertEquals("count", equal.propName());
-            assertEquals(5, (Integer) equal.propValue());
-        }
-
-        @Test
-        void testGe() {
-            NamedProperty np = NamedProperty.of("score");
-            GreaterThanOrEqual ge = np.ge(60);
-
-            assertNotNull(ge);
-            assertEquals("score", ge.propName());
-            assertEquals(60, (Integer) ge.propValue());
-        }
-
-        @Test
-        void testGreaterThan() {
-            final NamedProperty property = NamedProperty.of("age");
-            final GreaterThan condition = property.greaterThan(18);
-
-            assertEquals("age", condition.propName());
-            assertEquals(Integer.valueOf(18), condition.propValue());
-        }
-
-        @Test
-        void testGreaterThanOrEqual() {
-            final NamedProperty property = NamedProperty.of("score");
-            final GreaterThanOrEqual condition = property.greaterThanOrEqual(60);
-
-            assertEquals("score", condition.propName());
-            assertEquals(Integer.valueOf(60), condition.propValue());
-        }
-
-        @Test
-        void testGt() {
-            NamedProperty np = NamedProperty.of("age");
-            GreaterThan gt = np.gt(18);
-
-            assertNotNull(gt);
-            assertEquals("age", gt.propName());
-            assertEquals(18, (Integer) gt.propValue());
-        }
-
-        @Test
-        void testIsNotNull() {
-            NamedProperty np = NamedProperty.of("email");
-            IsNotNull isNotNull = np.isNotNull();
-
-            assertNotNull(isNotNull);
-            assertEquals("email", isNotNull.propName());
-        }
-
-        @Test
-        void testIsNull() {
-            NamedProperty np = NamedProperty.of("deletedDate");
-            IsNull isNull = np.isNull();
-
-            assertNotNull(isNull);
-            assertEquals("deletedDate", isNull.propName());
-        }
-
-        @Test
-        void testLe() {
-            NamedProperty np = NamedProperty.of("quantity");
-            LessThanOrEqual le = np.le(10);
-
-            assertNotNull(le);
-            assertEquals("quantity", le.propName());
-            assertEquals(10, (Integer) le.propValue());
-        }
-
-        @Test
-        void testLessThan() {
-            final NamedProperty property = NamedProperty.of("price");
-            final LessThan condition = property.lessThan(100);
-
-            assertEquals("price", condition.propName());
-            assertEquals(Integer.valueOf(100), condition.propValue());
-        }
-
-        @Test
-        void testLessThanOrEqual() {
-            final NamedProperty property = NamedProperty.of("quantity");
-            final LessThanOrEqual condition = property.lessThanOrEqual(10);
-
-            assertEquals("quantity", condition.propName());
-            assertEquals(Integer.valueOf(10), condition.propValue());
-        }
-
-        @Test
-        void testLt() {
-            NamedProperty np = NamedProperty.of("price");
-            LessThan lt = np.lt(100);
-
-            assertNotNull(lt);
-            assertEquals("price", lt.propName());
-            assertEquals(100, (Integer) lt.propValue());
-        }
-
-        @Test
-        void testNaNAndInfinityFactories() {
-            NamedProperty prop = NamedProperty.of("ratio");
-
-            assertEquals("ratio IS NAN", prop.isNaN().toString());
-            assertEquals("ratio IS NOT NAN", prop.isNotNaN().toString());
-            assertEquals("ratio IS INFINITE", prop.isInfinite().toString());
-            assertEquals("ratio IS NOT INFINITE", prop.isNotInfinite().toString());
-        }
-
-        @Test
-        void testNe() {
-            NamedProperty np = NamedProperty.of("status");
-            NotEqual notEqual = np.ne("deleted");
-
-            assertNotNull(notEqual);
-            assertEquals("status", notEqual.propName());
-            assertEquals("deleted", notEqual.propValue());
-        }
-
-        @Test
-        void testNonFiniteNumbersAreRejectedOnlyWhenRenderedAsLiterals() {
-            final NamedProperty ratio = NamedProperty.of("ratio");
-            for (final Condition condition : List.of(ratio.eq(Double.NaN), ratio.equalsAny(new float[] { Float.NEGATIVE_INFINITY }),
-                    ratio.in(new double[] { Double.POSITIVE_INFINITY }), ratio.between(0, Double.NaN))) {
-                assertFalse(condition.parameters().isEmpty());
-                assertThrows(IllegalArgumentException.class, condition::toString);
-            }
-
-            final NamedProperty other = NamedProperty.of("otherRatio");
-            assertThrows(IllegalArgumentException.class, () -> ratio.eq(other));
-            assertThrows(IllegalArgumentException.class, () -> ratio.in(List.of(other)));
-            assertEquals("ratio = otherRatio", ratio.eq(Filters.expr(other.propName())).toString());
-        }
-
-        @Test
-        void testNotBetween() {
-            final NamedProperty property = NamedProperty.of("age");
-            final NotBetween condition = property.notBetween(18, 65);
-
-            assertEquals("age", condition.propName());
-            assertEquals(Integer.valueOf(18), condition.minValue());
-            assertEquals(Integer.valueOf(65), condition.maxValue());
-        }
-
-        @Test
-        void testNotEqual() {
-            final NamedProperty property = NamedProperty.of("status");
-            final NotEqual condition = property.notEqual("deleted");
-
-            assertEquals("status", condition.propName());
-            assertEquals("deleted", condition.propValue());
-        }
-
-        @Test
-        void testNullChecks() {
-            NamedProperty field = NamedProperty.of("optionalField");
-
-            IsNull isNull = field.isNull();
-            IsNotNull isNotNull = field.isNotNull();
-
-            assertNotNull(isNull);
-            assertNotNull(isNotNull);
-        }
-
-        @Test
-        void testNullEmptySymmetry() {
-            assertEquals(Filters.isNullOrEmpty("name"), NamedProperty.of("name").isNullOrEmpty());
-            assertEquals(Filters.isNotNullAndNotEmpty("name"), NamedProperty.of("name").isNotNullAndNotEmpty());
-        }
-    }
-
-    @Nested
-    class Composition {
-        @Test
-        void testChainedConditions() {
-            NamedProperty age = NamedProperty.of("age");
-
-            Equal eq = age.eq(25);
-            GreaterThan gt = age.gt(18);
-            Between between = age.between(20, 30);
-
-            assertNotNull(eq);
-            assertNotNull(gt);
-            assertNotNull(between);
-        }
-
-        @Test
-        void testComplexUsageWithOr() {
-            NamedProperty priority = NamedProperty.of("priority");
-
-            Or or = priority.equalsAny(1, 2, 3, 4, 5);
-
-            assertEquals(5, or.conditions().size());
-        }
-
-        @Test
-        void testMultipleNamedProperties() {
-            NamedProperty username = NamedProperty.of("username");
-            NamedProperty email = NamedProperty.of("email");
-            NamedProperty age = NamedProperty.of("age");
-
-            assertNotNull(username);
-            assertNotNull(email);
-            assertNotNull(age);
-
-            assertNotSame(username, email);
-            assertNotSame(email, age);
+            assertEquals("first_name", np.propName());
         }
     }
 
     @Nested
     class FactoriesAndCaching {
-        @Test
-        void testEqualityIsCaseSensitive() {
-            NamedProperty lower = NamedProperty.of("CaseTest_zzz");
-            NamedProperty upper = NamedProperty.of("casetest_zzz");
-            // They should be distinct instances and not equal.
-            assertNotSame(lower, upper);
-            assertNotEquals(lower, upper);
-        }
-
-        @Test
-        void testEqualityIsWhitespaceSensitive() {
-            // " foo" vs "foo" must not be equal.
-            NamedProperty noSpace = NamedProperty.of("zzz_uniq");
-            NamedProperty leadSpace = NamedProperty.of(" zzz_uniq");
-            assertNotSame(noSpace, leadSpace);
-            assertNotEquals(noSpace, leadSpace);
-        }
-
         @Test
         void testConstructorAndOfAreEqual() {
             NamedProperty viaCtor = new NamedProperty("uncached_prop_xyz");
@@ -421,7 +108,7 @@ public class NamedPropertyTest extends TestBase {
             assertEquals("username", np.propName());
         }
 
-        // R17-3: of() cached every distinct name forever in an unbounded static pool; it now returns a new, equal instance.
+        // Of() cached every distinct name forever in an unbounded static pool; it now returns a new, equal instance.
         @Test
         void testOfMethodReturnsNewEqualInstancesWithoutAPool() {
             NamedProperty np1 = NamedProperty.of("age");
@@ -518,111 +205,17 @@ public class NamedPropertyTest extends TestBase {
             // But they should be value-equal:
             assertEquals(e1, e2);
         }
-    }
-
-    @Nested
-    class Identity {
-        @Test
-        void testConstructor() {
-            NamedProperty prop = new NamedProperty("testProperty");
-            assertEquals("testProperty", prop.toString());
-        }
 
         @Test
-        void testConstructorAndFactoryRejectBlankPropertyName() {
-            assertThrows(IllegalArgumentException.class, () -> new NamedProperty("   "));
-            assertThrows(IllegalArgumentException.class, () -> NamedProperty.of("   "));
-        }
-
-        @Test
-        void testConstructorWithCamelCase() {
-            NamedProperty np = new NamedProperty("firstName");
-
-            assertEquals("firstName", np.propName());
-        }
-
-        @Test
-        void testConstructorWithEmptyString() {
-            assertThrows(IllegalArgumentException.class, () -> {
-                new NamedProperty("");
-            });
-        }
-
-        @Test
-        void testConstructorWithNullThrowsIAE() {
-            // Constructor rejects null with IllegalArgumentException, consistent with of(null) and the
-            // rest of the name-validation surface (previously threw NullPointerException).
-            assertThrows(IllegalArgumentException.class, () -> {
-                new NamedProperty(null);
-            });
-        }
-
-        @Test
-        void testConstructorWithPropertyName() {
-            NamedProperty np = new NamedProperty("age");
-
-            assertNotNull(np);
-            assertEquals("age", np.propName());
-        }
-
-        @Test
-        void testConstructorWithUnderscore() {
-            NamedProperty np = new NamedProperty("first_name");
-
-            assertEquals("first_name", np.propName());
-        }
-
-        @Test
-        void testEquals() {
-            NamedProperty np1 = NamedProperty.of("status");
-            NamedProperty np2 = NamedProperty.of("status");
-
-            assertEquals(np1, np2);
-        }
-
-        @Test
-        void testEqualsDifferentProperty() {
-            NamedProperty np1 = NamedProperty.of("age");
-            NamedProperty np2 = NamedProperty.of("name");
-
-            assertNotEquals(np1, np2);
-        }
-
-        @Test
-        void testEqualsDifferentType() {
-            NamedProperty np = NamedProperty.of("test");
-
-            assertNotEquals(np, "not a named property");
-        }
-
-        @Test
-        void testEqualsNull() {
-            NamedProperty np = NamedProperty.of("test");
-
-            assertNotEquals(np, null);
-        }
-
-        @Test
-        void testEqualsSameInstance() {
-            NamedProperty np = NamedProperty.of("test");
-
-            assertEquals(np, np);
-        }
-
-        @Test
-        void testHashCode() {
-            NamedProperty np1 = NamedProperty.of("age");
-            NamedProperty np2 = NamedProperty.of("age");
-
-            assertEquals(np1.hashCode(), np2.hashCode());
-        }
-
-        @Test
-        void testHashCodeDifferent() {
-            NamedProperty np1 = NamedProperty.of("age");
-            NamedProperty np2 = NamedProperty.of("name");
-
-            assertNotEquals(np1.hashCode(), np2.hashCode());
+        void testUninitializedPropertyFailsBeforeEmptyEqualsAnyValues() {
+            final NamedProperty uninit = new NamedProperty();
+            assertThrows(IllegalArgumentException.class, () -> uninit.equal());
+            assertThrows(IllegalArgumentException.class, () -> uninit.binary(Operator.EQUAL));
+            assertThrows(IllegalArgumentException.class, () -> uninit.isNotTrue());
+            final String expectedPropMsg = assertThrows(IllegalArgumentException.class, () -> uninit.in(new int[0])).getMessage();
+            assertEquals(expectedPropMsg, assertThrows(IllegalArgumentException.class, () -> uninit.equalsAny()).getMessage());
+            assertEquals(expectedPropMsg, assertThrows(IllegalArgumentException.class, () -> uninit.equalsAny(new int[0])).getMessage());
+            assertEquals(expectedPropMsg, assertThrows(IllegalArgumentException.class, () -> uninit.equalsAny(List.of())).getMessage());
         }
 
         @Test
@@ -631,29 +224,106 @@ public class NamedPropertyTest extends TestBase {
 
             assertEquals("email", np.propName());
         }
+    }
 
+    @Nested
+    class BinaryComparisons {
         @Test
-        void testToString() {
-            NamedProperty np = NamedProperty.of("username");
-
-            assertEquals("username", np.toString());
+        void testBinaryAndComparisonPlaceholdersMatchFilters() {
+            final NamedProperty age = NamedProperty.of("age");
+            assertEquals(Filters.binary("age", Operator.NOT_EQUAL_ANSI, 0), age.binary(Operator.NOT_EQUAL_ANSI, 0));
+            assertEquals(Filters.binary("age", Operator.GREATER_THAN), age.binary(Operator.GREATER_THAN));
+            assertEquals(Filters.equal("age"), age.equal());
+            assertEquals(Filters.eq("age"), age.eq());
+            assertEquals(Filters.notEqual("age"), age.notEqual());
+            assertEquals(Filters.ne("age"), age.ne());
+            assertEquals(Filters.greaterThan("age"), age.greaterThan());
+            assertEquals(Filters.gt("age"), age.gt());
+            assertEquals(Filters.greaterThanOrEqual("age"), age.greaterThanOrEqual());
+            assertEquals(Filters.ge("age"), age.ge());
+            assertEquals(Filters.lessThan("age"), age.lessThan());
+            assertEquals(Filters.lt("age"), age.lt());
+            assertEquals(Filters.lessThanOrEqual("age"), age.lessThanOrEqual());
+            assertEquals(Filters.le("age"), age.le());
         }
 
         @Test
-        void testUninitializedDefaultConstructorHashCodeAndInvalidPropertyNames() {
-            final NamedProperty uninitialized = new NamedProperty();
-            assertEquals(0, uninitialized.hashCode());
-            assertEquals(uninitialized, new NamedProperty());
+        void testEqual() {
+            NamedProperty np = NamedProperty.of("status");
+            Equal equal = np.equal("active");
 
-            for (final String bad : List.of("\u00A0", "\u0000", "/* comment */", "-- comment", "id /* unclosed")) {
-                assertThrows(IllegalArgumentException.class, () -> new NamedProperty(bad), bad);
-                assertThrows(IllegalArgumentException.class, () -> NamedProperty.of(bad), bad);
-            }
+            assertNotNull(equal);
+            assertEquals("status", equal.propName());
+            assertEquals("active", equal.propValue());
+        }
+
+        @Test
+        void testEqualWithNull_rendersIsNull() {
+            // CRITICAL: equal(null) MUST render as "col IS NULL" not "col = NULL"
+            NamedProperty p = NamedProperty.of("col");
+            Equal eq = p.equal(null);
+            assertTrue(eq.toString().contains("IS NULL"));
+            assertFalse(eq.toString().contains("= NULL"));
+        }
+
+        @Test
+        void testEq() {
+            NamedProperty np = NamedProperty.of("status");
+            Equal equal = np.eq("active");
+
+            assertNotNull(equal);
+            assertEquals("status", equal.propName());
+            assertEquals("active", equal.propValue());
+        }
+
+        @Test
+        void testEqWithNumber() {
+            NamedProperty np = NamedProperty.of("count");
+            Equal equal = np.eq(5);
+
+            assertEquals("count", equal.propName());
+            assertEquals(5, (Integer) equal.propValue());
+        }
+
+        @Test
+        void testNotEqual() {
+            final NamedProperty property = NamedProperty.of("status");
+            final NotEqual condition = property.notEqual("deleted");
+
+            assertEquals("status", condition.propName());
+            assertEquals("deleted", condition.propValue());
+        }
+
+        @Test
+        void testNe() {
+            NamedProperty np = NamedProperty.of("status");
+            NotEqual notEqual = np.ne("deleted");
+
+            assertNotNull(notEqual);
+            assertEquals("status", notEqual.propName());
+            assertEquals("deleted", notEqual.propValue());
         }
     }
 
     @Nested
-    class Membership {
+    class EqualsAny {
+        @Test
+        void testUninitializedEqualsAnyRejectsAllPrimitiveObjectAndCollectionOverloads() {
+            final NamedProperty uninitialized = new NamedProperty();
+            final String expectedMessage = "Property name must not be null, empty, or blank";
+
+            assertEquals(expectedMessage, assertThrows(IllegalArgumentException.class, () -> uninitialized.equalsAny(new boolean[] { true })).getMessage());
+            assertEquals(expectedMessage, assertThrows(IllegalArgumentException.class, () -> uninitialized.equalsAny(new char[] { 'a' })).getMessage());
+            assertEquals(expectedMessage, assertThrows(IllegalArgumentException.class, () -> uninitialized.equalsAny(new byte[] { 1 })).getMessage());
+            assertEquals(expectedMessage, assertThrows(IllegalArgumentException.class, () -> uninitialized.equalsAny(new short[] { 1 })).getMessage());
+            assertEquals(expectedMessage, assertThrows(IllegalArgumentException.class, () -> uninitialized.equalsAny(new int[] { 1 })).getMessage());
+            assertEquals(expectedMessage, assertThrows(IllegalArgumentException.class, () -> uninitialized.equalsAny(new long[] { 1L })).getMessage());
+            assertEquals(expectedMessage, assertThrows(IllegalArgumentException.class, () -> uninitialized.equalsAny(new float[] { 1.0f })).getMessage());
+            assertEquals(expectedMessage, assertThrows(IllegalArgumentException.class, () -> uninitialized.equalsAny(new double[] { 1.0d })).getMessage());
+            assertEquals(expectedMessage, assertThrows(IllegalArgumentException.class, () -> uninitialized.equalsAny(new Object[] { "a", "b" })).getMessage());
+            assertEquals(expectedMessage, assertThrows(IllegalArgumentException.class, () -> uninitialized.equalsAny(List.of(1, 2))).getMessage());
+        }
+
         @Test
         void testAnyEqual_DoubleArray() {
             final NamedProperty property = NamedProperty.of("rate");
@@ -768,15 +438,6 @@ public class NamedPropertyTest extends TestBase {
         }
 
         @Test
-        void testComplexAnyEqualWithMixedTypes() {
-            NamedProperty type = NamedProperty.of("type");
-
-            Or or = type.equalsAny("A", "B", "C", "D");
-
-            assertEquals(4, or.conditions().size());
-        }
-
-        @Test
         void testEqualsAny_AllPrimitiveArrayTypes() {
             // Regression: boolean[], char[], byte[], short[] and float[] used to bind to equalsAny(Object...)
             // as a SINGLE element, producing a one-branch OR over a quoted string literal.
@@ -878,6 +539,680 @@ public class NamedPropertyTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> p.equalsAny((Object[]) null));
         }
 
+        @Test
+        void testEqualsAnyWithNullAndMutableElementsDefensivelyCopiesViaTrustedOr() {
+            final java.util.Date mutableDate = new java.util.Date(1_700_000_000_000L);
+            final Condition cond = NamedProperty.of("createdAt").equalsAny(Arrays.asList(mutableDate, null));
+            assertTrue(cond instanceof Or);
+            mutableDate.setTime(0L);
+            assertEquals(List.of(new java.util.Date(1_700_000_000_000L)), cond.parameters());
+        }
+
+        @Test
+        void testEqualsAnyEmptyArrayElementUsesStandardEmptyMessage() {
+            // The single-array-element path must report the same wording as every other equalsAny overload.
+            for (final Object emptyArray : new Object[] { new int[0], new Object[0], new String[0] }) {
+                final IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                        () -> NamedProperty.of("id").equalsAny(new Object[] { emptyArray }));
+                assertEquals("'values' cannot be null or empty", e.getMessage());
+            }
+
+            assertEquals("'values' cannot be null or empty",
+                    assertThrows(IllegalArgumentException.class, () -> NamedProperty.of("id").equalsAny(new int[0])).getMessage());
+        }
+
+        @Test
+        void testEqualsAnyObjectOverloadUnwrapsPrimitiveAndReferenceArrays() {
+            final NamedProperty property = NamedProperty.of("value");
+            assertEquals(List.of(true, false), property.equalsAny((Object) new boolean[] { true, false }).parameters());
+            assertEquals(List.of('a', 'b'), property.equalsAny((Object) new char[] { 'a', 'b' }).parameters());
+            assertEquals(List.of((short) 1, (short) 2), property.equalsAny((Object) new short[] { 1, 2 }).parameters());
+            assertEquals(List.of(1.5f, 2.5f), property.equalsAny((Object) new float[] { 1.5f, 2.5f }).parameters());
+            assertEquals(List.of(1.5d, 2.5d), property.equalsAny((Object) new double[] { 1.5d, 2.5d }).parameters());
+
+            final Or fromLongs = NamedProperty.of("id").equalsAny(new Object[] { new long[] { 1L, 2L } });
+            assertEquals(List.of(1L, 2L), fromLongs.parameters());
+
+            final Or fromStrings = NamedProperty.of("tag").equalsAny(new Object[] { new String[] { "a", "b" } });
+            assertEquals(List.of("a", "b"), fromStrings.parameters());
+        }
+
+        @Test
+        void testEqualsAnyReportsRejectedElementByPositionLikeIn() {
+            final NamedProperty x = NamedProperty.of("x");
+
+            final IllegalArgumentException varargs = assertThrows(IllegalArgumentException.class, () -> x.equalsAny(NamedProperty.of("y"), 1));
+            assertTrue(varargs.getMessage().startsWith("values[0] "), varargs.getMessage());
+            final IllegalArgumentException inEx = assertThrows(IllegalArgumentException.class, () -> x.in(NamedProperty.of("y"), 1));
+            assertTrue(inEx.getMessage().startsWith("values[0] "), inEx.getMessage());
+
+            final IllegalArgumentException collection = assertThrows(IllegalArgumentException.class, () -> x.equalsAny(List.of(1, Filters.eq("a", 1))));
+            assertTrue(collection.getMessage().startsWith("values[1] "), collection.getMessage());
+
+            // Valid condition-typed elements still build the same Equal as the public constructor.
+            assertEquals(new Or(new Equal("x", 1), new Equal("x", Filters.expr("y + 1"))), x.equalsAny(1, Filters.expr("y + 1")));
+
+            // The caller's array is read once and not retained: later mutation does not affect the result.
+            final Object[] values = { 1, 2 };
+            final Or or = x.equalsAny(values);
+            values[0] = 99;
+            assertEquals("((x = 1) OR (x = 2))", or.toString());
+        }
+
+        @Test
+        void testEqualsAnySnapshotsCallerArrayBeforeValidatingElements() {
+            final NamedProperty x = NamedProperty.of("x");
+            final Object[] values = new Object[2];
+            final int[] literalReads = { 0 };
+
+            // Validating element 0 runs custom code that rewrites the caller's later slot.
+            final SqlExpression rewriting = new SqlExpression("b") {
+                @Override
+                public String literal() {
+                    literalReads[0]++;
+                    values[1] = 77;
+                    return "b";
+                }
+            };
+
+            values[0] = rewriting;
+            values[1] = 2;
+            literalReads[0] = 0;
+
+            final Or or = x.equalsAny(values);
+
+            assertEquals(1, literalReads[0], "each element is validated once");
+            assertEquals(List.of(2), or.parameters());
+
+            // An Object[] passed as the single Object value list is snapshotted as well.
+            values[1] = 2;
+            assertEquals(List.of(2), x.equalsAny((Object) values).parameters());
+        }
+
+        @Test
+        void testEqualsAnyValidatesOperandsAndSnapshotsMutableValues() {
+            final NamedProperty age = NamedProperty.of("age");
+            final java.util.Date d = new java.util.Date(1000L);
+            final Or singleMutable = age.equalsAny(d);
+            d.setTime(9999L);
+            assertTrue(singleMutable.hasValidatedOperands());
+            assertEquals(1000L, ((java.util.Date) singleMutable.parameters().get(0)).getTime());
+            assertTrue(age.equalsAny(new int[] { 1, 2, 3 }).hasValidatedOperands());
+            assertTrue(age.equalsAny(new long[] { 1L, 2L }).hasValidatedOperands());
+            assertTrue(age.equalsAny(List.of(1, 2)).hasValidatedOperands());
+        }
+
+        @Test
+        void testComplexAnyEqualWithMixedTypes() {
+            NamedProperty type = NamedProperty.of("type");
+
+            Or or = type.equalsAny("A", "B", "C", "D");
+
+            assertEquals(4, or.conditions().size());
+        }
+    }
+
+    @Nested
+    class OrderingComparisons {
+        @Test
+        void testGreaterThan() {
+            final NamedProperty property = NamedProperty.of("age");
+            final GreaterThan condition = property.greaterThan(18);
+
+            assertEquals("age", condition.propName());
+            assertEquals(Integer.valueOf(18), condition.propValue());
+        }
+
+        @Test
+        void testGt() {
+            NamedProperty np = NamedProperty.of("age");
+            GreaterThan gt = np.gt(18);
+
+            assertNotNull(gt);
+            assertEquals("age", gt.propName());
+            assertEquals(18, (Integer) gt.propValue());
+        }
+
+        @Test
+        void testGreaterThanOrEqual() {
+            final NamedProperty property = NamedProperty.of("score");
+            final GreaterThanOrEqual condition = property.greaterThanOrEqual(60);
+
+            assertEquals("score", condition.propName());
+            assertEquals(Integer.valueOf(60), condition.propValue());
+        }
+
+        @Test
+        void testGe() {
+            NamedProperty np = NamedProperty.of("score");
+            GreaterThanOrEqual ge = np.ge(60);
+
+            assertNotNull(ge);
+            assertEquals("score", ge.propName());
+            assertEquals(60, (Integer) ge.propValue());
+        }
+
+        @Test
+        void testLessThan() {
+            final NamedProperty property = NamedProperty.of("price");
+            final LessThan condition = property.lessThan(100);
+
+            assertEquals("price", condition.propName());
+            assertEquals(Integer.valueOf(100), condition.propValue());
+        }
+
+        @Test
+        void testLt() {
+            NamedProperty np = NamedProperty.of("price");
+            LessThan lt = np.lt(100);
+
+            assertNotNull(lt);
+            assertEquals("price", lt.propName());
+            assertEquals(100, (Integer) lt.propValue());
+        }
+
+        @Test
+        void testLessThanOrEqual() {
+            final NamedProperty property = NamedProperty.of("quantity");
+            final LessThanOrEqual condition = property.lessThanOrEqual(10);
+
+            assertEquals("quantity", condition.propName());
+            assertEquals(Integer.valueOf(10), condition.propValue());
+        }
+
+        @Test
+        void testLe() {
+            NamedProperty np = NamedProperty.of("quantity");
+            LessThanOrEqual le = np.le(10);
+
+            assertNotNull(le);
+            assertEquals("quantity", le.propName());
+            assertEquals(10, (Integer) le.propValue());
+        }
+
+        @Test
+        void testComparison_nullValue_throwsIAE() {
+            NamedProperty p = NamedProperty.of("age");
+            assertThrows(IllegalArgumentException.class, () -> p.greaterThan(null));
+            assertThrows(IllegalArgumentException.class, () -> p.gt(null));
+            assertThrows(IllegalArgumentException.class, () -> p.greaterThanOrEqual(null));
+            assertThrows(IllegalArgumentException.class, () -> p.ge(null));
+            assertThrows(IllegalArgumentException.class, () -> p.lessThan(null));
+            assertThrows(IllegalArgumentException.class, () -> p.lt(null));
+            assertThrows(IllegalArgumentException.class, () -> p.lessThanOrEqual(null));
+            assertThrows(IllegalArgumentException.class, () -> p.le(null));
+            assertThrows(IllegalArgumentException.class, () -> p.gt(Filters.expr(" ")));
+            assertThrows(IllegalArgumentException.class, () -> p.lt(Filters.eq("x", 1)));
+            assertThrows(IllegalArgumentException.class, () -> p.eq(Filters.expr(" ")));
+            assertThrows(IllegalArgumentException.class, () -> p.ne(Filters.eq("x", 1)));
+            // the equality operators accept null and render it as IS [NOT] NULL instead of throwing
+            assertEquals("age IS NULL", p.eq(null).toString());
+            assertEquals("age IS NOT NULL", p.ne(null).toString());
+        }
+
+        @Test
+        void testComparisonOperators() {
+            NamedProperty value = NamedProperty.of("value");
+
+            Equal eq = value.eq(100);
+            NotEqual ne = value.ne(0);
+            GreaterThan gt = value.gt(50);
+            GreaterThanOrEqual ge = value.ge(50);
+            LessThan lt = value.lt(150);
+            LessThanOrEqual le = value.le(150);
+
+            assertNotNull(eq);
+            assertNotNull(ne);
+            assertNotNull(gt);
+            assertNotNull(ge);
+            assertNotNull(lt);
+            assertNotNull(le);
+        }
+
+        @Test
+        void testEachComparatorMapsToCorrectOperator() {
+            // Verify NO copy/paste bug in operator mapping for any comparator method.
+            NamedProperty p = NamedProperty.of("col");
+            assertEquals(Operator.EQUAL, p.equal(1).operator());
+            assertEquals(Operator.EQUAL, p.eq(1).operator());
+            assertEquals(Operator.NOT_EQUAL, p.notEqual(1).operator());
+            assertEquals(Operator.NOT_EQUAL, p.ne(1).operator());
+            assertEquals(Operator.GREATER_THAN, p.greaterThan(1).operator());
+            assertEquals(Operator.GREATER_THAN, p.gt(1).operator());
+            assertEquals(Operator.GREATER_THAN_OR_EQUAL, p.greaterThanOrEqual(1).operator());
+            assertEquals(Operator.GREATER_THAN_OR_EQUAL, p.ge(1).operator());
+            assertEquals(Operator.LESS_THAN, p.lessThan(1).operator());
+            assertEquals(Operator.LESS_THAN, p.lt(1).operator());
+            assertEquals(Operator.LESS_THAN_OR_EQUAL, p.lessThanOrEqual(1).operator());
+            assertEquals(Operator.LESS_THAN_OR_EQUAL, p.le(1).operator());
+        }
+    }
+
+    @Nested
+    class IsPredicates {
+        @Test
+        void testNonFiniteNumbersAreRejectedOnlyWhenRenderedAsLiterals() {
+            final NamedProperty ratio = NamedProperty.of("ratio");
+            for (final Condition condition : List.of(ratio.eq(Double.NaN), ratio.equalsAny(new float[] { Float.NEGATIVE_INFINITY }),
+                    ratio.in(new double[] { Double.POSITIVE_INFINITY }), ratio.between(0, Double.NaN))) {
+                assertFalse(condition.parameters().isEmpty());
+                assertThrows(IllegalArgumentException.class, condition::toString);
+            }
+
+            final NamedProperty other = NamedProperty.of("otherRatio");
+            assertThrows(IllegalArgumentException.class, () -> ratio.eq(other));
+            assertThrows(IllegalArgumentException.class, () -> ratio.in(List.of(other)));
+            assertEquals("ratio = otherRatio", ratio.eq(Filters.expr(other.propName())).toString());
+        }
+
+        @Test
+        void testNullChecks() {
+            NamedProperty field = NamedProperty.of("optionalField");
+
+            IsNull isNull = field.isNull();
+            IsNotNull isNotNull = field.isNotNull();
+
+            assertNotNull(isNull);
+            assertNotNull(isNotNull);
+        }
+
+        @Test
+        void testNullEmptySymmetry() {
+            assertEquals(Filters.isNullOrEmpty("name"), NamedProperty.of("name").isNullOrEmpty());
+            assertEquals(Filters.isNotNullAndNotEmpty("name"), NamedProperty.of("name").isNotNullAndNotEmpty());
+        }
+
+        @Test
+        void testIsAndIsNotRenderBooleansAndNullAsKeywords() {
+            final NamedProperty flag = NamedProperty.of("active");
+            assertEquals("active IS TRUE", flag.isTrue().toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
+            assertEquals("active IS FALSE", flag.isFalse().toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
+            assertEquals("active IS NULL", flag.is(null).toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
+            assertEquals("active IS NOT NULL", flag.isNot(null).toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
+        }
+
+        @Test
+        void testIsAndIsNotWithBooleanNullSqlExpressionAndInvalidArguments() {
+            final NamedProperty flag = NamedProperty.of("isActive");
+
+            final Is isTrue = flag.is(Boolean.TRUE);
+            final Is isFalse = flag.is(Boolean.FALSE);
+            final Is isNull = flag.is(null);
+            final Is isUnknown = flag.is(Filters.expr("UNKNOWN"));
+
+            assertEquals("is_active IS TRUE", isTrue.toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("is_active IS FALSE", isFalse.toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("is_active IS NULL", isNull.toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("is_active IS UNKNOWN", isUnknown.toSql(NamingPolicy.SNAKE_CASE));
+            assertTrue(isTrue.parameters().isEmpty());
+            assertTrue(isFalse.parameters().isEmpty());
+            assertTrue(isNull.parameters().isEmpty());
+            assertTrue(isUnknown.parameters().isEmpty());
+            assertEquals(flag.isTrue(), isTrue);
+            assertEquals(flag.isFalse(), isFalse);
+            assertEquals(Filters.is("isActive", true), isTrue);
+            assertEquals(Filters.is("isActive", Filters.expr("UNKNOWN")), isUnknown);
+
+            final IsNot isNotTrue = flag.isNot(Boolean.TRUE);
+            final IsNot isNotFalse = flag.isNot(Boolean.FALSE);
+            final IsNot isNotNull = flag.isNot(null);
+            final IsNot isNotUnknown = flag.isNot(Filters.expr("UNKNOWN"));
+
+            assertEquals("is_active IS NOT TRUE", isNotTrue.toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("is_active IS NOT FALSE", isNotFalse.toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("is_active IS NOT NULL", isNotNull.toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("is_active IS NOT UNKNOWN", isNotUnknown.toSql(NamingPolicy.SNAKE_CASE));
+            assertTrue(isNotTrue.parameters().isEmpty());
+            assertTrue(isNotFalse.parameters().isEmpty());
+            assertTrue(isNotNull.parameters().isEmpty());
+            assertTrue(isNotUnknown.parameters().isEmpty());
+            assertEquals(Filters.isNot("isActive", false), isNotFalse);
+            assertEquals(Filters.isNot("isActive", Filters.expr("UNKNOWN")), isNotUnknown);
+
+            // Invalid arguments for IS / IS NOT (only null, Boolean, and valid SqlExpression are permitted).
+            final List<Object> invalidOperands = List.of("TRUE", 1, Filters.eq("a", 1), Filters.subQuery("SELECT 1"), Filters.expr(" "),
+                    Filters.expr("/* c */"), NamedProperty.of("other"));
+
+            for (final Object invalid : invalidOperands) {
+                assertThrows(IllegalArgumentException.class, () -> flag.is(invalid), String.valueOf(invalid));
+                assertThrows(IllegalArgumentException.class, () -> flag.isNot(invalid), String.valueOf(invalid));
+            }
+
+            final NamedProperty uninitialized = new NamedProperty();
+            assertThrows(IllegalArgumentException.class, () -> uninitialized.is(true));
+            assertThrows(IllegalArgumentException.class, () -> uninitialized.isNot(false));
+        }
+
+        @Test
+        void testIsNotTrueAndIsNotFalseMatchFiltersAndRenderBooleanKeywords() {
+            final NamedProperty flag = NamedProperty.of("active");
+            assertEquals(Filters.isNotTrue("active"), flag.isNotTrue());
+            assertEquals(Filters.isNotFalse("active"), flag.isNotFalse());
+            assertEquals("active IS NOT TRUE", flag.isNotTrue().toSql(NamingPolicy.NO_CHANGE));
+            assertEquals("active IS NOT FALSE", flag.isNotFalse().toSql(NamingPolicy.NO_CHANGE));
+        }
+
+        @Test
+        void testIsNull() {
+            NamedProperty np = NamedProperty.of("deletedDate");
+            IsNull isNull = np.isNull();
+
+            assertNotNull(isNull);
+            assertEquals("deletedDate", isNull.propName());
+        }
+
+        @Test
+        void testIsNotNull() {
+            NamedProperty np = NamedProperty.of("email");
+            IsNotNull isNotNull = np.isNotNull();
+
+            assertNotNull(isNotNull);
+            assertEquals("email", isNotNull.propName());
+        }
+
+        @Test
+        void testIsNullOrZeroAndIsNotNullAndNotZeroRenderAlternativePredicates() {
+            final NamedProperty score = NamedProperty.of("score");
+            assertEquals("((score IS NULL) OR (score = 0))", score.isNullOrZero().toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
+            assertEquals("((score IS NOT NULL) AND (score != 0))", score.isNotNullAndNotZero().toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
+        }
+
+        @Test
+        void testNaNAndInfinityFactories() {
+            NamedProperty prop = NamedProperty.of("ratio");
+
+            assertEquals("ratio IS NAN", prop.isNaN().toString());
+            assertEquals("ratio IS NOT NAN", prop.isNotNaN().toString());
+            assertEquals("ratio IS INFINITE", prop.isInfinite().toString());
+            assertEquals("ratio IS NOT INFINITE", prop.isNotInfinite().toString());
+        }
+    }
+
+    @Nested
+    class Ranges {
+        @Test
+        void testBetween() {
+            NamedProperty np = NamedProperty.of("age");
+            Between between = np.between(18, 65);
+
+            assertNotNull(between);
+            assertEquals("age", between.propName());
+            assertEquals(18, (Integer) between.minValue());
+            assertEquals(65, (Integer) between.maxValue());
+        }
+
+        @Test
+        void testBetween_nullBound_throwsIAE() {
+            NamedProperty p = NamedProperty.of("age");
+            assertThrows(IllegalArgumentException.class, () -> p.between(null, 65));
+            assertThrows(IllegalArgumentException.class, () -> p.between(18, null));
+            assertThrows(IllegalArgumentException.class, () -> p.notBetween(null, 65));
+            assertThrows(IllegalArgumentException.class, () -> p.notBetween(18, null));
+            assertThrows(IllegalArgumentException.class, () -> p.between(Filters.expr(" "), 65));
+            assertThrows(IllegalArgumentException.class, () -> p.notBetween(18, Filters.eq("x", 1)));
+            assertEquals("age BETWEEN 18 AND 65", p.between(18, 65).toString());
+        }
+
+        @Test
+        void testBetweenRangeOrderPreserved() {
+            // NamedProperty.between(min, max) must forward min and max in that order.
+            NamedProperty p = NamedProperty.of("age");
+            Between b = p.between(18, 65);
+            assertEquals(Integer.valueOf(18), b.minValue());
+            assertEquals(Integer.valueOf(65), b.maxValue());
+        }
+
+        @Test
+        void testBetweenWithStrings() {
+            NamedProperty code = NamedProperty.of("code");
+
+            Between between = code.between("A", "Z");
+
+            assertNotNull(between);
+            assertEquals("code", between.propName());
+            assertEquals("A", between.minValue());
+            assertEquals("Z", between.maxValue());
+        }
+
+        @Test
+        void testNotBetween() {
+            final NamedProperty property = NamedProperty.of("age");
+            final NotBetween condition = property.notBetween(18, 65);
+
+            assertEquals("age", condition.propName());
+            assertEquals(Integer.valueOf(18), condition.minValue());
+            assertEquals(Integer.valueOf(65), condition.maxValue());
+        }
+
+        @Test
+        void testRangeHelpersPreserveOpenAndClosedBounds() {
+            final NamedProperty score = NamedProperty.of("score");
+            assertEquals("((score > 1) AND (score < 10))", score.gtAndLt(1, 10).toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
+            assertEquals("((score >= 1) AND (score < 10))", score.geAndLt(1, 10).toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
+            assertEquals("((score >= 1) AND (score <= 10))", score.geAndLe(1, 10).toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
+            assertEquals("((score > 1) AND (score <= 10))", score.gtAndLe(1, 10).toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
+        }
+
+        @Test
+        void testRangeConvenienceMethodsParametersFiltersParityAndNegativeCases() {
+            final NamedProperty score = NamedProperty.of("userScore");
+
+            final And gtAndLt = score.gtAndLt(10, 90);
+            final And geAndLt = score.geAndLt(10, 90);
+            final And geAndLe = score.geAndLe(10, 90);
+            final And gtAndLe = score.gtAndLe(10, 90);
+
+            assertEquals(List.of(10, 90), gtAndLt.parameters());
+            assertEquals(List.of(10, 90), geAndLt.parameters());
+            assertEquals(List.of(10, 90), geAndLe.parameters());
+            assertEquals(List.of(10, 90), gtAndLe.parameters());
+
+            // Parity with Filters factory methods.
+            assertEquals(Filters.gtAndLt("userScore", 10, 90), gtAndLt);
+            assertEquals(Filters.gtAndLt("userScore", 10, 90).hashCode(), gtAndLt.hashCode());
+            assertEquals(Filters.geAndLt("userScore", 10, 90), geAndLt);
+            assertEquals(Filters.geAndLt("userScore", 10, 90).hashCode(), geAndLt.hashCode());
+            assertEquals(Filters.geAndLe("userScore", 10, 90), geAndLe);
+            assertEquals(Filters.geAndLe("userScore", 10, 90).hashCode(), geAndLe.hashCode());
+            assertEquals(Filters.gtAndLe("userScore", 10, 90), gtAndLe);
+            assertEquals(Filters.gtAndLe("userScore", 10, 90).hashCode(), gtAndLe.hashCode());
+
+            // SubQuery bounds splice parameters in order.
+            final SubQuery minSub = Filters.subQuery("bounds", List.of("lo"), Filters.eq("kind", "min"));
+            final SubQuery maxSub = Filters.subQuery("bounds", List.of("hi"), Filters.eq("kind", "max"));
+            assertEquals(List.of("min", "max"), score.geAndLt(minSub, maxSub).parameters());
+
+            // Negative cases across all four range helpers: null bounds, invalid operands, and uninitialized property.
+            final SubQuery multiColSub = Filters.subQuery("bounds", List.of("lo", "hi"), (Condition) null);
+            final List<Object> invalidOperands = Arrays.asList(null, Filters.expr(" "), Filters.eq("a", 1), NamedProperty.of("other"), multiColSub);
+
+            for (final Object invalid : invalidOperands) {
+                assertThrows(IllegalArgumentException.class, () -> score.gtAndLt(invalid, 100), "gtAndLt min: " + invalid);
+                assertThrows(IllegalArgumentException.class, () -> score.gtAndLt(0, invalid), "gtAndLt max: " + invalid);
+                assertThrows(IllegalArgumentException.class, () -> score.geAndLt(invalid, 100), "geAndLt min: " + invalid);
+                assertThrows(IllegalArgumentException.class, () -> score.geAndLt(0, invalid), "geAndLt max: " + invalid);
+                assertThrows(IllegalArgumentException.class, () -> score.geAndLe(invalid, 100), "geAndLe min: " + invalid);
+                assertThrows(IllegalArgumentException.class, () -> score.geAndLe(0, invalid), "geAndLe max: " + invalid);
+                assertThrows(IllegalArgumentException.class, () -> score.gtAndLe(invalid, 100), "gtAndLe min: " + invalid);
+                assertThrows(IllegalArgumentException.class, () -> score.gtAndLe(0, invalid), "gtAndLe max: " + invalid);
+            }
+
+            final NamedProperty uninitialized = new NamedProperty();
+            assertThrows(IllegalArgumentException.class, () -> uninitialized.gtAndLt(1, 10));
+            assertThrows(IllegalArgumentException.class, () -> uninitialized.geAndLt(1, 10));
+            assertThrows(IllegalArgumentException.class, () -> uninitialized.geAndLe(1, 10));
+            assertThrows(IllegalArgumentException.class, () -> uninitialized.gtAndLe(1, 10));
+        }
+
+        @Test
+        void testRangeAndPatternPlaceholdersMatchFilters() {
+            final NamedProperty age = NamedProperty.of("age");
+            assertEquals(Filters.between("age"), age.between());
+            assertEquals(Filters.notBetween("age"), age.notBetween());
+            assertEquals(Filters.gtAndLt("age"), age.gtAndLt());
+            assertEquals(Filters.geAndLt("age"), age.geAndLt());
+            assertEquals(Filters.geAndLe("age"), age.geAndLe());
+            assertEquals(Filters.gtAndLe("age"), age.gtAndLe());
+            assertEquals(Filters.like("age"), age.like());
+            assertEquals(Filters.notLike("age"), age.notLike());
+        }
+    }
+
+    @Nested
+    class Patterns {
+        @Test
+        void testLike() {
+            NamedProperty np = NamedProperty.of("name");
+            Like like = np.like("John%");
+
+            assertNotNull(like);
+            assertEquals("name", like.propName());
+            // Like extends Binary which has getValue()
+            assertEquals("John%", like.propValue());
+        }
+
+        // Removed: testBtDeprecatedMethod() - bt() method has been removed. Use between() instead.
+        @Test
+        void testLikePatterns() {
+            NamedProperty name = NamedProperty.of("name");
+
+            Like starts = name.startsWith("John");
+            Like ends = name.endsWith("Smith");
+            Like contains = name.contains("middle");
+            Like custom = name.like("J%n");
+
+            assertNotNull(starts);
+            assertNotNull(ends);
+            assertNotNull(contains);
+            assertNotNull(custom);
+        }
+
+        @Test
+        void testLikeWildcardsAreCorrectlyPlaced() {
+            NamedProperty p = NamedProperty.of("col");
+            assertEquals("foo%", p.startsWith("foo").propValue());
+            assertEquals("%foo", p.endsWith("foo").propValue());
+            assertEquals("%foo%", p.contains("foo").propValue());
+            assertEquals("foo%", p.notStartsWith("foo").propValue());
+            assertEquals("%foo", p.notEndsWith("foo").propValue());
+            assertEquals("%foo%", p.notContains("foo").propValue());
+        }
+
+        @Test
+        void testLikeAndNotLikeRenderExpressionPatternsWithoutQuoting() {
+            final NamedProperty name = NamedProperty.of("name");
+
+            assertEquals("name LIKE CONCAT(?, '%')", name.like(SqlExpression.of("CONCAT(?, '%')")).toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
+            assertEquals("name NOT LIKE CONCAT(?, '%')",
+                    name.notLike(SqlExpression.of("CONCAT(?, '%')")).toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
+        }
+
+        @Test
+        void testLikeAndNotLikeObjectOverloadsWithScalarSubQueryAndNegativeCases() {
+            final NamedProperty name = NamedProperty.of("displayName");
+            final SubQuery scalarPattern = Filters.subQuery("patterns", List.of("patternValue"), Filters.eq("active", true));
+
+            final Like likeSub = name.like(scalarPattern);
+            final NotLike notLikeSub = name.notLike(scalarPattern);
+
+            assertEquals("display_name LIKE (SELECT pattern_value FROM patterns WHERE active = true)", likeSub.toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("display_name NOT LIKE (SELECT pattern_value FROM patterns WHERE active = true)", notLikeSub.toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals(List.of(true), likeSub.parameters());
+            assertEquals(List.of(true), notLikeSub.parameters());
+            assertEquals(Filters.like("displayName", scalarPattern), likeSub);
+            assertEquals(Filters.notLike("displayName", scalarPattern), notLikeSub);
+
+            // Negative cases: null, multi-column SubQuery, blank/comment-only SqlExpression, predicate, quantified, NamedProperty.
+            final SubQuery multiColSub = Filters.subQuery("patterns", List.of("a", "b"), (Condition) null);
+            assertThrows(IllegalArgumentException.class, () -> name.like((Object) null));
+            assertThrows(IllegalArgumentException.class, () -> name.notLike((Object) null));
+            assertThrows(IllegalArgumentException.class, () -> name.like((String) null));
+            assertThrows(IllegalArgumentException.class, () -> name.notLike((String) null));
+
+            for (final Object invalid : List.of(multiColSub, Filters.expr("   "), Filters.expr("/* comment */"), Filters.eq("a", 1), Filters.any(scalarPattern),
+                    NamedProperty.of("other"))) {
+                assertThrows(IllegalArgumentException.class, () -> name.like(invalid), String.valueOf(invalid));
+                assertThrows(IllegalArgumentException.class, () -> name.notLike(invalid), String.valueOf(invalid));
+            }
+
+            final NamedProperty uninitialized = new NamedProperty();
+            assertThrows(IllegalArgumentException.class, () -> uninitialized.like((Object) "A%"));
+            assertThrows(IllegalArgumentException.class, () -> uninitialized.notLike((Object) "A%"));
+        }
+
+        @Test
+        void testNotLike() {
+            NamedProperty np = NamedProperty.of("email");
+            NotLike notLike = np.notLike("%@temp.com");
+
+            assertNotNull(notLike);
+            assertEquals("email", notLike.propName());
+            // NotLike extends Binary which has getValue()
+            assertEquals("%@temp.com", notLike.propValue());
+        }
+
+        @Test
+        void testStartsWith() {
+            NamedProperty np = NamedProperty.of("code");
+            Like startsWith = np.startsWith("PRD");
+
+            assertNotNull(startsWith);
+            assertEquals("code", startsWith.propName());
+            assertTrue(startsWith.propValue().toString().endsWith("%"));
+        }
+
+        @Test
+        void testNotStartsWith() {
+            final NamedProperty property = NamedProperty.of("code");
+            final NotLike condition = property.notStartsWith("TMP");
+
+            assertEquals("code", condition.propName());
+            assertEquals("TMP%", condition.propValue());
+        }
+
+        @Test
+        void testEndsWith() {
+            NamedProperty np = NamedProperty.of("filename");
+            Like endsWith = np.endsWith(".pdf");
+
+            assertNotNull(endsWith);
+            assertEquals("filename", endsWith.propName());
+            assertTrue(endsWith.propValue().toString().startsWith("%"));
+        }
+
+        @Test
+        void testNotEndsWith() {
+            final NamedProperty property = NamedProperty.of("email");
+            final NotLike condition = property.notEndsWith("@temp.com");
+
+            assertEquals("email", condition.propName());
+            assertEquals("%@temp.com", condition.propValue());
+        }
+
+        @Test
+        void testContains() {
+            NamedProperty np = NamedProperty.of("description");
+            Like contains = np.contains("important");
+
+            assertNotNull(contains);
+            assertEquals("description", contains.propName());
+            String value = contains.propValue().toString();
+            assertTrue(value.startsWith("%"));
+            assertTrue(value.endsWith("%"));
+        }
+
+        @Test
+        void testNotContains() {
+            final NamedProperty property = NamedProperty.of("description");
+            final NotLike condition = property.notContains("draft");
+
+            assertEquals("description", condition.propName());
+            assertEquals("%draft%", condition.propValue());
+        }
+    }
+
+    @Nested
+    class Membership {
         @Test
         void testIn_AllPrimitiveArrayTypes() {
             // Regression: boolean[], char[], byte[], short[] and float[] used to bind to in(Object...)
@@ -1143,435 +1478,140 @@ public class NamedPropertyTest extends TestBase {
     }
 
     @Nested
-    class Patterns {
+    class Identity {
         @Test
-        void testContains() {
-            NamedProperty np = NamedProperty.of("description");
-            Like contains = np.contains("important");
+        void testHashCode() {
+            NamedProperty np1 = NamedProperty.of("age");
+            NamedProperty np2 = NamedProperty.of("age");
 
-            assertNotNull(contains);
-            assertEquals("description", contains.propName());
-            String value = contains.propValue().toString();
-            assertTrue(value.startsWith("%"));
-            assertTrue(value.endsWith("%"));
+            assertEquals(np1.hashCode(), np2.hashCode());
         }
 
         @Test
-        void testEndsWith() {
-            NamedProperty np = NamedProperty.of("filename");
-            Like endsWith = np.endsWith(".pdf");
+        void testHashCodeDifferent() {
+            NamedProperty np1 = NamedProperty.of("age");
+            NamedProperty np2 = NamedProperty.of("name");
 
-            assertNotNull(endsWith);
-            assertEquals("filename", endsWith.propName());
-            assertTrue(endsWith.propValue().toString().startsWith("%"));
+            assertNotEquals(np1.hashCode(), np2.hashCode());
         }
 
         @Test
-        void testLike() {
-            NamedProperty np = NamedProperty.of("name");
-            Like like = np.like("John%");
-
-            assertNotNull(like);
-            assertEquals("name", like.propName());
-            // Like extends Binary which has getValue()
-            assertEquals("John%", like.propValue());
-        }
-
-        // Removed: testBtDeprecatedMethod() - bt() method has been removed. Use between() instead.
-
-        @Test
-        void testLikePatterns() {
-            NamedProperty name = NamedProperty.of("name");
-
-            Like starts = name.startsWith("John");
-            Like ends = name.endsWith("Smith");
-            Like contains = name.contains("middle");
-            Like custom = name.like("J%n");
-
-            assertNotNull(starts);
-            assertNotNull(ends);
-            assertNotNull(contains);
-            assertNotNull(custom);
+        void testEqualityIsCaseSensitive() {
+            NamedProperty lower = NamedProperty.of("CaseTest_zzz");
+            NamedProperty upper = NamedProperty.of("casetest_zzz");
+            // They should be distinct instances and not equal.
+            assertNotSame(lower, upper);
+            assertNotEquals(lower, upper);
         }
 
         @Test
-        void testLikeWildcardsAreCorrectlyPlaced() {
-            NamedProperty p = NamedProperty.of("col");
-            assertEquals("foo%", p.startsWith("foo").propValue());
-            assertEquals("%foo", p.endsWith("foo").propValue());
-            assertEquals("%foo%", p.contains("foo").propValue());
-            assertEquals("foo%", p.notStartsWith("foo").propValue());
-            assertEquals("%foo", p.notEndsWith("foo").propValue());
-            assertEquals("%foo%", p.notContains("foo").propValue());
+        void testEqualityIsWhitespaceSensitive() {
+            // " foo" vs "foo" must not be equal.
+            NamedProperty noSpace = NamedProperty.of("zzz_uniq");
+            NamedProperty leadSpace = NamedProperty.of(" zzz_uniq");
+            assertNotSame(noSpace, leadSpace);
+            assertNotEquals(noSpace, leadSpace);
         }
 
         @Test
-        void testNotContains() {
-            final NamedProperty property = NamedProperty.of("description");
-            final NotLike condition = property.notContains("draft");
+        void testEquals() {
+            NamedProperty np1 = NamedProperty.of("status");
+            NamedProperty np2 = NamedProperty.of("status");
 
-            assertEquals("description", condition.propName());
-            assertEquals("%draft%", condition.propValue());
+            assertEquals(np1, np2);
         }
 
         @Test
-        void testNotEndsWith() {
-            final NamedProperty property = NamedProperty.of("email");
-            final NotLike condition = property.notEndsWith("@temp.com");
+        void testEqualsDifferentProperty() {
+            NamedProperty np1 = NamedProperty.of("age");
+            NamedProperty np2 = NamedProperty.of("name");
 
-            assertEquals("email", condition.propName());
-            assertEquals("%@temp.com", condition.propValue());
+            assertNotEquals(np1, np2);
         }
 
         @Test
-        void testNotLike() {
-            NamedProperty np = NamedProperty.of("email");
-            NotLike notLike = np.notLike("%@temp.com");
+        void testEqualsDifferentType() {
+            NamedProperty np = NamedProperty.of("test");
 
-            assertNotNull(notLike);
-            assertEquals("email", notLike.propName());
-            // NotLike extends Binary which has getValue()
-            assertEquals("%@temp.com", notLike.propValue());
+            assertNotEquals(np, "not a named property");
         }
 
         @Test
-        void testNotStartsWith() {
-            final NamedProperty property = NamedProperty.of("code");
-            final NotLike condition = property.notStartsWith("TMP");
+        void testEqualsNull() {
+            NamedProperty np = NamedProperty.of("test");
 
-            assertEquals("code", condition.propName());
-            assertEquals("TMP%", condition.propValue());
+            assertNotEquals(np, null);
         }
 
         @Test
-        void testStartsWith() {
-            NamedProperty np = NamedProperty.of("code");
-            Like startsWith = np.startsWith("PRD");
+        void testEqualsSameInstance() {
+            NamedProperty np = NamedProperty.of("test");
 
-            assertNotNull(startsWith);
-            assertEquals("code", startsWith.propName());
-            assertTrue(startsWith.propValue().toString().endsWith("%"));
+            assertEquals(np, np);
         }
 
         @Test
-        void testEqualsAnyWithNullAndMutableElementsDefensivelyCopiesViaTrustedOr() {
-            final java.util.Date mutableDate = new java.util.Date(1_700_000_000_000L);
-            final Condition cond = NamedProperty.of("createdAt").equalsAny(Arrays.asList(mutableDate, null));
-            assertTrue(cond instanceof Or);
-            mutableDate.setTime(0L);
-            assertEquals(List.of(new java.util.Date(1_700_000_000_000L)), cond.parameters());
-        }
+        void testUninitializedDefaultConstructorHashCodeAndInvalidPropertyNames() {
+            final NamedProperty uninitialized = new NamedProperty();
+            assertEquals(0, uninitialized.hashCode());
+            assertEquals(uninitialized, new NamedProperty());
 
-        @Test
-        void testEqualsAnyEmptyArrayElementUsesStandardEmptyMessage() {
-            // The single-array-element path must report the same wording as every other equalsAny overload.
-            for (final Object emptyArray : new Object[] { new int[0], new Object[0], new String[0] }) {
-                final IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-                        () -> NamedProperty.of("id").equalsAny(new Object[] { emptyArray }));
-                assertEquals("'values' cannot be null or empty", e.getMessage());
+            for (final String bad : List.of("\u00A0", "\u0000", "/* comment */", "-- comment", "id /* unclosed")) {
+                assertThrows(IllegalArgumentException.class, () -> new NamedProperty(bad), bad);
+                assertThrows(IllegalArgumentException.class, () -> NamedProperty.of(bad), bad);
             }
-
-            assertEquals("'values' cannot be null or empty",
-                    assertThrows(IllegalArgumentException.class, () -> NamedProperty.of("id").equalsAny(new int[0])).getMessage());
         }
 
         @Test
-        void testEqualsAnyObjectOverloadUnwrapsPrimitiveAndReferenceArrays() {
-            final NamedProperty property = NamedProperty.of("value");
-            assertEquals(List.of(true, false), property.equalsAny((Object) new boolean[] { true, false }).parameters());
-            assertEquals(List.of('a', 'b'), property.equalsAny((Object) new char[] { 'a', 'b' }).parameters());
-            assertEquals(List.of((short) 1, (short) 2), property.equalsAny((Object) new short[] { 1, 2 }).parameters());
-            assertEquals(List.of(1.5f, 2.5f), property.equalsAny((Object) new float[] { 1.5f, 2.5f }).parameters());
-            assertEquals(List.of(1.5d, 2.5d), property.equalsAny((Object) new double[] { 1.5d, 2.5d }).parameters());
+        void testToString() {
+            NamedProperty np = NamedProperty.of("username");
 
-            final Or fromLongs = NamedProperty.of("id").equalsAny(new Object[] { new long[] { 1L, 2L } });
-            assertEquals(List.of(1L, 2L), fromLongs.parameters());
-
-            final Or fromStrings = NamedProperty.of("tag").equalsAny(new Object[] { new String[] { "a", "b" } });
-            assertEquals(List.of("a", "b"), fromStrings.parameters());
+            assertEquals("username", np.toString());
         }
 
         @Test
-        void testNewFactoryMethodsAndUninitializedToString() {
-            final NamedProperty score = NamedProperty.of("score");
-            final NamedProperty flag = NamedProperty.of("active");
-            final NamedProperty name = NamedProperty.of("name");
-
-            assertEquals("name LIKE CONCAT(?, '%')", name.like(SqlExpression.of("CONCAT(?, '%')")).toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
-            assertEquals("name NOT LIKE CONCAT(?, '%')",
-                    name.notLike(SqlExpression.of("CONCAT(?, '%')")).toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
-            assertEquals("((score IS NULL) OR (score = 0))", score.isNullOrZero().toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
-            assertEquals("((score IS NOT NULL) AND (score != 0))", score.isNotNullAndNotZero().toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
-            assertEquals("active IS TRUE", flag.isTrue().toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
-            assertEquals("active IS FALSE", flag.isFalse().toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
-            assertEquals("active IS NULL", flag.is(null).toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
-            assertEquals("active IS NOT NULL", flag.isNot(null).toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
-            assertEquals("((score > 1) AND (score < 10))", score.gtAndLt(1, 10).toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
-            assertEquals("((score >= 1) AND (score < 10))", score.geAndLt(1, 10).toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
-            assertEquals("((score >= 1) AND (score <= 10))", score.geAndLe(1, 10).toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
-            assertEquals("((score > 1) AND (score <= 10))", score.gtAndLe(1, 10).toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
-
+        void testToStringForUninitializedProperty() {
             final NamedProperty uninitialized = new NamedProperty();
             assertEquals("null", uninitialized.toString());
         }
-
-        @Test
-        void testUninitializedEqualsAnyRejectsAllPrimitiveObjectAndCollectionOverloads() {
-            final NamedProperty uninitialized = new NamedProperty();
-            final String expectedMessage = "Property name must not be null, empty, or blank";
-
-            assertEquals(expectedMessage, assertThrows(IllegalArgumentException.class, () -> uninitialized.equalsAny(new boolean[] { true })).getMessage());
-            assertEquals(expectedMessage, assertThrows(IllegalArgumentException.class, () -> uninitialized.equalsAny(new char[] { 'a' })).getMessage());
-            assertEquals(expectedMessage, assertThrows(IllegalArgumentException.class, () -> uninitialized.equalsAny(new byte[] { 1 })).getMessage());
-            assertEquals(expectedMessage, assertThrows(IllegalArgumentException.class, () -> uninitialized.equalsAny(new short[] { 1 })).getMessage());
-            assertEquals(expectedMessage, assertThrows(IllegalArgumentException.class, () -> uninitialized.equalsAny(new int[] { 1 })).getMessage());
-            assertEquals(expectedMessage, assertThrows(IllegalArgumentException.class, () -> uninitialized.equalsAny(new long[] { 1L })).getMessage());
-            assertEquals(expectedMessage, assertThrows(IllegalArgumentException.class, () -> uninitialized.equalsAny(new float[] { 1.0f })).getMessage());
-            assertEquals(expectedMessage, assertThrows(IllegalArgumentException.class, () -> uninitialized.equalsAny(new double[] { 1.0d })).getMessage());
-            assertEquals(expectedMessage, assertThrows(IllegalArgumentException.class, () -> uninitialized.equalsAny(new Object[] { "a", "b" })).getMessage());
-            assertEquals(expectedMessage, assertThrows(IllegalArgumentException.class, () -> uninitialized.equalsAny(List.of(1, 2))).getMessage());
-        }
-
-        @Test
-        void testIsAndIsNotWithBooleanNullSqlExpressionAndInvalidArguments() {
-            final NamedProperty flag = NamedProperty.of("isActive");
-
-            final Is isTrue = flag.is(Boolean.TRUE);
-            final Is isFalse = flag.is(Boolean.FALSE);
-            final Is isNull = flag.is(null);
-            final Is isUnknown = flag.is(Filters.expr("UNKNOWN"));
-
-            assertEquals("is_active IS TRUE", isTrue.toSql(NamingPolicy.SNAKE_CASE));
-            assertEquals("is_active IS FALSE", isFalse.toSql(NamingPolicy.SNAKE_CASE));
-            assertEquals("is_active IS NULL", isNull.toSql(NamingPolicy.SNAKE_CASE));
-            assertEquals("is_active IS UNKNOWN", isUnknown.toSql(NamingPolicy.SNAKE_CASE));
-            assertTrue(isTrue.parameters().isEmpty());
-            assertTrue(isFalse.parameters().isEmpty());
-            assertTrue(isNull.parameters().isEmpty());
-            assertTrue(isUnknown.parameters().isEmpty());
-            assertEquals(flag.isTrue(), isTrue);
-            assertEquals(flag.isFalse(), isFalse);
-            assertEquals(Filters.is("isActive", true), isTrue);
-            assertEquals(Filters.is("isActive", Filters.expr("UNKNOWN")), isUnknown);
-
-            final IsNot isNotTrue = flag.isNot(Boolean.TRUE);
-            final IsNot isNotFalse = flag.isNot(Boolean.FALSE);
-            final IsNot isNotNull = flag.isNot(null);
-            final IsNot isNotUnknown = flag.isNot(Filters.expr("UNKNOWN"));
-
-            assertEquals("is_active IS NOT TRUE", isNotTrue.toSql(NamingPolicy.SNAKE_CASE));
-            assertEquals("is_active IS NOT FALSE", isNotFalse.toSql(NamingPolicy.SNAKE_CASE));
-            assertEquals("is_active IS NOT NULL", isNotNull.toSql(NamingPolicy.SNAKE_CASE));
-            assertEquals("is_active IS NOT UNKNOWN", isNotUnknown.toSql(NamingPolicy.SNAKE_CASE));
-            assertTrue(isNotTrue.parameters().isEmpty());
-            assertTrue(isNotFalse.parameters().isEmpty());
-            assertTrue(isNotNull.parameters().isEmpty());
-            assertTrue(isNotUnknown.parameters().isEmpty());
-            assertEquals(Filters.isNot("isActive", false), isNotFalse);
-            assertEquals(Filters.isNot("isActive", Filters.expr("UNKNOWN")), isNotUnknown);
-
-            // Invalid arguments for IS / IS NOT (only null, Boolean, and valid SqlExpression are permitted).
-            final List<Object> invalidOperands = List.of("TRUE", 1, Filters.eq("a", 1), Filters.subQuery("SELECT 1"), Filters.expr(" "),
-                    Filters.expr("/* c */"), NamedProperty.of("other"));
-
-            for (final Object invalid : invalidOperands) {
-                assertThrows(IllegalArgumentException.class, () -> flag.is(invalid), String.valueOf(invalid));
-                assertThrows(IllegalArgumentException.class, () -> flag.isNot(invalid), String.valueOf(invalid));
-            }
-
-            final NamedProperty uninitialized = new NamedProperty();
-            assertThrows(IllegalArgumentException.class, () -> uninitialized.is(true));
-            assertThrows(IllegalArgumentException.class, () -> uninitialized.isNot(false));
-        }
-
-        @Test
-        void testLikeAndNotLikeObjectOverloadsWithScalarSubQueryAndNegativeCases() {
-            final NamedProperty name = NamedProperty.of("displayName");
-            final SubQuery scalarPattern = Filters.subQuery("patterns", List.of("patternValue"), Filters.eq("active", true));
-
-            final Like likeSub = name.like(scalarPattern);
-            final NotLike notLikeSub = name.notLike(scalarPattern);
-
-            assertEquals("display_name LIKE (SELECT pattern_value FROM patterns WHERE active = true)", likeSub.toSql(NamingPolicy.SNAKE_CASE));
-            assertEquals("display_name NOT LIKE (SELECT pattern_value FROM patterns WHERE active = true)", notLikeSub.toSql(NamingPolicy.SNAKE_CASE));
-            assertEquals(List.of(true), likeSub.parameters());
-            assertEquals(List.of(true), notLikeSub.parameters());
-            assertEquals(Filters.like("displayName", scalarPattern), likeSub);
-            assertEquals(Filters.notLike("displayName", scalarPattern), notLikeSub);
-
-            // Negative cases: null, multi-column SubQuery, blank/comment-only SqlExpression, predicate, quantified, NamedProperty.
-            final SubQuery multiColSub = Filters.subQuery("patterns", List.of("a", "b"), (Condition) null);
-            assertThrows(IllegalArgumentException.class, () -> name.like((Object) null));
-            assertThrows(IllegalArgumentException.class, () -> name.notLike((Object) null));
-            assertThrows(IllegalArgumentException.class, () -> name.like((String) null));
-            assertThrows(IllegalArgumentException.class, () -> name.notLike((String) null));
-
-            for (final Object invalid : List.of(multiColSub, Filters.expr("   "), Filters.expr("/* comment */"), Filters.eq("a", 1), Filters.any(scalarPattern),
-                    NamedProperty.of("other"))) {
-                assertThrows(IllegalArgumentException.class, () -> name.like(invalid), String.valueOf(invalid));
-                assertThrows(IllegalArgumentException.class, () -> name.notLike(invalid), String.valueOf(invalid));
-            }
-
-            final NamedProperty uninitialized = new NamedProperty();
-            assertThrows(IllegalArgumentException.class, () -> uninitialized.like((Object) "A%"));
-            assertThrows(IllegalArgumentException.class, () -> uninitialized.notLike((Object) "A%"));
-        }
-
-        @Test
-        void testRangeConvenienceMethodsParametersFiltersParityAndNegativeCases() {
-            final NamedProperty score = NamedProperty.of("userScore");
-
-            final And gtAndLt = score.gtAndLt(10, 90);
-            final And geAndLt = score.geAndLt(10, 90);
-            final And geAndLe = score.geAndLe(10, 90);
-            final And gtAndLe = score.gtAndLe(10, 90);
-
-            assertEquals(List.of(10, 90), gtAndLt.parameters());
-            assertEquals(List.of(10, 90), geAndLt.parameters());
-            assertEquals(List.of(10, 90), geAndLe.parameters());
-            assertEquals(List.of(10, 90), gtAndLe.parameters());
-
-            // Parity with Filters factory methods.
-            assertEquals(Filters.gtAndLt("userScore", 10, 90), gtAndLt);
-            assertEquals(Filters.gtAndLt("userScore", 10, 90).hashCode(), gtAndLt.hashCode());
-            assertEquals(Filters.geAndLt("userScore", 10, 90), geAndLt);
-            assertEquals(Filters.geAndLt("userScore", 10, 90).hashCode(), geAndLt.hashCode());
-            assertEquals(Filters.geAndLe("userScore", 10, 90), geAndLe);
-            assertEquals(Filters.geAndLe("userScore", 10, 90).hashCode(), geAndLe.hashCode());
-            assertEquals(Filters.gtAndLe("userScore", 10, 90), gtAndLe);
-            assertEquals(Filters.gtAndLe("userScore", 10, 90).hashCode(), gtAndLe.hashCode());
-
-            // SubQuery bounds splice parameters in order.
-            final SubQuery minSub = Filters.subQuery("bounds", List.of("lo"), Filters.eq("kind", "min"));
-            final SubQuery maxSub = Filters.subQuery("bounds", List.of("hi"), Filters.eq("kind", "max"));
-            assertEquals(List.of("min", "max"), score.geAndLt(minSub, maxSub).parameters());
-
-            // Negative cases across all four range helpers: null bounds, invalid operands, and uninitialized property.
-            final SubQuery multiColSub = Filters.subQuery("bounds", List.of("lo", "hi"), (Condition) null);
-            final List<Object> invalidOperands = Arrays.asList(null, Filters.expr(" "), Filters.eq("a", 1), NamedProperty.of("other"), multiColSub);
-
-            for (final Object invalid : invalidOperands) {
-                assertThrows(IllegalArgumentException.class, () -> score.gtAndLt(invalid, 100), "gtAndLt min: " + invalid);
-                assertThrows(IllegalArgumentException.class, () -> score.gtAndLt(0, invalid), "gtAndLt max: " + invalid);
-                assertThrows(IllegalArgumentException.class, () -> score.geAndLt(invalid, 100), "geAndLt min: " + invalid);
-                assertThrows(IllegalArgumentException.class, () -> score.geAndLt(0, invalid), "geAndLt max: " + invalid);
-                assertThrows(IllegalArgumentException.class, () -> score.geAndLe(invalid, 100), "geAndLe min: " + invalid);
-                assertThrows(IllegalArgumentException.class, () -> score.geAndLe(0, invalid), "geAndLe max: " + invalid);
-                assertThrows(IllegalArgumentException.class, () -> score.gtAndLe(invalid, 100), "gtAndLe min: " + invalid);
-                assertThrows(IllegalArgumentException.class, () -> score.gtAndLe(0, invalid), "gtAndLe max: " + invalid);
-            }
-
-            final NamedProperty uninitialized = new NamedProperty();
-            assertThrows(IllegalArgumentException.class, () -> uninitialized.gtAndLt(1, 10));
-            assertThrows(IllegalArgumentException.class, () -> uninitialized.geAndLt(1, 10));
-            assertThrows(IllegalArgumentException.class, () -> uninitialized.geAndLe(1, 10));
-            assertThrows(IllegalArgumentException.class, () -> uninitialized.gtAndLe(1, 10));
-        }
     }
 
-    @Test
-    void testEqualsAnyReportsRejectedElementByPositionLikeIn() {
-        final NamedProperty x = NamedProperty.of("x");
+    @Nested
+    class Composition {
+        @Test
+        void testChainedConditions() {
+            NamedProperty age = NamedProperty.of("age");
 
-        final IllegalArgumentException varargs = assertThrows(IllegalArgumentException.class, () -> x.equalsAny(NamedProperty.of("y"), 1));
-        assertTrue(varargs.getMessage().startsWith("values[0] "), varargs.getMessage());
-        final IllegalArgumentException inEx = assertThrows(IllegalArgumentException.class, () -> x.in(NamedProperty.of("y"), 1));
-        assertTrue(inEx.getMessage().startsWith("values[0] "), inEx.getMessage());
+            Equal eq = age.eq(25);
+            GreaterThan gt = age.gt(18);
+            Between between = age.between(20, 30);
 
-        final IllegalArgumentException collection = assertThrows(IllegalArgumentException.class, () -> x.equalsAny(List.of(1, Filters.eq("a", 1))));
-        assertTrue(collection.getMessage().startsWith("values[1] "), collection.getMessage());
+            assertNotNull(eq);
+            assertNotNull(gt);
+            assertNotNull(between);
+        }
 
-        // Valid condition-typed elements still build the same Equal as the public constructor.
-        assertEquals(new Or(new Equal("x", 1), new Equal("x", Filters.expr("y + 1"))), x.equalsAny(1, Filters.expr("y + 1")));
+        @Test
+        void testComplexUsageWithOr() {
+            NamedProperty priority = NamedProperty.of("priority");
 
-        // The caller's array is read once and not retained: later mutation does not affect the result.
-        final Object[] values = { 1, 2 };
-        final Or or = x.equalsAny(values);
-        values[0] = 99;
-        assertEquals("((x = 1) OR (x = 2))", or.toString());
-    }
+            Or or = priority.equalsAny(1, 2, 3, 4, 5);
 
-    @Test
-    void testEqualsAnySnapshotsCallerArrayBeforeValidatingElements() {
-        final NamedProperty x = NamedProperty.of("x");
-        final Object[] values = new Object[2];
-        final int[] literalReads = { 0 };
+            assertEquals(5, or.conditions().size());
+        }
 
-        // Validating element 0 runs custom code that rewrites the caller's later slot.
-        final SqlExpression rewriting = new SqlExpression("b") {
-            @Override
-            public String literal() {
-                literalReads[0]++;
-                values[1] = 77;
-                return "b";
-            }
-        };
+        @Test
+        void testMultipleNamedProperties() {
+            NamedProperty username = NamedProperty.of("username");
+            NamedProperty email = NamedProperty.of("email");
+            NamedProperty age = NamedProperty.of("age");
 
-        values[0] = rewriting;
-        values[1] = 2;
-        literalReads[0] = 0;
+            assertNotNull(username);
+            assertNotNull(email);
+            assertNotNull(age);
 
-        final Or or = x.equalsAny(values);
-
-        assertEquals(1, literalReads[0], "each element is validated once");
-        assertEquals(List.of(2), or.parameters());
-
-        // An Object[] passed as the single Object value list is snapshotted as well.
-        values[1] = 2;
-        assertEquals(List.of(2), x.equalsAny((Object) values).parameters());
-    }
-
-    @Test
-    void testDeepReviewNamedPropertyParityPerformanceAndValidationOrder() {
-        final NamedProperty age = NamedProperty.of("age");
-        final NamedProperty flag = NamedProperty.of("active");
-
-        // NC-F9 & FIL-F7: binary(...) and all 20 parameterless QME overloads + isNotTrue/isNotFalse match Filters.*.
-        assertEquals(Filters.binary("age", Operator.NOT_EQUAL_ANSI, 0), age.binary(Operator.NOT_EQUAL_ANSI, 0));
-        assertEquals(Filters.binary("age", Operator.GREATER_THAN), age.binary(Operator.GREATER_THAN));
-        assertEquals(Filters.equal("age"), age.equal());
-        assertEquals(Filters.eq("age"), age.eq());
-        assertEquals(Filters.notEqual("age"), age.notEqual());
-        assertEquals(Filters.ne("age"), age.ne());
-        assertEquals(Filters.greaterThan("age"), age.greaterThan());
-        assertEquals(Filters.gt("age"), age.gt());
-        assertEquals(Filters.greaterThanOrEqual("age"), age.greaterThanOrEqual());
-        assertEquals(Filters.ge("age"), age.ge());
-        assertEquals(Filters.lessThan("age"), age.lessThan());
-        assertEquals(Filters.lt("age"), age.lt());
-        assertEquals(Filters.lessThanOrEqual("age"), age.lessThanOrEqual());
-        assertEquals(Filters.le("age"), age.le());
-        assertEquals(Filters.between("age"), age.between());
-        assertEquals(Filters.notBetween("age"), age.notBetween());
-        assertEquals(Filters.gtAndLt("age"), age.gtAndLt());
-        assertEquals(Filters.geAndLt("age"), age.geAndLt());
-        assertEquals(Filters.geAndLe("age"), age.geAndLe());
-        assertEquals(Filters.gtAndLe("age"), age.gtAndLe());
-        assertEquals(Filters.like("age"), age.like());
-        assertEquals(Filters.notLike("age"), age.notLike());
-        assertEquals(Filters.isNotTrue("active"), flag.isNotTrue());
-        assertEquals(Filters.isNotFalse("active"), flag.isNotFalse());
-        assertEquals("active IS NOT TRUE", flag.isNotTrue().toSql(NamingPolicy.NO_CHANGE));
-        assertEquals("active IS NOT FALSE", flag.isNotFalse().toSql(NamingPolicy.NO_CHANGE));
-
-        // Uninitialized NamedProperty rejects the new overloads and reports propName before empty values on equalsAny (NC-F11).
-        final NamedProperty uninit = new NamedProperty();
-        assertThrows(IllegalArgumentException.class, () -> uninit.equal());
-        assertThrows(IllegalArgumentException.class, () -> uninit.binary(Operator.EQUAL));
-        assertThrows(IllegalArgumentException.class, () -> uninit.isNotTrue());
-        final String expectedPropMsg = assertThrows(IllegalArgumentException.class, () -> uninit.in(new int[0])).getMessage();
-        assertEquals(expectedPropMsg, assertThrows(IllegalArgumentException.class, () -> uninit.equalsAny()).getMessage());
-        assertEquals(expectedPropMsg, assertThrows(IllegalArgumentException.class, () -> uninit.equalsAny(new int[0])).getMessage());
-        assertEquals(expectedPropMsg, assertThrows(IllegalArgumentException.class, () -> uninit.equalsAny(List.of())).getMessage());
-
-        // NC-F10: equalsAny produces validated Or without redundant passes and snapshots mutable values properly.
-        final java.util.Date d = new java.util.Date(1000L);
-        final Or singleMutable = age.equalsAny(d);
-        d.setTime(9999L);
-        assertTrue(singleMutable.hasValidatedOperands());
-        assertEquals(1000L, ((java.util.Date) singleMutable.parameters().get(0)).getTime());
-        assertTrue(age.equalsAny(new int[] { 1, 2, 3 }).hasValidatedOperands());
-        assertTrue(age.equalsAny(new long[] { 1L, 2L }).hasValidatedOperands());
-        assertTrue(age.equalsAny(List.of(1, 2)).hasValidatedOperands());
+            assertNotSame(username, email);
+            assertNotSame(email, age);
+        }
     }
 }

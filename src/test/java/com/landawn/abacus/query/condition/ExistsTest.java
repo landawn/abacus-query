@@ -18,36 +18,6 @@ import com.landawn.abacus.util.NamingPolicy;
 public class ExistsTest extends TestBase {
 
     @Test
-    void testComplexExistsScenarios() {
-        // Test customers with orders
-        SubQuery hasOrders = Filters.subQuery("orders", Arrays.asList("1"),
-                Filters.and(Filters.eq("orders.customer_id", "customers.id"), Filters.ge("order_date", "2023-01-01")));
-        Exists customersWithRecentOrders = Filters.exists(hasOrders);
-
-        assertNotNull(customersWithRecentOrders);
-        var params = customersWithRecentOrders.parameters();
-        assertTrue(params.contains("2023-01-01"));
-
-        // Test products with stock
-        SubQuery hasStock = Filters.subQuery("inventory", Arrays.asList("1"),
-                Filters.and(Filters.eq("inventory.product_id", "products.id"), Filters.gt("quantity", 0)));
-        Exists productsInStock = Filters.exists(hasStock);
-
-        assertNotNull(productsInStock);
-        params = productsInStock.parameters();
-        assertTrue(params.contains(0));
-    }
-
-    @Test
-    void testComplexSubQueryWithJoin() {
-        SubQuery subQuery = Filters.subQuery("SELECT 1 FROM order_items oi JOIN orders o ON oi.order_id = o.id WHERE o.status = 'active'");
-        Exists condition = new Exists(subQuery);
-        assertNotNull(condition);
-        String sql = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(sql.contains("JOIN"));
-    }
-
-    @Test
     void testConstructor() {
         SubQuery subQuery = Filters.subQuery("SELECT 1 FROM orders WHERE orders.customer_id = customers.id");
         Exists exists = Filters.exists(subQuery);
@@ -74,77 +44,9 @@ public class ExistsTest extends TestBase {
     }
 
     @Test
-    void testCorrelatedSubQuery() {
-        SubQuery subQuery = Filters.subQuery("SELECT 1 FROM orders o WHERE o.customer_id = customers.id");
-        Exists condition = new Exists(subQuery);
-        String sql = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(sql.contains("EXISTS"));
-        assertTrue(sql.contains("customer_id"));
-    }
-
-    @Test
-    void testEquals() {
-        SubQuery subQuery1 = Filters.subQuery("SELECT 1 FROM orders WHERE customer_id = 100");
-        SubQuery subQuery2 = Filters.subQuery("SELECT 1 FROM orders WHERE customer_id = 100");
-        SubQuery subQuery3 = Filters.subQuery("SELECT 1 FROM orders WHERE customer_id = 200");
-
-        Exists exists1 = Filters.exists(subQuery1);
-        Exists exists2 = Filters.exists(subQuery2);
-        Exists exists3 = Filters.exists(subQuery3);
-
-        assertEquals(exists1, exists1);
-        assertEquals(exists1, exists2);
-        assertNotEquals(exists1, exists3);
-        assertNotEquals(exists1, null);
-        assertNotEquals(exists1, "string");
-    }
-
-    @Test
-    void testEquals_DifferentClass() {
-        SubQuery subQuery = Filters.subQuery("SELECT 1 FROM orders");
-        Exists condition = new Exists(subQuery);
-        assertNotEquals(condition, "string");
-    }
-
-    @Test
-    void testEquals_DifferentSubQueries() {
-        SubQuery subQuery1 = Filters.subQuery("SELECT 1 FROM orders");
-        SubQuery subQuery2 = Filters.subQuery("SELECT 1 FROM products");
-        Exists cond1 = new Exists(subQuery1);
-        Exists cond2 = new Exists(subQuery2);
-        assertNotEquals(cond1, cond2);
-    }
-
-    @Test
-    void testEquals_EqualObjects() {
-        SubQuery subQuery1 = Filters.subQuery("SELECT id FROM users WHERE active = true");
-        SubQuery subQuery2 = Filters.subQuery("SELECT id FROM users WHERE active = true");
-        Exists cond1 = new Exists(subQuery1);
-        Exists cond2 = new Exists(subQuery2);
-        assertEquals(cond1, cond2);
-    }
-
-    @Test
-    void testEquals_Null() {
-        SubQuery subQuery = Filters.subQuery("SELECT 1 FROM orders");
-        Exists condition = new Exists(subQuery);
-        assertNotEquals(null, condition);
-    }
-
-    @Test
-    void testEquals_SameObject() {
-        SubQuery subQuery = Filters.subQuery("SELECT 1 FROM orders");
-        Exists condition = new Exists(subQuery);
-        assertEquals(condition, condition);
-    }
-
-    @Test
-    void testGetCondition() {
-        SubQuery subQuery = Filters.subQuery("SELECT id FROM users WHERE active = true");
-        Exists condition = new Exists(subQuery);
-        SubQuery retrieved = (SubQuery) condition.condition();
-        assertNotNull(retrieved);
-        assertEquals(subQuery, retrieved);
+    void testNullSubQueryMessageNamesSubQuery() {
+        final IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> new Exists(null));
+        assertTrue(e.getMessage().contains("subQuery"), e.getMessage());
     }
 
     @Test
@@ -152,24 +54,6 @@ public class ExistsTest extends TestBase {
         SubQuery subQuery = Filters.subQuery("SELECT 1 FROM products");
         Exists condition = new Exists(subQuery);
         assertEquals(Operator.EXISTS, condition.operator());
-    }
-
-    @Test
-    void testHashCode() {
-        SubQuery subQuery1 = Filters.subQuery("SELECT 1 FROM orders");
-        SubQuery subQuery2 = Filters.subQuery("SELECT 1 FROM orders");
-        Exists cond1 = new Exists(subQuery1);
-        Exists cond2 = new Exists(subQuery2);
-        assertEquals(cond1.hashCode(), cond2.hashCode());
-    }
-
-    @Test
-    void testHashCode_DifferentSubQueries() {
-        SubQuery subQuery1 = Filters.subQuery("SELECT 1 FROM orders");
-        SubQuery subQuery2 = Filters.subQuery("SELECT 1 FROM products");
-        Exists cond1 = new Exists(subQuery1);
-        Exists cond2 = new Exists(subQuery2);
-        assertNotEquals(cond1.hashCode(), cond2.hashCode());
     }
 
     @Test
@@ -181,18 +65,12 @@ public class ExistsTest extends TestBase {
     }
 
     @Test
-    void testNotExists() {
-        SubQuery subQuery = Filters.subQuery("SELECT 1 FROM blocked_users WHERE id = users.id");
-        NotExists notExists = Filters.notExists(subQuery);
-
-        assertNotNull(notExists);
-        assertEquals(Operator.NOT_EXISTS, notExists.operator());
-    }
-
-    @Test
-    void testNullSubQueryMessageNamesSubQuery() {
-        final IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> new Exists(null));
-        assertTrue(e.getMessage().contains("subQuery"), e.getMessage());
+    void testGetCondition() {
+        SubQuery subQuery = Filters.subQuery("SELECT id FROM users WHERE active = true");
+        Exists condition = new Exists(subQuery);
+        SubQuery retrieved = (SubQuery) condition.condition();
+        assertNotNull(retrieved);
+        assertEquals(subQuery, retrieved);
     }
 
     @Test
@@ -224,6 +102,45 @@ public class ExistsTest extends TestBase {
         assertNotNull(params);
         assertEquals(1, params.size());
         assertEquals("active", params.get(0));
+    }
+
+    @Test
+    void testCustomerOrderAndProductStockExistence() {
+        // Test customers with orders
+        SubQuery hasOrders = Filters.subQuery("orders", Arrays.asList("1"),
+                Filters.and(Filters.eq("orders.customer_id", "customers.id"), Filters.ge("order_date", "2023-01-01")));
+        Exists customersWithRecentOrders = Filters.exists(hasOrders);
+
+        assertNotNull(customersWithRecentOrders);
+        var params = customersWithRecentOrders.parameters();
+        assertTrue(params.contains("2023-01-01"));
+
+        // Test products with stock
+        SubQuery hasStock = Filters.subQuery("inventory", Arrays.asList("1"),
+                Filters.and(Filters.eq("inventory.product_id", "products.id"), Filters.gt("quantity", 0)));
+        Exists productsInStock = Filters.exists(hasStock);
+
+        assertNotNull(productsInStock);
+        params = productsInStock.parameters();
+        assertTrue(params.contains(0));
+    }
+
+    @Test
+    void testCorrelatedSubQuery() {
+        SubQuery subQuery = Filters.subQuery("SELECT 1 FROM orders o WHERE o.customer_id = customers.id");
+        Exists condition = new Exists(subQuery);
+        String sql = condition.toSql(NamingPolicy.NO_CHANGE);
+        assertTrue(sql.contains("EXISTS"));
+        assertTrue(sql.contains("customer_id"));
+    }
+
+    @Test
+    void testNotExists() {
+        SubQuery subQuery = Filters.subQuery("SELECT 1 FROM blocked_users WHERE id = users.id");
+        NotExists notExists = Filters.notExists(subQuery);
+
+        assertNotNull(notExists);
+        assertEquals(Operator.NOT_EXISTS, notExists.operator());
     }
 
     @Test
@@ -289,5 +206,88 @@ public class ExistsTest extends TestBase {
 
         String result = exists.toSql(NamingPolicy.SNAKE_CASE);
         assertTrue(result.contains("EXISTS"));
+    }
+
+    @Test
+    void testComplexSubQueryWithJoin() {
+        SubQuery subQuery = Filters.subQuery("SELECT 1 FROM order_items oi JOIN orders o ON oi.order_id = o.id WHERE o.status = 'active'");
+        Exists condition = new Exists(subQuery);
+        assertNotNull(condition);
+        String sql = condition.toSql(NamingPolicy.NO_CHANGE);
+        assertTrue(sql.contains("JOIN"));
+    }
+
+    @Test
+    void testHashCode() {
+        SubQuery subQuery1 = Filters.subQuery("SELECT 1 FROM orders");
+        SubQuery subQuery2 = Filters.subQuery("SELECT 1 FROM orders");
+        Exists cond1 = new Exists(subQuery1);
+        Exists cond2 = new Exists(subQuery2);
+        assertEquals(cond1.hashCode(), cond2.hashCode());
+    }
+
+    @Test
+    void testHashCode_DifferentSubQueries() {
+        SubQuery subQuery1 = Filters.subQuery("SELECT 1 FROM orders");
+        SubQuery subQuery2 = Filters.subQuery("SELECT 1 FROM products");
+        Exists cond1 = new Exists(subQuery1);
+        Exists cond2 = new Exists(subQuery2);
+        assertNotEquals(cond1.hashCode(), cond2.hashCode());
+    }
+
+    @Test
+    void testEquals() {
+        SubQuery subQuery1 = Filters.subQuery("SELECT 1 FROM orders WHERE customer_id = 100");
+        SubQuery subQuery2 = Filters.subQuery("SELECT 1 FROM orders WHERE customer_id = 100");
+        SubQuery subQuery3 = Filters.subQuery("SELECT 1 FROM orders WHERE customer_id = 200");
+
+        Exists exists1 = Filters.exists(subQuery1);
+        Exists exists2 = Filters.exists(subQuery2);
+        Exists exists3 = Filters.exists(subQuery3);
+
+        assertEquals(exists1, exists1);
+        assertEquals(exists1, exists2);
+        assertNotEquals(exists1, exists3);
+        assertNotEquals(exists1, null);
+        assertNotEquals(exists1, "string");
+    }
+
+    @Test
+    void testEquals_DifferentClass() {
+        SubQuery subQuery = Filters.subQuery("SELECT 1 FROM orders");
+        Exists condition = new Exists(subQuery);
+        assertNotEquals(condition, "string");
+    }
+
+    @Test
+    void testEquals_DifferentSubQueries() {
+        SubQuery subQuery1 = Filters.subQuery("SELECT 1 FROM orders");
+        SubQuery subQuery2 = Filters.subQuery("SELECT 1 FROM products");
+        Exists cond1 = new Exists(subQuery1);
+        Exists cond2 = new Exists(subQuery2);
+        assertNotEquals(cond1, cond2);
+    }
+
+    @Test
+    void testEquals_EqualObjects() {
+        SubQuery subQuery1 = Filters.subQuery("SELECT id FROM users WHERE active = true");
+        SubQuery subQuery2 = Filters.subQuery("SELECT id FROM users WHERE active = true");
+        Exists cond1 = new Exists(subQuery1);
+        Exists cond2 = new Exists(subQuery2);
+        assertEquals(cond1, cond2);
+    }
+
+    @Test
+    void testEquals_Null() {
+        SubQuery subQuery = Filters.subQuery("SELECT 1 FROM orders");
+        Exists condition = new Exists(subQuery);
+        assertNotEquals(null, condition);
+    }
+
+    @Test
+    void testEquals_SameObject() {
+        SubQuery subQuery = Filters.subQuery("SELECT 1 FROM orders");
+        Exists condition = new Exists(subQuery);
+        assertEquals(condition, condition);
     }
 }

@@ -25,6 +25,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.query.Filters;
@@ -34,52 +37,18 @@ import com.landawn.abacus.util.NamingPolicy;
 public class BinaryTest extends TestBase {
 
     @Nested
-    class Composition {
-        @Test
-        void testAnd() {
-            Binary cond1 = new Binary("a", Operator.EQUAL, 1);
-            Binary cond2 = new Binary("b", Operator.EQUAL, 2);
-            And result = cond1.and(cond2);
-            assertEquals(Integer.valueOf(2), result.conditions().size());
-        }
-
-        @Test
-        void testAndRejectsClauseOperand() {
-            Binary cond = new Binary("a", Operator.EQUAL, 1);
-            assertThrows(IllegalArgumentException.class, () -> cond.and(Filters.where(Filters.equal("b", 2))));
-        }
-
-        @Test
-        void testNot() {
-            Binary condition = new Binary("field", Operator.EQUAL, "value");
-            Not result = condition.not();
-            assertNotNull(result);
-            assertEquals(Operator.NOT, result.operator());
-        }
-
-        @Test
-        void testOr() {
-            Binary cond1 = new Binary("a", Operator.EQUAL, 1);
-            Binary cond2 = new Binary("b", Operator.EQUAL, 2);
-            Or result = cond1.or(cond2);
-            assertEquals(Integer.valueOf(2), result.conditions().size());
-        }
-
-        @Test
-        void testOrRejectsClauseOperand() {
-            Binary cond = new Binary("a", Operator.EQUAL, 1);
-            assertThrows(IllegalArgumentException.class, () -> cond.or(Filters.orderBy("b")));
-        }
-
-        @Test
-        void testXorRejectsClauseOperand() {
-            Binary cond = new Binary("a", Operator.EQUAL, 1);
-            assertThrows(IllegalArgumentException.class, () -> cond.xor(Filters.limit(1)));
-        }
-    }
-
-    @Nested
     class ConstructionAndValidation {
+        @Test
+        void testDefaultConstructor_EmptyState() {
+            Binary binary = new Binary();
+            Binary same = new Binary();
+
+            assertNull(binary.propName());
+            assertNull(binary.propValue());
+            assertEquals(binary, same);
+            assertEquals(binary.hashCode(), same.hashCode());
+        }
+
         /**
          * A blank SqlExpression in value position would render a truncated comparison such as {@code a = };
          * it is rejected at construction with the shared blank-expression wording.
@@ -107,9 +76,11 @@ public class BinaryTest extends TestBase {
             assertEquals(Operator.EQUAL, condition.operator());
         }
 
-        @Test
-        void testConstructor_EmptyPropertyName() {
-            assertThrows(IllegalArgumentException.class, () -> new Binary("", Operator.EQUAL, 25));
+        @ParameterizedTest(name = "[{index}] invalid property name {0}")
+        @NullSource
+        @ValueSource(strings = { "" })
+        void testConstructorRejectsMissingPropertyName(final String property) {
+            assertThrows(IllegalArgumentException.class, () -> new Binary(property, Operator.EQUAL, 25));
         }
 
         @Test
@@ -119,11 +90,6 @@ public class BinaryTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> new Binary("age", null, 25));
             assertThrows(IllegalArgumentException.class, () -> Filters.binary("age", null, 25));
             assertThrows(IllegalArgumentException.class, () -> Filters.binary("age", null));
-        }
-
-        @Test
-        void testConstructor_NullPropertyName() {
-            assertThrows(IllegalArgumentException.class, () -> new Binary(null, Operator.EQUAL, 25));
         }
 
         @Test
@@ -162,18 +128,11 @@ public class BinaryTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> new Equal("x", wrappedClause));
         }
 
-        @Test
-        void testConstructorWithEmptyPropName() {
-            assertThrows(IllegalArgumentException.class, () -> {
-                new Binary("", Operator.EQUAL, "value");
-            });
-        }
-
-        @Test
-        void testConstructorWithNullPropName() {
-            assertThrows(IllegalArgumentException.class, () -> {
-                new Binary(null, Operator.EQUAL, "value");
-            });
+        @ParameterizedTest(name = "[{index}] invalid property name {0}")
+        @NullSource
+        @ValueSource(strings = "")
+        void testConstructorRejectsMissingPropertyNameWithStringOperand(final String property) {
+            assertThrows(IllegalArgumentException.class, () -> new Binary(property, Operator.EQUAL, "value"));
         }
 
         @Test
@@ -185,31 +144,66 @@ public class BinaryTest extends TestBase {
         }
 
         @Test
-        void testDefaultConstructor_EmptyState() {
-            Binary binary = new Binary();
-            Binary same = new Binary();
+        void testNullIsRejectedForNonNullAwareOperators() {
+            final Operator[] operators = { Operator.GREATER_THAN, Operator.GREATER_THAN_OR_EQUAL, Operator.LESS_THAN, Operator.LESS_THAN_OR_EQUAL,
+                    Operator.LIKE, Operator.NOT_LIKE };
 
-            assertNull(binary.propName());
-            assertNull(binary.propValue());
-            assertEquals(binary, same);
-            assertEquals(binary.hashCode(), same.hashCode());
+            for (final Operator operator : operators) {
+                assertThrows(IllegalArgumentException.class, () -> new Binary("col", operator, null));
+            }
         }
 
+        // the positional element names in the IN/NOT IN rejection messages are unchanged
+        // now that they are built only for a rejected element.
         @Test
-        void testDefaultConstructorParameters() {
-            Binary binary = new Binary();
+        void testRejectedInElementMessagesCarryPositionalIndex() {
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new Binary("id", Operator.IN, Arrays.asList(1, null, 3)));
+            assertEquals("propValue[1] must not be null for IN", ex.getMessage());
 
-            assertNotNull(binary.parameters());
-            assertTrue(binary.parameters().isEmpty());
+            ex = assertThrows(IllegalArgumentException.class, () -> new Binary("id", Operator.NOT_IN, new Object[] { 1, 2, null }));
+            assertEquals("propValue[2] must not be null for NOT IN", ex.getMessage());
+
+            ex = assertThrows(IllegalArgumentException.class, () -> new Binary("id", Operator.IN, Arrays.asList(1, Filters.eq("a", 1))));
+            assertTrue(ex.getMessage().startsWith("propValue[1] must be a literal value, SqlExpression, or scalar SubQuery, not"), ex.getMessage());
+
+            ex = assertThrows(IllegalArgumentException.class, () -> new Binary("id", Operator.IN, new Object[] { Filters.eq("a", 1) }));
+            assertTrue(ex.getMessage().startsWith("propValue[0] must be a literal value, SqlExpression, or scalar SubQuery, not"), ex.getMessage());
+
+            final Condition quantified = Filters.any(Filters.subQuery("t", Arrays.asList("id"), Filters.eq("x", 1)));
+            ex = assertThrows(IllegalArgumentException.class, () -> new Binary("id", Operator.NOT_IN, Arrays.asList(1, 2, quantified)));
+            assertEquals("propValue[2] must not be an ALL/ANY/SOME operand; quantified operands require a direct scalar-comparison RHS", ex.getMessage());
+
+            ex = assertThrows(IllegalArgumentException.class, () -> new Binary("id", Operator.IN, new Object[] { 1, 2, SqlExpression.of("  ") }));
+            assertEquals("propValue[2] must not be a blank SqlExpression", ex.getMessage());
         }
 
+        // A NamedProperty value was rendered as the string literal 'b' (and bound as an opaque object) instead of the column.
         @Test
-        void testDefaultConstructorToString() {
-            Binary binary = new Binary();
+        void testNamedPropertyValueIsRejected() {
+            final NamedProperty b = Filters.namedProperty("b");
 
-            assertNotNull(binary.toString());
-            assertNotNull(binary.toSql(NamingPolicy.NO_CHANGE));
-            assertNotNull(binary.toSql(null));
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.eq("a", b));
+            assertEquals("propValue must not be a NamedProperty; for a column reference use Filters.expr(\"b\")", ex.getMessage());
+            assertThrows(IllegalArgumentException.class, () -> new GreaterThan("a", b));
+            assertThrows(IllegalArgumentException.class, () -> new Binary("a", Operator.LIKE, b));
+
+            ex = assertThrows(IllegalArgumentException.class, () -> new Binary("a", Operator.IN, Arrays.asList(1, b)));
+            assertEquals("propValue[1] must not be a NamedProperty; for a column reference use Filters.expr(\"b\")", ex.getMessage());
+            ex = assertThrows(IllegalArgumentException.class, () -> new Binary("a", Operator.NOT_IN, new Object[] { b }));
+            assertEquals("propValue[0] must not be a NamedProperty; for a column reference use Filters.expr(\"b\")", ex.getMessage());
+
+            // The suggested replacement renders the column reference.
+            assertEquals("a = b", Filters.eq("a", Filters.expr("b")).toString());
+        }
+
+        // An empty IN array reported "propValue must not be empty", unlike the empty-collection message.
+        @Test
+        void testEmptyMembershipArrayAndCollectionReportTheSameMessage() {
+            final String collectionMessage = assertThrows(IllegalArgumentException.class, () -> new Binary("id", Operator.IN, List.of())).getMessage();
+
+            assertEquals(collectionMessage, assertThrows(IllegalArgumentException.class, () -> new Binary("id", Operator.IN, new Object[0])).getMessage());
+            assertEquals(collectionMessage, assertThrows(IllegalArgumentException.class, () -> new Binary("id", Operator.NOT_IN, new int[0])).getMessage());
+            assertTrue(collectionMessage.contains("propValue"), collectionMessage);
         }
 
         @Test
@@ -223,16 +217,6 @@ public class BinaryTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> new Binary("flag", Operator.IS_NOT, "UNKNOWN"));
             assertThrows(IllegalArgumentException.class, () -> new Binary("flag", Operator.IS, Filters.eq("other", true)));
             assertThrows(IllegalArgumentException.class, () -> new Binary("flag", Operator.IS_NOT, Filters.subQuery("SELECT flag FROM t")));
-        }
-
-        @Test
-        void testNullIsRejectedForNonNullAwareOperators() {
-            final Operator[] operators = { Operator.GREATER_THAN, Operator.GREATER_THAN_OR_EQUAL, Operator.LESS_THAN, Operator.LESS_THAN_OR_EQUAL,
-                    Operator.LIKE, Operator.NOT_LIKE };
-
-            for (final Operator operator : operators) {
-                assertThrows(IllegalArgumentException.class, () -> new Binary("col", operator, null));
-            }
         }
 
         @Test
@@ -280,50 +264,7 @@ public class BinaryTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> new GreaterThan("score", wrappedQuantifier));
         }
 
-        // Characterisation (R16-01): the positional element names in the IN/NOT IN rejection messages are unchanged
-        // now that they are built only for a rejected element.
-        @Test
-        void testRejectedInElementMessagesCarryPositionalIndex() {
-            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new Binary("id", Operator.IN, Arrays.asList(1, null, 3)));
-            assertEquals("propValue[1] must not be null for IN", ex.getMessage());
-
-            ex = assertThrows(IllegalArgumentException.class, () -> new Binary("id", Operator.NOT_IN, new Object[] { 1, 2, null }));
-            assertEquals("propValue[2] must not be null for NOT IN", ex.getMessage());
-
-            ex = assertThrows(IllegalArgumentException.class, () -> new Binary("id", Operator.IN, Arrays.asList(1, Filters.eq("a", 1))));
-            assertTrue(ex.getMessage().startsWith("propValue[1] must be a literal value, SqlExpression, or scalar SubQuery, not"), ex.getMessage());
-
-            ex = assertThrows(IllegalArgumentException.class, () -> new Binary("id", Operator.IN, new Object[] { Filters.eq("a", 1) }));
-            assertTrue(ex.getMessage().startsWith("propValue[0] must be a literal value, SqlExpression, or scalar SubQuery, not"), ex.getMessage());
-
-            final Condition quantified = Filters.any(Filters.subQuery("t", Arrays.asList("id"), Filters.eq("x", 1)));
-            ex = assertThrows(IllegalArgumentException.class, () -> new Binary("id", Operator.NOT_IN, Arrays.asList(1, 2, quantified)));
-            assertEquals("propValue[2] must not be an ALL/ANY/SOME operand; quantified operands require a direct scalar-comparison RHS", ex.getMessage());
-
-            ex = assertThrows(IllegalArgumentException.class, () -> new Binary("id", Operator.IN, new Object[] { 1, 2, SqlExpression.of("  ") }));
-            assertEquals("propValue[2] must not be a blank SqlExpression", ex.getMessage());
-        }
-
-        // R11-1: a NamedProperty value was rendered as the string literal 'b' (and bound as an opaque object) instead of the column.
-        @Test
-        void testNamedPropertyValueIsRejected() {
-            final NamedProperty b = Filters.namedProperty("b");
-
-            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.eq("a", b));
-            assertEquals("propValue must not be a NamedProperty; for a column reference use Filters.expr(\"b\")", ex.getMessage());
-            assertThrows(IllegalArgumentException.class, () -> new GreaterThan("a", b));
-            assertThrows(IllegalArgumentException.class, () -> new Binary("a", Operator.LIKE, b));
-
-            ex = assertThrows(IllegalArgumentException.class, () -> new Binary("a", Operator.IN, Arrays.asList(1, b)));
-            assertEquals("propValue[1] must not be a NamedProperty; for a column reference use Filters.expr(\"b\")", ex.getMessage());
-            ex = assertThrows(IllegalArgumentException.class, () -> new Binary("a", Operator.NOT_IN, new Object[] { b }));
-            assertEquals("propValue[0] must not be a NamedProperty; for a column reference use Filters.expr(\"b\")", ex.getMessage());
-
-            // The suggested replacement renders the column reference.
-            assertEquals("a = b", Filters.eq("a", Filters.expr("b")).toString());
-        }
-
-        // R20-2: the operator is validated before the property name, as in In/InSubQuery/Between.
+        // The operator is validated before the property name, as in In/InSubQuery/Between.
         @Test
         void testOperatorIsValidatedBeforePropName() {
             IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new Binary(null, Operator.AND, 1));
@@ -333,225 +274,10 @@ public class BinaryTest extends TestBase {
             assertTrue(ex.getMessage().contains("operator"), ex.getMessage());
             assertFalse(ex.getMessage().contains("Property name"), ex.getMessage());
         }
-
-        // R20-4: an empty IN array reported "propValue must not be empty", unlike the empty-collection message.
-        @Test
-        void testEmptyMembershipArrayAndCollectionReportTheSameMessage() {
-            final String collectionMessage = assertThrows(IllegalArgumentException.class, () -> new Binary("id", Operator.IN, List.of())).getMessage();
-
-            assertEquals(collectionMessage, assertThrows(IllegalArgumentException.class, () -> new Binary("id", Operator.IN, new Object[0])).getMessage());
-            assertEquals(collectionMessage, assertThrows(IllegalArgumentException.class, () -> new Binary("id", Operator.NOT_IN, new int[0])).getMessage());
-            assertTrue(collectionMessage.contains("propValue"), collectionMessage);
-        }
     }
 
     @Nested
-    class Equality {
-        @Test
-        void testEquals() {
-            Binary binary1 = Filters.binary("age", Operator.GREATER_THAN_OR_EQUAL, 18);
-            Binary binary2 = Filters.binary("age", Operator.GREATER_THAN_OR_EQUAL, 18);
-            Binary binary3 = Filters.binary("age", Operator.GREATER_THAN_OR_EQUAL, 21);
-            Binary binary4 = Filters.binary("age", Operator.GREATER_THAN, 18);
-            Binary binary5 = Filters.binary("height", Operator.GREATER_THAN_OR_EQUAL, 18);
-
-            assertEquals(binary1, binary1);
-            assertEquals(binary1, binary2);
-            assertNotEquals(binary1, binary3); // Different value
-            assertNotEquals(binary1, binary4); // Different operator
-            assertNotEquals(binary1, binary5); // Different property
-            assertNotEquals(binary1, null);
-            assertNotEquals(binary1, "string");
-        }
-
-        @Test
-        void testEquals_DifferentClass() {
-            Binary condition = new Binary("field", Operator.EQUAL, "value");
-            assertNotEquals(condition, "string");
-        }
-
-        @Test
-        void testEquals_DifferentOperator() {
-            Binary cond1 = new Binary("field", Operator.EQUAL, "value");
-            Binary cond2 = new Binary("field", Operator.NOT_EQUAL, "value");
-            assertNotEquals(cond1, cond2);
-        }
-
-        @Test
-        void testEquals_DifferentPropName() {
-            Binary cond1 = new Binary("field1", Operator.EQUAL, "value");
-            Binary cond2 = new Binary("field2", Operator.EQUAL, "value");
-            assertNotEquals(cond1, cond2);
-        }
-
-        @Test
-        void testEquals_DifferentPropValue() {
-            Binary cond1 = new Binary("field", Operator.EQUAL, "value1");
-            Binary cond2 = new Binary("field", Operator.EQUAL, "value2");
-            assertNotEquals(cond1, cond2);
-        }
-
-        @Test
-        void testEquals_EqualObjects() {
-            Binary cond1 = new Binary("status", Operator.EQUAL, "active");
-            Binary cond2 = new Binary("status", Operator.EQUAL, "active");
-            assertEquals(cond1, cond2);
-        }
-
-        @Test
-        void testEquals_ExactClassNotSubtype() {
-            // getClass()-based equals: a raw Binary is NOT equal to a typed subtype (Equal) with identical fields.
-            Binary rawEqual = new Binary("a", Operator.EQUAL, 1);
-            Equal equal = new Equal("a", 1);
-
-            assertNotEquals(rawEqual, equal);
-            assertNotEquals(equal, rawEqual);
-
-            // Same-type equality is unaffected.
-            assertEquals(equal, new Equal("a", 1));
-        }
-
-        @Test
-        void testEquals_InMembershipArrayDifferentContent() {
-            Binary cond1 = new Binary("payload", Operator.IN, java.util.List.of(new byte[] { 1, 2 }));
-            Binary cond2 = new Binary("payload", Operator.IN, java.util.List.of(new byte[] { 9, 2 }));
-
-            assertNotEquals(cond1, cond2);
-            assertNotEquals(cond1, new Binary("payload", Operator.IN, List.of(new byte[] { 1, 2 }, new byte[] { 3 })));
-        }
-
-        @Test
-        void testEquals_Null() {
-            Binary condition = new Binary("field", Operator.EQUAL, "value");
-            assertNotEquals(null, condition);
-        }
-
-        @Test
-        void testEquals_SameObject() {
-            Binary condition = new Binary("field", Operator.EQUAL, "value");
-            assertEquals(condition, condition);
-        }
-
-        /**
-         * Array-valued conditions compare by content (N.deepEquals) and hash by content (N.deepHashCode), so
-         * equals/hashCode stay consistent even for nested arrays and for the same array instance reused across
-         * two conditions (each constructor takes its own snapshot). Fails on a shallow, identity-based equals.
-         */
-        @Test
-        void testEqualsAndHashCode_ArrayValuesUseDeepContentEquality() {
-            final byte[] shared = { 1, 2 };
-            final Binary fromShared1 = new Binary("payload", Operator.EQUAL, shared);
-            final Binary fromShared2 = new Binary("payload", Operator.EQUAL, shared);
-            assertEquals(fromShared1, fromShared2);
-            assertEquals(fromShared1.hashCode(), fromShared2.hashCode());
-
-            final Binary nested1 = new Binary("payload", Operator.EQUAL, new Object[] { new byte[] { 1 }, "x" });
-            final Binary nested2 = new Binary("payload", Operator.EQUAL, new Object[] { new byte[] { 1 }, "x" });
-            assertEquals(nested1, nested2);
-            assertEquals(nested1.hashCode(), nested2.hashCode());
-            assertNotEquals(nested1, new Binary("payload", Operator.EQUAL, new Object[] { new byte[] { 2 }, "x" }));
-
-            final Binary in1 = new Binary("payload", Operator.IN, Arrays.asList(new byte[] { 1 }, new byte[] { 2 }));
-            final Binary in2 = new Binary("payload", Operator.IN, Arrays.asList(new byte[] { 1 }, new byte[] { 2 }));
-            assertEquals(in1, in2);
-            assertEquals(in1.hashCode(), in2.hashCode());
-            assertNotEquals(in1, new Binary("payload", Operator.IN, Arrays.asList(new byte[] { 1 }, new byte[] { 3 })));
-
-            // Different array component types with the same numeric content are not equal.
-            assertNotEquals(new Binary("payload", Operator.EQUAL, new byte[] { 1 }), new Binary("payload", Operator.EQUAL, new int[] { 1 }));
-        }
-
-        @Test
-        void testEqualsAndHashCode_InMembershipArrayUsesContentEquality() {
-            Binary cond1 = new Binary("payload", Operator.IN, java.util.List.of(new byte[] { 1, 2 }));
-            Binary cond2 = new Binary("payload", Operator.IN, java.util.List.of(new byte[] { 1, 2 }));
-
-            assertEquals(cond1, cond2);
-            assertEquals(cond1.hashCode(), cond2.hashCode());
-        }
-
-        @Test
-        void testHashCode() {
-            Binary cond1 = new Binary("age", Operator.EQUAL, 25);
-            Binary cond2 = new Binary("age", Operator.EQUAL, 25);
-            assertEquals(cond1.hashCode(), cond2.hashCode());
-        }
-
-        @Test
-        void testHashCode_ArrayValueMatchesEquals() {
-            Binary cond1 = new Binary("payload", Operator.EQUAL, new byte[] { 1, 2 });
-            Binary cond2 = new Binary("payload", Operator.EQUAL, new byte[] { 1, 2 });
-
-            assertEquals(cond1, cond2);
-            assertEquals(cond1.hashCode(), cond2.hashCode());
-        }
-
-        @Test
-        void testHashCode_DifferentValues() {
-            Binary cond1 = new Binary("age", Operator.EQUAL, 25);
-            Binary cond2 = new Binary("age", Operator.EQUAL, 30);
-            assertNotEquals(cond1.hashCode(), cond2.hashCode());
-        }
-
-        @Test
-        void testHashCodeArrayValueMatchesEquals() {
-            Binary binary1 = Filters.binary("payload", Operator.EQUAL, new byte[] { 1, 2 });
-            Binary binary2 = Filters.binary("payload", Operator.EQUAL, new byte[] { 1, 2 });
-
-            assertEquals(binary1, binary2);
-            assertEquals(binary1.hashCode(), binary2.hashCode());
-        }
-
-        @Test
-        void testHashCodeWithNull() {
-            Binary binary1 = Filters.binary("optional", Operator.EQUAL, null);
-            Binary binary2 = Filters.binary("optional", Operator.EQUAL, null);
-
-            assertEquals(binary1.hashCode(), binary2.hashCode());
-        }
-
-        @Test
-        void testScalarCollectionEqualityRetainsCollectionContract() {
-            final java.util.Set<Integer> forward = new java.util.LinkedHashSet<>(Arrays.asList(1, 2));
-            final java.util.Set<Integer> reverse = new java.util.LinkedHashSet<>(Arrays.asList(2, 1));
-            final Equal first = new Equal("payload", forward);
-            final Equal second = new Equal("payload", reverse);
-
-            assertEquals(first, second);
-            assertEquals(first.hashCode(), second.hashCode());
-            assertNotEquals(first, new Equal("payload", Arrays.asList(1, 2)));
-            assertNotEquals(new Equal("payload", Arrays.asList(1, 2)), first);
-            assertNotEquals(new Equal("payload", Arrays.asList(1, 2)), new Equal("payload", Arrays.asList(2, 1)));
-
-            for (final Operator operator : new Operator[] { Operator.IN, Operator.NOT_IN }) {
-                final Binary firstMember = new Binary("payload", operator, List.of(forward));
-                final Binary secondMember = new Binary("payload", operator, List.of(reverse));
-                assertEquals(firstMember, secondMember);
-                assertEquals(firstMember.hashCode(), secondMember.hashCode());
-                assertNotEquals(firstMember, new Binary("payload", operator, List.of(List.of(1, 2))));
-            }
-
-            final Binary inFirst = new Binary("payload", Operator.IN, Arrays.asList(new byte[] { 1, 2 }));
-            final Binary inSecond = new Binary("payload", Operator.IN, Arrays.asList(new byte[] { 1, 2 }));
-            assertEquals(inFirst, inSecond);
-            assertEquals(inFirst.hashCode(), inSecond.hashCode());
-        }
-    }
-
-    @Nested
-    class ParametersAndAccessors {
-        @Test
-        void testCriteriaParametersSkipNullOnlyComparisons() {
-            Criteria criteria = Criteria.builder()
-                    .where(Filters.and(Filters.eq("deletedAt", null), Filters.is("archivedAt", null), Filters.eq("status", "ACTIVE")))
-                    .build();
-
-            List<Object> parameters = criteria.parameters();
-
-            assertEquals(1, parameters.size());
-            assertEquals("ACTIVE", parameters.get(0));
-        }
-
+    class PropertyAccessors {
         @Test
         void testGetOperator() {
             Binary condition = new Binary("field", Operator.NOT_EQUAL, "value");
@@ -568,6 +294,73 @@ public class BinaryTest extends TestBase {
         void testGetPropValue_Null() {
             Binary condition = new Binary("field", Operator.IS, null);
             assertNull(condition.propValue());
+        }
+
+        @Test
+        void testPropValueAs() {
+            Binary condition = new Binary("age", Operator.GREATER_THAN, 30);
+            Integer value = condition.propValueAs(Integer.class);
+            assertEquals(Integer.valueOf(30), value);
+        }
+
+        @Test
+        void testPropValueAs_String() {
+            Binary condition = new Binary("name", Operator.EQUAL, "Alice");
+            String value = condition.propValueAs(String.class);
+            assertEquals("Alice", value);
+        }
+
+        @Test
+        void testSafeValueAccessors() {
+            Binary condition = new Binary("age", Operator.EQUAL, 30);
+            assertEquals(30, condition.propValue());
+            assertEquals(Integer.valueOf(30), condition.propValueAs(Integer.class));
+            assertEquals(30, condition.propValueAs(int.class));
+            assertEquals(Long.valueOf(30L), condition.propValueAs(Long.class));
+            assertEquals("30", condition.propValueAs(String.class));
+            assertThrows(IllegalArgumentException.class, () -> condition.propValueAs(SubQuery.class));
+            assertThrows(IllegalArgumentException.class, () -> condition.propValueAs(null));
+            assertThrows(NumberFormatException.class, () -> new Binary("code", Operator.EQUAL, "abc").propValueAs(Integer.class));
+
+            Binary nullCondition = new Binary("age", Operator.EQUAL, null);
+            assertNull(nullCondition.propValueAs(Integer.class));
+            assertEquals(0, nullCondition.propValueAs(int.class));
+            assertEquals(false, nullCondition.propValueAs(boolean.class));
+        }
+
+        @Test
+        void testOverriddenPropNameDrivesSqlAndEquality() {
+            final class DynamicPropEqual extends Equal {
+                private final String dynamicProp;
+
+                DynamicPropEqual(final String dynamicProp) {
+                    super("placeholder", 5);
+                    this.dynamicProp = dynamicProp;
+                }
+
+                @Override
+                public String propName() {
+                    return dynamicProp;
+                }
+            }
+            final DynamicPropEqual p1 = new DynamicPropEqual("firstName");
+            final DynamicPropEqual p2 = new DynamicPropEqual("firstName");
+            final DynamicPropEqual p3 = new DynamicPropEqual("lastName");
+            assertEquals("first_name = 5", p1.toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals(p1, p2);
+            assertEquals(p1.hashCode(), p2.hashCode());
+            assertNotEquals(p1, p3);
+        }
+    }
+
+    @Nested
+    class Parameters {
+        @Test
+        void testDefaultConstructorParameters() {
+            Binary binary = new Binary();
+
+            assertNotNull(binary.parameters());
+            assertTrue(binary.parameters().isEmpty());
         }
 
         @Test
@@ -700,17 +493,25 @@ public class BinaryTest extends TestBase {
         }
 
         @Test
-        void testPropValueAs() {
-            Binary condition = new Binary("age", Operator.GREATER_THAN, 30);
-            Integer value = condition.propValueAs(Integer.class);
-            assertEquals(Integer.valueOf(30), value);
-        }
+        void testParametersOmitNullValuesInUninitializedSubclasses() {
+            final Binary uninitEqual = new Equal() {
+                @Override
+                public Operator operator() {
+                    return Operator.EQUAL;
+                }
+            };
+            assertSame(ImmutableList.empty(), uninitEqual.parameters());
+            final List<Object> out = new ArrayList<>();
+            uninitEqual.appendParametersTo(out);
+            assertTrue(out.isEmpty());
 
-        @Test
-        void testPropValueAs_String() {
-            Binary condition = new Binary("name", Operator.EQUAL, "Alice");
-            String value = condition.propValueAs(String.class);
-            assertEquals("Alice", value);
+            final Binary uninitGt = new GreaterThan() {
+                @Override
+                public Operator operator() {
+                    return Operator.GREATER_THAN;
+                }
+            };
+            assertSame(ImmutableList.empty(), uninitGt.parameters());
         }
 
         @Test
@@ -762,6 +563,18 @@ public class BinaryTest extends TestBase {
             };
             assertEquals(List.of("override", 2), Filters.and(customParams, Filters.eq("b", 2)).parameters());
         }
+
+        @Test
+        void testCriteriaParametersSkipNullOnlyComparisons() {
+            Criteria criteria = Criteria.builder()
+                    .where(Filters.and(Filters.eq("deletedAt", null), Filters.is("archivedAt", null), Filters.eq("status", "ACTIVE")))
+                    .build();
+
+            List<Object> parameters = criteria.parameters();
+
+            assertEquals(1, parameters.size());
+            assertEquals("ACTIVE", parameters.get(0));
+        }
     }
 
     @Nested
@@ -810,21 +623,6 @@ public class BinaryTest extends TestBase {
         }
 
         @Test
-        void testInArrayValueRendersAsListAndRejectsInvalidValues() {
-            final Binary in = Filters.binary("id", Operator.IN, new int[] { 1, 2 });
-
-            assertEquals("id IN (1, 2)", in.toString());
-            assertEquals(Arrays.asList(1, 2), in.parameters());
-
-            assertThrows(IllegalArgumentException.class, () -> Filters.binary("id", Operator.IN, new int[0]));
-            assertThrows(IllegalArgumentException.class, () -> Filters.binary("id", Operator.IN, 1));
-            assertThrows(IllegalArgumentException.class, () -> Filters.binary("id", Operator.NOT_IN, null));
-            assertThrows(IllegalArgumentException.class, () -> Filters.binary("id", Operator.IN, Arrays.asList(1, null)));
-            assertThrows(IllegalArgumentException.class, () -> Filters.binary("id", Operator.NOT_IN, new Object[] { 1, null }));
-            assertThrows(IllegalArgumentException.class, () -> Filters.binary("id", Operator.IN, Arrays.asList(1, Filters.eq("x", 2))));
-        }
-
-        @Test
         void testInCollectionValueDefensivelyCopied() {
             final List<Integer> values = new ArrayList<>(Arrays.asList(1));
             final Binary in = Filters.binary("id", Operator.IN, values);
@@ -836,17 +634,6 @@ public class BinaryTest extends TestBase {
             assertEquals("id IN (1)", in.toString());
             assertEquals(Arrays.asList(1), in.parameters());
             assertEquals(hash, in.hashCode());
-        }
-
-        @Test
-        void testInCollectionValueRendersAsListAndFlattensParameters() {
-            Binary in = Filters.binary("prop", Operator.IN, Arrays.asList(1, 2, 3));
-            Binary notIn = Filters.binary("prop", Operator.NOT_IN, Arrays.asList("a", "b"));
-
-            assertEquals("prop IN (1, 2, 3)", in.toString());
-            assertEquals(Arrays.asList(1, 2, 3), in.parameters());
-            assertEquals("prop NOT IN ('a', 'b')", notIn.toString());
-            assertEquals(Arrays.asList("a", "b"), notIn.parameters());
         }
 
         /**
@@ -930,6 +717,41 @@ public class BinaryTest extends TestBase {
         }
 
         @Test
+        void testDefaultConstructorToString() {
+            Binary binary = new Binary();
+
+            assertNotNull(binary.toString());
+            assertNotNull(binary.toSql(NamingPolicy.NO_CHANGE));
+            assertNotNull(binary.toSql(null));
+        }
+
+        @Test
+        void testInArrayValueRendersAsListAndRejectsInvalidValues() {
+            final Binary in = Filters.binary("id", Operator.IN, new int[] { 1, 2 });
+
+            assertEquals("id IN (1, 2)", in.toString());
+            assertEquals(Arrays.asList(1, 2), in.parameters());
+
+            assertThrows(IllegalArgumentException.class, () -> Filters.binary("id", Operator.IN, new int[0]));
+            assertThrows(IllegalArgumentException.class, () -> Filters.binary("id", Operator.IN, 1));
+            assertThrows(IllegalArgumentException.class, () -> Filters.binary("id", Operator.NOT_IN, null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.binary("id", Operator.IN, Arrays.asList(1, null)));
+            assertThrows(IllegalArgumentException.class, () -> Filters.binary("id", Operator.NOT_IN, new Object[] { 1, null }));
+            assertThrows(IllegalArgumentException.class, () -> Filters.binary("id", Operator.IN, Arrays.asList(1, Filters.eq("x", 2))));
+        }
+
+        @Test
+        void testInCollectionValueRendersAsListAndFlattensParameters() {
+            Binary in = Filters.binary("prop", Operator.IN, Arrays.asList(1, 2, 3));
+            Binary notIn = Filters.binary("prop", Operator.NOT_IN, Arrays.asList("a", "b"));
+
+            assertEquals("prop IN (1, 2, 3)", in.toString());
+            assertEquals(Arrays.asList(1, 2, 3), in.parameters());
+            assertEquals("prop NOT IN ('a', 'b')", notIn.toString());
+            assertEquals(Arrays.asList("a", "b"), notIn.parameters());
+        }
+
+        @Test
         void testToSqlPreservesLeadingAndTrailingUnderscoreRuns() {
             // Binary.toSql must convert the property name through QueryUtil.convertIdentifier (like SqlExpression
             // and the builders do) so leading/trailing '_' runs survive instead of being stripped by NamingPolicy.
@@ -974,7 +796,7 @@ public class BinaryTest extends TestBase {
         }
 
         /**
-         * Pass-3 regression: a {@link Character} value must be quoted; in particular a single-quote
+         * Regression: a {@link Character} value must be quoted; in particular a single-quote
          * character must be escaped, otherwise it would terminate the surrounding literal.
          */
         @Test
@@ -990,7 +812,7 @@ public class BinaryTest extends TestBase {
         // ---------------------------------------------------------------------
 
         /**
-         * Pass-3 regression: a {@link java.util.Date} value used in a Binary condition must render
+         * Regression: a {@link java.util.Date} value used in a Binary condition must render
          * as a quoted SQL date literal, not Java's {@code Date.toString()} form.
          */
         @Test
@@ -1003,7 +825,7 @@ public class BinaryTest extends TestBase {
         }
 
         /**
-         * Pass-3 regression: NaN / Infinity must not be silently emitted as a bare {@code NaN} /
+         * Regression: NaN / Infinity must not be silently emitted as a bare {@code NaN} /
          * {@code Infinity} token; callers should use {@link IsNaN} / {@link IsInfinite} instead.
          */
         @Test
@@ -1144,11 +966,110 @@ public class BinaryTest extends TestBase {
             assertTrue(result.contains("(SELECT"), "subquery must be wrapped in parens: " + result);
             assertTrue(result.endsWith(")"), "subquery should end with closing paren: " + result);
         }
+
+        // An expression property name was converted as one identifier ("count(distinct_user_id) > 5"); only its
+        // identifiers are converted now, as the builders and SqlExpression do, while identifier names render as before.
+        @Test
+        void testExpressionPropNameConvertsOnlyItsIdentifiers() {
+            assertEquals("COUNT(DISTINCT user_id) > 5", Filters.gt("COUNT(DISTINCT userId)", 5).toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("COALESCE(nick_name, 'N/A') = 'x'", Filters.eq("COALESCE(nickName, 'N/A')", "x").toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("my_json->>'aB' = 'v'", Filters.eq("myJson->>'aB'", "v").toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("#temp.first_name = 5", Filters.eq("#temp.firstName", 5).toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("t.first_name IS NULL", Filters.eq("t.firstName", null).toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("COUNT(DISTINCT userId) > 5", Filters.gt("COUNT(DISTINCT userId)", 5).toSql(NamingPolicy.NO_CHANGE));
+        }
+
+        // V3-2: a '#' inside an expression property name was read as a comment and truncated the rendering ("COUNT(user > 5",
+        // unbalanced; "a > 5"); the name keeps every character now, and the line comment it may open is ended before the operator.
+        @Test
+        void testExpressionPropNameWithAHashKeepsItsText() {
+            assertEquals("COUNT(user#id)\n > 5", Filters.gt("COUNT(user#id)", 5).toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("a#b + c\n > 5", Filters.gt("a#b + c", 5).toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("flag_bits # 4\n = 0", Filters.eq("flagBits # 4", 0).toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("my_data #> '{a}' = 'x'", Filters.eq("myData #> '{a}'", "x").toSql(NamingPolicy.SNAKE_CASE));
+        }
     }
 
     @Nested
-    class SnapshotsAndAccessors {
-        // Characterisation (R16-02): an all-scalar IN membership list exposes the membership values themselves as the
+    class Membership {
+        @Test
+        void testAllEightPrimitiveArraysAndEmptyPrimitiveArraysInBinaryMembership() {
+            final boolean[] booleans = { true, false };
+            final byte[] bytes = { (byte) 1, (byte) 2 };
+            final short[] shorts = { (short) 10, (short) 20 };
+            final int[] ints = { 1, 2, 3 };
+            final long[] longs = { 100L, 200L };
+            final float[] floats = { 1.5f, 2.5f };
+            final double[] doubles = { 3.25d, 4.5d };
+            final char[] chars = { 'a', 'b' };
+
+            final Binary boolIn = new Binary("flag", Operator.IN, booleans);
+            final Binary byteIn = new Binary("b", Operator.IN, bytes);
+            final Binary shortIn = new Binary("s", Operator.IN, shorts);
+            final Binary intIn = new Binary("i", Operator.IN, ints);
+            final Binary longNotIn = new Binary("l", Operator.NOT_IN, longs);
+            final Binary floatIn = new Binary("f", Operator.IN, floats);
+            final Binary doubleNotIn = new Binary("d", Operator.NOT_IN, doubles);
+            final Binary charIn = new Binary("c", Operator.IN, chars);
+
+            // Mutating caller primitive arrays after construction must not affect snapshots.
+            booleans[0] = false;
+            bytes[0] = 99;
+            shorts[0] = 99;
+            ints[0] = 99;
+            longs[0] = 999L;
+            floats[0] = 9.5f;
+            doubles[0] = 9.5d;
+            chars[0] = 'z';
+
+            assertEquals(List.of(true, false), boolIn.parameters());
+            assertSame(boolIn.parameters(), boolIn.parameters());
+            assertEquals("flag IN (true, false)", boolIn.toSql(NamingPolicy.NO_CHANGE));
+
+            assertEquals(List.of((byte) 1, (byte) 2), byteIn.parameters());
+            assertSame(byteIn.parameters(), byteIn.parameters());
+            assertEquals("b IN (1, 2)", byteIn.toSql(NamingPolicy.NO_CHANGE));
+
+            assertEquals(List.of((short) 10, (short) 20), shortIn.parameters());
+            assertSame(shortIn.parameters(), shortIn.parameters());
+            assertEquals("s IN (10, 20)", shortIn.toSql(NamingPolicy.NO_CHANGE));
+
+            assertEquals(List.of(1, 2, 3), intIn.parameters());
+            assertSame(intIn.parameters(), intIn.parameters());
+            assertEquals("i IN (1, 2, 3)", intIn.toSql(NamingPolicy.NO_CHANGE));
+
+            assertEquals(List.of(100L, 200L), longNotIn.parameters());
+            assertSame(longNotIn.parameters(), longNotIn.parameters());
+            assertEquals("l NOT IN (100, 200)", longNotIn.toSql(NamingPolicy.NO_CHANGE));
+
+            assertEquals(List.of(1.5f, 2.5f), floatIn.parameters());
+            assertSame(floatIn.parameters(), floatIn.parameters());
+            assertEquals("f IN (1.5, 2.5)", floatIn.toSql(NamingPolicy.NO_CHANGE));
+
+            assertEquals(List.of(3.25d, 4.5d), doubleNotIn.parameters());
+            assertSame(doubleNotIn.parameters(), doubleNotIn.parameters());
+            assertEquals("d NOT IN (3.25, 4.5)", doubleNotIn.toSql(NamingPolicy.NO_CHANGE));
+
+            assertEquals(List.of('a', 'b'), charIn.parameters());
+            assertSame(charIn.parameters(), charIn.parameters());
+            assertEquals("c IN ('a', 'b')", charIn.toSql(NamingPolicy.NO_CHANGE));
+
+            // All 8 empty primitive arrays must be rejected for both IN and NOT_IN.
+            final Object[] emptyPrimitiveArrays = { new boolean[0], new byte[0], new short[0], new int[0], new long[0], new float[0], new double[0],
+                    new char[0] };
+
+            for (final Object emptyArray : emptyPrimitiveArrays) {
+                final IllegalArgumentException inEx = assertThrows(IllegalArgumentException.class, () -> new Binary("col", Operator.IN, emptyArray),
+                        emptyArray.getClass().getSimpleName());
+                assertTrue(inEx.getMessage().contains("propValue"), inEx.getMessage());
+
+                final IllegalArgumentException notInEx = assertThrows(IllegalArgumentException.class, () -> new Binary("col", Operator.NOT_IN, emptyArray),
+                        emptyArray.getClass().getSimpleName());
+                assertTrue(notInEx.getMessage().contains("propValue"), notInEx.getMessage());
+            }
+        }
+
+        // an all-scalar IN membership list exposes the membership values themselves as the
         // memoized, unmodifiable parameter list; a Date element still forces a fresh defensive copy on every call.
         @Test
         void testAllScalarInParametersAreMemoizedUnmodifiableAndEqualToPropValue() {
@@ -1178,14 +1099,178 @@ public class BinaryTest extends TestBase {
         }
 
         @Test
-        void testApplicationDefinedMutableValueRetainsBindingIdentity() {
-            final StringBuilder customValue = new StringBuilder("value");
-            final Binary condition = new Binary("custom", Operator.EQUAL, customValue);
+        void testMembershipSqlExpressionSubclassContributesNoParameters() {
+            // SqlExpression.parameters() is final, so a subclass occupies a slot without binding a value.
+            final SqlExpression expression = new SqlExpression("custom_expression") {
+            };
+            final Binary condition = new Binary("id", Operator.IN, List.of(expression, 7));
 
-            assertSame(customValue, condition.propValue());
-            assertSame(customValue, condition.parameters().get(0));
+            final List<?> exposed = (List<?>) condition.propValue();
+            final List<?> typedExposure = condition.propValueAs(List.class);
+            assertSame(exposed, typedExposure);
+            assertSame(expression, exposed.get(0));
+            assertSame(expression, typedExposure.get(0));
+            assertThrows(UnsupportedOperationException.class, exposed::clear);
+            assertThrows(UnsupportedOperationException.class, typedExposure::clear);
+            assertEquals(List.of(7), condition.parameters());
+            assertSame(condition.parameters(), condition.parameters());
+            assertEquals("id IN (custom_expression, 7)", condition.toString());
         }
 
+        @Test
+        void testSubclassReportingScalarOperatorKeepsOwnedMembershipListsReadOnly() {
+            final Binary scalar = new Binary("payload", Operator.NOT_IN, new int[] { 1, 2 }) {
+                @Override
+                public Operator operator() {
+                    return Operator.EQUAL;
+                }
+            };
+
+            final List<Object> appended = new ArrayList<>();
+            scalar.appendParametersTo(appended);
+            final Object bound = PSC.select("id").from("records").where(scalar).build().parameters().get(0);
+            for (final Object view : List.of(scalar.propValue(), scalar.propValueAs(List.class), scalar.parameters().get(0), appended.get(0),
+                    new And(scalar).parameters().get(0), bound)) {
+                final List<?> values = (List<?>) view;
+                assertEquals(List.of(1, 2), values);
+                // A fixed-size Arrays.asList backing accepts set(), even though clear() would throw.
+                assertThrows(UnsupportedOperationException.class, () -> values.set(0, null));
+            }
+        }
+
+        @Test
+        void testPlainSqlExpressionInsideInAndNotInMemoizesParametersAndAppendsCorrectly() {
+            final SqlExpression expr = SqlExpression.of("UPPER(fallbackCode)");
+            final Binary inMixed = new Binary("code", Operator.IN, List.of("a", expr, "c"));
+            final Binary notInMixed = new Binary("code", Operator.NOT_IN, new Object[] { expr, "x" });
+
+            assertEquals("code IN ('a', UPPER(fallback_code), 'c')", inMixed.toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("code NOT IN (UPPER(fallback_code), 'x')", notInMixed.toSql(NamingPolicy.SNAKE_CASE));
+
+            // Plain SqlExpression elements contribute no bound parameters and allow parameter memoization.
+            final ImmutableList<Object> inParams = inMixed.parameters();
+            assertEquals(List.of("a", "c"), inParams);
+            assertSame(inParams, inMixed.parameters());
+
+            final ImmutableList<Object> notInParams = notInMixed.parameters();
+            assertEquals(List.of("x"), notInParams);
+            assertSame(notInParams, notInMixed.parameters());
+
+            // appendParametersTo must skip plain SqlExpression elements directly and inside composites.
+            final List<Object> directInOut = new ArrayList<>();
+            inMixed.appendParametersTo(directInOut);
+            assertEquals(List.of("a", "c"), directInOut);
+
+            final List<Object> directNotInOut = new ArrayList<>();
+            notInMixed.appendParametersTo(directNotInOut);
+            assertEquals(List.of("x"), directNotInOut);
+
+            assertEquals(List.of("a", "c", 1), new And(inMixed, new Equal("active", 1)).parameters());
+            assertEquals(List.of("x", 2), new Or(notInMixed, new Equal("active", 2)).parameters());
+
+            // propValue() still retains the full membership list including the SqlExpression element.
+            assertEquals(List.of("a", expr, "c"), inMixed.propValue());
+
+            // All-SqlExpression membership lists memoize an empty parameter list and append nothing.
+            final Binary allExprsIn = new Binary("status", Operator.IN, List.of(SqlExpression.of("DEFAULT"), SqlExpression.of("UPPER(otherCol)")));
+            final Binary allExprsNotIn = new Binary("status", Operator.NOT_IN, new Object[] { SqlExpression.of("DEFAULT") });
+
+            assertEquals("status IN (DEFAULT, UPPER(other_col))", allExprsIn.toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("status IN (DEFAULT, UPPER(otherCol))", allExprsIn.toSql(NamingPolicy.NO_CHANGE));
+            assertEquals("status NOT IN (DEFAULT)", allExprsNotIn.toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("status NOT IN (DEFAULT)", allExprsNotIn.toSql(NamingPolicy.NO_CHANGE));
+            assertSame(ImmutableList.empty(), allExprsIn.parameters());
+            assertSame(ImmutableList.empty(), allExprsNotIn.parameters());
+
+            final List<Object> emptyOut = new ArrayList<>();
+            allExprsIn.appendParametersTo(emptyOut);
+            allExprsNotIn.appendParametersTo(emptyOut);
+            assertTrue(emptyOut.isEmpty());
+            assertEquals(List.of(9), new And(allExprsIn, allExprsNotIn, new Equal("id", 9)).parameters());
+        }
+
+        @Test
+        void testFormatCollectionConditionWithNormalLargeOverflowAndNegativeSizeCollections() {
+            // Normal collection
+            final Binary normal = new Binary("userId", Operator.IN, List.of(1, 2, 3));
+            assertEquals("user_id IN (1, 2, 3)", normal.toSql(NamingPolicy.SNAKE_CASE));
+
+            // Large collection (500 elements)
+            final int count = 500;
+            final List<Integer> largeValues = new ArrayList<>(count);
+            final StringBuilder expectedLargeSql = new StringBuilder("user_id IN (");
+            for (int i = 1; i <= count; i++) {
+                largeValues.add(i);
+                if (i > 1) {
+                    expectedLargeSql.append(", ");
+                }
+                expectedLargeSql.append(i);
+            }
+            expectedLargeSql.append(')');
+
+            final Binary large = new Binary("userId", Operator.IN, largeValues);
+            assertEquals(expectedLargeSql.toString(), large.toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals(count, large.parameters().size());
+            assertSame(large.parameters(), large.parameters());
+
+            // A subclass can report IN for an unexamined scalar collection. Its reported size does
+            // not determine how many elements the iterator will actually supply.
+            final class ReportingMembershipBinary extends Binary {
+                private final Operator reportedOperator;
+
+                ReportingMembershipBinary(final Operator reportedOperator, final Object value) {
+                    super("userId", Operator.EQUAL, value);
+                    this.reportedOperator = reportedOperator;
+                }
+
+                @Override
+                public Operator operator() {
+                    return reportedOperator;
+                }
+            }
+
+            final AbstractCollection<Integer> hugeReportedSize = new AbstractCollection<>() {
+                private final List<Integer> backing = List.of(10, 20);
+
+                @Override
+                public Iterator<Integer> iterator() {
+                    return backing.iterator();
+                }
+
+                @Override
+                public int size() {
+                    return Integer.MAX_VALUE;
+                }
+            };
+
+            final AbstractCollection<Integer> negativeReportedSize = new AbstractCollection<>() {
+                private final List<Integer> backing = List.of(30, 40);
+
+                @Override
+                public Iterator<Integer> iterator() {
+                    return backing.iterator();
+                }
+
+                @Override
+                public int size() {
+                    return -1;
+                }
+            };
+
+            final Binary in = new ReportingMembershipBinary(Operator.IN, hugeReportedSize);
+            final Binary notIn = new ReportingMembershipBinary(Operator.NOT_IN, negativeReportedSize);
+            assertEquals("user_id IN (10, 20)", in.toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("user_id NOT IN (30, 40)", notIn.toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals(List.of(30, 40), notIn.parameters());
+            assertEquals(List.of(30, 40), notIn.propValue());
+            assertEquals(List.of(10, 20), in.parameters());
+            assertEquals(List.of(10, 20), in.propValueAs(List.class));
+            assertEquals(List.of(10, 20), PSC.select("id").from("users").where(in).build().parameters());
+        }
+    }
+
+    @Nested
+    class Snapshots {
         @Test
         void testCyclicObjectArrayIsRejectedInsteadOfRecursingIndefinitely() {
             final Object[] cyclic = new Object[1];
@@ -1266,25 +1351,6 @@ public class BinaryTest extends TestBase {
                 assertEquals(List.of(1, 2, 3), condition.parameters());
                 assertEquals("id " + operator + " (1, 2, 3)", condition.toString());
             }
-        }
-
-        @Test
-        void testMembershipSqlExpressionSubclassContributesNoParameters() {
-            // SqlExpression.parameters() is final, so a subclass occupies a slot without binding a value.
-            final SqlExpression expression = new SqlExpression("custom_expression") {
-            };
-            final Binary condition = new Binary("id", Operator.IN, List.of(expression, 7));
-
-            final List<?> exposed = (List<?>) condition.propValue();
-            final List<?> typedExposure = condition.propValueAs(List.class);
-            assertSame(exposed, typedExposure);
-            assertSame(expression, exposed.get(0));
-            assertSame(expression, typedExposure.get(0));
-            assertThrows(UnsupportedOperationException.class, exposed::clear);
-            assertThrows(UnsupportedOperationException.class, typedExposure::clear);
-            assertEquals(List.of(7), condition.parameters());
-            assertSame(condition.parameters(), condition.parameters());
-            assertEquals("id IN (custom_expression, 7)", condition.toString());
         }
 
         @Test
@@ -1374,6 +1440,54 @@ public class BinaryTest extends TestBase {
         }
 
         @Test
+        void testMembershipSnapshotAllowsCovariantDatesToCloneAsBaseDates() {
+            final class EventDate extends java.util.Date {
+                private static final long serialVersionUID = 1L;
+
+                EventDate(final long time) {
+                    super(time);
+                }
+
+                @Override
+                public Object clone() {
+                    // Date.clone() normally preserves the subtype, which would hide a store into EventDate[].
+                    return new java.util.Date(getTime());
+                }
+            }
+            final java.util.Collection<EventDate> covariantDates = new AbstractCollection<>() {
+                private final EventDate[] items = { new EventDate(1000L), new EventDate(2000L) };
+
+                @Override
+                public Iterator<EventDate> iterator() {
+                    return Arrays.asList(items).iterator();
+                }
+
+                @Override
+                public int size() {
+                    return items.length;
+                }
+
+                @Override
+                public Object[] toArray() {
+                    return items.clone(); // returns EventDate[], not Object[]
+                }
+            };
+            final Binary covIn = new Binary("createdAt", Operator.IN, covariantDates);
+            assertEquals(2, covIn.parameters().size());
+            assertEquals(java.util.Date.class, covIn.parameters().get(0).getClass());
+            assertEquals(1000L, ((java.util.Date) covIn.parameters().get(0)).getTime());
+        }
+
+        @Test
+        void testApplicationDefinedMutableValueRetainsBindingIdentity() {
+            final StringBuilder customValue = new StringBuilder("value");
+            final Binary condition = new Binary("custom", Operator.EQUAL, customValue);
+
+            assertSame(customValue, condition.propValue());
+            assertSame(customValue, condition.parameters().get(0));
+        }
+
+        @Test
         void testOverriddenMembershipOperatorDoesNotExposeARetainedScalarCollection() {
             for (final Operator membershipOperator : List.of(Operator.IN, Operator.NOT_IN)) {
                 final List<Integer> source = new ArrayList<>(List.of(1, 2, 3));
@@ -1411,24 +1525,6 @@ public class BinaryTest extends TestBase {
         }
 
         @Test
-        void testSafeValueAccessors() {
-            Binary condition = new Binary("age", Operator.EQUAL, 30);
-            assertEquals(30, condition.propValue());
-            assertEquals(Integer.valueOf(30), condition.propValueAs(Integer.class));
-            assertEquals(30, condition.propValueAs(int.class));
-            assertEquals(Long.valueOf(30L), condition.propValueAs(Long.class));
-            assertEquals("30", condition.propValueAs(String.class));
-            assertThrows(IllegalArgumentException.class, () -> condition.propValueAs(SubQuery.class));
-            assertThrows(IllegalArgumentException.class, () -> condition.propValueAs(null));
-            assertThrows(NumberFormatException.class, () -> new Binary("code", Operator.EQUAL, "abc").propValueAs(Integer.class));
-
-            Binary nullCondition = new Binary("age", Operator.EQUAL, null);
-            assertNull(nullCondition.propValueAs(Integer.class));
-            assertEquals(0, nullCondition.propValueAs(int.class));
-            assertEquals(false, nullCondition.propValueAs(boolean.class));
-        }
-
-        @Test
         void testScalarCollectionValueRetainsItsTypeAndBindingIdentity() {
             final java.util.Set<Integer> value = new java.util.LinkedHashSet<>(Arrays.asList(1, 2));
             final Equal condition = new Equal("payload", value);
@@ -1442,10 +1538,67 @@ public class BinaryTest extends TestBase {
             final ArrayList<Integer> listValue = new ArrayList<>(Arrays.asList(1, 2));
             assertSame(listValue, new NotEqual("payload", listValue).propValueAs(ArrayList.class));
         }
+
+        @Test
+        void testSubclassReportingMembershipOperatorCopiesMutableElementsPerCall() {
+            // Built under EQUAL, so the scalar collection still belongs to the caller; operator() reports IN, so parameters()
+            // expands it and must hand out a fresh Date copy on every call, exactly as an enclosing And does.
+            final class ReportsIn extends Binary {
+                ReportsIn(final Object value) {
+                    super("x", Operator.EQUAL, value);
+                }
+
+                @Override
+                public Operator operator() {
+                    return Operator.IN;
+                }
+            }
+
+            final ReportsIn cond = new ReportsIn(List.of(new java.util.Date(0)));
+            final java.util.Date first = (java.util.Date) cond.parameters().get(0);
+            first.setTime(999);
+
+            assertEquals(0L, ((java.util.Date) cond.parameters().get(0)).getTime());
+            assertEquals(0L, ((java.util.Date) new And(cond, new Equal("y", 1)).parameters().get(0)).getTime());
+
+            // A nested condition's parameters are read on every call, directly and through a composite alike.
+            final AtomicInteger calls = new AtomicInteger();
+            final SubQuery perCall = new SubQuery("SELECT ?", List.of(0)) {
+                @Override
+                public com.landawn.abacus.util.ImmutableList<Object> parameters() {
+                    return com.landawn.abacus.util.ImmutableList.of(calls.incrementAndGet());
+                }
+            };
+            final ReportsIn nested = new ReportsIn(List.of(perCall));
+            assertEquals(List.of(1), nested.parameters());
+            assertEquals(List.of(2), nested.parameters());
+            assertEquals(List.of(3, 1), new And(nested, new Equal("y", 1)).parameters());
+        }
+
+        @Test
+        void testSubclassReportingScalarOperatorProtectsOwnedMembershipElements() {
+            final Binary scalar = new Binary("payload", Operator.IN, List.of(new byte[] { 1 })) {
+                @Override
+                public Operator operator() {
+                    return Operator.EQUAL;
+                }
+            };
+
+            final int hash = scalar.hashCode();
+            for (final Object exposed : List.of(scalar.propValue(), scalar.propValueAs(List.class), scalar.parameters().get(0),
+                    new And(scalar).parameters().get(0))) {
+                final List<?> values = (List<?>) exposed;
+                assertArrayEquals(new byte[] { 1 }, (byte[]) values.get(0));
+                ((byte[]) values.get(0))[0] = 9;
+            }
+
+            assertArrayEquals(new byte[] { 1 }, (byte[]) scalar.propValueAs(List.class).get(0));
+            assertEquals(hash, scalar.hashCode());
+        }
     }
 
     @Nested
-    class UncoveredPaths {
+    class Equality {
         @Test
         void testInOperandThatIsNotACollectionUsesDeepEquals() {
             final Binary expression = new Binary("id", Operator.IN, new SqlExpression("(SELECT 1)"));
@@ -1454,6 +1607,206 @@ public class BinaryTest extends TestBase {
 
             assertNotEquals(expression, differentExpression);
             assertNotEquals(expression, membership);
+        }
+
+        @Test
+        void testSharedSqlExpressionInOperandsMatchByIdentity() {
+            final SqlExpression shared = new SqlExpression("(SELECT 1)");
+            final Binary left = new Binary("id", Operator.IN, shared);
+            final Binary right = new Binary("id", Operator.IN, shared);
+
+            assertEquals(left, right);
+            assertEquals(left.hashCode(), right.hashCode());
+        }
+
+        @Test
+        void testHashCode() {
+            Binary cond1 = new Binary("age", Operator.EQUAL, 25);
+            Binary cond2 = new Binary("age", Operator.EQUAL, 25);
+            assertEquals(cond1.hashCode(), cond2.hashCode());
+        }
+
+        @Test
+        void testHashCode_ArrayValueMatchesEquals() {
+            Binary cond1 = new Binary("payload", Operator.EQUAL, new byte[] { 1, 2 });
+            Binary cond2 = new Binary("payload", Operator.EQUAL, new byte[] { 1, 2 });
+
+            assertEquals(cond1, cond2);
+            assertEquals(cond1.hashCode(), cond2.hashCode());
+        }
+
+        @Test
+        void testHashCode_DifferentValues() {
+            Binary cond1 = new Binary("age", Operator.EQUAL, 25);
+            Binary cond2 = new Binary("age", Operator.EQUAL, 30);
+            assertNotEquals(cond1.hashCode(), cond2.hashCode());
+        }
+
+        @Test
+        void testHashCodeArrayValueMatchesEquals() {
+            Binary binary1 = Filters.binary("payload", Operator.EQUAL, new byte[] { 1, 2 });
+            Binary binary2 = Filters.binary("payload", Operator.EQUAL, new byte[] { 1, 2 });
+
+            assertEquals(binary1, binary2);
+            assertEquals(binary1.hashCode(), binary2.hashCode());
+        }
+
+        @Test
+        void testHashCodeWithNull() {
+            Binary binary1 = Filters.binary("optional", Operator.EQUAL, null);
+            Binary binary2 = Filters.binary("optional", Operator.EQUAL, null);
+
+            assertEquals(binary1.hashCode(), binary2.hashCode());
+        }
+
+        @Test
+        void testEquals() {
+            Binary binary1 = Filters.binary("age", Operator.GREATER_THAN_OR_EQUAL, 18);
+            Binary binary2 = Filters.binary("age", Operator.GREATER_THAN_OR_EQUAL, 18);
+            Binary binary3 = Filters.binary("age", Operator.GREATER_THAN_OR_EQUAL, 21);
+            Binary binary4 = Filters.binary("age", Operator.GREATER_THAN, 18);
+            Binary binary5 = Filters.binary("height", Operator.GREATER_THAN_OR_EQUAL, 18);
+
+            assertEquals(binary1, binary1);
+            assertEquals(binary1, binary2);
+            assertNotEquals(binary1, binary3); // Different value
+            assertNotEquals(binary1, binary4); // Different operator
+            assertNotEquals(binary1, binary5); // Different property
+            assertNotEquals(binary1, null);
+            assertNotEquals(binary1, "string");
+        }
+
+        @Test
+        void testEquals_DifferentClass() {
+            Binary condition = new Binary("field", Operator.EQUAL, "value");
+            assertNotEquals(condition, "string");
+        }
+
+        @Test
+        void testEquals_DifferentOperator() {
+            Binary cond1 = new Binary("field", Operator.EQUAL, "value");
+            Binary cond2 = new Binary("field", Operator.NOT_EQUAL, "value");
+            assertNotEquals(cond1, cond2);
+        }
+
+        @Test
+        void testEquals_DifferentPropName() {
+            Binary cond1 = new Binary("field1", Operator.EQUAL, "value");
+            Binary cond2 = new Binary("field2", Operator.EQUAL, "value");
+            assertNotEquals(cond1, cond2);
+        }
+
+        @Test
+        void testEquals_DifferentPropValue() {
+            Binary cond1 = new Binary("field", Operator.EQUAL, "value1");
+            Binary cond2 = new Binary("field", Operator.EQUAL, "value2");
+            assertNotEquals(cond1, cond2);
+        }
+
+        @Test
+        void testEquals_EqualObjects() {
+            Binary cond1 = new Binary("status", Operator.EQUAL, "active");
+            Binary cond2 = new Binary("status", Operator.EQUAL, "active");
+            assertEquals(cond1, cond2);
+        }
+
+        @Test
+        void testEquals_ExactClassNotSubtype() {
+            // getClass()-based equals: a raw Binary is NOT equal to a typed subtype (Equal) with identical fields.
+            Binary rawEqual = new Binary("a", Operator.EQUAL, 1);
+            Equal equal = new Equal("a", 1);
+
+            assertNotEquals(rawEqual, equal);
+            assertNotEquals(equal, rawEqual);
+
+            // Same-type equality is unaffected.
+            assertEquals(equal, new Equal("a", 1));
+        }
+
+        @Test
+        void testEquals_InMembershipArrayDifferentContent() {
+            Binary cond1 = new Binary("payload", Operator.IN, java.util.List.of(new byte[] { 1, 2 }));
+            Binary cond2 = new Binary("payload", Operator.IN, java.util.List.of(new byte[] { 9, 2 }));
+
+            assertNotEquals(cond1, cond2);
+            assertNotEquals(cond1, new Binary("payload", Operator.IN, List.of(new byte[] { 1, 2 }, new byte[] { 3 })));
+        }
+
+        @Test
+        void testEquals_Null() {
+            Binary condition = new Binary("field", Operator.EQUAL, "value");
+            assertNotEquals(null, condition);
+        }
+
+        @Test
+        void testEquals_SameObject() {
+            Binary condition = new Binary("field", Operator.EQUAL, "value");
+            assertEquals(condition, condition);
+        }
+
+        /**
+         * Array-valued conditions compare by content (N.deepEquals) and hash by content (N.deepHashCode), so
+         * equals/hashCode stay consistent even for nested arrays and for the same array instance reused across
+         * two conditions (each constructor takes its own snapshot). Fails on a shallow, identity-based equals.
+         */
+        @Test
+        void testEqualsAndHashCode_ArrayValuesUseDeepContentEquality() {
+            final byte[] shared = { 1, 2 };
+            final Binary fromShared1 = new Binary("payload", Operator.EQUAL, shared);
+            final Binary fromShared2 = new Binary("payload", Operator.EQUAL, shared);
+            assertEquals(fromShared1, fromShared2);
+            assertEquals(fromShared1.hashCode(), fromShared2.hashCode());
+
+            final Binary nested1 = new Binary("payload", Operator.EQUAL, new Object[] { new byte[] { 1 }, "x" });
+            final Binary nested2 = new Binary("payload", Operator.EQUAL, new Object[] { new byte[] { 1 }, "x" });
+            assertEquals(nested1, nested2);
+            assertEquals(nested1.hashCode(), nested2.hashCode());
+            assertNotEquals(nested1, new Binary("payload", Operator.EQUAL, new Object[] { new byte[] { 2 }, "x" }));
+
+            final Binary in1 = new Binary("payload", Operator.IN, Arrays.asList(new byte[] { 1 }, new byte[] { 2 }));
+            final Binary in2 = new Binary("payload", Operator.IN, Arrays.asList(new byte[] { 1 }, new byte[] { 2 }));
+            assertEquals(in1, in2);
+            assertEquals(in1.hashCode(), in2.hashCode());
+            assertNotEquals(in1, new Binary("payload", Operator.IN, Arrays.asList(new byte[] { 1 }, new byte[] { 3 })));
+
+            // Different array component types with the same numeric content are not equal.
+            assertNotEquals(new Binary("payload", Operator.EQUAL, new byte[] { 1 }), new Binary("payload", Operator.EQUAL, new int[] { 1 }));
+        }
+
+        @Test
+        void testEqualsAndHashCode_InMembershipArrayUsesContentEquality() {
+            Binary cond1 = new Binary("payload", Operator.IN, java.util.List.of(new byte[] { 1, 2 }));
+            Binary cond2 = new Binary("payload", Operator.IN, java.util.List.of(new byte[] { 1, 2 }));
+
+            assertEquals(cond1, cond2);
+            assertEquals(cond1.hashCode(), cond2.hashCode());
+        }
+
+        @Test
+        void testScalarCollectionEqualityRetainsCollectionContract() {
+            final java.util.Set<Integer> forward = new java.util.LinkedHashSet<>(Arrays.asList(1, 2));
+            final java.util.Set<Integer> reverse = new java.util.LinkedHashSet<>(Arrays.asList(2, 1));
+            final Equal first = new Equal("payload", forward);
+            final Equal second = new Equal("payload", reverse);
+
+            assertEquals(first, second);
+            assertEquals(first.hashCode(), second.hashCode());
+            assertNotEquals(first, new Equal("payload", Arrays.asList(1, 2)));
+            assertNotEquals(new Equal("payload", Arrays.asList(1, 2)), first);
+            assertNotEquals(new Equal("payload", Arrays.asList(1, 2)), new Equal("payload", Arrays.asList(2, 1)));
+
+            for (final Operator operator : new Operator[] { Operator.IN, Operator.NOT_IN }) {
+                final Binary firstMember = new Binary("payload", operator, List.of(forward));
+                final Binary secondMember = new Binary("payload", operator, List.of(reverse));
+                assertEquals(firstMember, secondMember);
+                assertEquals(firstMember.hashCode(), secondMember.hashCode());
+                assertNotEquals(firstMember, new Binary("payload", operator, List.of(List.of(1, 2))));
+            }
+
+            final Binary inFirst = new Binary("payload", Operator.IN, Arrays.asList(new byte[] { 1, 2 }));
+            final Binary inSecond = new Binary("payload", Operator.IN, Arrays.asList(new byte[] { 1, 2 }));
+            assertEquals(inFirst, inSecond);
+            assertEquals(inFirst.hashCode(), inSecond.hashCode());
         }
 
         @Test
@@ -1578,413 +1931,50 @@ public class BinaryTest extends TestBase {
             assertNotEquals(first, otherOperator);
             assertNotEquals(otherOperator, first);
         }
+    }
 
+    @Nested
+    class Composition {
         @Test
-        void testSubclassReportingMembershipOperatorCopiesMutableElementsPerCall() {
-            // Built under EQUAL, so the scalar collection still belongs to the caller; operator() reports IN, so parameters()
-            // expands it and must hand out a fresh Date copy on every call, exactly as an enclosing And does.
-            final class ReportsIn extends Binary {
-                ReportsIn(final Object value) {
-                    super("x", Operator.EQUAL, value);
-                }
-
-                @Override
-                public Operator operator() {
-                    return Operator.IN;
-                }
-            }
-
-            final ReportsIn cond = new ReportsIn(List.of(new java.util.Date(0)));
-            final java.util.Date first = (java.util.Date) cond.parameters().get(0);
-            first.setTime(999);
-
-            assertEquals(0L, ((java.util.Date) cond.parameters().get(0)).getTime());
-            assertEquals(0L, ((java.util.Date) new And(cond, new Equal("y", 1)).parameters().get(0)).getTime());
-
-            // A nested condition's parameters are read on every call, directly and through a composite alike.
-            final AtomicInteger calls = new AtomicInteger();
-            final SubQuery perCall = new SubQuery("SELECT ?", List.of(0)) {
-                @Override
-                public com.landawn.abacus.util.ImmutableList<Object> parameters() {
-                    return com.landawn.abacus.util.ImmutableList.of(calls.incrementAndGet());
-                }
-            };
-            final ReportsIn nested = new ReportsIn(List.of(perCall));
-            assertEquals(List.of(1), nested.parameters());
-            assertEquals(List.of(2), nested.parameters());
-            assertEquals(List.of(3, 1), new And(nested, new Equal("y", 1)).parameters());
+        void testNot() {
+            Binary condition = new Binary("field", Operator.EQUAL, "value");
+            Not result = condition.not();
+            assertNotNull(result);
+            assertEquals(Operator.NOT, result.operator());
         }
 
         @Test
-        void testSharedSqlExpressionInOperandsMatchByIdentity() {
-            final SqlExpression shared = new SqlExpression("(SELECT 1)");
-            final Binary left = new Binary("id", Operator.IN, shared);
-            final Binary right = new Binary("id", Operator.IN, shared);
-
-            assertEquals(left, right);
-            assertEquals(left.hashCode(), right.hashCode());
+        void testAnd() {
+            Binary cond1 = new Binary("a", Operator.EQUAL, 1);
+            Binary cond2 = new Binary("b", Operator.EQUAL, 2);
+            And result = cond1.and(cond2);
+            assertEquals(Integer.valueOf(2), result.conditions().size());
         }
 
         @Test
-        void testSubclassReportingScalarOperatorKeepsOwnedMembershipListsReadOnly() {
-            final Binary scalar = new Binary("payload", Operator.NOT_IN, new int[] { 1, 2 }) {
-                @Override
-                public Operator operator() {
-                    return Operator.EQUAL;
-                }
-            };
-
-            final List<Object> appended = new ArrayList<>();
-            scalar.appendParametersTo(appended);
-            final Object bound = PSC.select("id").from("records").where(scalar).build().parameters().get(0);
-            for (final Object view : List.of(scalar.propValue(), scalar.propValueAs(List.class), scalar.parameters().get(0), appended.get(0),
-                    new And(scalar).parameters().get(0), bound)) {
-                final List<?> values = (List<?>) view;
-                assertEquals(List.of(1, 2), values);
-                // A fixed-size Arrays.asList backing accepts set(), even though clear() would throw.
-                assertThrows(UnsupportedOperationException.class, () -> values.set(0, null));
-            }
+        void testAndRejectsClauseOperand() {
+            Binary cond = new Binary("a", Operator.EQUAL, 1);
+            assertThrows(IllegalArgumentException.class, () -> cond.and(Filters.where(Filters.equal("b", 2))));
         }
 
         @Test
-        void testSubclassReportingScalarOperatorProtectsOwnedMembershipElements() {
-            final Binary scalar = new Binary("payload", Operator.IN, List.of(new byte[] { 1 })) {
-                @Override
-                public Operator operator() {
-                    return Operator.EQUAL;
-                }
-            };
-
-            final int hash = scalar.hashCode();
-            for (final Object exposed : List.of(scalar.propValue(), scalar.propValueAs(List.class), scalar.parameters().get(0),
-                    new And(scalar).parameters().get(0))) {
-                final List<?> values = (List<?>) exposed;
-                assertArrayEquals(new byte[] { 1 }, (byte[]) values.get(0));
-                ((byte[]) values.get(0))[0] = 9;
-            }
-
-            assertArrayEquals(new byte[] { 1 }, (byte[]) scalar.propValueAs(List.class).get(0));
-            assertEquals(hash, scalar.hashCode());
-        }
-    }
-
-    // R13-1: an expression property name was converted as one identifier ("count(distinct_user_id) > 5"); only its
-    // identifiers are converted now, as the builders and SqlExpression do, while identifier names render as before.
-    @Test
-    void testExpressionPropNameConvertsOnlyItsIdentifiers() {
-        assertEquals("COUNT(DISTINCT user_id) > 5", Filters.gt("COUNT(DISTINCT userId)", 5).toSql(NamingPolicy.SNAKE_CASE));
-        assertEquals("COALESCE(nick_name, 'N/A') = 'x'", Filters.eq("COALESCE(nickName, 'N/A')", "x").toSql(NamingPolicy.SNAKE_CASE));
-        assertEquals("my_json->>'aB' = 'v'", Filters.eq("myJson->>'aB'", "v").toSql(NamingPolicy.SNAKE_CASE));
-        assertEquals("#temp.first_name = 5", Filters.eq("#temp.firstName", 5).toSql(NamingPolicy.SNAKE_CASE));
-        assertEquals("t.first_name IS NULL", Filters.eq("t.firstName", null).toSql(NamingPolicy.SNAKE_CASE));
-        assertEquals("COUNT(DISTINCT userId) > 5", Filters.gt("COUNT(DISTINCT userId)", 5).toSql(NamingPolicy.NO_CHANGE));
-    }
-
-    // V3-2: a '#' inside an expression property name was read as a comment and truncated the rendering ("COUNT(user > 5",
-    // unbalanced; "a > 5"); the name keeps every character now, and the line comment it may open is ended before the operator.
-    @Test
-    void testExpressionPropNameWithAHashKeepsItsText() {
-        assertEquals("COUNT(user#id)\n > 5", Filters.gt("COUNT(user#id)", 5).toSql(NamingPolicy.SNAKE_CASE));
-        assertEquals("a#b + c\n > 5", Filters.gt("a#b + c", 5).toSql(NamingPolicy.SNAKE_CASE));
-        assertEquals("flag_bits # 4\n = 0", Filters.eq("flagBits # 4", 0).toSql(NamingPolicy.SNAKE_CASE));
-        assertEquals("my_data #> '{a}' = 'x'", Filters.eq("myData #> '{a}'", "x").toSql(NamingPolicy.SNAKE_CASE));
-    }
-
-    @Test
-    void testPlainSqlExpressionInsideInAndNotInMemoizesParametersAndAppendsCorrectly() {
-        final SqlExpression expr = SqlExpression.of("UPPER(fallbackCode)");
-        final Binary inMixed = new Binary("code", Operator.IN, List.of("a", expr, "c"));
-        final Binary notInMixed = new Binary("code", Operator.NOT_IN, new Object[] { expr, "x" });
-
-        assertEquals("code IN ('a', UPPER(fallback_code), 'c')", inMixed.toSql(NamingPolicy.SNAKE_CASE));
-        assertEquals("code NOT IN (UPPER(fallback_code), 'x')", notInMixed.toSql(NamingPolicy.SNAKE_CASE));
-
-        // Plain SqlExpression elements contribute no bound parameters and allow parameter memoization.
-        final ImmutableList<Object> inParams = inMixed.parameters();
-        assertEquals(List.of("a", "c"), inParams);
-        assertSame(inParams, inMixed.parameters());
-
-        final ImmutableList<Object> notInParams = notInMixed.parameters();
-        assertEquals(List.of("x"), notInParams);
-        assertSame(notInParams, notInMixed.parameters());
-
-        // appendParametersTo must skip plain SqlExpression elements directly and inside composites.
-        final List<Object> directInOut = new ArrayList<>();
-        inMixed.appendParametersTo(directInOut);
-        assertEquals(List.of("a", "c"), directInOut);
-
-        final List<Object> directNotInOut = new ArrayList<>();
-        notInMixed.appendParametersTo(directNotInOut);
-        assertEquals(List.of("x"), directNotInOut);
-
-        assertEquals(List.of("a", "c", 1), new And(inMixed, new Equal("active", 1)).parameters());
-        assertEquals(List.of("x", 2), new Or(notInMixed, new Equal("active", 2)).parameters());
-
-        // propValue() still retains the full membership list including the SqlExpression element.
-        assertEquals(List.of("a", expr, "c"), inMixed.propValue());
-
-        // All-SqlExpression membership lists memoize an empty parameter list and append nothing.
-        final Binary allExprsIn = new Binary("status", Operator.IN, List.of(SqlExpression.of("DEFAULT"), SqlExpression.of("UPPER(otherCol)")));
-        final Binary allExprsNotIn = new Binary("status", Operator.NOT_IN, new Object[] { SqlExpression.of("DEFAULT") });
-
-        assertEquals("status IN (DEFAULT, UPPER(other_col))", allExprsIn.toSql(NamingPolicy.SNAKE_CASE));
-        assertEquals("status IN (DEFAULT, UPPER(otherCol))", allExprsIn.toSql(NamingPolicy.NO_CHANGE));
-        assertEquals("status NOT IN (DEFAULT)", allExprsNotIn.toSql(NamingPolicy.SNAKE_CASE));
-        assertEquals("status NOT IN (DEFAULT)", allExprsNotIn.toSql(NamingPolicy.NO_CHANGE));
-        assertSame(ImmutableList.empty(), allExprsIn.parameters());
-        assertSame(ImmutableList.empty(), allExprsNotIn.parameters());
-
-        final List<Object> emptyOut = new ArrayList<>();
-        allExprsIn.appendParametersTo(emptyOut);
-        allExprsNotIn.appendParametersTo(emptyOut);
-        assertTrue(emptyOut.isEmpty());
-        assertEquals(List.of(9), new And(allExprsIn, allExprsNotIn, new Equal("id", 9)).parameters());
-    }
-
-    @Test
-    void testAllEightPrimitiveArraysAndEmptyPrimitiveArraysInBinaryMembership() {
-        final boolean[] booleans = { true, false };
-        final byte[] bytes = { (byte) 1, (byte) 2 };
-        final short[] shorts = { (short) 10, (short) 20 };
-        final int[] ints = { 1, 2, 3 };
-        final long[] longs = { 100L, 200L };
-        final float[] floats = { 1.5f, 2.5f };
-        final double[] doubles = { 3.25d, 4.5d };
-        final char[] chars = { 'a', 'b' };
-
-        final Binary boolIn = new Binary("flag", Operator.IN, booleans);
-        final Binary byteIn = new Binary("b", Operator.IN, bytes);
-        final Binary shortIn = new Binary("s", Operator.IN, shorts);
-        final Binary intIn = new Binary("i", Operator.IN, ints);
-        final Binary longNotIn = new Binary("l", Operator.NOT_IN, longs);
-        final Binary floatIn = new Binary("f", Operator.IN, floats);
-        final Binary doubleNotIn = new Binary("d", Operator.NOT_IN, doubles);
-        final Binary charIn = new Binary("c", Operator.IN, chars);
-
-        // Mutating caller primitive arrays after construction must not affect snapshots.
-        booleans[0] = false;
-        bytes[0] = 99;
-        shorts[0] = 99;
-        ints[0] = 99;
-        longs[0] = 999L;
-        floats[0] = 9.5f;
-        doubles[0] = 9.5d;
-        chars[0] = 'z';
-
-        assertEquals(List.of(true, false), boolIn.parameters());
-        assertSame(boolIn.parameters(), boolIn.parameters());
-        assertEquals("flag IN (true, false)", boolIn.toSql(NamingPolicy.NO_CHANGE));
-
-        assertEquals(List.of((byte) 1, (byte) 2), byteIn.parameters());
-        assertSame(byteIn.parameters(), byteIn.parameters());
-        assertEquals("b IN (1, 2)", byteIn.toSql(NamingPolicy.NO_CHANGE));
-
-        assertEquals(List.of((short) 10, (short) 20), shortIn.parameters());
-        assertSame(shortIn.parameters(), shortIn.parameters());
-        assertEquals("s IN (10, 20)", shortIn.toSql(NamingPolicy.NO_CHANGE));
-
-        assertEquals(List.of(1, 2, 3), intIn.parameters());
-        assertSame(intIn.parameters(), intIn.parameters());
-        assertEquals("i IN (1, 2, 3)", intIn.toSql(NamingPolicy.NO_CHANGE));
-
-        assertEquals(List.of(100L, 200L), longNotIn.parameters());
-        assertSame(longNotIn.parameters(), longNotIn.parameters());
-        assertEquals("l NOT IN (100, 200)", longNotIn.toSql(NamingPolicy.NO_CHANGE));
-
-        assertEquals(List.of(1.5f, 2.5f), floatIn.parameters());
-        assertSame(floatIn.parameters(), floatIn.parameters());
-        assertEquals("f IN (1.5, 2.5)", floatIn.toSql(NamingPolicy.NO_CHANGE));
-
-        assertEquals(List.of(3.25d, 4.5d), doubleNotIn.parameters());
-        assertSame(doubleNotIn.parameters(), doubleNotIn.parameters());
-        assertEquals("d NOT IN (3.25, 4.5)", doubleNotIn.toSql(NamingPolicy.NO_CHANGE));
-
-        assertEquals(List.of('a', 'b'), charIn.parameters());
-        assertSame(charIn.parameters(), charIn.parameters());
-        assertEquals("c IN ('a', 'b')", charIn.toSql(NamingPolicy.NO_CHANGE));
-
-        // All 8 empty primitive arrays must be rejected for both IN and NOT_IN.
-        final Object[] emptyPrimitiveArrays = { new boolean[0], new byte[0], new short[0], new int[0], new long[0], new float[0], new double[0], new char[0] };
-
-        for (final Object emptyArray : emptyPrimitiveArrays) {
-            final IllegalArgumentException inEx = assertThrows(IllegalArgumentException.class, () -> new Binary("col", Operator.IN, emptyArray),
-                    emptyArray.getClass().getSimpleName());
-            assertTrue(inEx.getMessage().contains("propValue"), inEx.getMessage());
-
-            final IllegalArgumentException notInEx = assertThrows(IllegalArgumentException.class, () -> new Binary("col", Operator.NOT_IN, emptyArray),
-                    emptyArray.getClass().getSimpleName());
-            assertTrue(notInEx.getMessage().contains("propValue"), notInEx.getMessage());
-        }
-    }
-
-    @Test
-    void testFormatCollectionConditionWithNormalLargeOverflowAndNegativeSizeCollections() {
-        // Normal collection
-        final Binary normal = new Binary("userId", Operator.IN, List.of(1, 2, 3));
-        assertEquals("user_id IN (1, 2, 3)", normal.toSql(NamingPolicy.SNAKE_CASE));
-
-        // Large collection (500 elements)
-        final int count = 500;
-        final List<Integer> largeValues = new ArrayList<>(count);
-        final StringBuilder expectedLargeSql = new StringBuilder("user_id IN (");
-        for (int i = 1; i <= count; i++) {
-            largeValues.add(i);
-            if (i > 1) {
-                expectedLargeSql.append(", ");
-            }
-            expectedLargeSql.append(i);
-        }
-        expectedLargeSql.append(')');
-
-        final Binary large = new Binary("userId", Operator.IN, largeValues);
-        assertEquals(expectedLargeSql.toString(), large.toSql(NamingPolicy.SNAKE_CASE));
-        assertEquals(count, large.parameters().size());
-        assertSame(large.parameters(), large.parameters());
-
-        // A subclass can report IN for an unexamined scalar collection. Its reported size does
-        // not determine how many elements the iterator will actually supply.
-        final class ReportingMembershipBinary extends Binary {
-            private final Operator reportedOperator;
-
-            ReportingMembershipBinary(final Operator reportedOperator, final Object value) {
-                super("userId", Operator.EQUAL, value);
-                this.reportedOperator = reportedOperator;
-            }
-
-            @Override
-            public Operator operator() {
-                return reportedOperator;
-            }
+        void testOr() {
+            Binary cond1 = new Binary("a", Operator.EQUAL, 1);
+            Binary cond2 = new Binary("b", Operator.EQUAL, 2);
+            Or result = cond1.or(cond2);
+            assertEquals(Integer.valueOf(2), result.conditions().size());
         }
 
-        final AbstractCollection<Integer> hugeReportedSize = new AbstractCollection<>() {
-            private final List<Integer> backing = List.of(10, 20);
-
-            @Override
-            public Iterator<Integer> iterator() {
-                return backing.iterator();
-            }
-
-            @Override
-            public int size() {
-                return Integer.MAX_VALUE;
-            }
-        };
-
-        final AbstractCollection<Integer> negativeReportedSize = new AbstractCollection<>() {
-            private final List<Integer> backing = List.of(30, 40);
-
-            @Override
-            public Iterator<Integer> iterator() {
-                return backing.iterator();
-            }
-
-            @Override
-            public int size() {
-                return -1;
-            }
-        };
-
-        final Binary in = new ReportingMembershipBinary(Operator.IN, hugeReportedSize);
-        final Binary notIn = new ReportingMembershipBinary(Operator.NOT_IN, negativeReportedSize);
-        assertEquals("user_id IN (10, 20)", in.toSql(NamingPolicy.SNAKE_CASE));
-        assertEquals("user_id NOT IN (30, 40)", notIn.toSql(NamingPolicy.SNAKE_CASE));
-        assertEquals(List.of(30, 40), notIn.parameters());
-        assertEquals(List.of(30, 40), notIn.propValue());
-        assertEquals(List.of(10, 20), in.parameters());
-        assertEquals(List.of(10, 20), in.propValueAs(List.class));
-        assertEquals(List.of(10, 20), PSC.select("id").from("users").where(in).build().parameters());
-    }
-
-    @Test
-    void testDeepReviewBinaryAndConditionValuesFixes() {
-        // CC-F9: empty primitive array boxing fast-fails, nested array snapshots, and fast-fail sameArrays.
-        assertThrows(IllegalArgumentException.class, () -> ConditionValues.boxPrimitiveArray(new int[0], "values"));
-        assertThrows(IllegalArgumentException.class, () -> ConditionValues.boxPrimitiveArray(new boolean[0], "values"));
-        assertNotEquals(new Equal("arr", new Object[] { 1, 2 }), new Equal("arr", new Object[] { 1 }));
-        assertNotEquals(new Equal("arr", new Object[] { 1 }), new Equal("arr", new String[] { "1" }));
-        final String[] nested = { "a", "b" };
-        final Equal arrayEq = new Equal("arr", new Object[] { nested, new java.util.Date(1000L) });
-        nested[0] = "mutated";
-        assertEquals("a", ((String[]) ((Object[]) arrayEq.propValue())[0])[0]);
-
-        // JBP-F2: uninitialized Binary subclass overriding operator() omits null binding cleanly.
-        final Binary uninitEqual = new Equal() {
-            @Override
-            public Operator operator() {
-                return Operator.EQUAL;
-            }
-        };
-        assertSame(ImmutableList.empty(), uninitEqual.parameters());
-        final List<Object> out = new ArrayList<>();
-        uninitEqual.appendParametersTo(out);
-        assertTrue(out.isEmpty());
-
-        final Binary uninitGt = new GreaterThan() {
-            @Override
-            public Operator operator() {
-                return Operator.GREATER_THAN;
-            }
-        };
-        assertSame(ImmutableList.empty(), uninitGt.parameters());
-
-        // JBP-F3: covariant Collection<DateSubclass>.toArray() must not throw ArrayStoreException when snapshotting.
-        final class EventDate extends java.util.Date {
-            private static final long serialVersionUID = 1L;
-
-            EventDate(final long time) {
-                super(time);
-            }
-
-            @Override
-            public Object clone() {
-                // Date.clone() normally preserves the subtype, which would hide a store into EventDate[].
-                return new java.util.Date(getTime());
-            }
+        @Test
+        void testOrRejectsClauseOperand() {
+            Binary cond = new Binary("a", Operator.EQUAL, 1);
+            assertThrows(IllegalArgumentException.class, () -> cond.or(Filters.orderBy("b")));
         }
-        final java.util.Collection<EventDate> covariantDates = new AbstractCollection<>() {
-            private final EventDate[] items = { new EventDate(1000L), new EventDate(2000L) };
 
-            @Override
-            public Iterator<EventDate> iterator() {
-                return Arrays.asList(items).iterator();
-            }
-
-            @Override
-            public int size() {
-                return items.length;
-            }
-
-            @Override
-            public Object[] toArray() {
-                return items.clone(); // returns EventDate[], not Object[]
-            }
-        };
-        final Binary covIn = new Binary("createdAt", Operator.IN, covariantDates);
-        assertEquals(2, covIn.parameters().size());
-        assertEquals(java.util.Date.class, covIn.parameters().get(0).getClass());
-        assertEquals(1000L, ((java.util.Date) covIn.parameters().get(0)).getTime());
-
-        // JBP-F9: Binary subclass overriding propName() is honored by toSql, hashCode, and equals.
-        final class DynamicPropEqual extends Equal {
-            private final String dynamicProp;
-
-            DynamicPropEqual(final String dynamicProp) {
-                super("placeholder", 5);
-                this.dynamicProp = dynamicProp;
-            }
-
-            @Override
-            public String propName() {
-                return dynamicProp;
-            }
+        @Test
+        void testXorRejectsClauseOperand() {
+            Binary cond = new Binary("a", Operator.EQUAL, 1);
+            assertThrows(IllegalArgumentException.class, () -> cond.xor(Filters.limit(1)));
         }
-        final DynamicPropEqual p1 = new DynamicPropEqual("firstName");
-        final DynamicPropEqual p2 = new DynamicPropEqual("firstName");
-        final DynamicPropEqual p3 = new DynamicPropEqual("lastName");
-        assertEquals("first_name = 5", p1.toSql(NamingPolicy.SNAKE_CASE));
-        assertEquals(p1, p2);
-        assertEquals(p1.hashCode(), p2.hashCode());
-        assertNotEquals(p1, p3);
     }
 }

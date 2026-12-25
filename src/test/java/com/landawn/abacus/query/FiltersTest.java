@@ -26,6 +26,8 @@ import java.util.Set;
 
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
 
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.annotation.Column;
@@ -86,606 +88,127 @@ import com.landawn.abacus.util.EntityId;
 public class FiltersTest extends TestBase {
 
     @Nested
-    class Clauses {
+    class ExpressionsAndConstants {
+
         @Test
-        void testCB() {
-            // Test where with condition
-            Condition condition = Filters.eq("status", "active");
-            Criteria criteria1 = Criteria.builder().where(condition).build();
-            assertNotNull(criteria1);
-
-            // Test where with string
-            Criteria criteria2 = Criteria.builder().where("age > 18").build();
-            assertNotNull(criteria2);
-
-            // Test groupBy with condition
-            Criteria criteria3 = Criteria.builder().groupBy(condition).build();
-            assertNotNull(criteria3);
-
-            // Test groupBy with varargs
-            Criteria criteria4 = Criteria.builder().groupBy("dept", "team").build();
-            assertNotNull(criteria4);
-
-            // Test groupBy with property and direction
-            Criteria criteria5 = Criteria.builder().groupBy("salary", SortDirection.DESC).build();
-            assertNotNull(criteria5);
-
-            // Test groupBy with collection
-            List<String> props = Arrays.asList("year", "month");
-            Criteria criteria6 = Criteria.builder().groupBy(props).build();
-            assertNotNull(criteria6);
-
-            // Test groupBy with collection and direction
-            Criteria criteria7 = Criteria.builder().groupBy(props, SortDirection.DESC).build();
-            assertNotNull(criteria7);
-
-            // Test groupBy with map
-            Map<String, SortDirection> orders = new LinkedHashMap<>();
-            orders.put("priority", SortDirection.DESC);
-            orders.put("date", SortDirection.ASC);
-            Criteria criteria8 = Criteria.builder().groupBy(orders).build();
-            assertNotNull(criteria8);
-
-            // Test having with condition
-            Criteria criteria9 = Criteria.builder().having(condition).build();
-            assertNotNull(criteria9);
-
-            // Test having with string
-            Criteria criteria10 = Criteria.builder().having("COUNT(*) > 5").build();
-            assertNotNull(criteria10);
-
-            // Test orderByAsc with varargs
-            Criteria criteria11 = Criteria.builder().orderByAsc("firstName", "lastName").build();
-            assertNotNull(criteria11);
-
-            // Test orderByAsc with collection
-            Criteria criteria12 = Criteria.builder().orderByAsc(props).build();
-            assertNotNull(criteria12);
-
-            // Test orderByDesc with varargs
-            Criteria criteria13 = Criteria.builder().orderByDesc("createdAt", "id").build();
-            assertNotNull(criteria13);
-
-            // Test orderByDesc with collection
-            Criteria criteria14 = Criteria.builder().orderByDesc(props).build();
-            assertNotNull(criteria14);
-
-            // Test orderBy with condition
-            Criteria criteria15 = Criteria.builder().orderBy(condition).build();
-            assertNotNull(criteria15);
-
-            // Test orderBy with varargs
-            Criteria criteria16 = Criteria.builder().orderBy("name", "age").build();
-            assertNotNull(criteria16);
-
-            // Test orderBy with property and direction
-            Criteria criteria17 = Criteria.builder().orderBy("salary", SortDirection.DESC).build();
-            assertNotNull(criteria17);
-
-            // Test orderBy with collection
-            Criteria criteria18 = Criteria.builder().orderBy(props).build();
-            assertNotNull(criteria18);
-
-            // Test orderBy with collection and direction
-            Criteria criteria19 = Criteria.builder().orderBy(props, SortDirection.DESC).build();
-            assertNotNull(criteria19);
-
-            // Test orderBy with map
-            Criteria criteria20 = Criteria.builder().orderBy(orders).build();
-            assertNotNull(criteria20);
-
-            // Test limit with Limit condition
-            Limit limitCond = Filters.limit(10);
-            Criteria criteria21 = Criteria.builder().limit(limitCond).build();
-            assertNotNull(criteria21);
-
-            // Test limit with count
-            Criteria criteria22 = Criteria.builder().limit(20).build();
-            assertNotNull(criteria22);
-
-            // Test limit with offset and count
-            Criteria criteria23 = Criteria.builder().limit(30, 10).build();
-            assertNotNull(criteria23);
-
-            // Test limit with expression
-            Criteria criteria24 = Criteria.builder().limit("50 OFFSET 100").build();
-            assertNotNull(criteria24);
+        void testFiltersIsFinal() {
+            assertTrue(java.lang.reflect.Modifier.isFinal(Filters.class.getModifiers()));
         }
 
         @Test
-        void testCBGroupBy() {
-            Criteria criteria = Criteria.builder().groupBy("department").build();
-            assertNotNull(criteria);
+        void testConstants() {
+            assertNotNull(SortDirection.ASC);
+            assertEquals(SortDirection.ASC, SortDirection.ASC);
+
+            assertNotNull(SortDirection.DESC);
+            assertEquals(SortDirection.DESC, SortDirection.DESC);
+
+            assertNotNull(Filters.QME);
         }
 
         @Test
-        void testCBHaving() {
-            Criteria criteria = Criteria.builder().having(Filters.expr("COUNT(*) > 5")).build();
-            assertNotNull(criteria);
+        void testAlwaysTrue() {
+            SqlExpression expr = Filters.alwaysTrue();
+            assertNotNull(expr);
         }
 
         @Test
-        void testCBLimit() {
-            Criteria criteria = Criteria.builder().limit(10).build();
-            assertNotNull(criteria);
+        void testFilters_alwaysTrue() {
+            Condition condition = Filters.alwaysTrue();
+            assertNotNull(condition);
         }
 
         @Test
-        void testCBOrderBy() {
-            Criteria criteria = Criteria.builder().orderBy("name").build();
-            assertNotNull(criteria);
+        void testAlwaysFalse() {
+            SqlExpression expr = Filters.alwaysFalse();
+            assertNotNull(expr);
         }
 
         @Test
-        void testCBWhere() {
-            Criteria criteria = Criteria.builder().where(Filters.equal("status", "active")).build();
-            assertNotNull(criteria);
+        void testAlwaysTrueAndAlwaysFalseReturnDistinctExpressions() {
+            // Both accessors must work and return non-null, distinct objects
+            var t = Filters.alwaysTrue();
+            var f = Filters.alwaysFalse();
+            assertNotNull(t);
+            assertNotNull(f);
+            assertNotSame(t, f, "alwaysTrue and alwaysFalse must be distinct instances");
+            // Semantics: alwaysTrue uses '<', alwaysFalse uses '>'
+            assertTrue(t.toString().contains("<"), "alwaysTrue expression should contain '<'");
+            assertTrue(f.toString().contains(">"), "alwaysFalse expression should contain '>'");
         }
 
         @Test
-        void testCBWhereString() {
-            Criteria criteria = Criteria.builder().where("status = 'active'").build();
-            assertNotNull(criteria);
+        void testNamedProperty() {
+            NamedProperty prop = Filters.namedProperty("userName");
+            assertNotNull(prop);
+            assertEquals("userName", prop.propName());
         }
 
         @Test
-        void testFilters_groupBy() {
-            GroupBy groupBy = Filters.groupBy("department");
-            assertNotNull(groupBy);
+        void testFilters_namedProperty() {
+            NamedProperty prop = Filters.namedProperty("user_name");
+            assertNotNull(prop);
+            assertEquals("user_name", prop.propName());
         }
 
         @Test
-        void testFilters_limit() {
-            Limit limit = Filters.limit(10);
-            assertNotNull(limit);
+        void testExpr() {
+            SqlExpression expr = Filters.expr("age > 18");
+            assertNotNull(expr);
         }
 
         @Test
-        void testFilters_limitWithOffset() {
-            Limit limit = Filters.limit(10, 20);
-            assertNotNull(limit);
+        void testExpr_createsIndependentEqualInstances() {
+            final SqlExpression first = Filters.expr("a");
+            final SqlExpression second = Filters.expr("a");
+            assertNotSame(first, second);
+            assertEquals(first, second);
         }
 
         @Test
-        void testFilters_orderBy() {
-            OrderBy orderBy = Filters.orderBy("name");
-            assertNotNull(orderBy);
-        }
-
-        @Test
-        void testGroupBy() {
-            // Test with varargs
-            GroupBy gb1 = Filters.groupBy("department", "team");
-            assertNotNull(gb1);
-
-            // Test with collection
-            List<String> props = Arrays.asList("category", "subcategory");
-            GroupBy gb2 = Filters.groupBy(props);
-            assertNotNull(gb2);
-
-            // Test with collection and direction
-            GroupBy gb3 = Filters.groupBy(props, SortDirection.DESC);
-            assertNotNull(gb3);
-
-            // Test with single property and direction
-            GroupBy gb4 = Filters.groupBy("name", SortDirection.ASC);
-            assertNotNull(gb4);
-
-            // Test with map
-            Map<String, SortDirection> orders = new LinkedHashMap<>();
-            orders.put("year", SortDirection.DESC);
-            orders.put("month", SortDirection.ASC);
-            GroupBy gb5 = Filters.groupBy(orders);
-            assertNotNull(gb5);
-
-            // Test with condition
-            Condition condition = Filters.expr("department");
-            GroupBy gb6 = Filters.groupBy(condition);
-            assertNotNull(gb6);
-        }
-
-        @Test
-        void testGroupByAsc() {
-            GroupBy groupBy = Filters.groupByAsc("department", "year");
-            assertNotNull(groupBy);
-            assertEquals(Operator.GROUP_BY, groupBy.operator());
-        }
-
-        @Test
-        void testGroupByAscCollection() {
-            GroupBy collForm = Filters.groupByAsc(Arrays.asList("department", "year"));
-            GroupBy varargForm = Filters.groupByAsc("department", "year");
-            assertNotNull(collForm);
-            assertEquals(Operator.GROUP_BY, collForm.operator());
-            assertEquals(varargForm.toString(), collForm.toString(), "groupByAsc(Collection) must match groupByAsc(String...)");
-        }
-
-        @Test
-        void testGroupByAscSingleColumn() {
-            GroupBy groupBy = Filters.groupByAsc("department");
-            assertNotNull(groupBy);
-            assertEquals(Operator.GROUP_BY, groupBy.operator());
-            assertTrue(groupBy.toString().contains("department ASC"), groupBy.toString());
-        }
-
-        @Test
-        void testGroupByCollection() {
-            GroupBy groupBy = Filters.groupBy(Arrays.asList("region", "category"));
-            assertNotNull(groupBy);
-        }
-
-        @Test
-        void testGroupByDesc() {
-            GroupBy groupBy = Filters.groupByDesc("sales", "region");
-            assertNotNull(groupBy);
-            assertEquals(Operator.GROUP_BY, groupBy.operator());
-        }
-
-        @Test
-        void testGroupByDescCollection() {
-            GroupBy collForm = Filters.groupByDesc(Arrays.asList("sales", "region"));
-            GroupBy varargForm = Filters.groupByDesc("sales", "region");
-            assertNotNull(collForm);
-            assertEquals(Operator.GROUP_BY, collForm.operator());
-            assertEquals(varargForm.toString(), collForm.toString(), "groupByDesc(Collection) must match groupByDesc(String...)");
-        }
-
-        @Test
-        void testGroupByDescSingleColumn() {
-            GroupBy groupBy = Filters.groupByDesc("sales");
-            assertNotNull(groupBy);
-            assertEquals(Operator.GROUP_BY, groupBy.operator());
-            assertTrue(groupBy.toString().contains("sales DESC"), groupBy.toString());
-        }
-
-        @Test
-        void testGroupByMap() {
-            Map<String, SortDirection> orders = new HashMap<>();
-            orders.put("category", SortDirection.ASC);
-            orders.put("priority", SortDirection.DESC);
-
-            GroupBy groupBy = Filters.groupBy(orders);
-            assertNotNull(groupBy);
-        }
-
-        @Test
-        void testGroupByMultiplePropertiesWithDirections() {
-            // Test with 2 properties
-            GroupBy gb1 = Filters.groupBy("prop1", SortDirection.ASC, "prop2", SortDirection.DESC);
-            assertNotNull(gb1);
-
-            // Test with 3 properties
-            GroupBy gb2 = Filters.groupBy("prop1", SortDirection.ASC, "prop2", SortDirection.DESC, "prop3", SortDirection.ASC);
-            assertNotNull(gb2);
-        }
-
-        @Test
-        void testGroupByOneColumn() {
-            GroupBy groupBy = Filters.groupBy("department", SortDirection.ASC);
-            assertNotNull(groupBy);
-        }
-
-        @Test
-        void testGroupByThreeColumns() {
-            GroupBy groupBy = Filters.groupBy("year", SortDirection.DESC, "month", SortDirection.ASC, "day", SortDirection.DESC);
-            assertNotNull(groupBy);
-        }
-
-        @Test
-        void testGroupByTwoColumns() {
-            GroupBy groupBy = Filters.groupBy("year", SortDirection.DESC, "month", SortDirection.ASC);
-            assertNotNull(groupBy);
-            assertEquals("GROUP BY year DESC, month ASC", groupBy.toString());
-        }
-
-        @Test
-        void testGroupByVarargs() {
-            GroupBy groupBy = Filters.groupBy("department", "year");
-            assertNotNull(groupBy);
-        }
-
-        @Test
-        void testGroupByWithDirection() {
-            GroupBy groupBy = Filters.groupBy(Arrays.asList("year", "month"), SortDirection.DESC);
-            assertNotNull(groupBy);
-        }
-
-        @Test
-        void testHaving() {
-            // Test with condition
-            Condition condition = Filters.gt("COUNT(*)", 5);
-            Having having1 = Filters.having(condition);
-            assertNotNull(having1);
-            assertEquals(condition, having1.condition());
-
-            // Test with string
-            Having having2 = Filters.having("COUNT(*) > 10");
-            assertNotNull(having2);
-            assertNotNull(having2.condition());
-        }
-
-        @Test
-        void testHavingCondition() {
-            Condition condition = Filters.expr("COUNT(*) > 5");
-            com.landawn.abacus.query.condition.Having having = Filters.having(condition);
-            assertNotNull(having);
-        }
-
-        @Test
-        void testHavingString_EmptyExpr_ThrowsIAE() {
-            assertThrows(IllegalArgumentException.class, () -> Filters.having(""));
-        }
-
-        @Test
-        void testHavingString_NonEmptyExpr_StillWorks() {
-            Having h = Filters.having("SUM(amount) > 1000");
-            assertNotNull(h);
-            assertTrue(h.toString().contains("SUM(amount) > 1000"));
-        }
-
-        // --- Bug fix: having(String) must reject null/empty (matching where(String) contract) ---
-
-        @Test
-        void testHavingString_NullExpr_ThrowsIAE() {
-            assertThrows(IllegalArgumentException.class, () -> Filters.having((String) null));
-        }
-
-        @Test
-        void testLimit() {
-            // Test with count only
-            Limit limit1 = Filters.limit(10);
-            assertNotNull(limit1);
-            assertEquals(10, limit1.count());
-
-            // Test with offset and count
-            Limit limit2 = Filters.limit(50, 20);
-            assertNotNull(limit2);
-            assertEquals(20, limit2.offset());
-            assertEquals(50, limit2.count());
-
-            // Test with expression
-            Limit limit3 = Filters.limit("10 OFFSET 5");
-            assertNotNull(limit3);
-        }
-
-        @Test
-        void testLimit_002() {
-            String literal = "OFFSET 5 ROWS FETCH NEXT 20 ROWS ONLY";
-
-            Limit limit = Filters.limit(literal);
-
-            // The SQL:2008 FETCH form is parsed into concrete count/offset while its literal is retained.
-            assertEquals(literal, limit.expression());
-            assertEquals(20, limit.count());
-            assertEquals(5, limit.offset());
-        }
-
-        @Test
-        void testLimitExpr() {
-            com.landawn.abacus.query.condition.Limit limit = Filters.limit("10 OFFSET 20");
-            assertNotNull(limit);
-        }
-
-        @Test
-        void testLimitInt() {
-            com.landawn.abacus.query.condition.Limit limit = Filters.limit(10);
-            assertNotNull(limit);
-        }
-
-        @Test
-        void testLimitWithOffset() {
-            com.landawn.abacus.query.condition.Limit limit = Filters.limit(20, 10);
-            assertNotNull(limit);
-        }
-
-        @Test
-        void testOrderBy() {
-            // Test with varargs
-            OrderBy ob1 = Filters.orderBy("name", "age");
-            assertNotNull(ob1);
-
-            // Test orderByAsc with varargs
-            OrderBy ob2 = Filters.orderByAsc("firstName", "lastName");
-            assertNotNull(ob2);
-
-            // Test orderByAsc with collection
-            List<String> props = Arrays.asList("category", "price");
-            OrderBy ob3 = Filters.orderByAsc(props);
-            assertNotNull(ob3);
-
-            // Test orderByDesc with varargs
-            OrderBy ob4 = Filters.orderByDesc("createdAt", "id");
-            assertNotNull(ob4);
-
-            // Test orderByDesc with collection
-            OrderBy ob5 = Filters.orderByDesc(props);
-            assertNotNull(ob5);
-
-            // Test with collection
-            OrderBy ob6 = Filters.orderBy(props);
-            assertNotNull(ob6);
-
-            // Test with collection and direction
-            OrderBy ob7 = Filters.orderBy(props, SortDirection.DESC);
-            assertNotNull(ob7);
-
-            // Test with single property and direction
-            OrderBy ob8 = Filters.orderBy("salary", SortDirection.DESC);
-            assertNotNull(ob8);
-
-            // Test with map
-            Map<String, SortDirection> orders = new LinkedHashMap<>();
-            orders.put("priority", SortDirection.DESC);
-            orders.put("date", SortDirection.ASC);
-            OrderBy ob9 = Filters.orderBy(orders);
-            assertNotNull(ob9);
-
-            // Test with condition
-            Condition condition = Filters.expr("name ASC");
-            OrderBy ob10 = Filters.orderBy(condition);
-            assertNotNull(ob10);
-        }
-
-        @Test
-        void testOrderByAscDescSingleColumn() {
-            OrderBy asc = Filters.orderByAsc("created_date");
-            assertNotNull(asc);
-            assertEquals(Operator.ORDER_BY, asc.operator());
-            assertTrue(asc.toString().contains("created_date ASC"), asc.toString());
-
-            OrderBy desc = Filters.orderByDesc("score");
-            assertNotNull(desc);
-            assertEquals(Operator.ORDER_BY, desc.operator());
-            assertTrue(desc.toString().contains("score DESC"), desc.toString());
-
-            assertThrows(IllegalArgumentException.class, () -> Filters.groupByAsc((String[]) null));
-            assertThrows(IllegalArgumentException.class, () -> Filters.groupByAsc(new String[0]));
-            assertThrows(IllegalArgumentException.class, () -> Filters.groupByDesc((String[]) null));
-            assertThrows(IllegalArgumentException.class, () -> Filters.groupByDesc(new String[0]));
-            assertThrows(IllegalArgumentException.class, () -> Filters.orderByAsc((String[]) null));
-            assertThrows(IllegalArgumentException.class, () -> Filters.orderByAsc(new String[0]));
-            assertThrows(IllegalArgumentException.class, () -> Filters.orderByDesc((String[]) null));
-            assertThrows(IllegalArgumentException.class, () -> Filters.orderByDesc(new String[0]));
-        }
-
-        @Test
-        void testOrderByCollection() {
-            com.landawn.abacus.query.condition.OrderBy orderBy = Filters.orderBy(Arrays.asList("name", "age"));
-            assertNotNull(orderBy);
-        }
-
-        @Test
-        void testOrderByCondition() {
-            Condition condition = Filters.expr("name ASC");
-            com.landawn.abacus.query.condition.OrderBy orderBy = Filters.orderBy(condition);
-            assertNotNull(orderBy);
-        }
-
-        @Test
-        void testOrderByMap() {
-            Map<String, SortDirection> orders = new HashMap<>();
-            orders.put("name", SortDirection.ASC);
-            orders.put("age", SortDirection.DESC);
-
-            com.landawn.abacus.query.condition.OrderBy orderBy = Filters.orderBy(orders);
-            assertNotNull(orderBy);
-        }
-
-        @Test
-        void testOrderByMultiplePropertiesWithDirections() {
-            // Test with 2 properties
-            OrderBy ob1 = Filters.orderBy("prop1", SortDirection.ASC, "prop2", SortDirection.DESC);
-            assertNotNull(ob1);
-
-            // Test with 3 properties
-            OrderBy ob2 = Filters.orderBy("prop1", SortDirection.ASC, "prop2", SortDirection.DESC, "prop3", SortDirection.ASC);
-            assertNotNull(ob2);
-        }
-
-        @Test
-        void testOrderByOneColumn() {
-            com.landawn.abacus.query.condition.OrderBy orderBy = Filters.orderBy("name", SortDirection.ASC);
-            assertNotNull(orderBy);
-        }
-
-        @Test
-        void testOrderByThreeColumns() {
-            com.landawn.abacus.query.condition.OrderBy orderBy = Filters.orderBy("name", SortDirection.ASC, "age", SortDirection.DESC, "email",
-                    SortDirection.ASC);
-            assertNotNull(orderBy);
-        }
-
-        @Test
-        void testOrderByTwoColumns() {
-            com.landawn.abacus.query.condition.OrderBy orderBy = Filters.orderBy("year", SortDirection.DESC, "month", SortDirection.ASC);
-            assertNotNull(orderBy);
-            assertEquals("ORDER BY year DESC, month ASC", orderBy.toString());
-        }
-
-        @Test
-        void testOrderByVarargs() {
-            com.landawn.abacus.query.condition.OrderBy orderBy = Filters.orderBy("name", "age");
-            assertNotNull(orderBy);
-        }
-
-        @Test
-        void testOrderByWithDirection() {
-            com.landawn.abacus.query.condition.OrderBy orderBy = Filters.orderBy(Arrays.asList("name", "age"), SortDirection.DESC);
-            assertNotNull(orderBy);
-        }
-
-        @Test
-        void testWhere() {
-            // Test with condition
-            Condition condition = Filters.eq("status", "active");
-            Where where1 = Filters.where(condition);
-            assertNotNull(where1);
-            assertEquals(condition, where1.condition());
-
-            // Test with string
-            Where where2 = Filters.where("age > 18");
-            assertNotNull(where2);
-            assertNotNull(where2.condition());
-        }
-
-        @Test
-        void testWhereAndHavingStringRejectBlankExpression() {
-            // where(String)/having(String) use checkArgNotBlank: whitespace-only expressions are rejected up front,
-            // with a message that names the blank rejection (same contract as Criteria.Builder.where(String)/having(String)).
-            final IllegalArgumentException whereEx = assertThrows(IllegalArgumentException.class, () -> Filters.where("  "));
-            assertTrue(whereEx.getMessage().toLowerCase().contains("blank"), whereEx.getMessage());
-
-            final IllegalArgumentException havingEx = assertThrows(IllegalArgumentException.class, () -> Filters.having("  "));
-            assertTrue(havingEx.getMessage().toLowerCase().contains("blank"), havingEx.getMessage());
-
-            // Tabs/newlines count as blank too.
-            assertThrows(IllegalArgumentException.class, () -> Filters.where("\t\n"));
-            assertThrows(IllegalArgumentException.class, () -> Filters.having("\t\n"));
-        }
-
-        @Test
-        void testWhereCondition() {
-            Condition condition = Filters.equal("status", "active");
-            Where where = Filters.where(condition);
-            assertNotNull(where);
-            assertEquals(Operator.WHERE, where.operator());
-        }
-
-        @Test
-        void testWhereString() {
-            Where where = Filters.where("status = 'active'");
-            assertNotNull(where);
-        }
-
-        @Test
-        void testWhereString_rejectsClauseLeadingLiteral() {
-            assertThrows(IllegalArgumentException.class, () -> Filters.where("ORDER BY a"));
-            assertThrows(IllegalArgumentException.class, () -> Filters.where("WHERE a = 1"));
-            assertThrows(IllegalArgumentException.class, () -> Filters.where("LEFT OUTER JOIN t"));
-            assertThrows(IllegalArgumentException.class, () -> Filters.where("UNION SELECT 1"));
-            assertThrows(IllegalArgumentException.class, () -> Filters.where("ON a.id = b.id"));
-            assertThrows(IllegalArgumentException.class, () -> Filters.where("USING (id)"));
-            assertThrows(IllegalArgumentException.class, () -> Filters.having("ORDER BY a"));
-            assertThrows(IllegalArgumentException.class, () -> Filters.on("ORDER BY a"));
-            // only the SQL spelling counts: an identifier that merely starts with a keyword is accepted
-            assertEquals("WHERE where_flag = 1", Filters.where("where_flag = 1").toString());
-            assertEquals("HAVING having_flag = 1", Filters.having("having_flag = 1").toString());
-            assertEquals("ON on_flag = 1", Filters.on("on_flag = 1").toString());
+        void testFilters_expr() {
+            SqlExpression expr = Filters.expr("UPPER(name) = 'JOHN'");
+            assertNotNull(expr);
+            assertEquals("UPPER(name) = 'JOHN'", expr.literal());
         }
     }
 
     @Nested
-    class Comparisons {
-        @Test
-        void testBeanEqualityOverloadsDirectMapCallersToMapOverloads() {
-            final Map<String, Object> props = new LinkedHashMap<>();
-            props.put("id", 4L);
+    class Negation {
 
-            assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual((Object) props));
-            assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual(props, Arrays.asList("id")));
-            assertThrows(IllegalArgumentException.class, () -> Filters.allEqual((Object) props));
-            assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(props, Arrays.asList("id")));
+        @Test
+        void testNot() {
+            Condition condition = Filters.equal("name", "John");
+            Not notCondition = Filters.not(condition);
+            assertNotNull(notCondition);
+            assertEquals(Operator.NOT, notCondition.operator());
         }
+
+        @Test
+        void testFilters_not() {
+            Like likeCondition = Filters.like("name", "%test%");
+            Not notLike = Filters.not(likeCondition);
+            assertNotNull(notLike);
+
+            Not notIn = Filters.not(Filters.in("status", Arrays.asList("inactive", "deleted")));
+            assertNotNull(notIn);
+
+            Not notBetween = Filters.not(Filters.between("age", 18, 65));
+            assertNotNull(notBetween);
+
+            Not complexNot = Filters.not(Filters.and(Filters.eq("status", "active"), Filters.gt("age", 18), Filters.like("email", "%@company.com")));
+            assertNotNull(complexNot);
+        }
+
+        @Test
+        void testNotWithNull_throwsIAE() {
+            // Not(null) should throw because Junction rejects null conditions.
+            assertThrows(IllegalArgumentException.class, () -> Filters.not(null));
+        }
+    }
+
+    @Nested
+    class BinaryConditions {
 
         @Test
         void testBinary() {
@@ -693,6 +216,12 @@ public class FiltersTest extends TestBase {
             assertNotNull(binary);
             assertEquals("age", binary.propName());
             assertEquals(Operator.GREATER_THAN, binary.operator());
+        }
+
+        @Test
+        void testFilters_binary() {
+            Binary condition = Filters.binary("price", Operator.GREATER_THAN, 100);
+            assertNotNull(condition);
         }
 
         @Test
@@ -746,6 +275,24 @@ public class FiltersTest extends TestBase {
         }
 
         @Test
+        void testBinaryWithoutValueReportsRejectedOperatorBeforeInvalidPropName() {
+            for (final Operator operator : Arrays.asList(Operator.IN, Operator.NOT_IN, Operator.IS, Operator.IS_NOT, Operator.WHERE, Operator.AND, null)) {
+                final String operatorMessage = assertThrows(IllegalArgumentException.class, () -> Filters.binary("x", operator)).getMessage();
+                assertEquals(operatorMessage, assertThrows(IllegalArgumentException.class, () -> Filters.binary(" ", operator)).getMessage());
+                assertEquals(operatorMessage, assertThrows(IllegalArgumentException.class, () -> Filters.binary(null, operator)).getMessage());
+            }
+
+            // Same order as the overload with a value.
+            assertEquals(assertThrows(IllegalArgumentException.class, () -> Filters.binary(" ", null, 1)).getMessage(),
+                    assertThrows(IllegalArgumentException.class, () -> Filters.binary(" ", null)).getMessage());
+            assertEquals(assertThrows(IllegalArgumentException.class, () -> Filters.binary(" ", Operator.EQUAL, 1)).getMessage(),
+                    assertThrows(IllegalArgumentException.class, () -> Filters.binary(" ", Operator.EQUAL)).getMessage());
+
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> Filters.binary("x", Operator.IN)).getMessage().contains("Filters.in(...)"));
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> Filters.binary("x", Operator.IS_NOT)).getMessage().contains("Filters.is(...)"));
+        }
+
+        @Test
         void testBlankSqlExpressionRejectedAsValueOperand() {
             // D-G: `a = ` is not a usable predicate
             assertThrows(IllegalArgumentException.class, () -> Filters.equal("a", Filters.expr("")));
@@ -758,14 +305,10 @@ public class FiltersTest extends TestBase {
             // a non-blank expression is still accepted verbatim
             assertEquals("a = now()", Filters.equal("a", Filters.expr("now()")).toString());
         }
+    }
 
-        @Test
-        void testEq() {
-            Equal equal = Filters.eq("age", 30);
-            assertNotNull(equal);
-            assertEquals("age", equal.propName());
-            assertEquals(30, (Integer) equal.propValue());
-        }
+    @Nested
+    class Equality {
 
         @Test
         void testEqual() {
@@ -773,6 +316,12 @@ public class FiltersTest extends TestBase {
             assertNotNull(equal);
             assertEquals("name", equal.propName());
             assertEquals("John", equal.propValue());
+        }
+
+        @Test
+        void testFilters_equal() {
+            Equal condition = Filters.equal("username", "john_doe");
+            assertNotNull(condition);
         }
 
         @Test
@@ -792,15 +341,17 @@ public class FiltersTest extends TestBase {
         }
 
         @Test
-        void testEqWithoutValue() {
-            Equal equal = Filters.eq("status");
-            assertNotNull(equal);
+        void testFilters_equalParameterized() {
+            Equal condition = Filters.equal("user_id");
+            assertNotNull(condition);
         }
 
         @Test
-        void testFilters_binary() {
-            Binary condition = Filters.binary("price", Operator.GREATER_THAN, 100);
-            assertNotNull(condition);
+        void testEq() {
+            Equal equal = Filters.eq("age", 30);
+            assertNotNull(equal);
+            assertEquals("age", equal.propName());
+            assertEquals(30, (Integer) equal.propValue());
         }
 
         @Test
@@ -810,594 +361,110 @@ public class FiltersTest extends TestBase {
         }
 
         @Test
+        void testEqWithoutValue() {
+            Equal equal = Filters.eq("status");
+            assertNotNull(equal);
+        }
+
+        @Test
         void testFilters_eqParameterized() {
             Equal condition = Filters.eq("email");
             assertNotNull(condition);
-        }
-
-        @Test
-        void testFilters_equal() {
-            Equal condition = Filters.equal("username", "john_doe");
-            assertNotNull(condition);
-        }
-
-        @Test
-        void testFilters_equalParameterized() {
-            Equal condition = Filters.equal("user_id");
-            assertNotNull(condition);
-        }
-
-        @Test
-        void testFilters_ge() {
-            GreaterThanOrEqual condition = Filters.ge("age", 18);
-            assertNotNull(condition);
-        }
-
-        @Test
-        void testFilters_greaterThan() {
-            GreaterThan condition = Filters.greaterThan("age", 18);
-            assertNotNull(condition);
-        }
-
-        @Test
-        void testFilters_greaterThanOrEqual() {
-            GreaterThanOrEqual condition = Filters.greaterThanOrEqual("score", 60);
-            assertNotNull(condition);
-        }
-
-        @Test
-        void testFilters_gt() {
-            GreaterThan condition = Filters.gt("price", 100);
-            assertNotNull(condition);
-        }
-
-        @Test
-        void testFilters_isNotNull() {
-            IsNotNull condition = Filters.isNotNull("required_field");
-            assertNotNull(condition);
-        }
-
-        @Test
-        void testFilters_isNull() {
-            IsNull condition = Filters.isNull("optional_field");
-            assertNotNull(condition);
-        }
-
-        @Test
-        void testFilters_lessThan() {
-            LessThan condition = Filters.lt("price", 1000);
-            assertNotNull(condition);
-        }
-
-        @Test
-        void testFilters_lessThanOrEqual() {
-            LessThanOrEqual condition = Filters.le("age", 65);
-            assertNotNull(condition);
-        }
-
-        @Test
-        void testFilters_ne() {
-            NotEqual condition = Filters.ne("status", "inactive");
-            assertNotNull(condition);
-        }
-
-        @Test
-        void testFilters_notEqual() {
-            NotEqual condition = Filters.notEqual("status", "deleted");
-            assertNotNull(condition);
-        }
-
-        @Test
-        void testGe() {
-            GreaterThanOrEqual ge = Filters.ge("score", 80);
-            assertNotNull(ge);
-        }
-
-        @Test
-        void testGreaterThan() {
-            GreaterThan gt = Filters.greaterThan("age", 18);
-            assertNotNull(gt);
-            assertEquals("age", gt.propName());
-            assertEquals(Integer.valueOf(18), gt.propValue());
-        }
-
-        @Test
-        void testGreaterThanOrEqual() {
-            GreaterThanOrEqual ge = Filters.greaterThanOrEqual("age", 21);
-            assertNotNull(ge);
-            assertEquals("age", ge.propName());
-        }
-
-        @Test
-        void testGreaterThanOrEqualWithoutValue() {
-            GreaterThanOrEqual ge = Filters.greaterThanOrEqual("count");
-            assertNotNull(ge);
-        }
-
-        @Test
-        void testGreaterThanWithoutValue() {
-            GreaterThan gt = Filters.greaterThan("value");
-            assertNotNull(gt);
-        }
-
-        @Test
-        void testGt() {
-            GreaterThan gt = Filters.gt("score", 90);
-            assertNotNull(gt);
-            assertEquals("score", gt.propName());
-        }
-
-        @Test
-        void testIs() {
-            // IS accepts only null, a Boolean, or an SqlExpression right-hand value
-            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.is("status", "active"));
-            assertTrue(ex.getMessage().contains("IS requires null, a Boolean, or an explicit SqlExpression"));
-            assertThrows(IllegalArgumentException.class, () -> Filters.is("status", 1));
-            assertThrows(IllegalArgumentException.class, () -> Filters.is("status", Filters.subQuery("SELECT 1")));
-
-            // a Boolean is normalized to the TRUE/FALSE keyword, never a bind parameter
-            Is isTrue = Filters.is("x", true);
-            assertEquals("x IS TRUE", isTrue.toString());
-            assertTrue(isTrue.parameters().isEmpty());
-            assertEquals(Filters.isTrue("x"), isTrue);
-            assertEquals("x IS FALSE", Filters.is("x", false).toString());
-            assertEquals(Filters.isFalse("x"), Filters.is("x", false));
-
-            assertEquals("x IS NULL", Filters.is("x", null).toString());
-            assertEquals("x IS UNKNOWN", Filters.is("x", Filters.expr("UNKNOWN")).toString());
-        }
-
-        @Test
-        void testIsEmpty() {
-            Or isEmpty = Filters.isNullOrEmpty("description");
-            assertNotNull(isEmpty);
-        }
-
-        @Test
-        void testIsFalse() {
-            Is isFalse = Filters.isFalse("active");
-            assertNotNull(isFalse);
-            assertEquals(Operator.IS, isFalse.operator());
-            assertEquals("active IS FALSE", isFalse.toString());
-        }
-
-        @Test
-        void testIsInfinite() {
-            IsInfinite isInfinite = Filters.isInfinite("value");
-            assertNotNull(isInfinite);
-        }
-
-        @Test
-        void testIsNaN() {
-            IsNaN isNaN = Filters.isNaN("value");
-            assertNotNull(isNaN);
-        }
-
-        @Test
-        void testIsNot() {
-            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.isNot("status", "deleted"));
-            assertTrue(ex.getMessage().contains("IS NOT requires null, a Boolean, or an explicit SqlExpression"));
-            assertThrows(IllegalArgumentException.class, () -> Filters.isNot("status", 1));
-
-            IsNot isNotFalse = Filters.isNot("x", false);
-            assertEquals("x IS NOT FALSE", isNotFalse.toString());
-            assertTrue(isNotFalse.parameters().isEmpty());
-            assertEquals("x IS NOT TRUE", Filters.isNot("x", true).toString());
-            assertEquals("x IS NOT NULL", Filters.isNot("x", null).toString());
-            assertEquals("x IS NOT UNKNOWN", Filters.isNot("x", Filters.expr("UNKNOWN")).toString());
-        }
-
-        @Test
-        void testIsNotInfinite() {
-            IsNotInfinite isNotInfinite = Filters.isNotInfinite("value");
-            assertNotNull(isNotInfinite);
-        }
-
-        @Test
-        void testIsNotNaN() {
-            IsNotNaN isNotNaN = Filters.isNotNaN("value");
-            assertNotNull(isNotNaN);
-        }
-
-        @Test
-        void testIsNotNull() {
-            IsNotNull isNotNull = Filters.isNotNull("email");
-            assertNotNull(isNotNull);
-            assertEquals("email", isNotNull.propName());
-        }
-
-        @Test
-        void testIsNotNullAndNotEmpty() {
-            final And condition = Filters.isNotNullAndNotEmpty("email");
-
-            assertEquals(Operator.AND, condition.operator());
-            assertEquals(2, condition.conditions().size());
-            assertTrue(condition.toString().contains("IS NOT NULL"));
-            assertTrue(condition.toString().contains("!= ''"));
-        }
-
-        @Test
-        void testIsNotNullAndNotZero() {
-            final And condition = Filters.isNotNullAndNotZero("quantity");
-
-            assertEquals(Operator.AND, condition.operator());
-            assertEquals(2, condition.conditions().size());
-            assertTrue(condition.toString().contains("IS NOT NULL"));
-            assertTrue(condition.toString().contains("!= 0"));
-        }
-
-        @Test
-        void testIsNull() {
-            IsNull isNull = Filters.isNull("deletedAt");
-            assertNotNull(isNull);
-            assertEquals("deletedAt", isNull.propName());
-        }
-
-        @Test
-        void testIsNullOrZero() {
-            Or isNullOrZero = Filters.isNullOrZero("count");
-            assertNotNull(isNullOrZero);
-        }
-
-        @Test
-        void testIsTrue() {
-            Is isTrue = Filters.isTrue("active");
-            assertNotNull(isTrue);
-            assertEquals(Operator.IS, isTrue.operator());
-            assertEquals("active IS TRUE", isTrue.toString());
-        }
-
-        @Test
-        void testLe() {
-            LessThanOrEqual le = Filters.le("price", 1000);
-            assertNotNull(le);
-        }
-
-        @Test
-        void testLessThan() {
-            LessThan lt = Filters.lessThan("age", 65);
-            assertNotNull(lt);
-            assertEquals("age", lt.propName());
-        }
-
-        @Test
-        void testLessThanOrEqual() {
-            LessThanOrEqual le = Filters.lessThanOrEqual("age", 60);
-            assertNotNull(le);
-            assertEquals("age", le.propName());
-        }
-
-        @Test
-        void testLessThanOrEqualWithoutValue() {
-            LessThanOrEqual le = Filters.lessThanOrEqual("maximum");
-            assertNotNull(le);
-        }
-
-        @Test
-        void testLessThanWithoutValue() {
-            LessThan lt = Filters.lessThan("limit");
-            assertNotNull(lt);
-        }
-
-        @Test
-        void testLt() {
-            LessThan lt = Filters.lt("temperature", 100);
-            assertNotNull(lt);
-        }
-
-        @Test
-        void testNe() {
-            NotEqual ne = Filters.ne("status", "inactive");
-            assertNotNull(ne);
-            assertEquals("status", ne.propName());
-        }
-
-        @Test
-        void testNePlaceholderAndCollectionJunctionRenderOrderedBindings() {
-            final Junction junction = Filters.junction(Operator.AND, List.of(Filters.ne("status"), Filters.eq("id", 7)));
-            final AbstractQueryBuilder.SP result = Dsl.PSC.renderCondition(junction).build();
-            assertEquals("(status != ?) AND (id = ?)", result.query());
-            assertEquals(List.of(7), result.parameters());
-        }
-
-        @Test
-        void testNotEqual() {
-            NotEqual notEqual = Filters.notEqual("status", "deleted");
-            assertNotNull(notEqual);
-            assertEquals("status", notEqual.propName());
-            assertEquals("deleted", notEqual.propValue());
-        }
-
-        @Test
-        void testNotEqualWithNull_rendersIsNotNull() {
-            // CRITICAL: notEqual(prop, null) MUST render as "prop IS NOT NULL"
-            NotEqual ne = Filters.notEqual("col", null);
-            assertTrue(ne.toString().contains("IS NOT NULL"), "notEqual(c, null) should render as IS NOT NULL but was: " + ne.toString());
-        }
-
-        @Test
-        void testNotEqualWithoutValue() {
-            NotEqual ne = Filters.notEqual("status");
-            assertNotNull(ne);
-        }
-    }
-
-    @Nested
-    class Composition {
-        @Test
-        void testAnd() {
-            // Test with array of conditions
-            Condition cond1 = Filters.gt("age", 18);
-            Condition cond2 = Filters.lt("age", 65);
-            And and1 = Filters.and(cond1, cond2);
-            assertNotNull(and1);
-            assertEquals(2, and1.conditions().size());
-
-            // Test with collection of conditions
-            List<Condition> conditions = Arrays.asList(cond1, cond2);
-            And and2 = Filters.and(conditions);
-            assertNotNull(and2);
-            assertEquals(2, and2.conditions().size());
-        }
-
-        @Test
-        void testAndCollection() {
-            Condition cond1 = Filters.equal("verified", true);
-            Condition cond2 = Filters.notEqual("status", "deleted");
-            And and = Filters.and(Arrays.asList(cond1, cond2));
-            assertNotNull(and);
-            assertEquals(2, and.conditions().size());
-        }
-
-        @Test
-        void testAndEmptyArray_buildsEmptyAndJunction() {
-            And empty = Filters.and(new Condition[0]);
-            assertNotNull(empty);
-            assertEquals("1 = 1", empty.toString());
-        }
-
-        @Test
-        void testAndVarargs() {
-            Condition cond1 = Filters.equal("status", "active");
-            Condition cond2 = Filters.greaterThan("age", 18);
-            And and = Filters.and(cond1, cond2);
-            assertNotNull(and);
-            assertEquals(2, and.conditions().size());
-        }
-
-        @Test
-        void testComplexConditionChaining() {
-            Condition condition = Filters.and(Filters.equal("status", "active"), Filters.greaterThan("age", 18),
-                    Filters.or(Filters.equal("role", "admin"), Filters.equal("role", "moderator")));
-            assertNotNull(condition);
-        }
-
-        // ---- fix-round 2026-09-19 regression tests ----
-
-        @Test
-        void testEmptyJunctionsComposeAsBooleanIdentityPredicates() {
-            // D-C: an initialized empty AND/OR is a complete predicate and may be nested, negated, or used in a clause
-            assertEquals("((1 = 1) OR (1 = 0))", Filters.or(Filters.and(), Filters.or()).toString());
-            assertEquals("((1 = 1))", Filters.and(Filters.and()).toString());
-            assertEquals("NOT (1 = 1)", Filters.not(Filters.and()).toString());
-            assertEquals("WHERE 1 = 1", Filters.where(Filters.and()).toString());
-            assertEquals("HAVING 1 = 0", Filters.having(Filters.or()).toString());
-            assertEquals("((id = 1) AND (1 = 1))", Filters.eq("id", 1).and(Filters.and()).toString());
-            assertEquals("SELECT id FROM users WHERE 1 = 0", Filters.subQuery("users", Arrays.asList("id"), Filters.or()).toString());
-            assertEquals("ON 1 = 1", Filters.on(Filters.and()).toString());
-            assertEquals("JOIN orders ON 1 = 1", Filters.join("orders", Filters.and()).toString());
-
-            // a blank SqlExpression is still an empty predicate and is still rejected
-            assertThrows(IllegalArgumentException.class, () -> Filters.and(Filters.expr("  ")));
-            assertThrows(IllegalArgumentException.class, () -> Filters.not(Filters.expr("")));
-            assertThrows(IllegalArgumentException.class, () -> Filters.where(Filters.expr(" ")));
-        }
-
-        @Test
-        void testFilters_and() {
-            And condition = Filters.and(Filters.eq("department", "Engineering"), Filters.or(Filters.gt("salary", 75000), Filters.eq("level", "Senior")),
-                    Filters.isNotNull("manager_id"));
-            assertNotNull(condition);
-        }
-
-        @Test
-        void testFilters_not() {
-            Like likeCondition = Filters.like("name", "%test%");
-            Not notLike = Filters.not(likeCondition);
-            assertNotNull(notLike);
-
-            Not notIn = Filters.not(Filters.in("status", Arrays.asList("inactive", "deleted")));
-            assertNotNull(notIn);
-
-            Not notBetween = Filters.not(Filters.between("age", 18, 65));
-            assertNotNull(notBetween);
-
-            Not complexNot = Filters.not(Filters.and(Filters.eq("status", "active"), Filters.gt("age", 18), Filters.like("email", "%@company.com")));
-            assertNotNull(complexNot);
-        }
-
-        @Test
-        void testFilters_or() {
-            Or condition = Filters.or(Filters.eq("status", "active"), Filters.eq("status", "pending"));
-            assertNotNull(condition);
-        }
-
-        @Test
-        void testJunction() {
-            Condition cond1 = Filters.equal("name", "John");
-            Condition cond2 = Filters.equal("age", 30);
-            Junction junction = Filters.junction(Operator.OR, cond1, cond2);
-            assertNotNull(junction);
-        }
-
-        @Test
-        void testJunctionRejectsNonComposableOperator() {
-            assertThrows(IllegalArgumentException.class, () -> Filters.junction(Operator.WHERE, Filters.eq("a", 1)));
-            assertThrows(IllegalArgumentException.class, () -> Filters.junction(Operator.WHERE, Arrays.asList(Filters.eq("a", 1))));
-        }
-
-        @Test
-        void testNot() {
-            Condition condition = Filters.equal("name", "John");
-            Not notCondition = Filters.not(condition);
-            assertNotNull(notCondition);
-            assertEquals(Operator.NOT, notCondition.operator());
-        }
-
-        @Test
-        void testNotWithNull_throwsIAE() {
-            // Not(null) should throw because Junction rejects null conditions.
-            assertThrows(IllegalArgumentException.class, () -> Filters.not(null));
-        }
-
-        @Test
-        void testOr() {
-            // Test with array of conditions
-            Condition cond1 = Filters.eq("status", "active");
-            Condition cond2 = Filters.eq("status", "pending");
-            Or or1 = Filters.or(cond1, cond2);
-            assertNotNull(or1);
-            assertEquals(2, or1.conditions().size());
-
-            // Test with collection of conditions
-            List<Condition> conditions = Arrays.asList(cond1, cond2);
-            Or or2 = Filters.or(conditions);
-            assertNotNull(or2);
-            assertEquals(2, or2.conditions().size());
-        }
-
-        @Test
-        void testOrCollection() {
-            Condition cond1 = Filters.equal("status", "active");
-            Condition cond2 = Filters.equal("status", "pending");
-            Or or = Filters.or(Arrays.asList(cond1, cond2));
-            assertNotNull(or);
-            assertEquals(2, or.conditions().size());
-        }
-
-        @Test
-        void testOrEmptyArray_buildsEmptyOrJunction() {
-            // Verify or() with empty array doesn't NPE; an empty OR renders its Boolean identity.
-            Or empty = Filters.or(new Condition[0]);
-            assertNotNull(empty);
-            assertEquals("1 = 0", empty.toString());
-        }
-
-        @Test
-        void testOrVarargs() {
-            Condition cond1 = Filters.equal("name", "John");
-            Condition cond2 = Filters.equal("name", "Jane");
-            Or or = Filters.or(cond1, cond2);
-            assertNotNull(or);
-            assertEquals(2, or.conditions().size());
         }
     }
 
     @Nested
     class EntityAndMapEquality {
+
         @Test
-        void testAllEqual_EntitySingleSelectedProperty() {
-            com.landawn.abacus.query.entity.Account account = new com.landawn.abacus.query.entity.Account();
-            account.setFirstName("John");
+        void testBeanEqualityOverloadsDirectMapCallersToMapOverloads() {
+            final Map<String, Object> props = new LinkedHashMap<>();
+            props.put("id", 4L);
 
-            And condition = Filters.allEqual(account, Arrays.asList("firstName"));
-
-            assertEquals(1, condition.conditions().size());
+            assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual((Object) props));
+            assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual(props, Arrays.asList("id")));
+            assertThrows(IllegalArgumentException.class, () -> Filters.allEqual((Object) props));
+            assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(props, Arrays.asList("id")));
         }
 
         @Test
-        void testAllEqual_EntityTwoSelectedProperties() {
-            com.landawn.abacus.query.entity.Account account = new com.landawn.abacus.query.entity.Account();
-            account.setFirstName("John");
-            account.setLastName("Doe");
-
-            And condition = Filters.allEqual(account, Arrays.asList("firstName", "lastName"));
-
-            assertEquals(2, condition.conditions().size());
+        void testAnyEqualTwoProps() {
+            Or or = Filters.anyEqual("name", "John", "age", 30);
+            assertNotNull(or);
+            assertEquals(2, or.conditions().size());
         }
 
         @Test
-        void testAllEqualEntity() {
-            Account account = new Account().setId(1L).setFirstName("John").setStatus(2);
-            And and = Filters.allEqual(account);
-            assertNotNull(and);
-            assertEquals(11, and.conditions().size());
-            assertEquals(
-                    "((id = 1) AND (gui IS NULL) AND (emailAddress IS NULL) AND (firstName = 'John') AND (middleName IS NULL) AND (lastName IS NULL) AND (birthDate IS NULL) AND (status = 2) AND (lastUpdateTime IS NULL) AND (createTime IS NULL) AND (contact IS NULL))",
-                    and.toString());
-            assertEquals(List.of(1L, "John", 2), and.parameters());
-            assertSql(
-                    "SELECT * FROM account WHERE (id = ?) AND (gui IS NULL) AND (email_address IS NULL) AND (first_name = ?) AND (middle_name IS NULL) AND (last_name IS NULL) AND (birth_date IS NULL) AND (status = ?) AND (last_update_time IS NULL) AND (create_time IS NULL) AND (contact IS NULL)",
-                    List.of(1L, "John", 2), Dsl.PSC.select("*").from("account").where(and).build());
-        }
-
-        // Verify entity overloads honor the explicitly selected property subset.
-        @Test
-        void testAllEqualEntityWithSelectProps() {
-            Account account = new Account().setId(9L).setLastName("Doe").setStatus(5);
-
-            And and = Filters.allEqual(account, Arrays.asList("id", "lastName"));
-
-            assertEquals(2, and.conditions().size());
-            assertEquals("id", ((Equal) and.conditions().get(0)).propName());
-            assertEquals(Long.valueOf(9L), ((Equal) and.conditions().get(0)).propValue());
-            assertEquals("lastName", ((Equal) and.conditions().get(1)).propName());
-            assertEquals("Doe", ((Equal) and.conditions().get(1)).propValue());
+        void testAnyEqualWithTwoProperties() {
+            Or or = Filters.anyEqual("name", "John", "age", 25);
+            assertNotNull(or);
+            assertEquals(2, or.conditions().size());
         }
 
         @Test
-        void testAllEqualEntityWithSelectProps_EmptySelectPropNames() {
-            Account account = new Account().setId(9L);
-
-            assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(account, Arrays.asList()));
+        void testFilters_anyEqual_twoProps() {
+            Or condition = Filters.anyEqual("name", "John", "email", "john@example.com");
+            assertNotNull(condition);
         }
 
         @Test
-        void testAllEqualEntityWithSelectProps_ThreeSelectProps() {
-            final Account account = new Account().setId(23L).setFirstName("Jane").setLastName("Doe");
-
-            final And condition = Filters.allEqual(account, Arrays.asList("id", "firstName", "lastName"));
-
-            assertEquals(3, condition.conditions().size());
-            assertEquals("id", ((Equal) condition.conditions().get(0)).propName());
-            assertEquals("lastName", ((Equal) condition.conditions().get(2)).propName());
+        void testAnyEqualThreeProps() {
+            Or or = Filters.anyEqual("name", "John", "age", 30, "status", "active");
+            assertNotNull(or);
+            assertEquals(3, or.conditions().size());
         }
 
         @Test
-        void testAllEqualEntityWithSelectPropsRejectsNullEntity() {
-            assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(null, Arrays.asList("id")));
+        void testAnyEqualWithThreeProperties() {
+            Or or = Filters.anyEqual("name", "John", "age", 25, "status", "active");
+            assertNotNull(or);
+            assertEquals(3, or.conditions().size());
         }
 
         @Test
-        void testAllEqualMap() {
+        void testFilters_anyEqual_threeProps() {
+            Or condition = Filters.anyEqual("status", "active", "type", "premium", "verified", true);
+            assertNotNull(condition);
+        }
+
+        @Test
+        void testAnyEqualWithArray() {
+            Or or = Filters.anyEqual("status", "active", "pending", "approved");
+            assertNotNull(or);
+            assertEquals(2, or.conditions().size());
+        }
+
+        @Test
+        void testAnyEqualMap() {
             Map<String, Object> props = new HashMap<>();
-            props.put("status", "active");
-            props.put("verified", true);
+            props.put("name", "John");
+            props.put("age", 30);
 
-            And and = Filters.allEqual(props);
-            assertNotNull(and);
-            assertEquals(2, and.conditions().size());
+            Or or = Filters.anyEqual(props);
+            assertNotNull(or);
+            assertEquals(2, or.conditions().size());
         }
 
+        // Exercise the size-specific overload branches for map/entity conversion helpers.
         @Test
-        void testAllEqualMap_SingleEntry() {
+        void testAnyEqualMap_SingleEntry() {
             final Map<String, Object> props = new LinkedHashMap<>();
             props.put("status", "ACTIVE");
 
-            final And condition = Filters.allEqual(props);
+            final Or condition = Filters.anyEqual(props);
 
             assertEquals(1, condition.conditions().size());
             assertEquals("status", ((Equal) condition.conditions().get(0)).propName());
         }
 
         @Test
-        void testAllEqualMap_ThreeEntries() {
+        void testAnyEqualMap_ThreeEntries() {
             final Map<String, Object> props = new LinkedHashMap<>();
             props.put("status", "ACTIVE");
             props.put("type", "PREMIUM");
             props.put("verified", true);
 
-            final And condition = Filters.allEqual(props);
+            final Or condition = Filters.anyEqual(props);
 
             assertEquals(3, condition.conditions().size());
             assertEquals("status", ((Equal) condition.conditions().get(0)).propName());
@@ -1405,42 +472,24 @@ public class FiltersTest extends TestBase {
         }
 
         @Test
-        void testAllEqualThreeProps() {
-            And and = Filters.allEqual("name", "John", "age", 30, "status", "active");
-            assertNotNull(and);
-            assertEquals(3, and.conditions().size());
-        }
-
-        @Test
-        void testAllEqualTwoProps() {
-            And and = Filters.allEqual("status", "active", "verified", true);
-            assertNotNull(and);
-            assertEquals(2, and.conditions().size());
-        }
-
-        @Test
-        void testAllEqualWithMap() {
+        void testAnyEqualWithMap() {
             Map<String, Object> props = new HashMap<>();
             props.put("name", "John");
             props.put("age", 25);
+            props.put("status", "active");
 
-            And and = Filters.allEqual(props);
-            assertNotNull(and);
-            assertEquals(2, and.conditions().size());
+            Or or = Filters.anyEqual(props);
+            assertNotNull(or);
+            assertEquals(3, or.conditions().size());
         }
 
         @Test
-        void testAllEqualWithThreeProperties() {
-            And and = Filters.allEqual("name", "John", "age", 25, "status", "active");
-            assertNotNull(and);
-            assertEquals(3, and.conditions().size());
-        }
-
-        @Test
-        void testAllEqualWithTwoProperties() {
-            And and = Filters.allEqual("name", "John", "age", 25);
-            assertNotNull(and);
-            assertEquals(2, and.conditions().size());
+        void testFilters_anyEqual_map() {
+            Map<String, Object> props = new LinkedHashMap<>();
+            props.put("name", "John");
+            props.put("email", "john@example.com");
+            Or condition = Filters.anyEqual(props);
+            assertNotNull(condition);
         }
 
         @Test
@@ -1495,36 +544,75 @@ public class FiltersTest extends TestBase {
         }
 
         @Test
-        void testAnyEqualMap() {
-            Map<String, Object> props = new HashMap<>();
-            props.put("name", "John");
-            props.put("age", 30);
-
-            Or or = Filters.anyEqual(props);
-            assertNotNull(or);
-            assertEquals(2, or.conditions().size());
+        void testAllEqualTwoProps() {
+            And and = Filters.allEqual("status", "active", "verified", true);
+            assertNotNull(and);
+            assertEquals(2, and.conditions().size());
         }
 
-        // Exercise the size-specific overload branches for map/entity conversion helpers.
         @Test
-        void testAnyEqualMap_SingleEntry() {
+        void testAllEqualWithTwoProperties() {
+            And and = Filters.allEqual("name", "John", "age", 25);
+            assertNotNull(and);
+            assertEquals(2, and.conditions().size());
+        }
+
+        @Test
+        void testFilters_allEqual_twoProps() {
+            And condition = Filters.allEqual("status", "active", "type", "premium");
+            assertNotNull(condition);
+        }
+
+        @Test
+        void testAllEqualThreeProps() {
+            And and = Filters.allEqual("name", "John", "age", 30, "status", "active");
+            assertNotNull(and);
+            assertEquals(3, and.conditions().size());
+        }
+
+        @Test
+        void testAllEqualWithThreeProperties() {
+            And and = Filters.allEqual("name", "John", "age", 25, "status", "active");
+            assertNotNull(and);
+            assertEquals(3, and.conditions().size());
+        }
+
+        @Test
+        void testFilters_allEqual_threeProps() {
+            And condition = Filters.allEqual("status", "active", "type", "premium", "verified", true);
+            assertNotNull(condition);
+        }
+
+        @Test
+        void testAllEqualMap() {
+            Map<String, Object> props = new HashMap<>();
+            props.put("status", "active");
+            props.put("verified", true);
+
+            And and = Filters.allEqual(props);
+            assertNotNull(and);
+            assertEquals(2, and.conditions().size());
+        }
+
+        @Test
+        void testAllEqualMap_SingleEntry() {
             final Map<String, Object> props = new LinkedHashMap<>();
             props.put("status", "ACTIVE");
 
-            final Or condition = Filters.anyEqual(props);
+            final And condition = Filters.allEqual(props);
 
             assertEquals(1, condition.conditions().size());
             assertEquals("status", ((Equal) condition.conditions().get(0)).propName());
         }
 
         @Test
-        void testAnyEqualMap_ThreeEntries() {
+        void testAllEqualMap_ThreeEntries() {
             final Map<String, Object> props = new LinkedHashMap<>();
             props.put("status", "ACTIVE");
             props.put("type", "PREMIUM");
             props.put("verified", true);
 
-            final Or condition = Filters.anyEqual(props);
+            final And condition = Filters.allEqual(props);
 
             assertEquals(3, condition.conditions().size());
             assertEquals("status", ((Equal) condition.conditions().get(0)).propName());
@@ -1532,233 +620,178 @@ public class FiltersTest extends TestBase {
         }
 
         @Test
-        void testAnyEqualThreeProps() {
-            Or or = Filters.anyEqual("name", "John", "age", 30, "status", "active");
-            assertNotNull(or);
-            assertEquals(3, or.conditions().size());
-        }
-
-        @Test
-        void testAnyEqualTwoProps() {
-            Or or = Filters.anyEqual("name", "John", "age", 30);
-            assertNotNull(or);
-            assertEquals(2, or.conditions().size());
-        }
-
-        @Test
-        void testAnyEqualWithArray() {
-            Or or = Filters.anyEqual("status", "active", "pending", "approved");
-            assertNotNull(or);
-            assertEquals(2, or.conditions().size());
-        }
-
-        @Test
-        void testAnyEqualWithMap() {
+        void testAllEqualWithMap() {
             Map<String, Object> props = new HashMap<>();
             props.put("name", "John");
             props.put("age", 25);
+
+            And and = Filters.allEqual(props);
+            assertNotNull(and);
+            assertEquals(2, and.conditions().size());
+        }
+
+        @Test
+        void testFilters_allEqual_map() {
+            Map<String, Object> props = new LinkedHashMap<>();
             props.put("status", "active");
-
-            Or or = Filters.anyEqual(props);
-            assertNotNull(or);
-            assertEquals(3, or.conditions().size());
+            props.put("type", "premium");
+            And condition = Filters.allEqual(props);
+            assertNotNull(condition);
         }
 
         @Test
-        void testAnyEqualWithThreeProperties() {
-            Or or = Filters.anyEqual("name", "John", "age", 25, "status", "active");
-            assertNotNull(or);
-            assertEquals(3, or.conditions().size());
-        }
-
-        @Test
-        void testAnyEqualWithTwoProperties() {
-            Or or = Filters.anyEqual("name", "John", "age", 25);
-            assertNotNull(or);
-            assertEquals(2, or.conditions().size());
-        }
-
-        @Test
-        void testAnyOfAllEqual_AllNullEntities() {
-            assertThrows(IllegalArgumentException.class, () -> Filters.anyOfAllEqual(Arrays.asList(null, null)));
-        }
-
-        @Test
-        void testCollectionFactoriesNameTheCallerParameterForBadElements() {
-            final Map<String, Object> props = new HashMap<>();
-            props.put("a", 1);
-
-            assertEquals("Map elements of entitiesOrPropMaps must not be empty",
-                    assertThrows(IllegalArgumentException.class, () -> Filters.anyOfAllEqual(Arrays.asList(props, new HashMap<>()))).getMessage());
-            assertEquals("entityIds must not contain null",
-                    assertThrows(IllegalArgumentException.class, () -> Filters.idToCond(Arrays.asList((EntityId) null))).getMessage());
-        }
-
-        @Test
-        void testAnyOfAllEqualEntities() {
-            Account account1 = new Account().setId(1L).setFirstName("Alice").setStatus(1);
-            Account account2 = new Account().setId(2L).setFirstName("Bob").setStatus(0);
-
-            Or or = Filters.anyOfAllEqual(Arrays.asList(account1, account2));
-            assertNotNull(or);
-            assertEquals(2, or.conditions().size());
+        void testAllEqualEntity() {
+            Account account = new Account().setId(1L).setFirstName("John").setStatus(2);
+            And and = Filters.allEqual(account);
+            assertNotNull(and);
+            assertEquals(11, and.conditions().size());
             assertEquals(
-                    "((((id = 1) AND (gui IS NULL) AND (emailAddress IS NULL) AND (firstName = 'Alice') AND (middleName IS NULL) AND (lastName IS NULL) AND (birthDate IS NULL) AND (status = 1) AND (lastUpdateTime IS NULL) AND (createTime IS NULL) AND (contact IS NULL))) OR (((id = 2) AND (gui IS NULL) AND (emailAddress IS NULL) AND (firstName = 'Bob') AND (middleName IS NULL) AND (lastName IS NULL) AND (birthDate IS NULL) AND (status = 0) AND (lastUpdateTime IS NULL) AND (createTime IS NULL) AND (contact IS NULL))))",
-                    or.toString());
-            assertEquals(List.of(1L, "Alice", 1, 2L, "Bob", 0), or.parameters());
+                    "((id = 1) AND (gui IS NULL) AND (emailAddress IS NULL) AND (firstName = 'John') AND (middleName IS NULL) AND (lastName IS NULL) AND (birthDate IS NULL) AND (status = 2) AND (lastUpdateTime IS NULL) AND (createTime IS NULL) AND (contact IS NULL))",
+                    and.toString());
+            assertEquals(List.of(1L, "John", 2), and.parameters());
+            assertSql(
+                    "SELECT * FROM account WHERE (id = ?) AND (gui IS NULL) AND (email_address IS NULL) AND (first_name = ?) AND (middle_name IS NULL) AND (last_name IS NULL) AND (birth_date IS NULL) AND (status = ?) AND (last_update_time IS NULL) AND (create_time IS NULL) AND (contact IS NULL)",
+                    List.of(1L, "John", 2), Dsl.PSC.select("*").from("account").where(and).build());
+        }
 
-            // Homogeneous 1-arg anyOfAllEqual on concise single-field and two-field entities (exercises cached PropInfo fast path).
-            final Or singleFieldOr = Filters.anyOfAllEqual(List.of(new NamedBeanA("Alice"), new NamedBeanA("Bob")));
-            assertEquals(2, singleFieldOr.conditions().size());
-            assertEquals("((((name = 'Alice'))) OR (((name = 'Bob'))))", singleFieldOr.toString());
-            assertEquals(List.of("Alice", "Bob"), singleFieldOr.parameters());
-            assertSql("SELECT * FROM t WHERE (name = ?) OR (name = ?)", List.of("Alice", "Bob"), Dsl.PSC.select("*").from("t").where(singleFieldOr).build());
+        // Verify entity overloads honor the explicitly selected property subset.
+        @Test
+        void testAllEqualEntityWithSelectProps() {
+            Account account = new Account().setId(9L).setLastName("Doe").setStatus(5);
 
-            final Or pairOr = Filters.anyOfAllEqual(List.of(new PairEntityBean(1L, "Alice"), new PairEntityBean(2L, null)));
-            assertEquals(2, pairOr.conditions().size());
-            assertEquals("((((id = 1) AND (name = 'Alice'))) OR (((id = 2) AND (name IS NULL))))", pairOr.toString());
-            assertEquals(List.of(1L, "Alice", 2L), pairOr.parameters());
-            assertSql("SELECT * FROM t WHERE ((id = ?) AND (name = ?)) OR ((id = ?) AND (name IS NULL))", List.of(1L, "Alice", 2L),
-                    Dsl.PSC.select("*").from("t").where(pairOr).build());
+            And and = Filters.allEqual(account, Arrays.asList("id", "lastName"));
+
+            assertEquals(2, and.conditions().size());
+            assertEquals("id", ((Equal) and.conditions().get(0)).propName());
+            assertEquals(Long.valueOf(9L), ((Equal) and.conditions().get(0)).propValue());
+            assertEquals("lastName", ((Equal) and.conditions().get(1)).propName());
+            assertEquals("Doe", ((Equal) and.conditions().get(1)).propValue());
         }
 
         @Test
-        void testAnyOfAllEqualEntitiesWithSelectPropNames() {
-            Account account1 = new Account();
-            Account account2 = new Account();
+        void testAllEqualEntityWithSelectProps_EmptySelectPropNames() {
+            Account account = new Account().setId(9L);
 
-            Or or = Filters.anyOfAllEqual(Arrays.asList(account1, account2), Arrays.asList("id", "firstName"));
-            assertNotNull(or);
+            assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(account, Arrays.asList()));
         }
 
         @Test
-        void testAnyOfAllEqualJavadocRenderingIncludesNestedJunctionParentheses() {
-            final Map<String, Object> activePremium = new LinkedHashMap<>();
-            activePremium.put("status", "active");
-            activePremium.put("type", "premium");
-            final Map<String, Object> verifiedTrial = new LinkedHashMap<>();
-            verifiedTrial.put("status", "trial");
-            verifiedTrial.put("verified", true);
+        void testAllEqual_EntitySingleSelectedProperty() {
+            com.landawn.abacus.query.entity.Account account = new com.landawn.abacus.query.entity.Account();
+            account.setFirstName("John");
 
-            assertEquals("((((status = 'active') AND (type = 'premium'))) OR (((status = 'trial') AND (verified = true))))",
-                    Filters.anyOfAllEqual(Arrays.asList(activePremium, verifiedTrial)).toString());
-
-            final Account john = new Account().setFirstName("John").setStatus(1);
-            final Account jane = new Account().setFirstName("Jane").setStatus(2);
-            assertEquals("((((firstName = 'John') AND (status = 1))) OR (((firstName = 'Jane') AND (status = 2))))",
-                    Filters.anyOfAllEqual(Arrays.asList(john, jane), Arrays.asList("firstName", "status")).toString());
-        }
-
-        @Test
-        void testAnyOfAllEqualKeepsFirstEntityColumnsForDifferentBeanClasses() {
-            final List<?> rows = Arrays.asList(null, new MappedOwner(), new AlternateOwner());
-            final String sql = "SELECT o.display_label AS \"firstName\" FROM owners o WHERE (o.display_label = ?) OR (o.display_label = ?)";
-
-            assertSql(sql, List.of("Ada", "Bob"), Dsl.PSC.selectFrom(MappedOwner.class).where(Filters.anyOfAllEqual(rows)).build());
-            assertSql(sql, List.of("Ada", "Bea"), Dsl.PSC.selectFrom(MappedOwner.class).where(Filters.anyOfAllEqual(rows, List.of("display_label"))).build());
-        }
-
-        @Test
-        void testAnyOfAllEqualKeepsFirstEntityPathsForNestedAliases() {
-            final MappedOwner owner = new MappedOwner();
-            owner.setAccount(new Account().setFirstName("Jo"));
-            final Or actual = Filters.anyOfAllEqual(List.of(owner, new AlternateOwner()), List.of("account.first_name", "display_label"));
-
-            assertEquals(Filters.or(Filters.allEqual("account.firstName", "Jo", "firstName", "Ada"),
-                    Filters.allEqual("account.firstName", "Kai", "firstName", "Bea")), actual);
-            assertEquals(List.of("Jo", "Ada", "Kai", "Bea"), actual.parameters());
-            assertEquals(1, owner.reads);
-        }
-
-        @Test
-        void testAnyOfAllEqualMapList() {
-            Map<String, Object> props1 = new HashMap<>();
-            props1.put("status", "active");
-            props1.put("type", "A");
-
-            Map<String, Object> props2 = new HashMap<>();
-            props2.put("status", "pending");
-            props2.put("type", "B");
-
-            Or or = Filters.anyOfAllEqual(Arrays.asList(props1, props2));
-            assertNotNull(or);
-        }
-
-        @Test
-        void testAnyOfAllEqualMapSet() {
-            Map<String, Object> props1 = new LinkedHashMap<>();
-            props1.put("status", "active");
-            props1.put("type", "A");
-
-            Map<String, Object> props2 = new LinkedHashMap<>();
-            props2.put("status", "pending");
-            props2.put("type", "B");
-
-            LinkedHashSet<Map<String, Object>> propsSet = new LinkedHashSet<>(Arrays.asList(props1, props2));
-
-            Or or = Filters.anyOfAllEqual(propsSet);
-
-            assertEquals(2, or.conditions().size());
-            assertTrue(or.parameters().containsAll(Arrays.asList("active", "A", "pending", "B")));
-        }
-
-        @Test
-        void testAnyOfAllEqualRejectsMixedEntitiesAndMapsInEitherOrder() {
-            final Account account = new Account().setId(3L);
-            final Map<String, Object> props = new LinkedHashMap<>();
-            props.put("id", 4L);
-
-            assertThrows(IllegalArgumentException.class, () -> Filters.anyOfAllEqual(Arrays.asList(props, account)));
-            assertThrows(IllegalArgumentException.class, () -> Filters.anyOfAllEqual(Arrays.asList(account, props)));
-            assertThrows(IllegalArgumentException.class, () -> Filters.anyOfAllEqual(Arrays.asList(account, props), Arrays.asList("id")));
-        }
-
-        @Test
-        void testAnyOfAllEqualWithSelectProps_NullEntityIgnored() {
-            final Account account = new Account().setId(29L).setFirstName("Alex");
-
-            final Or condition = Filters.anyOfAllEqual(Arrays.asList(null, account, null), Arrays.asList("id", "firstName"));
+            And condition = Filters.allEqual(account, Arrays.asList("firstName"));
 
             assertEquals(1, condition.conditions().size());
-            assertEquals(2, condition.parameters().size());
         }
 
         @Test
-        void testAnyOfAllEqualHomogeneousAndHeterogeneousEntities() {
-            // Homogeneous entities share one resolved BeanInfo/PropInfo[] snapshot.
-            final Account a1 = new Account().setId(1L).setFirstName("Ada");
-            final Account a2 = new Account().setId(2L).setFirstName("Grace");
-            final Account a3 = new Account().setId(3L).setFirstName("Alan");
+        void testAllEqual_EntityTwoSelectedProperties() {
+            com.landawn.abacus.query.entity.Account account = new com.landawn.abacus.query.entity.Account();
+            account.setFirstName("John");
+            account.setLastName("Doe");
 
-            final Or homogeneous = Filters.anyOfAllEqual(Arrays.asList(a1, a2, a3), Arrays.asList("id", "firstName"));
-            assertEquals(3, homogeneous.conditions().size());
-            assertEquals(Arrays.asList(1L, "Ada", 2L, "Grace", 3L, "Alan"), homogeneous.parameters());
+            And condition = Filters.allEqual(account, Arrays.asList("firstName", "lastName"));
 
-            // Heterogeneous runtime bean classes resolve per-class metadata and read each row through its own class.
-            final NamedBeanA beanA = new NamedBeanA("alpha");
-            final NamedBeanB beanB = new NamedBeanB("beta");
-            final NamedBeanA beanA2 = new NamedBeanA("gamma");
+            assertEquals(2, condition.conditions().size());
+        }
 
-            final Or heterogeneous = Filters.anyOfAllEqual(Arrays.asList(beanA, beanB, beanA2), Collections.singletonList("name"));
-            assertEquals(3, heterogeneous.conditions().size());
-            assertEquals(Arrays.asList("alpha", "beta", "gamma"), heterogeneous.parameters());
+        @Test
+        void testAllEqualEntityWithSelectProps_ThreeSelectProps() {
+            final Account account = new Account().setId(23L).setFirstName("Jane").setLastName("Doe");
 
-            // Single-arg overload with heterogeneous runtime classes sharing the first class's selectable properties.
-            final Or singleArgHetero = Filters.anyOfAllEqual(Arrays.asList(beanA, beanB));
-            assertEquals(Arrays.asList("alpha", "beta"), singleArgHetero.parameters());
+            final And condition = Filters.allEqual(account, Arrays.asList("id", "firstName", "lastName"));
 
-            // An unreadable property on a later distinct runtime class must fail before invoking any getter on earlier rows.
-            final Validation.CountingBean counting = new Validation.CountingBean();
-            assertThrows(IllegalArgumentException.class,
-                    () -> Filters.anyOfAllEqual(Arrays.asList(counting, new NoSelectableProperty()), Collections.singletonList("name")));
-            assertEquals(0, counting.reads);
+            assertEquals(3, condition.conditions().size());
+            assertEquals("id", ((Equal) condition.conditions().get(0)).propName());
+            assertEquals("lastName", ((Equal) condition.conditions().get(2)).propName());
+        }
 
-            // Nested paths use a resolved chain of property readers for each bean class.
-            final NestedOwnerBean owner1 = new NestedOwnerBean(new NamedBeanA("nested1"));
-            final NestedOwnerBean owner2 = new NestedOwnerBean(new NamedBeanA("nested2"));
-            final Or nestedOr = Filters.anyOfAllEqual(Arrays.asList(owner1, owner2), Collections.singletonList("child.name"));
-            assertEquals(Arrays.asList("nested1", "nested2"), nestedOr.parameters());
-            assertEquals(Collections.singletonList("nested1"), Filters.allEqual(owner1, Collections.singletonList("child.name")).parameters());
+        @Test
+        void testAllEqualEntityWithSelectPropsRejectsNullEntity() {
+            assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(null, Arrays.asList("id")));
+        }
+
+        @Test
+        void testPairOverloadsRejectDuplicatePropertyNames() {
+            // D-L: a repeated name used to collapse silently into one entry with the last direction winning
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.groupBy("a", SortDirection.ASC, "a", SortDirection.DESC));
+            assertTrue(ex.getMessage().contains("Duplicate property name: a"));
+            assertThrows(IllegalArgumentException.class, () -> Filters.groupBy("a", SortDirection.ASC, "b", SortDirection.ASC, "a", SortDirection.DESC));
+            assertThrows(IllegalArgumentException.class, () -> Filters.groupBy("a", SortDirection.ASC, "b", SortDirection.ASC, "b", SortDirection.DESC));
+            assertThrows(IllegalArgumentException.class, () -> Filters.orderBy("a", SortDirection.ASC, "a", SortDirection.DESC));
+            assertThrows(IllegalArgumentException.class, () -> Filters.orderBy("a", SortDirection.ASC, "b", SortDirection.ASC, "a", SortDirection.DESC));
+            assertThrows(IllegalArgumentException.class, () -> Filters.orderBy("b", SortDirection.ASC, "a", SortDirection.ASC, "b", SortDirection.DESC));
+
+            // null names are still reported by the clause constructor, not as duplicates
+            assertThrows(IllegalArgumentException.class, () -> Filters.orderBy(null, SortDirection.ASC, null, SortDirection.DESC));
+
+            // distinct names keep working
+            assertEquals("GROUP BY a ASC, b DESC", Filters.groupBy("a", SortDirection.ASC, "b", SortDirection.DESC).toString());
+            assertEquals("ORDER BY a ASC, b DESC, c ASC", Filters.orderBy("a", SortDirection.ASC, "b", SortDirection.DESC, "c", SortDirection.ASC).toString());
+        }
+
+        @Test
+        @SuppressWarnings({ "rawtypes", "unchecked" })
+        void testAnyEqualAndAllEqualMapInvalidInputErrorMessages() {
+            assertEquals("'props' cannot be null or empty",
+                    assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual((Map<String, ?>) null)).getMessage());
+            assertEquals("'props' cannot be null or empty",
+                    assertThrows(IllegalArgumentException.class, () -> Filters.allEqual((Map<String, ?>) null)).getMessage());
+
+            assertEquals("'props' cannot be null or empty", assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual(Map.of())).getMessage());
+            assertEquals("'props' cannot be null or empty", assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(Map.of())).getMessage());
+
+            final Map<String, Object> disappearingMap = new AbstractMap<>() {
+                @Override
+                public Set<Entry<String, Object>> entrySet() {
+                    return new java.util.AbstractSet<>() {
+                        @Override
+                        public Iterator<Entry<String, Object>> iterator() {
+                            return Collections.emptyIterator();
+                        }
+
+                        @Override
+                        public int size() {
+                            return 1;
+                        }
+                    };
+                }
+            };
+            assertEquals("'props' cannot be null or empty", assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual(disappearingMap)).getMessage());
+            assertEquals("'props' cannot be null or empty", assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(disappearingMap)).getMessage());
+
+            final Map<String, Object> nullEntryMap = new AbstractMap<>() {
+                @Override
+                public Set<Entry<String, Object>> entrySet() {
+                    return Collections.singleton(null);
+                }
+            };
+            assertEquals("Map entries must not be null", assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual(nullEntryMap)).getMessage());
+            assertEquals("Map entries must not be null", assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(nullEntryMap)).getMessage());
+
+            final Map<String, Object> nullKeyMap = new HashMap<>();
+            nullKeyMap.put(null, 1);
+            assertEquals("Map keys must be non-null String values: null",
+                    assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual(nullKeyMap)).getMessage());
+            assertEquals("Map keys must be non-null String values: null",
+                    assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(nullKeyMap)).getMessage());
+
+            final Map rawNonStringKey = Map.of(123, "v");
+            assertEquals("Map keys must be non-null String values: 123",
+                    assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual(rawNonStringKey)).getMessage());
+            assertEquals("Map keys must be non-null String values: 123",
+                    assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(rawNonStringKey)).getMessage());
+
+            assertEquals("Property name must not be null, empty, or blank",
+                    assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual(Map.of(" ", 1))).getMessage());
+            assertEquals("Property name must not be null, empty, or blank",
+                    assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(Map.of(" ", 1))).getMessage());
+
+            assertEquals("Property name must not consist only of SQL comments: \"/* c */\"",
+                    assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual(Map.of("/* c */", 1))).getMessage());
+            assertEquals("Property name must not consist only of SQL comments: \"/* c */\"",
+                    assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(Map.of("/* c */", 1))).getMessage());
         }
 
         @Test
@@ -1956,45 +989,485 @@ public class FiltersTest extends TestBase {
         }
 
         @Test
-        void testFilters_allEqual_map() {
-            Map<String, Object> props = new LinkedHashMap<>();
-            props.put("status", "active");
-            props.put("type", "premium");
-            And condition = Filters.allEqual(props);
+        void testRejectsNullMapEntries() {
+            // Null Map.Entry in equalConditions throws IllegalArgumentException instead of NPE.
+            final Map<String, Object> nullEntryMap = new AbstractMap<>() {
+                @Override
+                public Set<Entry<String, Object>> entrySet() {
+                    return Collections.singleton(null);
+                }
+
+                @Override
+                public int size() {
+                    return 1;
+                }
+            };
+            assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(nullEntryMap));
+            assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual(nullEntryMap));
+        }
+
+        @Test
+        void testInvalidKeysFailBeforeLaterEntriesCallbacksAndRows() {
+            // Deferred map / EntityId entries validate propName in encounter order before later entries or callbacks.
+            final Map<String, Object> badKeyThenCommentKey = new LinkedHashMap<>();
+            badKeyThenCommentKey.put(" ", Filters.expr("1"));
+            badKeyThenCommentKey.put("/* c */", 1);
+            final IllegalArgumentException blankFirst = assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(badKeyThenCommentKey));
+            assertTrue(blankFirst.getMessage().contains("null, empty, or blank"), blankFirst.getMessage());
+
+            final int[] cloneCalls = { 0 };
+            final java.util.GregorianCalendar countingCal = new java.util.GregorianCalendar() {
+                private static final long serialVersionUID = 1L;
+
+                @Override
+                public Object clone() {
+                    cloneCalls[0]++;
+                    return super.clone();
+                }
+            };
+            final Map<String, Object> badKeyThenCal = new LinkedHashMap<>();
+            badKeyThenCal.put(" ", Filters.expr("1"));
+            badKeyThenCal.put("b", countingCal);
+            assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual(badKeyThenCal));
+            assertEquals(0, cloneCalls[0], "later Calendar callback must not execute after an earlier invalid key");
+
+            final IllegalArgumentException mixedRow0Bad = assertThrows(IllegalArgumentException.class,
+                    () -> Filters.anyOfAllEqual(List.of(Map.of(" ", Filters.expr("1")), new Account())));
+            assertTrue(mixedRow0Bad.getMessage().contains("null, empty, or blank"), mixedRow0Bad.getMessage());
+
+            final IllegalArgumentException entityIdRow0Bad = assertThrows(IllegalArgumentException.class,
+                    () -> Filters.idToCond(Arrays.asList(EntityId.of(" ", Filters.expr("1")), null)));
+            assertTrue(entityIdRow0Bad.getMessage().contains("null, empty, or blank"), entityIdRow0Bad.getMessage());
+        }
+    }
+
+    @Nested
+    class AlternativeRows {
+
+        @Test
+        void testAnyOfAllEqual_AllNullEntities() {
+            assertThrows(IllegalArgumentException.class, () -> Filters.anyOfAllEqual(Arrays.asList(null, null)));
+        }
+
+        @Test
+        void testAnyOfAllEqualEntities() {
+            Account account1 = new Account().setId(1L).setFirstName("Alice").setStatus(1);
+            Account account2 = new Account().setId(2L).setFirstName("Bob").setStatus(0);
+
+            Or or = Filters.anyOfAllEqual(Arrays.asList(account1, account2));
+            assertNotNull(or);
+            assertEquals(2, or.conditions().size());
+            assertEquals(
+                    "((((id = 1) AND (gui IS NULL) AND (emailAddress IS NULL) AND (firstName = 'Alice') AND (middleName IS NULL) AND (lastName IS NULL) AND (birthDate IS NULL) AND (status = 1) AND (lastUpdateTime IS NULL) AND (createTime IS NULL) AND (contact IS NULL))) OR (((id = 2) AND (gui IS NULL) AND (emailAddress IS NULL) AND (firstName = 'Bob') AND (middleName IS NULL) AND (lastName IS NULL) AND (birthDate IS NULL) AND (status = 0) AND (lastUpdateTime IS NULL) AND (createTime IS NULL) AND (contact IS NULL))))",
+                    or.toString());
+            assertEquals(List.of(1L, "Alice", 1, 2L, "Bob", 0), or.parameters());
+
+            // Homogeneous 1-arg anyOfAllEqual on concise single-field and two-field entities (exercises cached PropInfo fast path).
+            final Or singleFieldOr = Filters.anyOfAllEqual(List.of(new NamedBeanA("Alice"), new NamedBeanA("Bob")));
+            assertEquals(2, singleFieldOr.conditions().size());
+            assertEquals("((((name = 'Alice'))) OR (((name = 'Bob'))))", singleFieldOr.toString());
+            assertEquals(List.of("Alice", "Bob"), singleFieldOr.parameters());
+            assertSql("SELECT * FROM t WHERE (name = ?) OR (name = ?)", List.of("Alice", "Bob"), Dsl.PSC.select("*").from("t").where(singleFieldOr).build());
+
+            final Or pairOr = Filters.anyOfAllEqual(List.of(new PairEntityBean(1L, "Alice"), new PairEntityBean(2L, null)));
+            assertEquals(2, pairOr.conditions().size());
+            assertEquals("((((id = 1) AND (name = 'Alice'))) OR (((id = 2) AND (name IS NULL))))", pairOr.toString());
+            assertEquals(List.of(1L, "Alice", 2L), pairOr.parameters());
+            assertSql("SELECT * FROM t WHERE ((id = ?) AND (name = ?)) OR ((id = ?) AND (name IS NULL))", List.of(1L, "Alice", 2L),
+                    Dsl.PSC.select("*").from("t").where(pairOr).build());
+        }
+
+        @Test
+        void testAnyOfAllEqualEntitiesWithSelectPropNames() {
+            Account account1 = new Account();
+            Account account2 = new Account();
+
+            Or or = Filters.anyOfAllEqual(Arrays.asList(account1, account2), Arrays.asList("id", "firstName"));
+            assertNotNull(or);
+        }
+
+        @Test
+        void testAnyOfAllEqualJavadocRenderingIncludesNestedJunctionParentheses() {
+            final Map<String, Object> activePremium = new LinkedHashMap<>();
+            activePremium.put("status", "active");
+            activePremium.put("type", "premium");
+            final Map<String, Object> verifiedTrial = new LinkedHashMap<>();
+            verifiedTrial.put("status", "trial");
+            verifiedTrial.put("verified", true);
+
+            assertEquals("((((status = 'active') AND (type = 'premium'))) OR (((status = 'trial') AND (verified = true))))",
+                    Filters.anyOfAllEqual(Arrays.asList(activePremium, verifiedTrial)).toString());
+
+            final Account john = new Account().setFirstName("John").setStatus(1);
+            final Account jane = new Account().setFirstName("Jane").setStatus(2);
+            assertEquals("((((firstName = 'John') AND (status = 1))) OR (((firstName = 'Jane') AND (status = 2))))",
+                    Filters.anyOfAllEqual(Arrays.asList(john, jane), Arrays.asList("firstName", "status")).toString());
+        }
+
+        @Test
+        void testAnyOfAllEqualKeepsFirstEntityColumnsForDifferentBeanClasses() {
+            final List<?> rows = Arrays.asList(null, new MappedOwner(), new AlternateOwner());
+            final String sql = "SELECT o.display_label AS \"firstName\" FROM owners o WHERE (o.display_label = ?) OR (o.display_label = ?)";
+
+            assertSql(sql, List.of("Ada", "Bob"), Dsl.PSC.selectFrom(MappedOwner.class).where(Filters.anyOfAllEqual(rows)).build());
+            assertSql(sql, List.of("Ada", "Bea"), Dsl.PSC.selectFrom(MappedOwner.class).where(Filters.anyOfAllEqual(rows, List.of("display_label"))).build());
+        }
+
+        @Test
+        void testTwoBeanGroupsKeepRepeatedColumnsAndSkipNullRows() {
+            final PairEntityBean first = new PairEntityBean(1L, "Ada");
+            final PairEntityBean second = new PairEntityBean(2L, "Bob");
+            final List<String> columns = List.of("name", "name");
+            final Or groups = Filters.anyOfAllEqual(Arrays.asList(null, first, null, second, null), columns);
+            assertEquals(List.of("Ada", "Ada", "Bob", "Bob"), groups.parameters());
+            assertEquals(List.of("Ada", "Ada"), Filters.anyEqual(first, columns).parameters());
+            assertEquals(List.of("Bob", "Bob"), Filters.allEqual(second, columns).parameters());
+        }
+
+        @Test
+        void testAnyOfAllEqualKeepsFirstEntityPathsForNestedAliases() {
+            final MappedOwner owner = new MappedOwner();
+            owner.setAccount(new Account().setFirstName("Jo"));
+            final Or actual = Filters.anyOfAllEqual(List.of(owner, new AlternateOwner()), List.of("account.first_name", "display_label"));
+
+            assertEquals(Filters.or(Filters.allEqual("account.firstName", "Jo", "firstName", "Ada"),
+                    Filters.allEqual("account.firstName", "Kai", "firstName", "Bea")), actual);
+            assertEquals(List.of("Jo", "Ada", "Kai", "Bea"), actual.parameters());
+            assertEquals(1, owner.reads);
+        }
+
+        @Test
+        void testAnyOfAllEqualMapList() {
+            Map<String, Object> props1 = new HashMap<>();
+            props1.put("status", "active");
+            props1.put("type", "A");
+
+            Map<String, Object> props2 = new HashMap<>();
+            props2.put("status", "pending");
+            props2.put("type", "B");
+
+            Or or = Filters.anyOfAllEqual(Arrays.asList(props1, props2));
+            assertNotNull(or);
+        }
+
+        @Test
+        void testAnyOfAllEqualMapSet() {
+            Map<String, Object> props1 = new LinkedHashMap<>();
+            props1.put("status", "active");
+            props1.put("type", "A");
+
+            Map<String, Object> props2 = new LinkedHashMap<>();
+            props2.put("status", "pending");
+            props2.put("type", "B");
+
+            LinkedHashSet<Map<String, Object>> propsSet = new LinkedHashSet<>(Arrays.asList(props1, props2));
+
+            Or or = Filters.anyOfAllEqual(propsSet);
+
+            assertEquals(2, or.conditions().size());
+            assertTrue(or.parameters().containsAll(Arrays.asList("active", "A", "pending", "B")));
+        }
+
+        @Test
+        void testAnyOfAllEqualRejectsMixedEntitiesAndMapsInEitherOrder() {
+            final Account account = new Account().setId(3L);
+            final Map<String, Object> props = new LinkedHashMap<>();
+            props.put("id", 4L);
+
+            assertThrows(IllegalArgumentException.class, () -> Filters.anyOfAllEqual(Arrays.asList(props, account)));
+            assertThrows(IllegalArgumentException.class, () -> Filters.anyOfAllEqual(Arrays.asList(account, props)));
+            assertThrows(IllegalArgumentException.class, () -> Filters.anyOfAllEqual(Arrays.asList(account, props), Arrays.asList("id")));
+        }
+
+        @Test
+        void testAnyOfAllEqualWithSelectProps_NullEntityIgnored() {
+            final Account account = new Account().setId(29L).setFirstName("Alex");
+
+            final Or condition = Filters.anyOfAllEqual(Arrays.asList(null, account, null), Arrays.asList("id", "firstName"));
+
+            assertEquals(1, condition.conditions().size());
+            assertEquals(2, condition.parameters().size());
+        }
+
+        @Test
+        void testAnyOfAllEqualHomogeneousAndHeterogeneousEntities() {
+            // Homogeneous entities share one resolved BeanInfo/PropInfo[] snapshot.
+            final Account a1 = new Account().setId(1L).setFirstName("Ada");
+            final Account a2 = new Account().setId(2L).setFirstName("Grace");
+            final Account a3 = new Account().setId(3L).setFirstName("Alan");
+
+            final Or homogeneous = Filters.anyOfAllEqual(Arrays.asList(a1, a2, a3), Arrays.asList("id", "firstName"));
+            assertEquals(3, homogeneous.conditions().size());
+            assertEquals(Arrays.asList(1L, "Ada", 2L, "Grace", 3L, "Alan"), homogeneous.parameters());
+
+            // Heterogeneous runtime bean classes resolve per-class metadata and read each row through its own class.
+            final NamedBeanA beanA = new NamedBeanA("alpha");
+            final NamedBeanB beanB = new NamedBeanB("beta");
+            final NamedBeanA beanA2 = new NamedBeanA("gamma");
+
+            final Or heterogeneous = Filters.anyOfAllEqual(Arrays.asList(beanA, beanB, beanA2), Collections.singletonList("name"));
+            assertEquals(3, heterogeneous.conditions().size());
+            assertEquals(Arrays.asList("alpha", "beta", "gamma"), heterogeneous.parameters());
+
+            // Single-arg overload with heterogeneous runtime classes sharing the first class's selectable properties.
+            final Or singleArgHetero = Filters.anyOfAllEqual(Arrays.asList(beanA, beanB));
+            assertEquals(Arrays.asList("alpha", "beta"), singleArgHetero.parameters());
+
+            // An unreadable property on a later distinct runtime class must fail before invoking any getter on earlier rows.
+            final Validation.CountingBean counting = new Validation.CountingBean();
+            assertThrows(IllegalArgumentException.class,
+                    () -> Filters.anyOfAllEqual(Arrays.asList(counting, new NoSelectableProperty()), Collections.singletonList("name")));
+            assertEquals(0, counting.reads);
+
+            // Nested paths use a resolved chain of property readers for each bean class.
+            final NestedOwnerBean owner1 = new NestedOwnerBean(new NamedBeanA("nested1"));
+            final NestedOwnerBean owner2 = new NestedOwnerBean(new NamedBeanA("nested2"));
+            final Or nestedOr = Filters.anyOfAllEqual(Arrays.asList(owner1, owner2), Collections.singletonList("child.name"));
+            assertEquals(Arrays.asList("nested1", "nested2"), nestedOr.parameters());
+            assertEquals(Collections.singletonList("nested1"), Filters.allEqual(owner1, Collections.singletonList("child.name")).parameters());
+        }
+
+        // Mixing entities and property maps names the actual rule rather than a nonexistent map overload.
+        @Test
+        void testAnyOfAllEqualMixedEntitiesAndMapsMessage() {
+            final Account account = new Account().setId(9L);
+            final Map<String, Object> props = Map.of("id", 1);
+
+            final String mixed = assertThrows(IllegalArgumentException.class, () -> Filters.anyOfAllEqual(Arrays.asList(account, props))).getMessage();
+            assertTrue(mixed.contains("cannot be mixed"), mixed);
+            assertTrue(mixed.contains("when the first non-null element is an entity"), mixed);
+
+            final String withPropNames = assertThrows(IllegalArgumentException.class,
+                    () -> Filters.anyOfAllEqual(Arrays.asList(account, props), Arrays.asList("id"))).getMessage();
+            assertTrue(withPropNames.contains("anyOfAllEqual(Collection)"), withPropNames);
+        }
+
+        @Test
+        void testSparseMapRowsAreCompactedWithoutChangingCallerOrderOrContents() {
+            final List<Map<String, Integer>> rows = Arrays.asList(null, Map.of("id", 7), null, null, Map.of("id", 9), null);
+            final Or condition = Filters.anyOfAllEqual(rows);
+
+            assertEquals(List.of(7, 9), condition.parameters());
+            assertEquals(2, condition.conditions().size());
+            assertEquals(Arrays.asList(null, Map.of("id", 7), null, null, Map.of("id", 9), null), rows);
+        }
+
+        @Test
+        void testShrinkingMapNamesTheRowArgument() {
+            // Shrinking live Map inside anyOfAllEqual reports entitiesOrPropMaps rather than 'props'.
+            final Map<String, Object> shrinkingMap = new AbstractMap<>() {
+                private int calls;
+
+                @Override
+                public Set<Entry<String, Object>> entrySet() {
+                    return calls++ == 0 ? Collections.singleton(new SimpleImmutableEntry<>("a", 1)) : Collections.emptySet();
+                }
+
+                @Override
+                public boolean isEmpty() {
+                    return false;
+                }
+
+                @Override
+                public int size() {
+                    return 1;
+                }
+            };
+            shrinkingMap.entrySet(); // consume first call so entrySet() yields empty inside equalConditions
+            final IllegalArgumentException shrinkErr = assertThrows(IllegalArgumentException.class, () -> Filters.anyOfAllEqual(List.of(shrinkingMap)));
+            assertEquals("Map elements of entitiesOrPropMaps must not be empty", shrinkErr.getMessage());
+        }
+
+        @Test
+        void testInvalidFirstBeanTakesPrecedenceOverMixedRowValidation() {
+            // AnyOfAllEqual(Collection) validates rows[0] bean metadata first and rejects mixed entity + Map rows before calling getters.
+            final IllegalArgumentException nonBeanErr = assertThrows(IllegalArgumentException.class,
+                    () -> Filters.anyOfAllEqual(List.of("notABean", Map.of("id", 1))));
+            assertTrue(nonBeanErr.getMessage().contains("Not a bean class"), nonBeanErr.getMessage());
+            final IllegalArgumentException mixedErr = assertThrows(IllegalArgumentException.class,
+                    () -> Filters.anyOfAllEqual(List.of(new Account(), Map.of("id", 1))));
+            assertTrue(mixedErr.getMessage().contains("mixed"), mixedErr.getMessage());
+        }
+    }
+
+    @Nested
+    class ComparisonPairs {
+
+        @Test
+        void testGtAndLt() {
+            And and = Filters.gtAndLt("age", 18, 65);
+            assertNotNull(and);
+            assertEquals(2, and.conditions().size());
+        }
+
+        @Test
+        void testFilters_gtAndLt() {
+            And condition = Filters.gtAndLt("age", 18, 65);
             assertNotNull(condition);
         }
 
         @Test
-        void testFilters_allEqual_threeProps() {
-            And condition = Filters.allEqual("status", "active", "type", "premium", "verified", true);
+        void testGtAndLt_usesGtAndLt() {
+            And c = Filters.gtAndLt("age", 18, 65);
+            assertEquals(2, c.conditions().size());
+            assertEquals(Operator.GREATER_THAN, c.conditions().get(0).operator());
+            assertEquals(Operator.LESS_THAN, c.conditions().get(1).operator());
+        }
+
+        @Test
+        void testGtAndLtWithoutValues() {
+            And and = Filters.gtAndLt("age");
+            assertNotNull(and);
+        }
+
+        @Test
+        void testFilters_gtAndLt_parameterized() {
+            And condition = Filters.gtAndLt("price");
             assertNotNull(condition);
         }
 
         @Test
-        void testFilters_allEqual_twoProps() {
-            And condition = Filters.allEqual("status", "active", "type", "premium");
+        void testGeAndLt() {
+            And and = Filters.geAndLt("age", 18, 65);
+            assertNotNull(and);
+            assertEquals(2, and.conditions().size());
+        }
+
+        @Test
+        void testFilters_geAndLt() {
+            And condition = Filters.geAndLt("price", 100, 500);
             assertNotNull(condition);
         }
 
         @Test
-        void testFilters_anyEqual_map() {
-            Map<String, Object> props = new LinkedHashMap<>();
-            props.put("name", "John");
-            props.put("email", "john@example.com");
-            Or condition = Filters.anyEqual(props);
+        void testGeAndLt_usesGeAndLt() {
+            And c = Filters.geAndLt("price", 100, 500);
+            assertEquals(2, c.conditions().size());
+            assertEquals(Operator.GREATER_THAN_OR_EQUAL, c.conditions().get(0).operator());
+            assertEquals(Operator.LESS_THAN, c.conditions().get(1).operator());
+        }
+
+        @Test
+        void testGeAndLtWithoutValues() {
+            And and = Filters.geAndLt("price");
+            assertNotNull(and);
+        }
+
+        @Test
+        void testGeAndLe() {
+            And and = Filters.geAndLe("age", 18, 65);
+            assertNotNull(and);
+            assertEquals(2, and.conditions().size());
+        }
+
+        @Test
+        void testFilters_geAndLe() {
+            And condition = Filters.geAndLe("date", "2023-01-01", "2023-12-31");
             assertNotNull(condition);
         }
 
         @Test
-        void testFilters_anyEqual_threeProps() {
-            Or condition = Filters.anyEqual("status", "active", "type", "premium", "verified", true);
+        void testGeAndLe_usesGeAndLe() {
+            And c = Filters.geAndLe("score", 0, 100);
+            assertEquals(2, c.conditions().size());
+            assertEquals(Operator.GREATER_THAN_OR_EQUAL, c.conditions().get(0).operator());
+            assertEquals(Operator.LESS_THAN_OR_EQUAL, c.conditions().get(1).operator());
+        }
+
+        @Test
+        void testGeAndLeWithoutValues() {
+            And and = Filters.geAndLe("score");
+            assertNotNull(and);
+        }
+
+        @Test
+        void testGtAndLe() {
+            And and = Filters.gtAndLe("age", 18, 65);
+            assertNotNull(and);
+            assertEquals(2, and.conditions().size());
+        }
+
+        @Test
+        void testFilters_gtAndLe() {
+            And condition = Filters.gtAndLe("score", 0, 100);
             assertNotNull(condition);
         }
 
         @Test
-        void testFilters_anyEqual_twoProps() {
-            Or condition = Filters.anyEqual("name", "John", "email", "john@example.com");
-            assertNotNull(condition);
+        void testGtAndLe_usesGtAndLe() {
+            And c = Filters.gtAndLe("temp", -10, 40);
+            assertEquals(2, c.conditions().size());
+            assertEquals(Operator.GREATER_THAN, c.conditions().get(0).operator());
+            assertEquals(Operator.LESS_THAN_OR_EQUAL, c.conditions().get(1).operator());
+        }
+
+        @Test
+        void testGtAndLeWithoutValues() {
+            And and = Filters.gtAndLe("rating");
+            assertNotNull(and);
+        }
+
+        @Test
+        void testParameterized_gtAndLt_geAndLt_geAndLe_gtAndLe_useCorrectOperators() {
+            assertEquals(Operator.GREATER_THAN, Filters.gtAndLt("c").conditions().get(0).operator());
+            assertEquals(Operator.LESS_THAN, Filters.gtAndLt("c").conditions().get(1).operator());
+
+            assertEquals(Operator.GREATER_THAN_OR_EQUAL, Filters.geAndLt("c").conditions().get(0).operator());
+            assertEquals(Operator.LESS_THAN, Filters.geAndLt("c").conditions().get(1).operator());
+
+            assertEquals(Operator.GREATER_THAN_OR_EQUAL, Filters.geAndLe("c").conditions().get(0).operator());
+            assertEquals(Operator.LESS_THAN_OR_EQUAL, Filters.geAndLe("c").conditions().get(1).operator());
+
+            assertEquals(Operator.GREATER_THAN, Filters.gtAndLe("c").conditions().get(0).operator());
+            assertEquals(Operator.LESS_THAN_OR_EQUAL, Filters.gtAndLe("c").conditions().get(1).operator());
+        }
+    }
+
+    @Nested
+    class EntityIds {
+
+        @Test
+        void testIdToCond() {
+            final EntityId entityId = EntityId.of("userId", 1, "orderId", 100);
+
+            final And condition = Filters.idToCond(entityId);
+
+            assertEquals(Operator.AND, condition.operator());
+            assertEquals(2, condition.conditions().size());
+            assertEquals(2, condition.parameters().size());
+            assertTrue(condition.parameters().containsAll(Arrays.asList(1, 100)));
+        }
+
+        @Test
+        void testIdToCond_SingleProperty() {
+            final EntityId entityId = EntityId.of("userId", 1);
+
+            final And condition = Filters.idToCond(entityId);
+
+            assertEquals(1, condition.conditions().size());
+            assertEquals(Arrays.asList(1), condition.parameters());
+        }
+
+        @Test
+        void testIdToCond_NullEntityId() {
+            assertThrows(IllegalArgumentException.class, () -> Filters.idToCond((EntityId) null));
+        }
+
+        @Test
+        void testIdToCond_Collection() {
+            final List<EntityId> entityIds = Arrays.asList(EntityId.of("userId", 1, "orderId", 100), EntityId.of("userId", 2, "orderId", 200));
+
+            final Or condition = Filters.idToCond(entityIds);
+
+            assertEquals(Operator.OR, condition.operator());
+            assertEquals(2, condition.conditions().size());
+            assertEquals(4, condition.parameters().size());
+            assertTrue(condition.parameters().containsAll(Arrays.asList(1, 100, 2, 200)));
+        }
+
+        @Test
+        void testIdToCond_CollectionEmpty() {
+            assertThrows(IllegalArgumentException.class, () -> Filters.idToCond(Arrays.<EntityId> asList()));
         }
 
         @Test
@@ -2007,28 +1480,6 @@ public class FiltersTest extends TestBase {
             assertEquals(2, condition.conditions().size());
             assertEquals(2, condition.parameters().size());
             assertTrue(condition.parameters().containsAll(Arrays.asList(1, 100)));
-        }
-
-        @Test
-        void testId2Cond_Collection() {
-            final List<EntityId> entityIds = Arrays.asList(EntityId.of("userId", 1, "orderId", 100), EntityId.of("userId", 2, "orderId", 200));
-
-            final Or condition = Filters.id2Cond(entityIds);
-
-            assertEquals(Operator.OR, condition.operator());
-            assertEquals(2, condition.conditions().size());
-            assertEquals(4, condition.parameters().size());
-            assertTrue(condition.parameters().containsAll(Arrays.asList(1, 100, 2, 200)));
-        }
-
-        @Test
-        void testId2Cond_CollectionEmpty() {
-            assertThrows(IllegalArgumentException.class, () -> Filters.id2Cond(Arrays.<EntityId> asList()));
-        }
-
-        @Test
-        void testId2Cond_NullEntityId() {
-            assertThrows(IllegalArgumentException.class, () -> Filters.id2Cond((EntityId) null));
         }
 
         @Test
@@ -2049,6 +1500,28 @@ public class FiltersTest extends TestBase {
 
             assertEquals(3, condition.conditions().size());
             assertTrue(condition.parameters().containsAll(Arrays.asList(1, 2, 3)));
+        }
+
+        @Test
+        void testId2Cond_NullEntityId() {
+            assertThrows(IllegalArgumentException.class, () -> Filters.id2Cond((EntityId) null));
+        }
+
+        @Test
+        void testId2Cond_Collection() {
+            final List<EntityId> entityIds = Arrays.asList(EntityId.of("userId", 1, "orderId", 100), EntityId.of("userId", 2, "orderId", 200));
+
+            final Or condition = Filters.id2Cond(entityIds);
+
+            assertEquals(Operator.OR, condition.operator());
+            assertEquals(2, condition.conditions().size());
+            assertEquals(4, condition.parameters().size());
+            assertTrue(condition.parameters().containsAll(Arrays.asList(1, 100, 2, 200)));
+        }
+
+        @Test
+        void testId2Cond_CollectionEmpty() {
+            assertThrows(IllegalArgumentException.class, () -> Filters.id2Cond(Arrays.<EntityId> asList()));
         }
 
         @Test
@@ -2106,453 +1579,1285 @@ public class FiltersTest extends TestBase {
                 assertThrows(IllegalArgumentException.class, () -> Filters.idToCond(id));
             }
         }
-
-        @Test
-        void testIdToCond() {
-            final EntityId entityId = EntityId.of("userId", 1, "orderId", 100);
-
-            final And condition = Filters.idToCond(entityId);
-
-            assertEquals(Operator.AND, condition.operator());
-            assertEquals(2, condition.conditions().size());
-            assertEquals(2, condition.parameters().size());
-            assertTrue(condition.parameters().containsAll(Arrays.asList(1, 100)));
-        }
-
-        @Test
-        void testIdToCond_Collection() {
-            final List<EntityId> entityIds = Arrays.asList(EntityId.of("userId", 1, "orderId", 100), EntityId.of("userId", 2, "orderId", 200));
-
-            final Or condition = Filters.idToCond(entityIds);
-
-            assertEquals(Operator.OR, condition.operator());
-            assertEquals(2, condition.conditions().size());
-            assertEquals(4, condition.parameters().size());
-            assertTrue(condition.parameters().containsAll(Arrays.asList(1, 100, 2, 200)));
-        }
-
-        @Test
-        void testIdToCond_CollectionEmpty() {
-            assertThrows(IllegalArgumentException.class, () -> Filters.idToCond(Arrays.<EntityId> asList()));
-        }
-
-        @Test
-        void testIdToCond_NullEntityId() {
-            assertThrows(IllegalArgumentException.class, () -> Filters.idToCond((EntityId) null));
-        }
-
-        @Test
-        void testIdToCond_SingleProperty() {
-            final EntityId entityId = EntityId.of("userId", 1);
-
-            final And condition = Filters.idToCond(entityId);
-
-            assertEquals(1, condition.conditions().size());
-            assertEquals(Arrays.asList(1), condition.parameters());
-        }
-
-        @Test
-        void testPairOverloadsRejectDuplicatePropertyNames() {
-            // D-L: a repeated name used to collapse silently into one entry with the last direction winning
-            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.groupBy("a", SortDirection.ASC, "a", SortDirection.DESC));
-            assertTrue(ex.getMessage().contains("Duplicate property name: a"));
-            assertThrows(IllegalArgumentException.class, () -> Filters.groupBy("a", SortDirection.ASC, "b", SortDirection.ASC, "a", SortDirection.DESC));
-            assertThrows(IllegalArgumentException.class, () -> Filters.groupBy("a", SortDirection.ASC, "b", SortDirection.ASC, "b", SortDirection.DESC));
-            assertThrows(IllegalArgumentException.class, () -> Filters.orderBy("a", SortDirection.ASC, "a", SortDirection.DESC));
-            assertThrows(IllegalArgumentException.class, () -> Filters.orderBy("a", SortDirection.ASC, "b", SortDirection.ASC, "a", SortDirection.DESC));
-            assertThrows(IllegalArgumentException.class, () -> Filters.orderBy("b", SortDirection.ASC, "a", SortDirection.ASC, "b", SortDirection.DESC));
-
-            // null names are still reported by the clause constructor, not as duplicates
-            assertThrows(IllegalArgumentException.class, () -> Filters.orderBy(null, SortDirection.ASC, null, SortDirection.DESC));
-
-            // distinct names keep working
-            assertEquals("GROUP BY a ASC, b DESC", Filters.groupBy("a", SortDirection.ASC, "b", SortDirection.DESC).toString());
-            assertEquals("ORDER BY a ASC, b DESC, c ASC", Filters.orderBy("a", SortDirection.ASC, "b", SortDirection.DESC, "c", SortDirection.ASC).toString());
-        }
     }
 
     @Nested
-    class ExpressionsAndConstants {
+    class ComparisonOperators {
+
         @Test
-        void testAlwaysFalse() {
-            SqlExpression expr = Filters.alwaysFalse();
-            assertNotNull(expr);
+        void testNotEqual() {
+            NotEqual notEqual = Filters.notEqual("status", "deleted");
+            assertNotNull(notEqual);
+            assertEquals("status", notEqual.propName());
+            assertEquals("deleted", notEqual.propValue());
         }
 
         @Test
-        void testAlwaysTrue() {
-            SqlExpression expr = Filters.alwaysTrue();
-            assertNotNull(expr);
-        }
-
-        @Test
-        void testAlwaysTrueAndAlwaysFalseReturnDistinctExpressions() {
-            // Both accessors must work and return non-null, distinct objects
-            var t = Filters.alwaysTrue();
-            var f = Filters.alwaysFalse();
-            assertNotNull(t);
-            assertNotNull(f);
-            assertNotSame(t, f, "alwaysTrue and alwaysFalse must be distinct instances");
-            // Semantics: alwaysTrue uses '<', alwaysFalse uses '>'
-            assertTrue(t.toString().contains("<"), "alwaysTrue expression should contain '<'");
-            assertTrue(f.toString().contains(">"), "alwaysFalse expression should contain '>'");
-        }
-
-        @Test
-        void testConstants() {
-            assertNotNull(SortDirection.ASC);
-            assertEquals(SortDirection.ASC, SortDirection.ASC);
-
-            assertNotNull(SortDirection.DESC);
-            assertEquals(SortDirection.DESC, SortDirection.DESC);
-
-            assertNotNull(Filters.QME);
-        }
-
-        @Test
-        void testExpr() {
-            SqlExpression expr = Filters.expr("age > 18");
-            assertNotNull(expr);
-        }
-
-        @Test
-        void testExpr_createsIndependentEqualInstances() {
-            final SqlExpression first = Filters.expr("a");
-            final SqlExpression second = Filters.expr("a");
-            assertNotSame(first, second);
-            assertEquals(first, second);
-        }
-
-        @Test
-        void testFilters_alwaysTrue() {
-            Condition condition = Filters.alwaysTrue();
+        void testFilters_notEqual() {
+            NotEqual condition = Filters.notEqual("status", "deleted");
             assertNotNull(condition);
         }
 
         @Test
-        void testFilters_expr() {
-            SqlExpression expr = Filters.expr("UPPER(name) = 'JOHN'");
-            assertNotNull(expr);
-            assertEquals("UPPER(name) = 'JOHN'", expr.literal());
+        void testNotEqualWithNull_rendersIsNotNull() {
+            // CRITICAL: notEqual(prop, null) MUST render as "prop IS NOT NULL"
+            NotEqual ne = Filters.notEqual("col", null);
+            assertTrue(ne.toString().contains("IS NOT NULL"), "notEqual(c, null) should render as IS NOT NULL but was: " + ne.toString());
         }
 
         @Test
-        void testFilters_namedProperty() {
-            NamedProperty prop = Filters.namedProperty("user_name");
-            assertNotNull(prop);
-            assertEquals("user_name", prop.propName());
+        void testNotEqualWithoutValue() {
+            NotEqual ne = Filters.notEqual("status");
+            assertNotNull(ne);
         }
 
         @Test
-        void testFiltersIsFinal() {
-            assertTrue(java.lang.reflect.Modifier.isFinal(Filters.class.getModifiers()));
+        void testNe() {
+            NotEqual ne = Filters.ne("status", "inactive");
+            assertNotNull(ne);
+            assertEquals("status", ne.propName());
         }
 
         @Test
-        void testNamedProperty() {
-            NamedProperty prop = Filters.namedProperty("userName");
-            assertNotNull(prop);
-            assertEquals("userName", prop.propName());
+        void testFilters_ne() {
+            NotEqual condition = Filters.ne("status", "inactive");
+            assertNotNull(condition);
+        }
+
+        @Test
+        void testNePlaceholderAndCollectionJunctionRenderOrderedBindings() {
+            final Junction junction = Filters.junction(Operator.AND, List.of(Filters.ne("status"), Filters.eq("id", 7)));
+            final AbstractQueryBuilder.SP result = Dsl.PSC.renderCondition(junction).build();
+            assertEquals("(status != ?) AND (id = ?)", result.query());
+            assertEquals(List.of(7), result.parameters());
+        }
+
+        @Test
+        void testGreaterThan() {
+            GreaterThan gt = Filters.greaterThan("age", 18);
+            assertNotNull(gt);
+            assertEquals("age", gt.propName());
+            assertEquals(Integer.valueOf(18), gt.propValue());
+        }
+
+        @Test
+        void testFilters_greaterThan() {
+            GreaterThan condition = Filters.greaterThan("age", 18);
+            assertNotNull(condition);
+        }
+
+        @Test
+        void testGreaterThanWithoutValue() {
+            GreaterThan gt = Filters.greaterThan("value");
+            assertNotNull(gt);
+        }
+
+        @Test
+        void testGt() {
+            GreaterThan gt = Filters.gt("score", 90);
+            assertNotNull(gt);
+            assertEquals("score", gt.propName());
+        }
+
+        @Test
+        void testFilters_gt() {
+            GreaterThan condition = Filters.gt("price", 100);
+            assertNotNull(condition);
+        }
+
+        @Test
+        void testGreaterThanOrEqual() {
+            GreaterThanOrEqual ge = Filters.greaterThanOrEqual("age", 21);
+            assertNotNull(ge);
+            assertEquals("age", ge.propName());
+        }
+
+        @Test
+        void testFilters_greaterThanOrEqual() {
+            GreaterThanOrEqual condition = Filters.greaterThanOrEqual("score", 60);
+            assertNotNull(condition);
+        }
+
+        @Test
+        void testGreaterThanOrEqualWithoutValue() {
+            GreaterThanOrEqual ge = Filters.greaterThanOrEqual("count");
+            assertNotNull(ge);
+        }
+
+        @Test
+        void testGe() {
+            GreaterThanOrEqual ge = Filters.ge("score", 80);
+            assertNotNull(ge);
+        }
+
+        @Test
+        void testFilters_ge() {
+            GreaterThanOrEqual condition = Filters.ge("age", 18);
+            assertNotNull(condition);
+        }
+
+        @Test
+        void testLessThan() {
+            LessThan lt = Filters.lessThan("age", 65);
+            assertNotNull(lt);
+            assertEquals("age", lt.propName());
+        }
+
+        @Test
+        void testFilters_lessThan() {
+            LessThan condition = Filters.lt("price", 1000);
+            assertNotNull(condition);
+        }
+
+        @Test
+        void testLessThanWithoutValue() {
+            LessThan lt = Filters.lessThan("limit");
+            assertNotNull(lt);
+        }
+
+        @Test
+        void testLt() {
+            LessThan lt = Filters.lt("temperature", 100);
+            assertNotNull(lt);
+        }
+
+        @Test
+        void testLessThanOrEqual() {
+            LessThanOrEqual le = Filters.lessThanOrEqual("age", 60);
+            assertNotNull(le);
+            assertEquals("age", le.propName());
+        }
+
+        @Test
+        void testFilters_lessThanOrEqual() {
+            LessThanOrEqual condition = Filters.le("age", 65);
+            assertNotNull(condition);
+        }
+
+        @Test
+        void testLessThanOrEqualWithoutValue() {
+            LessThanOrEqual le = Filters.lessThanOrEqual("maximum");
+            assertNotNull(le);
+        }
+
+        @Test
+        void testLe() {
+            LessThanOrEqual le = Filters.le("price", 1000);
+            assertNotNull(le);
         }
     }
 
     @Nested
-    class Joins {
-        @Test
-        void testCrossJoin() {
-            // Test with entity name only
-            CrossJoin crossJoin1 = Filters.crossJoin("products");
-            assertNotNull(crossJoin1);
+    class Ranges {
 
-            // Test with a collection of entities
-            List<String> entities = Arrays.asList("products", "categories");
-            CrossJoin crossJoin3 = Filters.crossJoin(entities);
-            assertNotNull(crossJoin3);
+        @Test
+        void testBetween() {
+            Between between = Filters.between("age", 18, 65);
+            assertNotNull(between);
+            assertEquals("age", between.propName());
+            assertEquals(Integer.valueOf(18), between.minValue());
+            assertEquals(Integer.valueOf(65), between.maxValue());
         }
 
         @Test
-        void testCrossJoinEntities() {
-            com.landawn.abacus.query.condition.CrossJoin crossJoin = Filters.crossJoin(Arrays.asList("orders", "payments"));
-            assertEquals(2, crossJoin.joinEntities().size());
+        void testFilters_between() {
+            Between condition = Filters.between("price", 100.0, 500.0);
+            assertNotNull(condition);
         }
 
         @Test
-        void testCrossJoinEntity() {
-            com.landawn.abacus.query.condition.CrossJoin crossJoin = Filters.crossJoin("orders");
-            assertNotNull(crossJoin);
+        void testBetweenParameterized_renderedWithTwoPlaceholders() {
+            Between b = Filters.between("col");
+            // Should produce "col BETWEEN ? AND ?" (both placeholders are QME Expressions)
+            String s = b.toString();
+            assertTrue(s.contains("BETWEEN ? AND ?"), "Expected 'BETWEEN ? AND ?' but got: " + s);
         }
 
         @Test
-        void testFilters_crossJoin() {
-            CrossJoin crossJoin = Filters.crossJoin("products");
-            assertNotNull(crossJoin);
+        void testBetweenWithMinGreaterThanMax_rendersAsIs() {
+            // No swapping; documented behavior: rendered as-is, even when min > max.
+            Between b = Filters.between("col", 100, 1);
+            String s = b.toString();
+            assertTrue(s.contains("100"));
+            assertTrue(s.contains("1"));
+            // min is rendered before max regardless of value order
+            assertTrue(s.indexOf("100") < s.indexOf(" AND "));
         }
 
         @Test
-        @SuppressWarnings("deprecation")
-        void testFilters_fullJoin() {
-            // an ON clause embedded in the entity string no longer bypasses the predicate requirement
-            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
-                    () -> Filters.fullJoin("orders ON users.id = orders.user_id", (Condition) null));
-            assertTrue(ex.getMessage().contains("FULL JOIN requires a non-null ON/USING predicate"));
-
-            FullJoin fullJoin = Filters.fullJoin("orders", Filters.on("users.id", "orders.user_id"));
-            assertEquals("FULL JOIN orders ON users.id = orders.user_id", fullJoin.toString());
+        void testBetweenWithoutValues() {
+            Between between = Filters.between("age");
+            assertNotNull(between);
         }
 
         @Test
-        @SuppressWarnings("deprecation")
-        void testFilters_innerJoin() {
-            // an ON clause embedded in the entity string no longer bypasses the predicate requirement
-            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
-                    () -> Filters.innerJoin("orders ON users.id = orders.user_id", (Condition) null));
-            assertTrue(ex.getMessage().contains("INNER JOIN requires a non-null ON/USING predicate"));
-
-            InnerJoin innerJoin = Filters.innerJoin("orders", Filters.on("users.id", "orders.user_id"));
-            assertEquals("INNER JOIN orders ON users.id = orders.user_id", innerJoin.toString());
+        void testNotBetween() {
+            NotBetween notBetween = Filters.notBetween("age", 0, 17);
+            assertNotNull(notBetween);
+            assertEquals("age", notBetween.propName());
         }
 
         @Test
-        @SuppressWarnings("deprecation")
-        void testFilters_join() {
-            // an ON clause embedded in the entity string no longer bypasses the predicate requirement
-            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
-                    () -> Filters.join("orders ON users.id = orders.user_id", (Condition) null));
-            assertTrue(ex.getMessage().contains("JOIN requires a non-null ON/USING predicate"));
-
-            Join join = Filters.join("orders", Filters.on("users.id", "orders.user_id"));
-            assertEquals("JOIN orders ON users.id = orders.user_id", join.toString());
+        void testFilters_notBetween() {
+            NotBetween condition = Filters.notBetween("age", 0, 17);
+            assertNotNull(condition);
         }
 
         @Test
-        @SuppressWarnings("deprecation")
-        void testFilters_leftJoin() {
-            // an ON clause embedded in the entity string no longer bypasses the predicate requirement
-            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
-                    () -> Filters.leftJoin("orders ON users.id = orders.user_id", (Condition) null));
-            assertTrue(ex.getMessage().contains("LEFT JOIN requires a non-null ON/USING predicate"));
+        void testNotBetweenWithoutValues() {
+            NotBetween notBetween = Filters.notBetween("price");
+            assertNotNull(notBetween);
+        }
+    }
 
-            LeftJoin leftJoin = Filters.leftJoin("orders", Filters.on("users.id", "orders.user_id"));
-            assertEquals("LEFT JOIN orders ON users.id = orders.user_id", leftJoin.toString());
+    @Nested
+    class Patterns {
+
+        @Test
+        void testLike() {
+            Like like = Filters.like("name", "%John%");
+            assertNotNull(like);
+            assertEquals("name", like.propName());
         }
 
         @Test
-        void testFilters_naturalJoin() {
-            NaturalJoin naturalJoin = Filters.naturalJoin("department");
-            assertNotNull(naturalJoin);
+        void testFilters_like() {
+            Like condition = Filters.like("email", "%@company.com");
+            assertNotNull(condition);
         }
 
         @Test
-        @SuppressWarnings("deprecation")
-        void testFilters_rightJoin() {
-            // an ON clause embedded in the entity string no longer bypasses the predicate requirement
-            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
-                    () -> Filters.rightJoin("orders ON users.id = orders.user_id", (Condition) null));
-            assertTrue(ex.getMessage().contains("RIGHT JOIN requires a non-null ON/USING predicate"));
-
-            RightJoin rightJoin = Filters.rightJoin("orders", Filters.on("users.id", "orders.user_id"));
-            assertEquals("RIGHT JOIN orders ON users.id = orders.user_id", rightJoin.toString());
+        void testLikeObjectOperandsAndVarargsIn() {
+            SubQuery subQuery = Filters.subQuery("SELECT pattern FROM patterns");
+            assertEquals(subQuery, Filters.like("name", subQuery).propValue());
+            SqlExpression expression = Filters.expr("LOWER(pattern)");
+            assertEquals(expression, Filters.notLike("name", expression).propValue());
+            assertEquals(Arrays.asList("NEW", "OPEN"), Filters.in("status", "NEW", "OPEN").parameters());
+            assertEquals(Arrays.asList("CLOSED", "DELETED"), Filters.notIn("status", "CLOSED", "DELETED").parameters());
         }
 
         @Test
-        @SuppressWarnings("deprecation")
-        void testFullJoin() {
-            // Entity name only: a qualified FULL JOIN requires an ON/USING predicate
-            assertThrows(IllegalArgumentException.class, () -> Filters.fullJoin("employees", (Condition) null));
-            assertThrows(IllegalArgumentException.class, () -> Filters.fullJoin("employees", (Condition) null));
-
-            // Test with entity name and condition
-            Condition condition = Filters.on("employees.id", "managers.employee_id");
-            FullJoin fullJoin2 = Filters.fullJoin("managers", condition);
-            assertEquals("FULL JOIN managers ON employees.id = managers.employee_id", fullJoin2.toString());
-
-            // Test with collection of entities and condition
-            List<String> entities = Arrays.asList("employees", "departments");
-            FullJoin fullJoin3 = Filters.fullJoin(entities, condition);
-            assertEquals("FULL JOIN (employees CROSS JOIN departments) ON employees.id = managers.employee_id", fullJoin3.toString());
+        void testLikeWithoutValue() {
+            Like like = Filters.like("name");
+            assertNotNull(like);
         }
 
         @Test
-        void testFullJoinEntitiesWithCondition() {
-            Condition condition = Filters.expr("id = user_id");
-            com.landawn.abacus.query.condition.FullJoin fullJoin = Filters.fullJoin(Arrays.asList("orders", "payments"), condition);
-            assertNotNull(fullJoin);
+        void testNotLike() {
+            NotLike notLike = Filters.notLike("name", "%test%");
+            assertNotNull(notLike);
         }
 
         @Test
-        @SuppressWarnings("deprecation")
-        void testFullJoinEntity() {
-            // a qualified FULL JOIN needs an ON/USING predicate: the single-arg factory always throws
-            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.fullJoin("orders", (Condition) null));
-            assertTrue(ex.getMessage().contains("FULL JOIN requires a non-null ON/USING predicate"));
-
-            // the two-arg form is the supported way to build it
-            com.landawn.abacus.query.condition.FullJoin fullJoin = Filters.fullJoin("orders", Filters.on("users.id", "orders.user_id"));
-            assertEquals("FULL JOIN orders ON users.id = orders.user_id", fullJoin.toString());
+        void testFilters_notLike() {
+            NotLike condition = Filters.notLike("name", "%test%");
+            assertNotNull(condition);
         }
 
         @Test
-        void testFullJoinEntityWithCondition() {
-            Condition condition = Filters.expr("users.id = orders.user_id");
-            com.landawn.abacus.query.condition.FullJoin fullJoin = Filters.fullJoin("orders", condition);
-            assertNotNull(fullJoin);
+        void testNotLikeWithoutValue() {
+            NotLike notLike = Filters.notLike("email");
+            assertNotNull(notLike);
         }
 
         @Test
-        @SuppressWarnings("deprecation")
-        void testInnerJoin() {
-            // Entity name only: a qualified INNER JOIN requires an ON/USING predicate
-            assertThrows(IllegalArgumentException.class, () -> Filters.innerJoin("roles", (Condition) null));
-            assertThrows(IllegalArgumentException.class, () -> Filters.innerJoin("roles", (Condition) null));
+        void testNullValueOperandRejectedByOrderingAndLikeFactories() {
+            // D1 / D3 / D4: null is only meaningful for =, !=, IS and IS NOT
+            assertEquals("a IS NULL", Filters.equal("a", null).toString());
+            assertEquals("a IS NOT NULL", Filters.notEqual("a", null).toString());
+            assertEquals("a IS NULL", Filters.binary("a", Operator.EQUAL, null).toString());
 
-            // Test with entity name and condition
-            Condition condition = Filters.on("users.role_id", "roles.id");
-            InnerJoin innerJoin2 = Filters.innerJoin("roles", condition);
-            assertEquals("INNER JOIN roles ON users.role_id = roles.id", innerJoin2.toString());
+            assertThrows(IllegalArgumentException.class, () -> Filters.greaterThan("age", null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.gt("age", null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.greaterThanOrEqual("age", null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.ge("age", null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.lessThan("age", null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.lt("age", null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.lessThanOrEqual("age", null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.le("age", null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.like("email", (String) null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.like("email", (Object) null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.notLike("email", (String) null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.notLike("email", (Object) null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.gtAndLt("age", null, 5));
+            assertThrows(IllegalArgumentException.class, () -> Filters.geAndLt("age", 1, null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.geAndLe("age", null, 5));
+            assertThrows(IllegalArgumentException.class, () -> Filters.gtAndLe("age", 1, null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.between("age", null, 5));
+            assertThrows(IllegalArgumentException.class, () -> Filters.notBetween("age", 1, null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.binary("age", Operator.GREATER_THAN, null));
 
-            // Test with collection of entities and condition
-            List<String> entities = Arrays.asList("users", "user_roles");
-            InnerJoin innerJoin3 = Filters.innerJoin(entities, condition);
-            assertEquals("INNER JOIN (users CROSS JOIN user_roles) ON users.role_id = roles.id", innerJoin3.toString());
+            // D7: an ordinary predicate is not a value operand either
+            assertThrows(IllegalArgumentException.class, () -> Filters.equal("a", Filters.equal("b", 1)));
+            assertThrows(IllegalArgumentException.class, () -> Filters.gt("a", Filters.isNull("b")));
+            assertThrows(IllegalArgumentException.class, () -> Filters.like("a", Filters.any(Filters.subQuery("SELECT 1"))));
+            assertThrows(IllegalArgumentException.class, () -> Filters.in("x", Filters.equal("a", 1)));
         }
 
         @Test
-        void testInnerJoinEntitiesWithCondition() {
-            Condition condition = Filters.expr("id = user_id");
-            com.landawn.abacus.query.condition.InnerJoin innerJoin = Filters.innerJoin(Arrays.asList("orders", "payments"), condition);
-            assertNotNull(innerJoin);
+        void testNullLikePatternReportsTheSameMessageAcrossTheLikeFamily() {
+            final String likeMessage = assertThrows(IllegalArgumentException.class, () -> Filters.like("x", (String) null)).getMessage();
+            assertEquals(likeMessage, assertThrows(IllegalArgumentException.class, () -> Filters.like("x", (Object) null)).getMessage());
+            assertEquals(likeMessage, assertThrows(IllegalArgumentException.class, () -> Filters.contains("x", null)).getMessage());
+            assertEquals(likeMessage, assertThrows(IllegalArgumentException.class, () -> Filters.startsWith("x", null)).getMessage());
+            assertEquals(likeMessage, assertThrows(IllegalArgumentException.class, () -> Filters.endsWith("x", null)).getMessage());
+
+            final String notLikeMessage = assertThrows(IllegalArgumentException.class, () -> Filters.notLike("x", (String) null)).getMessage();
+            assertEquals(notLikeMessage, assertThrows(IllegalArgumentException.class, () -> Filters.notLike("x", (Object) null)).getMessage());
+            assertEquals(notLikeMessage, assertThrows(IllegalArgumentException.class, () -> Filters.notContains("x", null)).getMessage());
+            assertEquals(notLikeMessage, assertThrows(IllegalArgumentException.class, () -> Filters.notStartsWith("x", null)).getMessage());
+            assertEquals(notLikeMessage, assertThrows(IllegalArgumentException.class, () -> Filters.notEndsWith("x", null)).getMessage());
+
+            assertTrue(likeMessage.contains("LIKE") && !likeMessage.contains("NOT LIKE"), likeMessage);
+            assertTrue(notLikeMessage.contains("NOT LIKE"), notLikeMessage);
+
+            // An invalid name is still reported first.
+            final String nameMessage = assertThrows(IllegalArgumentException.class, () -> Filters.like(" ", "a%")).getMessage();
+            assertEquals(nameMessage, assertThrows(IllegalArgumentException.class, () -> Filters.contains(" ", null)).getMessage());
+            assertEquals(nameMessage, assertThrows(IllegalArgumentException.class, () -> Filters.notEndsWith(" ", null)).getMessage());
         }
 
         @Test
-        @SuppressWarnings("deprecation")
-        void testInnerJoinEntity() {
-            // a qualified INNER JOIN needs an ON/USING predicate: the single-arg factory always throws
-            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.innerJoin("orders", (Condition) null));
-            assertTrue(ex.getMessage().contains("INNER JOIN requires a non-null ON/USING predicate"));
-
-            // the two-arg form is the supported way to build it
-            com.landawn.abacus.query.condition.InnerJoin innerJoin = Filters.innerJoin("orders", Filters.on("users.id", "orders.user_id"));
-            assertEquals("INNER JOIN orders ON users.id = orders.user_id", innerJoin.toString());
+        void testContains() {
+            Like contains = Filters.contains("description", "keyword");
+            assertNotNull(contains);
         }
 
         @Test
-        void testInnerJoinEntityWithCondition() {
-            Condition condition = Filters.expr("users.id = orders.user_id");
-            com.landawn.abacus.query.condition.InnerJoin innerJoin = Filters.innerJoin("orders", condition);
-            assertNotNull(innerJoin);
+        void testFilters_contains() {
+            Like condition = Filters.contains("name", "John");
+            assertNotNull(condition);
         }
 
         @Test
-        @SuppressWarnings("deprecation")
-        void testJoin() {
-            // Entity name only: a qualified JOIN requires an ON/USING predicate
-            assertThrows(IllegalArgumentException.class, () -> Filters.join("users", (Condition) null));
-            assertThrows(IllegalArgumentException.class, () -> Filters.join("users", (Condition) null));
-
-            // Test with entity name and condition
-            Condition condition = Filters.on("users.id", "orders.user_id");
-            Join join2 = Filters.join("users", condition);
-            assertEquals("JOIN users ON users.id = orders.user_id", join2.toString());
-
-            // Test with collection of entities and condition
-            List<String> entities = Arrays.asList("users", "roles");
-            Join join3 = Filters.join(entities, condition);
-            assertEquals("JOIN (users CROSS JOIN roles) ON users.id = orders.user_id", join3.toString());
+        void testContains_NullPropValue_ThrowsIAE() {
+            assertThrows(IllegalArgumentException.class, () -> Filters.contains("name", null));
         }
 
         @Test
-        void testJoinEntitiesWithCondition() {
-            Condition condition = Filters.expr("id = user_id");
-            com.landawn.abacus.query.condition.Join join = Filters.join(Arrays.asList("orders", "payments"), condition);
-            assertNotNull(join);
+        void testNotContains() {
+            NotLike notContains = Filters.notContains("description", "spam");
+            assertNotNull(notContains);
         }
 
         @Test
-        @SuppressWarnings("deprecation")
-        void testJoinEntity() {
-            // a qualified JOIN needs an ON/USING predicate: the single-arg factory always throws
-            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.join("orders", (Condition) null));
-            assertTrue(ex.getMessage().contains("JOIN requires a non-null ON/USING predicate"));
-
-            // the two-arg form is the supported way to build it
-            com.landawn.abacus.query.condition.Join join = Filters.join("orders", Filters.on("users.id", "orders.user_id"));
-            assertEquals("JOIN orders ON users.id = orders.user_id", join.toString());
+        void testNotContains_NullPropValue_ThrowsIAE() {
+            assertThrows(IllegalArgumentException.class, () -> Filters.notContains("name", null));
         }
 
         @Test
-        void testJoinEntityWithCondition() {
-            Condition condition = Filters.expr("users.id = orders.user_id");
-            com.landawn.abacus.query.condition.Join join = Filters.join("orders", condition);
-            assertNotNull(join);
+        void testStartsWith() {
+            Like startsWith = Filters.startsWith("name", "John");
+            assertNotNull(startsWith);
         }
 
         @Test
-        @SuppressWarnings("deprecation")
-        void testLeftJoin() {
-            // Entity name only: a qualified LEFT JOIN requires an ON/USING predicate
-            assertThrows(IllegalArgumentException.class, () -> Filters.leftJoin("orders", (Condition) null));
-            assertThrows(IllegalArgumentException.class, () -> Filters.leftJoin("orders", (Condition) null));
-
-            // Test with entity name and condition
-            Condition condition = Filters.on("users.id", "orders.user_id");
-            LeftJoin leftJoin2 = Filters.leftJoin("orders", condition);
-            assertEquals("LEFT JOIN orders ON users.id = orders.user_id", leftJoin2.toString());
-
-            // Test with collection of entities and condition
-            List<String> entities = Arrays.asList("orders", "order_items");
-            LeftJoin leftJoin3 = Filters.leftJoin(entities, condition);
-            assertEquals("LEFT JOIN (orders CROSS JOIN order_items) ON users.id = orders.user_id", leftJoin3.toString());
+        void testFilters_startsWith() {
+            Like condition = Filters.startsWith("name", "John");
+            assertNotNull(condition);
         }
 
         @Test
-        void testLeftJoinEntitiesWithCondition() {
-            Condition condition = Filters.expr("id = user_id");
-            com.landawn.abacus.query.condition.LeftJoin leftJoin = Filters.leftJoin(Arrays.asList("orders", "payments"), condition);
-            assertNotNull(leftJoin);
+        void testStartsWith_NullPropValue_ThrowsIAE() {
+            assertThrows(IllegalArgumentException.class, () -> Filters.startsWith("name", null));
         }
 
         @Test
-        @SuppressWarnings("deprecation")
-        void testLeftJoinEntity() {
-            // a qualified LEFT JOIN needs an ON/USING predicate: the single-arg factory always throws
-            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.leftJoin("orders", (Condition) null));
-            assertTrue(ex.getMessage().contains("LEFT JOIN requires a non-null ON/USING predicate"));
-
-            // the two-arg form is the supported way to build it
-            com.landawn.abacus.query.condition.LeftJoin leftJoin = Filters.leftJoin("orders", Filters.on("users.id", "orders.user_id"));
-            assertEquals("LEFT JOIN orders ON users.id = orders.user_id", leftJoin.toString());
+        void testNotStartsWith() {
+            NotLike notStartsWith = Filters.notStartsWith("name", "Test");
+            assertNotNull(notStartsWith);
         }
 
         @Test
-        void testLeftJoinEntityWithCondition() {
-            Condition condition = Filters.expr("users.id = orders.user_id");
-            com.landawn.abacus.query.condition.LeftJoin leftJoin = Filters.leftJoin("orders", condition);
-            assertNotNull(leftJoin);
+        void testNotStartsWith_NullPropValue_ThrowsIAE() {
+            assertThrows(IllegalArgumentException.class, () -> Filters.notStartsWith("name", null));
         }
 
         @Test
-        void testNaturalJoin() {
-            // Test with entity name only
-            NaturalJoin naturalJoin1 = Filters.naturalJoin("departments");
-            assertNotNull(naturalJoin1);
-
-            // Test with a collection of entities
-            List<String> entities = Arrays.asList("employees", "departments");
-            NaturalJoin naturalJoin3 = Filters.naturalJoin(entities);
-            assertNotNull(naturalJoin3);
+        void testEndsWith() {
+            Like endsWith = Filters.endsWith("email", "@example.com");
+            assertNotNull(endsWith);
         }
 
         @Test
-        void testNaturalJoinEntities() {
-            com.landawn.abacus.query.condition.NaturalJoin naturalJoin = Filters.naturalJoin(Arrays.asList("orders", "payments"));
-            assertEquals(2, naturalJoin.joinEntities().size());
+        void testFilters_endsWith() {
+            Like condition = Filters.endsWith("email", "@company.com");
+            assertNotNull(condition);
         }
 
         @Test
-        void testNaturalJoinEntity() {
-            com.landawn.abacus.query.condition.NaturalJoin naturalJoin = Filters.naturalJoin("orders");
-            assertNotNull(naturalJoin);
+        void testEndsWith_NullPropValue_ThrowsIAE() {
+            assertThrows(IllegalArgumentException.class, () -> Filters.endsWith("name", null));
         }
+
+        @Test
+        void testNotEndsWith() {
+            NotLike notEndsWith = Filters.notEndsWith("email", "@spam.com");
+            assertNotNull(notEndsWith);
+        }
+
+        @Test
+        void testNotEndsWith_NullPropValue_ThrowsIAE() {
+            assertThrows(IllegalArgumentException.class, () -> Filters.notEndsWith("name", null));
+        }
+
+        @Test
+        void testLikeWildcards_placement() {
+            // contains: %v% on both sides
+            assertEquals("%foo%", Filters.contains("c", "foo").propValue());
+            // notContains: %v% on both sides
+            assertEquals("%foo%", Filters.notContains("c", "foo").propValue());
+            // startsWith: v%
+            assertEquals("foo%", Filters.startsWith("c", "foo").propValue());
+            // notStartsWith: v%
+            assertEquals("foo%", Filters.notStartsWith("c", "foo").propValue());
+            // endsWith: %v
+            assertEquals("%foo", Filters.endsWith("c", "foo").propValue());
+            // notEndsWith: %v
+            assertEquals("%foo", Filters.notEndsWith("c", "foo").propValue());
+        }
+
+        @Test
+        void testWildcardMethods_NonNullValues_StillWork() {
+            // Regression guard: ensure happy paths still produce the expected wildcard patterns.
+            assertEquals("%java%", Filters.contains("col", "java").propValue());
+            assertEquals("%java%", Filters.notContains("col", "java").propValue());
+            assertEquals("Jo%", Filters.startsWith("col", "Jo").propValue());
+            assertEquals("TEST%", Filters.notStartsWith("col", "TEST").propValue());
+            assertEquals("%.com", Filters.endsWith("col", ".com").propValue());
+            assertEquals("%.tmp", Filters.notEndsWith("col", ".tmp").propValue());
+        }
+
+        // The contains/startsWith/endsWith family reports an invalid name with the same message as the Like/NotLike constructors.
+        @Test
+        void testPatternHelpersRejectInvalidNamesLikeTheConstructors() {
+            for (final String bad : List.of("/* c */", "a /*", " ")) {
+                final String expected = assertThrows(IllegalArgumentException.class, () -> Filters.like(bad, "%x%")).getMessage();
+                final String expectedNot = assertThrows(IllegalArgumentException.class, () -> Filters.notLike(bad, "%x%")).getMessage();
+                assertEquals(expected, expectedNot, bad);
+
+                assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.contains(bad, "x")).getMessage(), bad);
+                assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.notContains(bad, "x")).getMessage(), bad);
+                assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.startsWith(bad, "x")).getMessage(), bad);
+                assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.notStartsWith(bad, "x")).getMessage(), bad);
+                assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.endsWith(bad, "x")).getMessage(), bad);
+                assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.notEndsWith(bad, "x")).getMessage(), bad);
+
+                // The name is still reported before a null value.
+                assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.contains(bad, null)).getMessage(), bad);
+                assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.notEndsWith(bad, null)).getMessage(), bad);
+            }
+
+            assertEquals("Property name must not consist only of SQL comments: \"/* c */\"",
+                    assertThrows(IllegalArgumentException.class, () -> Filters.contains("/* c */", "x")).getMessage());
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> Filters.contains("a", null)).getMessage().contains("propValue"));
+            assertEquals("name LIKE '%x%'", Filters.contains("name", "x").toString());
+        }
+
+        @Test
+        void testPatternFactoriesRejectABlankPropertyName() {
+            final String expected = "Property name must not be null, empty, or blank";
+
+            assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.notContains(" ", "x")).getMessage());
+            assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.startsWith(null, "x")).getMessage());
+            assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.notStartsWith("", "x")).getMessage());
+            assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.endsWith("\t", "x")).getMessage());
+            assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.notEndsWith(" ", "x")).getMessage());
+        }
+
+        @Test
+        void testLikeAndNotLikeRejectUncastNull() {
+            // Single like/notLike(String, Object) accepts uncast null and rejects cleanly.
+            assertThrows(IllegalArgumentException.class, () -> Filters.like("email", null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.notLike("email", null));
+        }
+    }
+
+    @Nested
+    class NullAndSpecialValues {
+
+        @Test
+        void testIsNull() {
+            IsNull isNull = Filters.isNull("deletedAt");
+            assertNotNull(isNull);
+            assertEquals("deletedAt", isNull.propName());
+        }
+
+        @Test
+        void testFilters_isNull() {
+            IsNull condition = Filters.isNull("optional_field");
+            assertNotNull(condition);
+        }
+
+        @Test
+        void testIsEmpty() {
+            Or isEmpty = Filters.isNullOrEmpty("description");
+            assertNotNull(isEmpty);
+        }
+
+        @Test
+        void testIsNullOrZero() {
+            Or isNullOrZero = Filters.isNullOrZero("count");
+            assertNotNull(isNullOrZero);
+        }
+
+        @Test
+        void testIsNotNull() {
+            IsNotNull isNotNull = Filters.isNotNull("email");
+            assertNotNull(isNotNull);
+            assertEquals("email", isNotNull.propName());
+        }
+
+        @Test
+        void testFilters_isNotNull() {
+            IsNotNull condition = Filters.isNotNull("required_field");
+            assertNotNull(condition);
+        }
+
+        @Test
+        void testIsNotNullAndNotEmpty() {
+            final And condition = Filters.isNotNullAndNotEmpty("email");
+
+            assertEquals(Operator.AND, condition.operator());
+            assertEquals(2, condition.conditions().size());
+            assertTrue(condition.toString().contains("IS NOT NULL"));
+            assertTrue(condition.toString().contains("!= ''"));
+        }
+
+        @Test
+        void testIsNotNullAndNotZero() {
+            final And condition = Filters.isNotNullAndNotZero("quantity");
+
+            assertEquals(Operator.AND, condition.operator());
+            assertEquals(2, condition.conditions().size());
+            assertTrue(condition.toString().contains("IS NOT NULL"));
+            assertTrue(condition.toString().contains("!= 0"));
+        }
+
+        @Test
+        void testIsNaN() {
+            IsNaN isNaN = Filters.isNaN("value");
+            assertNotNull(isNaN);
+        }
+
+        @Test
+        void testIsNotNaN() {
+            IsNotNaN isNotNaN = Filters.isNotNaN("value");
+            assertNotNull(isNotNaN);
+        }
+
+        @Test
+        void testIsInfinite() {
+            IsInfinite isInfinite = Filters.isInfinite("value");
+            assertNotNull(isInfinite);
+        }
+
+        @Test
+        void testIsNotInfinite() {
+            IsNotInfinite isNotInfinite = Filters.isNotInfinite("value");
+            assertNotNull(isNotInfinite);
+        }
+    }
+
+    @Nested
+    class BooleanPredicates {
+
+        @Test
+        void testIs() {
+            // IS accepts only null, a Boolean, or an SqlExpression right-hand value
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.is("status", "active"));
+            assertTrue(ex.getMessage().contains("IS requires null, a Boolean, or an explicit SqlExpression"));
+            assertThrows(IllegalArgumentException.class, () -> Filters.is("status", 1));
+            assertThrows(IllegalArgumentException.class, () -> Filters.is("status", Filters.subQuery("SELECT 1")));
+
+            // a Boolean is normalized to the TRUE/FALSE keyword, never a bind parameter
+            Is isTrue = Filters.is("x", true);
+            assertEquals("x IS TRUE", isTrue.toString());
+            assertTrue(isTrue.parameters().isEmpty());
+            assertEquals(Filters.isTrue("x"), isTrue);
+            assertEquals("x IS FALSE", Filters.is("x", false).toString());
+            assertEquals(Filters.isFalse("x"), Filters.is("x", false));
+
+            assertEquals("x IS NULL", Filters.is("x", null).toString());
+            assertEquals("x IS UNKNOWN", Filters.is("x", Filters.expr("UNKNOWN")).toString());
+        }
+
+        @Test
+        void testIsTrue() {
+            Is isTrue = Filters.isTrue("active");
+            assertNotNull(isTrue);
+            assertEquals(Operator.IS, isTrue.operator());
+            assertEquals("active IS TRUE", isTrue.toString());
+        }
+
+        @Test
+        void testIsFalse() {
+            Is isFalse = Filters.isFalse("active");
+            assertNotNull(isFalse);
+            assertEquals(Operator.IS, isFalse.operator());
+            assertEquals("active IS FALSE", isFalse.toString());
+        }
+
+        @Test
+        void testIsNot() {
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.isNot("status", "deleted"));
+            assertTrue(ex.getMessage().contains("IS NOT requires null, a Boolean, or an explicit SqlExpression"));
+            assertThrows(IllegalArgumentException.class, () -> Filters.isNot("status", 1));
+
+            IsNot isNotFalse = Filters.isNot("x", false);
+            assertEquals("x IS NOT FALSE", isNotFalse.toString());
+            assertTrue(isNotFalse.parameters().isEmpty());
+            assertEquals("x IS NOT TRUE", Filters.isNot("x", true).toString());
+            assertEquals("x IS NOT NULL", Filters.isNot("x", null).toString());
+            assertEquals("x IS NOT UNKNOWN", Filters.isNot("x", Filters.expr("UNKNOWN")).toString());
+        }
+
+        @Test
+        void testTrueAndFalseShareLiteralExpressionsAndEmptyParameterLists() {
+            final Is isTrue = Filters.isTrue("active");
+            final Is isBoolTrue = Filters.is("enabled", Boolean.TRUE);
+            final IsNot isNotTrue = Filters.isNot("archived", Boolean.TRUE);
+            assertSame(isTrue.propValue(), isBoolTrue.propValue());
+            assertSame(isTrue.propValue(), isNotTrue.propValue());
+            assertEquals(SqlExpression.of("TRUE"), isTrue.propValue());
+            assertSame(com.landawn.abacus.util.ImmutableList.empty(), isTrue.parameters());
+            assertSame(com.landawn.abacus.util.ImmutableList.empty(), isBoolTrue.parameters());
+            assertSame(com.landawn.abacus.util.ImmutableList.empty(), isNotTrue.parameters());
+
+            final Is isFalse = Filters.isFalse("deleted");
+            final Is isBoolFalse = Filters.is("disabled", Boolean.FALSE);
+            final IsNot isNotFalse = Filters.isNot("locked", Boolean.FALSE);
+            assertSame(isFalse.propValue(), isBoolFalse.propValue());
+            assertSame(isFalse.propValue(), isNotFalse.propValue());
+            assertEquals(SqlExpression.of("FALSE"), isFalse.propValue());
+            assertSame(com.landawn.abacus.util.ImmutableList.empty(), isFalse.parameters());
+            assertSame(com.landawn.abacus.util.ImmutableList.empty(), isBoolFalse.parameters());
+            assertSame(com.landawn.abacus.util.ImmutableList.empty(), isNotFalse.parameters());
+
+            assertEquals("active IS TRUE", isTrue.toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
+            assertEquals("deleted IS FALSE", isFalse.toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
+            assertSql("SELECT * FROM users WHERE active IS TRUE", List.of(), Dsl.PSC.select("*").from("users").where(isTrue).build());
+            assertSql("SELECT * FROM users WHERE deleted IS FALSE", List.of(), Dsl.PSC.select("*").from("users").where(isFalse).build());
+            assertSql("SELECT * FROM users WHERE archived IS NOT TRUE", List.of(), Dsl.PSC.select("*").from("users").where(isNotTrue).build());
+            assertSql("SELECT * FROM users WHERE locked IS NOT FALSE", List.of(), Dsl.PSC.select("*").from("users").where(isNotFalse).build());
+        }
+
+        @Test
+        void testIsNotTrueAndIsNotFalseRenderWithoutBindings() {
+            // IsNotTrue / isNotFalse match isNot(..., Boolean.TRUE/FALSE) with empty parameters.
+            assertEquals(Filters.isNot("active", Boolean.TRUE), Filters.isNotTrue("active"));
+            assertEquals(Filters.isNot("deleted", Boolean.FALSE), Filters.isNotFalse("deleted"));
+            assertEquals("active IS NOT TRUE", Filters.isNotTrue("active").toSql(NamingPolicy.NO_CHANGE));
+            assertEquals("deleted IS NOT FALSE", Filters.isNotFalse("deleted").toSql(NamingPolicy.NO_CHANGE));
+            assertTrue(Filters.isNotTrue("active").parameters().isEmpty());
+            assertTrue(Filters.isNotFalse("deleted").parameters().isEmpty());
+        }
+    }
+
+    @Nested
+    class Composition {
+
+        @Test
+        void testOr() {
+            // Test with array of conditions
+            Condition cond1 = Filters.eq("status", "active");
+            Condition cond2 = Filters.eq("status", "pending");
+            Or or1 = Filters.or(cond1, cond2);
+            assertNotNull(or1);
+            assertEquals(2, or1.conditions().size());
+
+            // Test with collection of conditions
+            List<Condition> conditions = Arrays.asList(cond1, cond2);
+            Or or2 = Filters.or(conditions);
+            assertNotNull(or2);
+            assertEquals(2, or2.conditions().size());
+        }
+
+        @Test
+        void testFilters_or() {
+            Or condition = Filters.or(Filters.eq("status", "active"), Filters.eq("status", "pending"));
+            assertNotNull(condition);
+        }
+
+        @Test
+        void testOrVarargs() {
+            Condition cond1 = Filters.equal("name", "John");
+            Condition cond2 = Filters.equal("name", "Jane");
+            Or or = Filters.or(cond1, cond2);
+            assertNotNull(or);
+            assertEquals(2, or.conditions().size());
+        }
+
+        @Test
+        void testOrCollection() {
+            Condition cond1 = Filters.equal("status", "active");
+            Condition cond2 = Filters.equal("status", "pending");
+            Or or = Filters.or(Arrays.asList(cond1, cond2));
+            assertNotNull(or);
+            assertEquals(2, or.conditions().size());
+        }
+
+        @Test
+        void testOrEmptyArray_buildsEmptyOrJunction() {
+            // Verify or() with empty array doesn't NPE; an empty OR renders its Boolean identity.
+            Or empty = Filters.or(new Condition[0]);
+            assertNotNull(empty);
+            assertEquals("1 = 0", empty.toString());
+        }
+
+        @Test
+        void testAnd() {
+            // Test with array of conditions
+            Condition cond1 = Filters.gt("age", 18);
+            Condition cond2 = Filters.lt("age", 65);
+            And and1 = Filters.and(cond1, cond2);
+            assertNotNull(and1);
+            assertEquals(2, and1.conditions().size());
+
+            // Test with collection of conditions
+            List<Condition> conditions = Arrays.asList(cond1, cond2);
+            And and2 = Filters.and(conditions);
+            assertNotNull(and2);
+            assertEquals(2, and2.conditions().size());
+        }
+
+        @Test
+        void testFilters_and() {
+            And condition = Filters.and(Filters.eq("department", "Engineering"), Filters.or(Filters.gt("salary", 75000), Filters.eq("level", "Senior")),
+                    Filters.isNotNull("manager_id"));
+            assertNotNull(condition);
+        }
+
+        @Test
+        void testAndVarargs() {
+            Condition cond1 = Filters.equal("status", "active");
+            Condition cond2 = Filters.greaterThan("age", 18);
+            And and = Filters.and(cond1, cond2);
+            assertNotNull(and);
+            assertEquals(2, and.conditions().size());
+        }
+
+        @Test
+        void testAndCollection() {
+            Condition cond1 = Filters.equal("verified", true);
+            Condition cond2 = Filters.notEqual("status", "deleted");
+            And and = Filters.and(Arrays.asList(cond1, cond2));
+            assertNotNull(and);
+            assertEquals(2, and.conditions().size());
+        }
+
+        @Test
+        void testAndEmptyArray_buildsEmptyAndJunction() {
+            And empty = Filters.and(new Condition[0]);
+            assertNotNull(empty);
+            assertEquals("1 = 1", empty.toString());
+        }
+
+        @Test
+        void testJunction() {
+            Condition cond1 = Filters.equal("name", "John");
+            Condition cond2 = Filters.equal("age", 30);
+            Junction junction = Filters.junction(Operator.OR, cond1, cond2);
+            assertNotNull(junction);
+        }
+
+        @Test
+        void testJunctionRejectsNonComposableOperator() {
+            assertThrows(IllegalArgumentException.class, () -> Filters.junction(Operator.WHERE, Filters.eq("a", 1)));
+            assertThrows(IllegalArgumentException.class, () -> Filters.junction(Operator.WHERE, Arrays.asList(Filters.eq("a", 1))));
+        }
+
+        @Test
+        void testComplexConditionChaining() {
+            Condition condition = Filters.and(Filters.equal("status", "active"), Filters.greaterThan("age", 18),
+                    Filters.or(Filters.equal("role", "admin"), Filters.equal("role", "moderator")));
+            assertNotNull(condition);
+        }
+
+        @Test
+        void testEmptyJunctionsComposeAsBooleanIdentityPredicates() {
+            // D-C: an initialized empty AND/OR is a complete predicate and may be nested, negated, or used in a clause
+            assertEquals("((1 = 1) OR (1 = 0))", Filters.or(Filters.and(), Filters.or()).toString());
+            assertEquals("((1 = 1))", Filters.and(Filters.and()).toString());
+            assertEquals("NOT (1 = 1)", Filters.not(Filters.and()).toString());
+            assertEquals("WHERE 1 = 1", Filters.where(Filters.and()).toString());
+            assertEquals("HAVING 1 = 0", Filters.having(Filters.or()).toString());
+            assertEquals("((id = 1) AND (1 = 1))", Filters.eq("id", 1).and(Filters.and()).toString());
+            assertEquals("SELECT id FROM users WHERE 1 = 0", Filters.subQuery("users", Arrays.asList("id"), Filters.or()).toString());
+            assertEquals("ON 1 = 1", Filters.on(Filters.and()).toString());
+            assertEquals("JOIN orders ON 1 = 1", Filters.join("orders", Filters.and()).toString());
+
+            // a blank SqlExpression is still an empty predicate and is still rejected
+            assertThrows(IllegalArgumentException.class, () -> Filters.and(Filters.expr("  ")));
+            assertThrows(IllegalArgumentException.class, () -> Filters.not(Filters.expr("")));
+            assertThrows(IllegalArgumentException.class, () -> Filters.where(Filters.expr(" ")));
+        }
+
+        @Test
+        void testPairPredicatesMatchExplicitJunctions() {
+            assertEquals(Filters.and(Filters.gt("age", 18), Filters.lt("age", 65)), Filters.gtAndLt("age", 18, 65));
+            assertEquals(Filters.or(Filters.isNull("note"), Filters.eq("note", "")), Filters.isNullOrEmpty("note"));
+            assertEquals(Filters.and(Filters.isNotNull("qty"), Filters.ne("qty", 0)), Filters.isNotNullAndNotZero("qty"));
+        }
+    }
+
+    @Nested
+    class WhereClauses {
+
+        @Test
+        void testWhere() {
+            // Test with condition
+            Condition condition = Filters.eq("status", "active");
+            Where where1 = Filters.where(condition);
+            assertNotNull(where1);
+            assertEquals(condition, where1.condition());
+
+            // Test with string
+            Where where2 = Filters.where("age > 18");
+            assertNotNull(where2);
+            assertNotNull(where2.condition());
+        }
+
+        @Test
+        void testWhereCondition() {
+            Condition condition = Filters.equal("status", "active");
+            Where where = Filters.where(condition);
+            assertNotNull(where);
+            assertEquals(Operator.WHERE, where.operator());
+        }
+
+        @Test
+        void testWhereString() {
+            Where where = Filters.where("status = 'active'");
+            assertNotNull(where);
+        }
+
+        @Test
+        void testWhereString_rejectsClauseLeadingLiteral() {
+            assertThrows(IllegalArgumentException.class, () -> Filters.where("ORDER BY a"));
+            assertThrows(IllegalArgumentException.class, () -> Filters.where("WHERE a = 1"));
+            assertThrows(IllegalArgumentException.class, () -> Filters.where("LEFT OUTER JOIN t"));
+            assertThrows(IllegalArgumentException.class, () -> Filters.where("UNION SELECT 1"));
+            assertThrows(IllegalArgumentException.class, () -> Filters.where("ON a.id = b.id"));
+            assertThrows(IllegalArgumentException.class, () -> Filters.where("USING (id)"));
+            assertThrows(IllegalArgumentException.class, () -> Filters.having("ORDER BY a"));
+            assertThrows(IllegalArgumentException.class, () -> Filters.on("ORDER BY a"));
+            // only the SQL spelling counts: an identifier that merely starts with a keyword is accepted
+            assertEquals("WHERE where_flag = 1", Filters.where("where_flag = 1").toString());
+            assertEquals("HAVING having_flag = 1", Filters.having("having_flag = 1").toString());
+            assertEquals("ON on_flag = 1", Filters.on("on_flag = 1").toString());
+        }
+
+        @Test
+        void testWhereAndHavingStringRejectBlankExpression() {
+            // where(String)/having(String) use checkArgNotBlank: whitespace-only expressions are rejected up front,
+            // with a message that names the blank rejection (same contract as Criteria.Builder.where(String)/having(String)).
+            final IllegalArgumentException whereEx = assertThrows(IllegalArgumentException.class, () -> Filters.where("  "));
+            assertTrue(whereEx.getMessage().toLowerCase().contains("blank"), whereEx.getMessage());
+
+            final IllegalArgumentException havingEx = assertThrows(IllegalArgumentException.class, () -> Filters.having("  "));
+            assertTrue(havingEx.getMessage().toLowerCase().contains("blank"), havingEx.getMessage());
+
+            // Tabs/newlines count as blank too.
+            assertThrows(IllegalArgumentException.class, () -> Filters.where("\t\n"));
+            assertThrows(IllegalArgumentException.class, () -> Filters.having("\t\n"));
+        }
+    }
+
+    @Nested
+    class Grouping {
+
+        @Test
+        void testGroupByAsc() {
+            GroupBy groupBy = Filters.groupByAsc("department", "year");
+            assertNotNull(groupBy);
+            assertEquals(Operator.GROUP_BY, groupBy.operator());
+        }
+
+        @Test
+        void testGroupByAscSingleColumn() {
+            GroupBy groupBy = Filters.groupByAsc("department");
+            assertNotNull(groupBy);
+            assertEquals(Operator.GROUP_BY, groupBy.operator());
+            assertTrue(groupBy.toString().contains("department ASC"), groupBy.toString());
+        }
+
+        @Test
+        void testGroupByAscCollection() {
+            GroupBy collForm = Filters.groupByAsc(Arrays.asList("department", "year"));
+            GroupBy varargForm = Filters.groupByAsc("department", "year");
+            assertNotNull(collForm);
+            assertEquals(Operator.GROUP_BY, collForm.operator());
+            assertEquals(varargForm.toString(), collForm.toString(), "groupByAsc(Collection) must match groupByAsc(String...)");
+        }
+
+        @Test
+        void testGroupByDesc() {
+            GroupBy groupBy = Filters.groupByDesc("sales", "region");
+            assertNotNull(groupBy);
+            assertEquals(Operator.GROUP_BY, groupBy.operator());
+        }
+
+        @Test
+        void testGroupByDescSingleColumn() {
+            GroupBy groupBy = Filters.groupByDesc("sales");
+            assertNotNull(groupBy);
+            assertEquals(Operator.GROUP_BY, groupBy.operator());
+            assertTrue(groupBy.toString().contains("sales DESC"), groupBy.toString());
+        }
+
+        @Test
+        void testGroupByDescCollection() {
+            GroupBy collForm = Filters.groupByDesc(Arrays.asList("sales", "region"));
+            GroupBy varargForm = Filters.groupByDesc("sales", "region");
+            assertNotNull(collForm);
+            assertEquals(Operator.GROUP_BY, collForm.operator());
+            assertEquals(varargForm.toString(), collForm.toString(), "groupByDesc(Collection) must match groupByDesc(String...)");
+        }
+
+        @Test
+        void testGroupBy() {
+            // Test with varargs
+            GroupBy gb1 = Filters.groupBy("department", "team");
+            assertNotNull(gb1);
+
+            // Test with collection
+            List<String> props = Arrays.asList("category", "subcategory");
+            GroupBy gb2 = Filters.groupBy(props);
+            assertNotNull(gb2);
+
+            // Test with collection and direction
+            GroupBy gb3 = Filters.groupBy(props, SortDirection.DESC);
+            assertNotNull(gb3);
+
+            // Test with single property and direction
+            GroupBy gb4 = Filters.groupBy("name", SortDirection.ASC);
+            assertNotNull(gb4);
+
+            // Test with map
+            Map<String, SortDirection> orders = new LinkedHashMap<>();
+            orders.put("year", SortDirection.DESC);
+            orders.put("month", SortDirection.ASC);
+            GroupBy gb5 = Filters.groupBy(orders);
+            assertNotNull(gb5);
+
+            // Test with condition
+            Condition condition = Filters.expr("department");
+            GroupBy gb6 = Filters.groupBy(condition);
+            assertNotNull(gb6);
+        }
+
+        @Test
+        void testFilters_groupBy() {
+            GroupBy groupBy = Filters.groupBy("department");
+            assertNotNull(groupBy);
+        }
+
+        @Test
+        void testGroupByOneColumn() {
+            GroupBy groupBy = Filters.groupBy("department", SortDirection.ASC);
+            assertNotNull(groupBy);
+        }
+
+        @Test
+        void testGroupByTwoColumns() {
+            GroupBy groupBy = Filters.groupBy("year", SortDirection.DESC, "month", SortDirection.ASC);
+            assertNotNull(groupBy);
+            assertEquals("GROUP BY year DESC, month ASC", groupBy.toString());
+        }
+
+        @Test
+        void testGroupByThreeColumns() {
+            GroupBy groupBy = Filters.groupBy("year", SortDirection.DESC, "month", SortDirection.ASC, "day", SortDirection.DESC);
+            assertNotNull(groupBy);
+        }
+
+        @Test
+        void testGroupByMultiplePropertiesWithDirections() {
+            // Test with 2 properties
+            GroupBy gb1 = Filters.groupBy("prop1", SortDirection.ASC, "prop2", SortDirection.DESC);
+            assertNotNull(gb1);
+
+            // Test with 3 properties
+            GroupBy gb2 = Filters.groupBy("prop1", SortDirection.ASC, "prop2", SortDirection.DESC, "prop3", SortDirection.ASC);
+            assertNotNull(gb2);
+        }
+
+        @Test
+        void testGroupByWithDirection() {
+            GroupBy groupBy = Filters.groupBy(Arrays.asList("year", "month"), SortDirection.DESC);
+            assertNotNull(groupBy);
+        }
+
+        @Test
+        void testGroupByVarargs() {
+            GroupBy groupBy = Filters.groupBy("department", "year");
+            assertNotNull(groupBy);
+        }
+
+        @Test
+        void testGroupByCollection() {
+            GroupBy groupBy = Filters.groupBy(Arrays.asList("region", "category"));
+            assertNotNull(groupBy);
+        }
+
+        @Test
+        void testGroupByMap() {
+            Map<String, SortDirection> orders = new HashMap<>();
+            orders.put("category", SortDirection.ASC);
+            orders.put("priority", SortDirection.DESC);
+
+            GroupBy groupBy = Filters.groupBy(orders);
+            assertNotNull(groupBy);
+        }
+    }
+
+    @Nested
+    class HavingClauses {
+
+        @Test
+        void testHaving() {
+            // Test with condition
+            Condition condition = Filters.gt("COUNT(*)", 5);
+            Having having1 = Filters.having(condition);
+            assertNotNull(having1);
+            assertEquals(condition, having1.condition());
+
+            // Test with string
+            Having having2 = Filters.having("COUNT(*) > 10");
+            assertNotNull(having2);
+            assertNotNull(having2.condition());
+        }
+
+        @Test
+        void testHavingCondition() {
+            Condition condition = Filters.expr("COUNT(*) > 5");
+            com.landawn.abacus.query.condition.Having having = Filters.having(condition);
+            assertNotNull(having);
+        }
+
+        @Test
+        void testHavingString_NonEmptyExpr_StillWorks() {
+            Having h = Filters.having("SUM(amount) > 1000");
+            assertNotNull(h);
+            assertTrue(h.toString().contains("SUM(amount) > 1000"));
+        }
+
+        @ParameterizedTest
+        @NullAndEmptySource
+        void testHavingRejectsNullAndEmptyExpressions(final String expression) {
+            assertThrows(IllegalArgumentException.class, () -> Filters.having(expression));
+        }
+    }
+
+    @Nested
+    class Ordering {
+
+        @Test
+        void testOrderByAscDescSingleColumn() {
+            OrderBy asc = Filters.orderByAsc("created_date");
+            assertNotNull(asc);
+            assertEquals(Operator.ORDER_BY, asc.operator());
+            assertTrue(asc.toString().contains("created_date ASC"), asc.toString());
+
+            OrderBy desc = Filters.orderByDesc("score");
+            assertNotNull(desc);
+            assertEquals(Operator.ORDER_BY, desc.operator());
+            assertTrue(desc.toString().contains("score DESC"), desc.toString());
+
+            assertThrows(IllegalArgumentException.class, () -> Filters.groupByAsc((String[]) null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.groupByAsc(new String[0]));
+            assertThrows(IllegalArgumentException.class, () -> Filters.groupByDesc((String[]) null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.groupByDesc(new String[0]));
+            assertThrows(IllegalArgumentException.class, () -> Filters.orderByAsc((String[]) null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.orderByAsc(new String[0]));
+            assertThrows(IllegalArgumentException.class, () -> Filters.orderByDesc((String[]) null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.orderByDesc(new String[0]));
+        }
+
+        @Test
+        void testOrderBy() {
+            // Test with varargs
+            OrderBy ob1 = Filters.orderBy("name", "age");
+            assertNotNull(ob1);
+
+            // Test orderByAsc with varargs
+            OrderBy ob2 = Filters.orderByAsc("firstName", "lastName");
+            assertNotNull(ob2);
+
+            // Test orderByAsc with collection
+            List<String> props = Arrays.asList("category", "price");
+            OrderBy ob3 = Filters.orderByAsc(props);
+            assertNotNull(ob3);
+
+            // Test orderByDesc with varargs
+            OrderBy ob4 = Filters.orderByDesc("createdAt", "id");
+            assertNotNull(ob4);
+
+            // Test orderByDesc with collection
+            OrderBy ob5 = Filters.orderByDesc(props);
+            assertNotNull(ob5);
+
+            // Test with collection
+            OrderBy ob6 = Filters.orderBy(props);
+            assertNotNull(ob6);
+
+            // Test with collection and direction
+            OrderBy ob7 = Filters.orderBy(props, SortDirection.DESC);
+            assertNotNull(ob7);
+
+            // Test with single property and direction
+            OrderBy ob8 = Filters.orderBy("salary", SortDirection.DESC);
+            assertNotNull(ob8);
+
+            // Test with map
+            Map<String, SortDirection> orders = new LinkedHashMap<>();
+            orders.put("priority", SortDirection.DESC);
+            orders.put("date", SortDirection.ASC);
+            OrderBy ob9 = Filters.orderBy(orders);
+            assertNotNull(ob9);
+
+            // Test with condition
+            Condition condition = Filters.expr("name ASC");
+            OrderBy ob10 = Filters.orderBy(condition);
+            assertNotNull(ob10);
+        }
+
+        @Test
+        void testFilters_orderBy() {
+            OrderBy orderBy = Filters.orderBy("name");
+            assertNotNull(orderBy);
+        }
+
+        @Test
+        void testOrderByOneColumn() {
+            com.landawn.abacus.query.condition.OrderBy orderBy = Filters.orderBy("name", SortDirection.ASC);
+            assertNotNull(orderBy);
+        }
+
+        @Test
+        void testOrderByTwoColumns() {
+            com.landawn.abacus.query.condition.OrderBy orderBy = Filters.orderBy("year", SortDirection.DESC, "month", SortDirection.ASC);
+            assertNotNull(orderBy);
+            assertEquals("ORDER BY year DESC, month ASC", orderBy.toString());
+        }
+
+        @Test
+        void testOrderByThreeColumns() {
+            com.landawn.abacus.query.condition.OrderBy orderBy = Filters.orderBy("name", SortDirection.ASC, "age", SortDirection.DESC, "email",
+                    SortDirection.ASC);
+            assertNotNull(orderBy);
+        }
+
+        @Test
+        void testOrderByMultiplePropertiesWithDirections() {
+            // Test with 2 properties
+            OrderBy ob1 = Filters.orderBy("prop1", SortDirection.ASC, "prop2", SortDirection.DESC);
+            assertNotNull(ob1);
+
+            // Test with 3 properties
+            OrderBy ob2 = Filters.orderBy("prop1", SortDirection.ASC, "prop2", SortDirection.DESC, "prop3", SortDirection.ASC);
+            assertNotNull(ob2);
+        }
+
+        @Test
+        void testOrderByWithDirection() {
+            com.landawn.abacus.query.condition.OrderBy orderBy = Filters.orderBy(Arrays.asList("name", "age"), SortDirection.DESC);
+            assertNotNull(orderBy);
+        }
+
+        @Test
+        void testOrderByVarargs() {
+            com.landawn.abacus.query.condition.OrderBy orderBy = Filters.orderBy("name", "age");
+            assertNotNull(orderBy);
+        }
+
+        @Test
+        void testOrderByCollection() {
+            com.landawn.abacus.query.condition.OrderBy orderBy = Filters.orderBy(Arrays.asList("name", "age"));
+            assertNotNull(orderBy);
+        }
+
+        @Test
+        void testOrderByMap() {
+            Map<String, SortDirection> orders = new HashMap<>();
+            orders.put("name", SortDirection.ASC);
+            orders.put("age", SortDirection.DESC);
+
+            com.landawn.abacus.query.condition.OrderBy orderBy = Filters.orderBy(orders);
+            assertNotNull(orderBy);
+        }
+
+        @Test
+        void testOrderByCondition() {
+            Condition condition = Filters.expr("name ASC");
+            com.landawn.abacus.query.condition.OrderBy orderBy = Filters.orderBy(condition);
+            assertNotNull(orderBy);
+        }
+
+        // The pair overloads report an invalid name or direction with the same message as the map overloads.
+        @Test
+        void testSortPairOverloadsRejectInvalidNamesLikeTheMapOverloads() {
+            for (final String bad : List.of("/* x */", "a /*", " ")) {
+                final Map<String, SortDirection> map = new LinkedHashMap<>();
+                map.put("ok", SortDirection.ASC);
+                map.put(bad, SortDirection.DESC);
+
+                final String expectedOrderBy = assertThrows(IllegalArgumentException.class, () -> Filters.orderBy(map)).getMessage();
+                assertEquals(expectedOrderBy,
+                        assertThrows(IllegalArgumentException.class, () -> Filters.orderBy("ok", SortDirection.ASC, bad, SortDirection.DESC)).getMessage(),
+                        bad);
+                assertEquals(expectedOrderBy, assertThrows(IllegalArgumentException.class,
+                        () -> Filters.orderBy("ok", SortDirection.ASC, bad, SortDirection.DESC, "z", SortDirection.ASC)).getMessage(), bad);
+
+                final String expectedGroupBy = assertThrows(IllegalArgumentException.class, () -> Filters.groupBy(map)).getMessage();
+                assertEquals(expectedGroupBy,
+                        assertThrows(IllegalArgumentException.class, () -> Filters.groupBy("ok", SortDirection.ASC, bad, SortDirection.DESC)).getMessage(),
+                        bad);
+                assertEquals(expectedGroupBy, assertThrows(IllegalArgumentException.class,
+                        () -> Filters.groupBy("ok", SortDirection.ASC, bad, SortDirection.DESC, "z", SortDirection.ASC)).getMessage(), bad);
+            }
+
+            assertEquals("Property name must not contain an unterminated block comment: \"a /*\"",
+                    assertThrows(IllegalArgumentException.class, () -> Filters.orderBy("a /*", SortDirection.ASC, "b", SortDirection.DESC)).getMessage());
+
+            // Null names reach the map constructor, which reports them as invalid names.
+            assertEquals("Property name must not be null, empty, or blank",
+                    assertThrows(IllegalArgumentException.class, () -> Filters.orderBy(null, SortDirection.ASC, "a", SortDirection.ASC)).getMessage());
+            assertEquals("Property name must not be null, empty, or blank", assertThrows(IllegalArgumentException.class,
+                    () -> Filters.groupBy("a", SortDirection.ASC, null, SortDirection.DESC, null, SortDirection.ASC)).getMessage());
+
+            // With a repeated name, an invalid pair is still reported first, in signature order.
+            assertEquals("Property name must not be null, empty, or blank",
+                    assertThrows(IllegalArgumentException.class, () -> Filters.orderBy("a", SortDirection.ASC, " ", SortDirection.ASC, "a", SortDirection.DESC))
+                            .getMessage());
+            assertEquals("SortDirection for 'b' must not be null",
+                    assertThrows(IllegalArgumentException.class, () -> Filters.groupBy("a", SortDirection.ASC, "b", null, "a", SortDirection.DESC))
+                            .getMessage());
+            assertEquals("SortDirection for 'a' must not be null",
+                    assertThrows(IllegalArgumentException.class, () -> Filters.orderBy("a", SortDirection.ASC, "a", null)).getMessage());
+            assertEquals("Duplicate property name: b",
+                    assertThrows(IllegalArgumentException.class, () -> Filters.orderBy("x", SortDirection.ASC, "b", SortDirection.ASC, "b", SortDirection.DESC))
+                            .getMessage());
+            assertEquals("Duplicate property name: x",
+                    assertThrows(IllegalArgumentException.class, () -> Filters.groupBy("x", SortDirection.ASC, "b", SortDirection.ASC, "x", SortDirection.DESC))
+                            .getMessage());
+
+            // Names are compared exactly, so case variants are distinct.
+            assertEquals("ORDER BY a ASC, A DESC", Filters.orderBy("a", SortDirection.ASC, "A", SortDirection.DESC).toString());
+        }
+
+        @Test
+        void testSingleColumnSortArraysMatchScalarOverloads() {
+            assertEquals(Filters.orderByAsc("a"), Filters.orderByAsc(new String[] { "a" }));
+            assertEquals(Filters.orderByDesc("a"), Filters.orderByDesc(new String[] { "a" }));
+            assertEquals(Filters.groupByAsc("a"), Filters.groupByAsc(new String[] { "a" }));
+            assertEquals(Filters.groupByDesc("a"), Filters.groupByDesc(new String[] { "a" }));
+        }
+    }
+
+    @Nested
+    class JoinConditions {
 
         @Test
         void testOn() {
@@ -2577,15 +2882,6 @@ public class FiltersTest extends TestBase {
             propMap.put("productId", "product.id");
             On on4 = Filters.on(propMap);
             assertNotNull(on4);
-        }
-
-        @Test
-        void testOn_stringExpr_blankRejectedUpFront() {
-            final String expectedMessage = assertThrows(IllegalArgumentException.class, () -> Filters.where("  ")).getMessage();
-            final String actualMessage = assertThrows(IllegalArgumentException.class, () -> Filters.on("  ")).getMessage();
-            assertEquals(expectedMessage, actualMessage);
-            assertThrows(IllegalArgumentException.class, () -> Filters.on((String) null));
-            assertThrows(IllegalArgumentException.class, () -> Filters.on(""));
         }
 
         @Test
@@ -2617,22 +2913,192 @@ public class FiltersTest extends TestBase {
         }
 
         @Test
-        void testOnString_EmptyExpr_ThrowsIAE() {
-            assertThrows(IllegalArgumentException.class, () -> Filters.on(""));
-        }
-
-        @Test
         void testOnString_NonEmptyExpr_StillWorks() {
             On on = Filters.on("users.id = orders.user_id");
             assertNotNull(on);
             assertTrue(on.toString().contains("users.id = orders.user_id"));
         }
 
-        // --- Guard: on(String) must reject null/empty (matching where(String)/having(String) contract) ---
+        @ParameterizedTest
+        @NullAndEmptySource
+        void testOnRejectsNullAndEmptyExpressions(final String expression) {
+            assertThrows(IllegalArgumentException.class, () -> Filters.on(expression));
+        }
 
         @Test
-        void testOnString_NullExpr_ThrowsIAE() {
+        void testOn_stringExpr_blankRejectedUpFront() {
+            final String expectedMessage = assertThrows(IllegalArgumentException.class, () -> Filters.where("  ")).getMessage();
+            final String actualMessage = assertThrows(IllegalArgumentException.class, () -> Filters.on("  ")).getMessage();
+            assertEquals(expectedMessage, actualMessage);
             assertThrows(IllegalArgumentException.class, () -> Filters.on((String) null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.on(""));
+        }
+
+        // on(...) used to report only the class name and "use a predicate", whatever was wrong with the text.
+        @Test
+        void testOnNamesTheDefectOfARawExpression() {
+            final String openComment = assertThrows(IllegalArgumentException.class, () -> Filters.on("a = b /* x")).getMessage();
+            assertTrue(openComment.contains("SqlExpression \"a = b /* x\"") && openComment.endsWith("it contains an unterminated block comment"), openComment);
+
+            final String marker = assertThrows(IllegalArgumentException.class, () -> Filters.on(Filters.expr("a = #{b,jdbcTypeName='} AND c = 1 -- '")))
+                    .getMessage();
+            assertTrue(marker.contains("it contains a MyBatis #{...} marker"), marker);
+
+            for (final String text : List.of("WHERE a = b", "ON a = b", "/* c */")) {
+                final String other = assertThrows(IllegalArgumentException.class, () -> Filters.on(text)).getMessage();
+                assertTrue(other.contains("\"" + text + "\"") && other.contains("use a predicate"), other);
+            }
+
+            final String join = assertThrows(IllegalArgumentException.class, () -> Filters.leftJoin("t", Filters.expr("a = b /* x"))).getMessage();
+            assertTrue(join.startsWith("Join condition") && join.endsWith("it contains an unterminated block comment"), join);
+
+            final On withoutOperand = new On(Filters.expr("a = b")) {
+                @Override
+                public Condition condition() {
+                    return null;
+                }
+            };
+            assertThrows(IllegalArgumentException.class, () -> Filters.leftJoin("t", withoutOperand));
+        }
+
+        @Test
+        void testUsing() {
+            // Test with varargs
+            Using using1 = Filters.using("id", "name");
+            assertNotNull(using1);
+
+            // Test with collection
+            List<String> columns = Arrays.asList("userId", "departmentId");
+            Using using2 = Filters.using(columns);
+            assertNotNull(using2);
+        }
+
+        @Test
+        void testUsingVarargs() {
+            com.landawn.abacus.query.condition.Using using = Filters.using("id", "name");
+            assertNotNull(using);
+        }
+
+        @Test
+        void testUsingCollection() {
+            com.landawn.abacus.query.condition.Using using = Filters.using(Arrays.asList("id", "name"));
+            assertNotNull(using);
+        }
+    }
+
+    @Nested
+    class Joins {
+
+        @Test
+        @SuppressWarnings("deprecation")
+        void testJoin() {
+            // Entity name only: a qualified JOIN requires an ON/USING predicate
+            assertThrows(IllegalArgumentException.class, () -> Filters.join("users", (Condition) null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.join("users", (Condition) null));
+
+            // Test with entity name and condition
+            Condition condition = Filters.on("users.id", "orders.user_id");
+            Join join2 = Filters.join("users", condition);
+            assertEquals("JOIN users ON users.id = orders.user_id", join2.toString());
+
+            // Test with collection of entities and condition
+            List<String> entities = Arrays.asList("users", "roles");
+            Join join3 = Filters.join(entities, condition);
+            assertEquals("JOIN (users CROSS JOIN roles) ON users.id = orders.user_id", join3.toString());
+        }
+
+        @Test
+        @SuppressWarnings("deprecation")
+        void testFilters_join() {
+            // an ON clause embedded in the entity string no longer bypasses the predicate requirement
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                    () -> Filters.join("orders ON users.id = orders.user_id", (Condition) null));
+            assertTrue(ex.getMessage().contains("JOIN requires a non-null ON/USING predicate"));
+
+            Join join = Filters.join("orders", Filters.on("users.id", "orders.user_id"));
+            assertEquals("JOIN orders ON users.id = orders.user_id", join.toString());
+        }
+
+        @Test
+        @SuppressWarnings("deprecation")
+        void testJoinEntity() {
+            // a qualified JOIN needs an ON/USING predicate: the single-arg factory always throws
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.join("orders", (Condition) null));
+            assertTrue(ex.getMessage().contains("JOIN requires a non-null ON/USING predicate"));
+
+            // the two-arg form is the supported way to build it
+            com.landawn.abacus.query.condition.Join join = Filters.join("orders", Filters.on("users.id", "orders.user_id"));
+            assertEquals("JOIN orders ON users.id = orders.user_id", join.toString());
+        }
+
+        @Test
+        void testJoinEntityWithCondition() {
+            Condition condition = Filters.expr("users.id = orders.user_id");
+            com.landawn.abacus.query.condition.Join join = Filters.join("orders", condition);
+            assertNotNull(join);
+        }
+
+        @Test
+        void testJoinEntitiesWithCondition() {
+            Condition condition = Filters.expr("id = user_id");
+            com.landawn.abacus.query.condition.Join join = Filters.join(Arrays.asList("orders", "payments"), condition);
+            assertNotNull(join);
+        }
+
+        @Test
+        @SuppressWarnings("deprecation")
+        void testLeftJoin() {
+            // Entity name only: a qualified LEFT JOIN requires an ON/USING predicate
+            assertThrows(IllegalArgumentException.class, () -> Filters.leftJoin("orders", (Condition) null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.leftJoin("orders", (Condition) null));
+
+            // Test with entity name and condition
+            Condition condition = Filters.on("users.id", "orders.user_id");
+            LeftJoin leftJoin2 = Filters.leftJoin("orders", condition);
+            assertEquals("LEFT JOIN orders ON users.id = orders.user_id", leftJoin2.toString());
+
+            // Test with collection of entities and condition
+            List<String> entities = Arrays.asList("orders", "order_items");
+            LeftJoin leftJoin3 = Filters.leftJoin(entities, condition);
+            assertEquals("LEFT JOIN (orders CROSS JOIN order_items) ON users.id = orders.user_id", leftJoin3.toString());
+        }
+
+        @Test
+        @SuppressWarnings("deprecation")
+        void testFilters_leftJoin() {
+            // an ON clause embedded in the entity string no longer bypasses the predicate requirement
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                    () -> Filters.leftJoin("orders ON users.id = orders.user_id", (Condition) null));
+            assertTrue(ex.getMessage().contains("LEFT JOIN requires a non-null ON/USING predicate"));
+
+            LeftJoin leftJoin = Filters.leftJoin("orders", Filters.on("users.id", "orders.user_id"));
+            assertEquals("LEFT JOIN orders ON users.id = orders.user_id", leftJoin.toString());
+        }
+
+        @Test
+        @SuppressWarnings("deprecation")
+        void testLeftJoinEntity() {
+            // a qualified LEFT JOIN needs an ON/USING predicate: the single-arg factory always throws
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.leftJoin("orders", (Condition) null));
+            assertTrue(ex.getMessage().contains("LEFT JOIN requires a non-null ON/USING predicate"));
+
+            // the two-arg form is the supported way to build it
+            com.landawn.abacus.query.condition.LeftJoin leftJoin = Filters.leftJoin("orders", Filters.on("users.id", "orders.user_id"));
+            assertEquals("LEFT JOIN orders ON users.id = orders.user_id", leftJoin.toString());
+        }
+
+        @Test
+        void testLeftJoinEntityWithCondition() {
+            Condition condition = Filters.expr("users.id = orders.user_id");
+            com.landawn.abacus.query.condition.LeftJoin leftJoin = Filters.leftJoin("orders", condition);
+            assertNotNull(leftJoin);
+        }
+
+        @Test
+        void testLeftJoinEntitiesWithCondition() {
+            Condition condition = Filters.expr("id = user_id");
+            com.landawn.abacus.query.condition.LeftJoin leftJoin = Filters.leftJoin(Arrays.asList("orders", "payments"), condition);
+            assertNotNull(leftJoin);
         }
 
         @Test
@@ -2654,10 +3120,15 @@ public class FiltersTest extends TestBase {
         }
 
         @Test
-        void testRightJoinEntitiesWithCondition() {
-            Condition condition = Filters.expr("id = user_id");
-            com.landawn.abacus.query.condition.RightJoin rightJoin = Filters.rightJoin(Arrays.asList("orders", "payments"), condition);
-            assertNotNull(rightJoin);
+        @SuppressWarnings("deprecation")
+        void testFilters_rightJoin() {
+            // an ON clause embedded in the entity string no longer bypasses the predicate requirement
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                    () -> Filters.rightJoin("orders ON users.id = orders.user_id", (Condition) null));
+            assertTrue(ex.getMessage().contains("RIGHT JOIN requires a non-null ON/USING predicate"));
+
+            RightJoin rightJoin = Filters.rightJoin("orders", Filters.on("users.id", "orders.user_id"));
+            assertEquals("RIGHT JOIN orders ON users.id = orders.user_id", rightJoin.toString());
         }
 
         @Test
@@ -2677,6 +3148,185 @@ public class FiltersTest extends TestBase {
             Condition condition = Filters.expr("users.id = orders.user_id");
             com.landawn.abacus.query.condition.RightJoin rightJoin = Filters.rightJoin("orders", condition);
             assertNotNull(rightJoin);
+        }
+
+        @Test
+        void testRightJoinEntitiesWithCondition() {
+            Condition condition = Filters.expr("id = user_id");
+            com.landawn.abacus.query.condition.RightJoin rightJoin = Filters.rightJoin(Arrays.asList("orders", "payments"), condition);
+            assertNotNull(rightJoin);
+        }
+
+        @Test
+        void testCrossJoin() {
+            // Test with entity name only
+            CrossJoin crossJoin1 = Filters.crossJoin("products");
+            assertNotNull(crossJoin1);
+
+            // Test with a collection of entities
+            List<String> entities = Arrays.asList("products", "categories");
+            CrossJoin crossJoin3 = Filters.crossJoin(entities);
+            assertNotNull(crossJoin3);
+        }
+
+        @Test
+        void testFilters_crossJoin() {
+            CrossJoin crossJoin = Filters.crossJoin("products");
+            assertNotNull(crossJoin);
+        }
+
+        @Test
+        void testCrossJoinEntity() {
+            com.landawn.abacus.query.condition.CrossJoin crossJoin = Filters.crossJoin("orders");
+            assertNotNull(crossJoin);
+        }
+
+        @Test
+        void testCrossJoinEntities() {
+            com.landawn.abacus.query.condition.CrossJoin crossJoin = Filters.crossJoin(Arrays.asList("orders", "payments"));
+            assertEquals(2, crossJoin.joinEntities().size());
+        }
+
+        @Test
+        @SuppressWarnings("deprecation")
+        void testFullJoin() {
+            // Entity name only: a qualified FULL JOIN requires an ON/USING predicate
+            assertThrows(IllegalArgumentException.class, () -> Filters.fullJoin("employees", (Condition) null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.fullJoin("employees", (Condition) null));
+
+            // Test with entity name and condition
+            Condition condition = Filters.on("employees.id", "managers.employee_id");
+            FullJoin fullJoin2 = Filters.fullJoin("managers", condition);
+            assertEquals("FULL JOIN managers ON employees.id = managers.employee_id", fullJoin2.toString());
+
+            // Test with collection of entities and condition
+            List<String> entities = Arrays.asList("employees", "departments");
+            FullJoin fullJoin3 = Filters.fullJoin(entities, condition);
+            assertEquals("FULL JOIN (employees CROSS JOIN departments) ON employees.id = managers.employee_id", fullJoin3.toString());
+        }
+
+        @Test
+        @SuppressWarnings("deprecation")
+        void testFilters_fullJoin() {
+            // an ON clause embedded in the entity string no longer bypasses the predicate requirement
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                    () -> Filters.fullJoin("orders ON users.id = orders.user_id", (Condition) null));
+            assertTrue(ex.getMessage().contains("FULL JOIN requires a non-null ON/USING predicate"));
+
+            FullJoin fullJoin = Filters.fullJoin("orders", Filters.on("users.id", "orders.user_id"));
+            assertEquals("FULL JOIN orders ON users.id = orders.user_id", fullJoin.toString());
+        }
+
+        @Test
+        @SuppressWarnings("deprecation")
+        void testFullJoinEntity() {
+            // a qualified FULL JOIN needs an ON/USING predicate: the single-arg factory always throws
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.fullJoin("orders", (Condition) null));
+            assertTrue(ex.getMessage().contains("FULL JOIN requires a non-null ON/USING predicate"));
+
+            // the two-arg form is the supported way to build it
+            com.landawn.abacus.query.condition.FullJoin fullJoin = Filters.fullJoin("orders", Filters.on("users.id", "orders.user_id"));
+            assertEquals("FULL JOIN orders ON users.id = orders.user_id", fullJoin.toString());
+        }
+
+        @Test
+        void testFullJoinEntityWithCondition() {
+            Condition condition = Filters.expr("users.id = orders.user_id");
+            com.landawn.abacus.query.condition.FullJoin fullJoin = Filters.fullJoin("orders", condition);
+            assertNotNull(fullJoin);
+        }
+
+        @Test
+        void testFullJoinEntitiesWithCondition() {
+            Condition condition = Filters.expr("id = user_id");
+            com.landawn.abacus.query.condition.FullJoin fullJoin = Filters.fullJoin(Arrays.asList("orders", "payments"), condition);
+            assertNotNull(fullJoin);
+        }
+
+        @Test
+        @SuppressWarnings("deprecation")
+        void testInnerJoin() {
+            // Entity name only: a qualified INNER JOIN requires an ON/USING predicate
+            assertThrows(IllegalArgumentException.class, () -> Filters.innerJoin("roles", (Condition) null));
+            assertThrows(IllegalArgumentException.class, () -> Filters.innerJoin("roles", (Condition) null));
+
+            // Test with entity name and condition
+            Condition condition = Filters.on("users.role_id", "roles.id");
+            InnerJoin innerJoin2 = Filters.innerJoin("roles", condition);
+            assertEquals("INNER JOIN roles ON users.role_id = roles.id", innerJoin2.toString());
+
+            // Test with collection of entities and condition
+            List<String> entities = Arrays.asList("users", "user_roles");
+            InnerJoin innerJoin3 = Filters.innerJoin(entities, condition);
+            assertEquals("INNER JOIN (users CROSS JOIN user_roles) ON users.role_id = roles.id", innerJoin3.toString());
+        }
+
+        @Test
+        @SuppressWarnings("deprecation")
+        void testFilters_innerJoin() {
+            // an ON clause embedded in the entity string no longer bypasses the predicate requirement
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                    () -> Filters.innerJoin("orders ON users.id = orders.user_id", (Condition) null));
+            assertTrue(ex.getMessage().contains("INNER JOIN requires a non-null ON/USING predicate"));
+
+            InnerJoin innerJoin = Filters.innerJoin("orders", Filters.on("users.id", "orders.user_id"));
+            assertEquals("INNER JOIN orders ON users.id = orders.user_id", innerJoin.toString());
+        }
+
+        @Test
+        @SuppressWarnings("deprecation")
+        void testInnerJoinEntity() {
+            // a qualified INNER JOIN needs an ON/USING predicate: the single-arg factory always throws
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.innerJoin("orders", (Condition) null));
+            assertTrue(ex.getMessage().contains("INNER JOIN requires a non-null ON/USING predicate"));
+
+            // the two-arg form is the supported way to build it
+            com.landawn.abacus.query.condition.InnerJoin innerJoin = Filters.innerJoin("orders", Filters.on("users.id", "orders.user_id"));
+            assertEquals("INNER JOIN orders ON users.id = orders.user_id", innerJoin.toString());
+        }
+
+        @Test
+        void testInnerJoinEntityWithCondition() {
+            Condition condition = Filters.expr("users.id = orders.user_id");
+            com.landawn.abacus.query.condition.InnerJoin innerJoin = Filters.innerJoin("orders", condition);
+            assertNotNull(innerJoin);
+        }
+
+        @Test
+        void testInnerJoinEntitiesWithCondition() {
+            Condition condition = Filters.expr("id = user_id");
+            com.landawn.abacus.query.condition.InnerJoin innerJoin = Filters.innerJoin(Arrays.asList("orders", "payments"), condition);
+            assertNotNull(innerJoin);
+        }
+
+        @Test
+        void testNaturalJoin() {
+            // Test with entity name only
+            NaturalJoin naturalJoin1 = Filters.naturalJoin("departments");
+            assertNotNull(naturalJoin1);
+
+            // Test with a collection of entities
+            List<String> entities = Arrays.asList("employees", "departments");
+            NaturalJoin naturalJoin3 = Filters.naturalJoin(entities);
+            assertNotNull(naturalJoin3);
+        }
+
+        @Test
+        void testFilters_naturalJoin() {
+            NaturalJoin naturalJoin = Filters.naturalJoin("department");
+            assertNotNull(naturalJoin);
+        }
+
+        @Test
+        void testNaturalJoinEntity() {
+            com.landawn.abacus.query.condition.NaturalJoin naturalJoin = Filters.naturalJoin("orders");
+            assertNotNull(naturalJoin);
+        }
+
+        @Test
+        void testNaturalJoinEntities() {
+            com.landawn.abacus.query.condition.NaturalJoin naturalJoin = Filters.naturalJoin(Arrays.asList("orders", "payments"));
+            assertEquals(2, naturalJoin.joinEntities().size());
         }
 
         @Test
@@ -2705,45 +3355,10 @@ public class FiltersTest extends TestBase {
             assertEquals("JOIN (orders CROSS JOIN products) ON orders.product_id = products.id",
                     Filters.join(Arrays.asList("orders", "products"), Filters.on("orders.product_id", "products.id")).toString());
         }
-
-        @Test
-        void testUsing() {
-            // Test with varargs
-            Using using1 = Filters.using("id", "name");
-            assertNotNull(using1);
-
-            // Test with collection
-            List<String> columns = Arrays.asList("userId", "departmentId");
-            Using using2 = Filters.using(columns);
-            assertNotNull(using2);
-        }
-
-        @Test
-        void testUsingCollection() {
-            com.landawn.abacus.query.condition.Using using = Filters.using(Arrays.asList("id", "name"));
-            assertNotNull(using);
-        }
-
-        @Test
-        void testUsingVarargs() {
-            com.landawn.abacus.query.condition.Using using = Filters.using("id", "name");
-            assertNotNull(using);
-        }
     }
 
     @Nested
     class Membership {
-        @Test
-        void testFilters_in() {
-            In condition = Filters.in("status", Arrays.asList("PENDING", "APPROVED", "ACTIVE"));
-            assertNotNull(condition);
-        }
-
-        @Test
-        void testFilters_notIn() {
-            NotIn condition = Filters.notIn("status", Arrays.asList("deleted", "banned"));
-            assertNotNull(condition);
-        }
 
         @Test
         void testIn() {
@@ -2768,6 +3383,26 @@ public class FiltersTest extends TestBase {
             List<String> values = Arrays.asList("red", "green", "blue");
             In in5 = Filters.in("color", values);
             assertNotNull(in5);
+        }
+
+        @Test
+        void testFilters_in() {
+            In condition = Filters.in("status", Arrays.asList("PENDING", "APPROVED", "ACTIVE"));
+            assertNotNull(condition);
+        }
+
+        @Test
+        void testInCollection() {
+            com.landawn.abacus.query.condition.In in = Filters.in("id", Arrays.asList(1, 2, 3));
+            assertNotNull(in);
+        }
+
+        @Test
+        void testInCollectionForAge() {
+            List<Integer> ages = Arrays.asList(20, 30, 40);
+            In in = Filters.in("age", ages);
+            assertNotNull(in);
+            assertFalse(in.values().isEmpty());
         }
 
         @Test
@@ -2804,28 +3439,8 @@ public class FiltersTest extends TestBase {
         }
 
         @Test
-        void testInCollection() {
-            com.landawn.abacus.query.condition.In in = Filters.in("id", Arrays.asList(1, 2, 3));
-            assertNotNull(in);
-        }
-
-        @Test
-        void testInCollectionForAge() {
-            List<Integer> ages = Arrays.asList(20, 30, 40);
-            In in = Filters.in("age", ages);
-            assertNotNull(in);
-            assertFalse(in.values().isEmpty());
-        }
-
-        @Test
-        void testInDoubleArray() {
-            com.landawn.abacus.query.condition.In in = Filters.in("score", new double[] { 1.5, 2.5, 3.5 });
-            assertNotNull(in);
-        }
-
-        @Test
-        void testInFloatArray() {
-            com.landawn.abacus.query.condition.In in = Filters.in("ratio", new float[] { 0.25f, 0.5f, 0.75f });
+        void testInShortArray() {
+            com.landawn.abacus.query.condition.In in = Filters.in("level", new short[] { 1, 2, 3 });
             assertNotNull(in);
             assertEquals(3, in.parameters().size());
         }
@@ -2843,14 +3458,16 @@ public class FiltersTest extends TestBase {
         }
 
         @Test
-        void testInObjectArray() {
-            com.landawn.abacus.query.condition.In in = Filters.in("status", new Object[] { "active", "pending" });
+        void testInFloatArray() {
+            com.landawn.abacus.query.condition.In in = Filters.in("ratio", new float[] { 0.25f, 0.5f, 0.75f });
             assertNotNull(in);
+            assertEquals(3, in.parameters().size());
         }
 
         @Test
-        void testInObjectArrayNullDelegatesToValidation() {
-            assertThrows(IllegalArgumentException.class, () -> Filters.in("status", (Object[]) null));
+        void testInDoubleArray() {
+            com.landawn.abacus.query.condition.In in = Filters.in("score", new double[] { 1.5, 2.5, 3.5 });
+            assertNotNull(in);
         }
 
         @Test
@@ -2872,10 +3489,14 @@ public class FiltersTest extends TestBase {
         }
 
         @Test
-        void testInShortArray() {
-            com.landawn.abacus.query.condition.In in = Filters.in("level", new short[] { 1, 2, 3 });
+        void testInObjectArray() {
+            com.landawn.abacus.query.condition.In in = Filters.in("status", new Object[] { "active", "pending" });
             assertNotNull(in);
-            assertEquals(3, in.parameters().size());
+        }
+
+        @Test
+        void testInObjectArrayNullDelegatesToValidation() {
+            assertThrows(IllegalArgumentException.class, () -> Filters.in("status", (Object[]) null));
         }
 
         @Test
@@ -2891,7 +3512,7 @@ public class FiltersTest extends TestBase {
 
         @Test
         void testInWithObjectTypedCollectionOrArrayUnpacksValues() {
-            // Regression: a collection/array statically typed Object selected in(String, Object...) and became ONE IN value
+            // A collection/array statically typed Object selected in(String, Object...) and became ONE IN value
             // ("id IN (?)" bound to the whole list), unlike binary(prop, IN, value).
             final Object ids = Arrays.asList(1, 2);
             assertEquals("id IN (1, 2)", Filters.in("id", ids).toString());
@@ -2959,6 +3580,27 @@ public class FiltersTest extends TestBase {
         }
 
         @Test
+        void testInSubQuery() {
+            com.landawn.abacus.query.condition.SubQuery subQuery = Filters.subQuery("SELECT id FROM users WHERE active = true");
+            com.landawn.abacus.query.condition.InSubQuery inSubQuery = Filters.in("user_id", subQuery);
+            assertNotNull(inSubQuery);
+        }
+
+        @Test
+        void testFilters_inSubQuery() {
+            SubQuery subQuery = Filters.subQuery("SELECT user_id FROM active_users");
+            InSubQuery condition = Filters.in("id", subQuery);
+            assertNotNull(condition);
+        }
+
+        @Test
+        void testInSubQueryMultipleProps() {
+            com.landawn.abacus.query.condition.SubQuery subQuery = Filters.subQuery("SELECT id, name FROM users");
+            com.landawn.abacus.query.condition.InSubQuery inSubQuery = Filters.in(Arrays.asList("id", "name"), subQuery);
+            assertNotNull(inSubQuery);
+        }
+
+        @Test
         void testNotIn() {
             // Test with int array
             NotIn notIn1 = Filters.notIn("status", new int[] { 0, -1 });
@@ -2983,6 +3625,18 @@ public class FiltersTest extends TestBase {
         }
 
         @Test
+        void testFilters_notIn() {
+            NotIn condition = Filters.notIn("status", Arrays.asList("deleted", "banned"));
+            assertNotNull(condition);
+        }
+
+        @Test
+        void testNotInCollection() {
+            com.landawn.abacus.query.condition.NotIn notIn = Filters.notIn("id", Arrays.asList(1, 2, 3));
+            assertNotNull(notIn);
+        }
+
+        @Test
         void testNotInBooleanArray() {
             com.landawn.abacus.query.condition.NotIn notIn = Filters.notIn("active", new boolean[] { false });
             assertNotNull(notIn);
@@ -3004,20 +3658,8 @@ public class FiltersTest extends TestBase {
         }
 
         @Test
-        void testNotInCollection() {
-            com.landawn.abacus.query.condition.NotIn notIn = Filters.notIn("id", Arrays.asList(1, 2, 3));
-            assertNotNull(notIn);
-        }
-
-        @Test
-        void testNotInDoubleArray() {
-            com.landawn.abacus.query.condition.NotIn notIn = Filters.notIn("score", new double[] { 1.5, 2.5, 3.5 });
-            assertNotNull(notIn);
-        }
-
-        @Test
-        void testNotInFloatArray() {
-            com.landawn.abacus.query.condition.NotIn notIn = Filters.notIn("ratio", new float[] { 0.0f, 1.0f });
+        void testNotInShortArray() {
+            com.landawn.abacus.query.condition.NotIn notIn = Filters.notIn("level", new short[] { 0, 9 });
             assertNotNull(notIn);
             assertEquals(2, notIn.parameters().size());
         }
@@ -3035,14 +3677,16 @@ public class FiltersTest extends TestBase {
         }
 
         @Test
-        void testNotInObjectArray() {
-            com.landawn.abacus.query.condition.NotIn notIn = Filters.notIn("status", new Object[] { "deleted", "archived" });
+        void testNotInFloatArray() {
+            com.landawn.abacus.query.condition.NotIn notIn = Filters.notIn("ratio", new float[] { 0.0f, 1.0f });
             assertNotNull(notIn);
+            assertEquals(2, notIn.parameters().size());
         }
 
         @Test
-        void testNotInObjectArrayNullDelegatesToValidation() {
-            assertThrows(IllegalArgumentException.class, () -> Filters.notIn("status", (Object[]) null));
+        void testNotInDoubleArray() {
+            com.landawn.abacus.query.condition.NotIn notIn = Filters.notIn("score", new double[] { 1.5, 2.5, 3.5 });
+            assertNotNull(notIn);
         }
 
         @Test
@@ -3058,10 +3702,36 @@ public class FiltersTest extends TestBase {
         }
 
         @Test
-        void testNotInShortArray() {
-            com.landawn.abacus.query.condition.NotIn notIn = Filters.notIn("level", new short[] { 0, 9 });
+        void testNotInObjectArray() {
+            com.landawn.abacus.query.condition.NotIn notIn = Filters.notIn("status", new Object[] { "deleted", "archived" });
             assertNotNull(notIn);
-            assertEquals(2, notIn.parameters().size());
+        }
+
+        @Test
+        void testNotInObjectArrayNullDelegatesToValidation() {
+            assertThrows(IllegalArgumentException.class, () -> Filters.notIn("status", (Object[]) null));
+        }
+
+        @Test
+        void testNotInSubQueryMultipleProps() {
+            com.landawn.abacus.query.condition.SubQuery subQuery = Filters.subQuery("SELECT id, name FROM blocked");
+            com.landawn.abacus.query.condition.NotInSubQuery notInSubQuery = Filters.notIn(Arrays.asList("id", "name"), subQuery);
+            assertNotNull(notInSubQuery);
+        }
+
+        @Test
+        void testFilters_notInSubQuery() {
+            SubQuery subQuery = Filters.subQuery("SELECT user_id FROM blocked_users");
+            NotInSubQuery condition = Filters.notIn("id", subQuery);
+            assertNotNull(condition);
+        }
+
+        @Test
+        void testSinglePropertyEntitySubqueryKeepsProjectionAndPredicate() {
+            final SubQuery subQuery = Filters.subQuery(Account.class, "id", Filters.eq("status", 7));
+            assertEquals(Account.class, subQuery.entityClass());
+            assertEquals(List.of("id"), subQuery.selectPropNames());
+            assertEquals(List.of(7), subQuery.parameters());
         }
 
         @Test
@@ -3226,404 +3896,18 @@ public class FiltersTest extends TestBase {
             cyclic[0] = cyclic;
             assertThrows(IllegalArgumentException.class, () -> Filters.in("x", (Object) cyclic));
         }
-    }
-
-    @Nested
-    class Patterns {
-        @Test
-        void testContains() {
-            Like contains = Filters.contains("description", "keyword");
-            assertNotNull(contains);
-        }
-
-        // --- Bug fixes: wildcard methods must reject null propValue (previously silently produced "%null%") ---
 
         @Test
-        void testContains_NullPropValue_ThrowsIAE() {
-            assertThrows(IllegalArgumentException.class, () -> Filters.contains("name", null));
-        }
-
-        @Test
-        void testEndsWith() {
-            Like endsWith = Filters.endsWith("email", "@example.com");
-            assertNotNull(endsWith);
-        }
-
-        @Test
-        void testEndsWith_NullPropValue_ThrowsIAE() {
-            assertThrows(IllegalArgumentException.class, () -> Filters.endsWith("name", null));
-        }
-
-        @Test
-        void testFilters_contains() {
-            Like condition = Filters.contains("name", "John");
-            assertNotNull(condition);
-        }
-
-        @Test
-        void testFilters_endsWith() {
-            Like condition = Filters.endsWith("email", "@company.com");
-            assertNotNull(condition);
-        }
-
-        @Test
-        void testFilters_like() {
-            Like condition = Filters.like("email", "%@company.com");
-            assertNotNull(condition);
-        }
-
-        @Test
-        void testFilters_notLike() {
-            NotLike condition = Filters.notLike("name", "%test%");
-            assertNotNull(condition);
-        }
-
-        @Test
-        void testFilters_startsWith() {
-            Like condition = Filters.startsWith("name", "John");
-            assertNotNull(condition);
-        }
-
-        @Test
-        void testLike() {
-            Like like = Filters.like("name", "%John%");
-            assertNotNull(like);
-            assertEquals("name", like.propName());
-        }
-
-        @Test
-        void testLikeObjectOperandsAndVarargsIn() {
-            SubQuery subQuery = Filters.subQuery("SELECT pattern FROM patterns");
-            assertEquals(subQuery, Filters.like("name", subQuery).propValue());
-            SqlExpression expression = Filters.expr("LOWER(pattern)");
-            assertEquals(expression, Filters.notLike("name", expression).propValue());
-            assertEquals(Arrays.asList("NEW", "OPEN"), Filters.in("status", "NEW", "OPEN").parameters());
-            assertEquals(Arrays.asList("CLOSED", "DELETED"), Filters.notIn("status", "CLOSED", "DELETED").parameters());
-        }
-
-        @Test
-        void testLikeWildcards_placement() {
-            // contains: %v% on both sides
-            assertEquals("%foo%", Filters.contains("c", "foo").propValue());
-            // notContains: %v% on both sides
-            assertEquals("%foo%", Filters.notContains("c", "foo").propValue());
-            // startsWith: v%
-            assertEquals("foo%", Filters.startsWith("c", "foo").propValue());
-            // notStartsWith: v%
-            assertEquals("foo%", Filters.notStartsWith("c", "foo").propValue());
-            // endsWith: %v
-            assertEquals("%foo", Filters.endsWith("c", "foo").propValue());
-            // notEndsWith: %v
-            assertEquals("%foo", Filters.notEndsWith("c", "foo").propValue());
-        }
-
-        @Test
-        void testLikeWithoutValue() {
-            Like like = Filters.like("name");
-            assertNotNull(like);
-        }
-
-        @Test
-        void testNotContains() {
-            NotLike notContains = Filters.notContains("description", "spam");
-            assertNotNull(notContains);
-        }
-
-        @Test
-        void testNotContains_NullPropValue_ThrowsIAE() {
-            assertThrows(IllegalArgumentException.class, () -> Filters.notContains("name", null));
-        }
-
-        @Test
-        void testNotEndsWith() {
-            NotLike notEndsWith = Filters.notEndsWith("email", "@spam.com");
-            assertNotNull(notEndsWith);
-        }
-
-        @Test
-        void testNotEndsWith_NullPropValue_ThrowsIAE() {
-            assertThrows(IllegalArgumentException.class, () -> Filters.notEndsWith("name", null));
-        }
-
-        @Test
-        void testNotLike() {
-            NotLike notLike = Filters.notLike("name", "%test%");
-            assertNotNull(notLike);
-        }
-
-        @Test
-        void testNotLikeWithoutValue() {
-            NotLike notLike = Filters.notLike("email");
-            assertNotNull(notLike);
-        }
-
-        @Test
-        void testNotStartsWith() {
-            NotLike notStartsWith = Filters.notStartsWith("name", "Test");
-            assertNotNull(notStartsWith);
-        }
-
-        @Test
-        void testNotStartsWith_NullPropValue_ThrowsIAE() {
-            assertThrows(IllegalArgumentException.class, () -> Filters.notStartsWith("name", null));
-        }
-
-        @Test
-        void testNullValueOperandRejectedByOrderingAndLikeFactories() {
-            // D1 / D3 / D4: null is only meaningful for =, !=, IS and IS NOT
-            assertEquals("a IS NULL", Filters.equal("a", null).toString());
-            assertEquals("a IS NOT NULL", Filters.notEqual("a", null).toString());
-            assertEquals("a IS NULL", Filters.binary("a", Operator.EQUAL, null).toString());
-
-            assertThrows(IllegalArgumentException.class, () -> Filters.greaterThan("age", null));
-            assertThrows(IllegalArgumentException.class, () -> Filters.gt("age", null));
-            assertThrows(IllegalArgumentException.class, () -> Filters.greaterThanOrEqual("age", null));
-            assertThrows(IllegalArgumentException.class, () -> Filters.ge("age", null));
-            assertThrows(IllegalArgumentException.class, () -> Filters.lessThan("age", null));
-            assertThrows(IllegalArgumentException.class, () -> Filters.lt("age", null));
-            assertThrows(IllegalArgumentException.class, () -> Filters.lessThanOrEqual("age", null));
-            assertThrows(IllegalArgumentException.class, () -> Filters.le("age", null));
-            assertThrows(IllegalArgumentException.class, () -> Filters.like("email", (String) null));
-            assertThrows(IllegalArgumentException.class, () -> Filters.like("email", (Object) null));
-            assertThrows(IllegalArgumentException.class, () -> Filters.notLike("email", (String) null));
-            assertThrows(IllegalArgumentException.class, () -> Filters.notLike("email", (Object) null));
-            assertThrows(IllegalArgumentException.class, () -> Filters.gtAndLt("age", null, 5));
-            assertThrows(IllegalArgumentException.class, () -> Filters.geAndLt("age", 1, null));
-            assertThrows(IllegalArgumentException.class, () -> Filters.geAndLe("age", null, 5));
-            assertThrows(IllegalArgumentException.class, () -> Filters.gtAndLe("age", 1, null));
-            assertThrows(IllegalArgumentException.class, () -> Filters.between("age", null, 5));
-            assertThrows(IllegalArgumentException.class, () -> Filters.notBetween("age", 1, null));
-            assertThrows(IllegalArgumentException.class, () -> Filters.binary("age", Operator.GREATER_THAN, null));
-
-            // D7: an ordinary predicate is not a value operand either
-            assertThrows(IllegalArgumentException.class, () -> Filters.equal("a", Filters.equal("b", 1)));
-            assertThrows(IllegalArgumentException.class, () -> Filters.gt("a", Filters.isNull("b")));
-            assertThrows(IllegalArgumentException.class, () -> Filters.like("a", Filters.any(Filters.subQuery("SELECT 1"))));
-            assertThrows(IllegalArgumentException.class, () -> Filters.in("x", Filters.equal("a", 1)));
-        }
-
-        @Test
-        void testStartsWith() {
-            Like startsWith = Filters.startsWith("name", "John");
-            assertNotNull(startsWith);
-        }
-
-        @Test
-        void testStartsWith_NullPropValue_ThrowsIAE() {
-            assertThrows(IllegalArgumentException.class, () -> Filters.startsWith("name", null));
-        }
-
-        @Test
-        void testWildcardMethods_NonNullValues_StillWork() {
-            // Regression guard: ensure happy paths still produce the expected wildcard patterns.
-            assertEquals("%java%", Filters.contains("col", "java").propValue());
-            assertEquals("%java%", Filters.notContains("col", "java").propValue());
-            assertEquals("Jo%", Filters.startsWith("col", "Jo").propValue());
-            assertEquals("TEST%", Filters.notStartsWith("col", "TEST").propValue());
-            assertEquals("%.com", Filters.endsWith("col", ".com").propValue());
-            assertEquals("%.tmp", Filters.notEndsWith("col", ".tmp").propValue());
-        }
-    }
-
-    @Nested
-    class Ranges {
-        @Test
-        void testBetween() {
-            Between between = Filters.between("age", 18, 65);
-            assertNotNull(between);
-            assertEquals("age", between.propName());
-            assertEquals(Integer.valueOf(18), between.minValue());
-            assertEquals(Integer.valueOf(65), between.maxValue());
-        }
-
-        @Test
-        void testBetweenParameterized_renderedWithTwoPlaceholders() {
-            Between b = Filters.between("col");
-            // Should produce "col BETWEEN ? AND ?" (both placeholders are QME Expressions)
-            String s = b.toString();
-            assertTrue(s.contains("BETWEEN ? AND ?"), "Expected 'BETWEEN ? AND ?' but got: " + s);
-        }
-
-        @Test
-        void testBetweenWithMinGreaterThanMax_rendersAsIs() {
-            // No swapping; documented behavior: rendered as-is, even when min > max.
-            Between b = Filters.between("col", 100, 1);
-            String s = b.toString();
-            assertTrue(s.contains("100"));
-            assertTrue(s.contains("1"));
-            // min is rendered before max regardless of value order
-            assertTrue(s.indexOf("100") < s.indexOf(" AND "));
-        }
-
-        @Test
-        void testBetweenWithoutValues() {
-            Between between = Filters.between("age");
-            assertNotNull(between);
-        }
-
-        @Test
-        void testFilters_between() {
-            Between condition = Filters.between("price", 100.0, 500.0);
-            assertNotNull(condition);
-        }
-
-        @Test
-        void testFilters_geAndLe() {
-            And condition = Filters.geAndLe("date", "2023-01-01", "2023-12-31");
-            assertNotNull(condition);
-        }
-
-        @Test
-        void testFilters_geAndLt() {
-            And condition = Filters.geAndLt("price", 100, 500);
-            assertNotNull(condition);
-        }
-
-        @Test
-        void testFilters_gtAndLe() {
-            And condition = Filters.gtAndLe("score", 0, 100);
-            assertNotNull(condition);
-        }
-
-        @Test
-        void testFilters_gtAndLt() {
-            And condition = Filters.gtAndLt("age", 18, 65);
-            assertNotNull(condition);
-        }
-
-        @Test
-        void testFilters_gtAndLt_parameterized() {
-            And condition = Filters.gtAndLt("price");
-            assertNotNull(condition);
-        }
-
-        @Test
-        void testFilters_notBetween() {
-            NotBetween condition = Filters.notBetween("age", 0, 17);
-            assertNotNull(condition);
-        }
-
-        @Test
-        void testGeAndLe() {
-            And and = Filters.geAndLe("age", 18, 65);
-            assertNotNull(and);
-            assertEquals(2, and.conditions().size());
-        }
-
-        @Test
-        void testGeAndLe_usesGeAndLe() {
-            And c = Filters.geAndLe("score", 0, 100);
-            assertEquals(2, c.conditions().size());
-            assertEquals(Operator.GREATER_THAN_OR_EQUAL, c.conditions().get(0).operator());
-            assertEquals(Operator.LESS_THAN_OR_EQUAL, c.conditions().get(1).operator());
-        }
-
-        @Test
-        void testGeAndLeWithoutValues() {
-            And and = Filters.geAndLe("score");
-            assertNotNull(and);
-        }
-
-        @Test
-        void testGeAndLt() {
-            And and = Filters.geAndLt("age", 18, 65);
-            assertNotNull(and);
-            assertEquals(2, and.conditions().size());
-        }
-
-        @Test
-        void testGeAndLt_usesGeAndLt() {
-            And c = Filters.geAndLt("price", 100, 500);
-            assertEquals(2, c.conditions().size());
-            assertEquals(Operator.GREATER_THAN_OR_EQUAL, c.conditions().get(0).operator());
-            assertEquals(Operator.LESS_THAN, c.conditions().get(1).operator());
-        }
-
-        @Test
-        void testGeAndLtWithoutValues() {
-            And and = Filters.geAndLt("price");
-            assertNotNull(and);
-        }
-
-        @Test
-        void testGtAndLe() {
-            And and = Filters.gtAndLe("age", 18, 65);
-            assertNotNull(and);
-            assertEquals(2, and.conditions().size());
-        }
-
-        @Test
-        void testGtAndLe_usesGtAndLe() {
-            And c = Filters.gtAndLe("temp", -10, 40);
-            assertEquals(2, c.conditions().size());
-            assertEquals(Operator.GREATER_THAN, c.conditions().get(0).operator());
-            assertEquals(Operator.LESS_THAN_OR_EQUAL, c.conditions().get(1).operator());
-        }
-
-        @Test
-        void testGtAndLeWithoutValues() {
-            And and = Filters.gtAndLe("rating");
-            assertNotNull(and);
-        }
-
-        @Test
-        void testGtAndLt() {
-            And and = Filters.gtAndLt("age", 18, 65);
-            assertNotNull(and);
-            assertEquals(2, and.conditions().size());
-        }
-
-        // --- 2nd-pass review verification tests ---
-        // These confirm that operator-pair factory methods do NOT have copy/paste inversions,
-        // that LIKE wildcards are placed on the correct side, and that null-value handling is correct.
-
-        @Test
-        void testGtAndLt_usesGtAndLt() {
-            And c = Filters.gtAndLt("age", 18, 65);
-            assertEquals(2, c.conditions().size());
-            assertEquals(Operator.GREATER_THAN, c.conditions().get(0).operator());
-            assertEquals(Operator.LESS_THAN, c.conditions().get(1).operator());
-        }
-
-        @Test
-        void testGtAndLtWithoutValues() {
-            And and = Filters.gtAndLt("age");
-            assertNotNull(and);
-        }
-
-        // Removed: testBt() - bt() methods have been removed. Use between() instead.
-
-        @Test
-        void testNotBetween() {
-            NotBetween notBetween = Filters.notBetween("age", 0, 17);
-            assertNotNull(notBetween);
-            assertEquals("age", notBetween.propName());
-        }
-
-        @Test
-        void testNotBetweenWithoutValues() {
-            NotBetween notBetween = Filters.notBetween("price");
-            assertNotNull(notBetween);
-        }
-
-        @Test
-        void testParameterized_gtAndLt_geAndLt_geAndLe_gtAndLe_useCorrectOperators() {
-            assertEquals(Operator.GREATER_THAN, Filters.gtAndLt("c").conditions().get(0).operator());
-            assertEquals(Operator.LESS_THAN, Filters.gtAndLt("c").conditions().get(1).operator());
-
-            assertEquals(Operator.GREATER_THAN_OR_EQUAL, Filters.geAndLt("c").conditions().get(0).operator());
-            assertEquals(Operator.LESS_THAN, Filters.geAndLt("c").conditions().get(1).operator());
-
-            assertEquals(Operator.GREATER_THAN_OR_EQUAL, Filters.geAndLe("c").conditions().get(0).operator());
-            assertEquals(Operator.LESS_THAN_OR_EQUAL, Filters.geAndLe("c").conditions().get(1).operator());
-
-            assertEquals(Operator.GREATER_THAN, Filters.gtAndLe("c").conditions().get(0).operator());
-            assertEquals(Operator.LESS_THAN_OR_EQUAL, Filters.gtAndLe("c").conditions().get(1).operator());
+        void testUnpacksLonePrimitiveArraysPassedAsObjects() {
+            // Object-varargs in/notIn unwraps single primitive arrays cleanly via typed AbstractList views.
+            assertEquals(List.of(10, 20), Filters.in("id", (Object) new int[] { 10, 20 }).parameters());
+            assertEquals(List.of(10L, 20L), Filters.notIn("id", (Object) new long[] { 10L, 20L }).parameters());
         }
     }
 
     @Nested
     class SubqueriesAndSetOperations {
+
         @Test
         void testAll() {
             com.landawn.abacus.query.condition.SubQuery subQuery = Filters.subQuery("SELECT price FROM products");
@@ -3639,10 +3923,10 @@ public class FiltersTest extends TestBase {
         }
 
         @Test
-        void testExcept() {
-            com.landawn.abacus.query.condition.SubQuery subQuery = Filters.subQuery("SELECT * FROM blocked_users");
-            com.landawn.abacus.query.condition.Except except = Filters.except(subQuery);
-            assertNotNull(except);
+        void testSome() {
+            com.landawn.abacus.query.condition.SubQuery subQuery = Filters.subQuery("SELECT price FROM products");
+            com.landawn.abacus.query.condition.Some some = Filters.some(subQuery);
+            assertNotNull(some);
         }
 
         @Test
@@ -3660,37 +3944,31 @@ public class FiltersTest extends TestBase {
         }
 
         @Test
-        void testFilters_inSubQuery() {
-            SubQuery subQuery = Filters.subQuery("SELECT user_id FROM active_users");
-            InSubQuery condition = Filters.in("id", subQuery);
-            assertNotNull(condition);
+        void testNotInSubQuery() {
+            com.landawn.abacus.query.condition.SubQuery subQuery = Filters.subQuery("SELECT id FROM blocked_users");
+            com.landawn.abacus.query.condition.NotInSubQuery notInSubQuery = Filters.notIn("user_id", subQuery);
+            assertNotNull(notInSubQuery);
         }
 
         @Test
-        void testFilters_notInSubQuery() {
-            SubQuery subQuery = Filters.subQuery("SELECT user_id FROM blocked_users");
-            NotInSubQuery condition = Filters.notIn("id", subQuery);
-            assertNotNull(condition);
+        void testUnion() {
+            com.landawn.abacus.query.condition.SubQuery subQuery = Filters.subQuery("SELECT * FROM archived_users");
+            com.landawn.abacus.query.condition.Union union = Filters.union(subQuery);
+            assertNotNull(union);
         }
 
         @Test
-        void testFilters_subQuery() {
-            SubQuery sq = Filters.subQuery("SELECT COUNT(*) FROM orders WHERE user_id = users.id");
-            assertNotNull(sq);
+        void testUnionAll() {
+            com.landawn.abacus.query.condition.SubQuery subQuery = Filters.subQuery("SELECT * FROM archived_users");
+            com.landawn.abacus.query.condition.UnionAll unionAll = Filters.unionAll(subQuery);
+            assertNotNull(unionAll);
         }
 
         @Test
-        void testInSubQuery() {
-            com.landawn.abacus.query.condition.SubQuery subQuery = Filters.subQuery("SELECT id FROM users WHERE active = true");
-            com.landawn.abacus.query.condition.InSubQuery inSubQuery = Filters.in("user_id", subQuery);
-            assertNotNull(inSubQuery);
-        }
-
-        @Test
-        void testInSubQueryMultipleProps() {
-            com.landawn.abacus.query.condition.SubQuery subQuery = Filters.subQuery("SELECT id, name FROM users");
-            com.landawn.abacus.query.condition.InSubQuery inSubQuery = Filters.in(Arrays.asList("id", "name"), subQuery);
-            assertNotNull(inSubQuery);
+        void testExcept() {
+            com.landawn.abacus.query.condition.SubQuery subQuery = Filters.subQuery("SELECT * FROM blocked_users");
+            com.landawn.abacus.query.condition.Except except = Filters.except(subQuery);
+            assertNotNull(except);
         }
 
         @Test
@@ -3706,51 +3984,6 @@ public class FiltersTest extends TestBase {
             com.landawn.abacus.query.condition.Minus minus = Filters.minus(subQuery);
             assertNotNull(minus);
         }
-
-        @Test
-        void testNotExists() {
-            com.landawn.abacus.query.condition.SubQuery subQuery = Filters.subQuery("SELECT 1 FROM orders WHERE user_id = users.id");
-            com.landawn.abacus.query.condition.NotExists notExists = Filters.notExists(subQuery);
-            assertNotNull(notExists);
-        }
-
-        @Test
-        void testNotInSubQuery() {
-            com.landawn.abacus.query.condition.SubQuery subQuery = Filters.subQuery("SELECT id FROM blocked_users");
-            com.landawn.abacus.query.condition.NotInSubQuery notInSubQuery = Filters.notIn("user_id", subQuery);
-            assertNotNull(notInSubQuery);
-        }
-
-        @Test
-        void testNotInSubQueryMultipleProps() {
-            com.landawn.abacus.query.condition.SubQuery subQuery = Filters.subQuery("SELECT id, name FROM blocked");
-            com.landawn.abacus.query.condition.NotInSubQuery notInSubQuery = Filters.notIn(Arrays.asList("id", "name"), subQuery);
-            assertNotNull(notInSubQuery);
-        }
-
-        @Test
-        void testSinglePropertyEntitySubqueryKeepsProjectionAndPredicate() {
-            final SubQuery subQuery = Filters.subQuery(Account.class, "id", Filters.eq("status", 7));
-            assertEquals(Account.class, subQuery.entityClass());
-            assertEquals(List.of("id"), subQuery.selectPropNames());
-            assertEquals(List.of(7), subQuery.parameters());
-        }
-
-        @Test
-        void testSome() {
-            com.landawn.abacus.query.condition.SubQuery subQuery = Filters.subQuery("SELECT price FROM products");
-            com.landawn.abacus.query.condition.Some some = Filters.some(subQuery);
-            assertNotNull(some);
-        }
-
-        //    @Test
-        //    void testCell() {
-        //        Condition condition = Filters.eq("status", "active");
-        //        Cell cell = Filters.cell(Operator.AND, condition);
-        //        Assertions.assertNotNull(cell);
-        //        Assertions.assertEquals(Operator.AND, cell.operator());
-        //        Assertions.assertEquals(condition, cell.condition());
-        //    }
 
         @Test
         void testSubQuery() {
@@ -3778,42 +4011,10 @@ public class FiltersTest extends TestBase {
         }
 
         @Test
-        void testSubQuery_rawExprStartingWithOnRejected() {
-            assertThrows(IllegalArgumentException.class, () -> Filters.subQuery("products", Arrays.asList("id"), "ON a = b"));
-            assertThrows(IllegalArgumentException.class, () -> Filters.subQuery("products", Arrays.asList("id"), "USING (id)"));
-            assertThrows(IllegalArgumentException.class, () -> Filters.subQuery(Account.class, Arrays.asList("id"), "ON a = b"));
-            assertEquals("SELECT id FROM products WHERE price > 10", Filters.subQuery("products", Arrays.asList("id"), "price > 10").toString());
+        void testFilters_subQuery() {
+            SubQuery sq = Filters.subQuery("SELECT COUNT(*) FROM orders WHERE user_id = users.id");
+            assertNotNull(sq);
         }
-
-        @Test
-        void testSubQueryArgumentValidationMessagesFollowParameterOrder() {
-            // Covers the validation order and exact messages of subQuery(entity, propNames, expr): entity, then propNames, then expr.
-            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.subQuery("t", (Collection<String>) null, (String) null));
-            assertEquals("Property names must not be null", ex.getMessage());
-
-            ex = assertThrows(IllegalArgumentException.class, () -> Filters.subQuery("t", Arrays.<String> asList(), (String) null));
-            assertEquals("Property names must not be empty", ex.getMessage());
-
-            // A non-null (even invalid) expr still reports the entity first.
-            ex = assertThrows(IllegalArgumentException.class, () -> Filters.subQuery((Class<?>) null, Arrays.asList("id"), "ON x = 1"));
-            assertEquals("Entity class must not be null", ex.getMessage());
-
-            ex = assertThrows(IllegalArgumentException.class, () -> Filters.subQuery("t", Arrays.asList("id"), (String) null));
-            assertEquals("'expr' cannot be null", ex.getMessage());
-
-            ex = assertThrows(IllegalArgumentException.class, () -> Filters.subQuery(Account.class, Arrays.asList("id"), (String) null));
-            assertEquals("'expr' cannot be null", ex.getMessage());
-
-            // A blank expr is the documented "no filter".
-            assertEquals("SELECT id FROM t", Filters.subQuery("t", Arrays.asList("id"), "  ").toString());
-        }
-
-        //    @Test
-        //    void testCell() {
-        //        Condition condition = Filters.equal("status", "active");
-        //        com.landawn.abacus.query.condition.Cell cell = Filters.cell(Operator.WHERE, condition);
-        //        assertNotNull(cell);
-        //    }
 
         @Test
         void testSubQueryWithEntityClass() {
@@ -3849,8 +4050,52 @@ public class FiltersTest extends TestBase {
         }
 
         @Test
+        void testSubQueryWithSql() {
+            com.landawn.abacus.query.condition.SubQuery subQuery = Filters.subQuery("SELECT * FROM users WHERE active = true");
+            assertNotNull(subQuery);
+        }
+
+        @Test
+        void testNotExists() {
+            com.landawn.abacus.query.condition.SubQuery subQuery = Filters.subQuery("SELECT 1 FROM orders WHERE user_id = users.id");
+            com.landawn.abacus.query.condition.NotExists notExists = Filters.notExists(subQuery);
+            assertNotNull(notExists);
+        }
+
+        @Test
+        void testSubQuery_rawExprStartingWithOnRejected() {
+            assertThrows(IllegalArgumentException.class, () -> Filters.subQuery("products", Arrays.asList("id"), "ON a = b"));
+            assertThrows(IllegalArgumentException.class, () -> Filters.subQuery("products", Arrays.asList("id"), "USING (id)"));
+            assertThrows(IllegalArgumentException.class, () -> Filters.subQuery(Account.class, Arrays.asList("id"), "ON a = b"));
+            assertEquals("SELECT id FROM products WHERE price > 10", Filters.subQuery("products", Arrays.asList("id"), "price > 10").toString());
+        }
+
+        @Test
+        void testSubQueryArgumentValidationMessagesFollowParameterOrder() {
+            // Covers the validation order and exact messages of subQuery(entity, propNames, expr): entity, then propNames, then expr.
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.subQuery("t", (Collection<String>) null, (String) null));
+            assertEquals("Property names must not be null", ex.getMessage());
+
+            ex = assertThrows(IllegalArgumentException.class, () -> Filters.subQuery("t", Arrays.<String> asList(), (String) null));
+            assertEquals("Property names must not be empty", ex.getMessage());
+
+            // A non-null (even invalid) expr still reports the entity first.
+            ex = assertThrows(IllegalArgumentException.class, () -> Filters.subQuery((Class<?>) null, Arrays.asList("id"), "ON x = 1"));
+            assertEquals("Entity class must not be null", ex.getMessage());
+
+            ex = assertThrows(IllegalArgumentException.class, () -> Filters.subQuery("t", Arrays.asList("id"), (String) null));
+            assertEquals("'expr' cannot be null", ex.getMessage());
+
+            ex = assertThrows(IllegalArgumentException.class, () -> Filters.subQuery(Account.class, Arrays.asList("id"), (String) null));
+            assertEquals("'expr' cannot be null", ex.getMessage());
+
+            // A blank expr is the documented "no filter".
+            assertEquals("SELECT id FROM t", Filters.subQuery("t", Arrays.asList("id"), "  ").toString());
+        }
+
+        @Test
         void testSubQueryWithNullExprNamesExprAndValidatesEarlierArgumentsFirst() {
-            // Regression: expr(null) ran first and failed with "literal must not be null", naming a parameter this API lacks
+            // Expr(null) ran first and failed with "literal must not be null", naming a parameter this API lacks
             // and hiding an invalid entityClass/entityName.
             IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.subQuery("t", Arrays.asList("id"), (String) null));
             assertTrue(ex.getMessage().contains("expr"), ex.getMessage());
@@ -3866,30 +4111,86 @@ public class FiltersTest extends TestBase {
 
             assertEquals("SELECT id FROM t", Filters.subQuery("t", Arrays.asList("id"), "").toString());
         }
+    }
+
+    @Nested
+    class Limits {
 
         @Test
-        void testSubQueryWithSql() {
-            com.landawn.abacus.query.condition.SubQuery subQuery = Filters.subQuery("SELECT * FROM users WHERE active = true");
-            assertNotNull(subQuery);
+        void testLimit() {
+            // Test with count only
+            Limit limit1 = Filters.limit(10);
+            assertNotNull(limit1);
+            assertEquals(10, limit1.count());
+
+            // Test with offset and count
+            Limit limit2 = Filters.limit(50, 20);
+            assertNotNull(limit2);
+            assertEquals(20, limit2.offset());
+            assertEquals(50, limit2.count());
+
+            // Test with expression
+            Limit limit3 = Filters.limit("10 OFFSET 5");
+            assertNotNull(limit3);
         }
 
         @Test
-        void testUnion() {
-            com.landawn.abacus.query.condition.SubQuery subQuery = Filters.subQuery("SELECT * FROM archived_users");
-            com.landawn.abacus.query.condition.Union union = Filters.union(subQuery);
-            assertNotNull(union);
+        void testLimitInt() {
+            com.landawn.abacus.query.condition.Limit limit = Filters.limit(10);
+            assertNotNull(limit);
         }
 
         @Test
-        void testUnionAll() {
-            com.landawn.abacus.query.condition.SubQuery subQuery = Filters.subQuery("SELECT * FROM archived_users");
-            com.landawn.abacus.query.condition.UnionAll unionAll = Filters.unionAll(subQuery);
-            assertNotNull(unionAll);
+        void testFilters_limit() {
+            Limit limit = Filters.limit(10);
+            assertNotNull(limit);
+        }
+
+        @Test
+        void testLimitWithOffset() {
+            com.landawn.abacus.query.condition.Limit limit = Filters.limit(20, 10);
+            assertNotNull(limit);
+        }
+
+        @Test
+        void testFilters_limitWithOffset() {
+            Limit limit = Filters.limit(10, 20);
+            assertNotNull(limit);
+        }
+
+        @Test
+        void testLimitExpr() {
+            com.landawn.abacus.query.condition.Limit limit = Filters.limit("10 OFFSET 20");
+            assertNotNull(limit);
+        }
+
+        @Test
+        void testLimitRetainsSqlStandardFetchClauseAndExtractsOffsetAndCount() {
+            String literal = "OFFSET 5 ROWS FETCH NEXT 20 ROWS ONLY";
+
+            Limit limit = Filters.limit(literal);
+
+            // The SQL:2008 FETCH form is parsed into concrete count/offset while its literal is retained.
+            assertEquals(literal, limit.expression());
+            assertEquals(20, limit.count());
+            assertEquals(5, limit.offset());
         }
     }
 
     @Nested
     class Validation {
+
+        @Test
+        void testCollectionFactoriesNameTheCallerParameterForBadElements() {
+            final Map<String, Object> props = new HashMap<>();
+            props.put("a", 1);
+
+            assertEquals("Map elements of entitiesOrPropMaps must not be empty",
+                    assertThrows(IllegalArgumentException.class, () -> Filters.anyOfAllEqual(Arrays.asList(props, new HashMap<>()))).getMessage());
+            assertEquals("entityIds must not contain null",
+                    assertThrows(IllegalArgumentException.class, () -> Filters.idToCond(Arrays.asList((EntityId) null))).getMessage());
+        }
+
         @Test
         void testFiltersCheckParametersInSignatureOrder() {
             assertEquals("Property name must not be null, empty, or blank",
@@ -3898,99 +4199,6 @@ public class FiltersTest extends TestBase {
                     .contains("SortDirection for 'first'"));
             assertTrue(
                     assertThrows(IllegalArgumentException.class, () -> Filters.anyOfAllEqual(Collections.emptyList(), null)).getMessage().contains("entities"));
-        }
-
-        // R11-2/R11-3: the contains/startsWith/endsWith family reports an invalid name with the same message as the Like/NotLike constructors.
-        @Test
-        void testPatternHelpersRejectInvalidNamesLikeTheConstructors() {
-            for (final String bad : List.of("/* c */", "a /*", " ")) {
-                final String expected = assertThrows(IllegalArgumentException.class, () -> Filters.like(bad, "%x%")).getMessage();
-                final String expectedNot = assertThrows(IllegalArgumentException.class, () -> Filters.notLike(bad, "%x%")).getMessage();
-                assertEquals(expected, expectedNot, bad);
-
-                assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.contains(bad, "x")).getMessage(), bad);
-                assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.notContains(bad, "x")).getMessage(), bad);
-                assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.startsWith(bad, "x")).getMessage(), bad);
-                assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.notStartsWith(bad, "x")).getMessage(), bad);
-                assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.endsWith(bad, "x")).getMessage(), bad);
-                assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.notEndsWith(bad, "x")).getMessage(), bad);
-
-                // The name is still reported before a null value.
-                assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.contains(bad, null)).getMessage(), bad);
-                assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.notEndsWith(bad, null)).getMessage(), bad);
-            }
-
-            assertEquals("Property name must not consist only of SQL comments: \"/* c */\"",
-                    assertThrows(IllegalArgumentException.class, () -> Filters.contains("/* c */", "x")).getMessage());
-            assertTrue(assertThrows(IllegalArgumentException.class, () -> Filters.contains("a", null)).getMessage().contains("propValue"));
-            assertEquals("name LIKE '%x%'", Filters.contains("name", "x").toString());
-        }
-
-        // R11-2/R12-2: the pair overloads report an invalid name or direction with the same message as the map overloads.
-        @Test
-        void testSortPairOverloadsRejectInvalidNamesLikeTheMapOverloads() {
-            for (final String bad : List.of("/* x */", "a /*", " ")) {
-                final Map<String, SortDirection> map = new LinkedHashMap<>();
-                map.put("ok", SortDirection.ASC);
-                map.put(bad, SortDirection.DESC);
-
-                final String expectedOrderBy = assertThrows(IllegalArgumentException.class, () -> Filters.orderBy(map)).getMessage();
-                assertEquals(expectedOrderBy,
-                        assertThrows(IllegalArgumentException.class, () -> Filters.orderBy("ok", SortDirection.ASC, bad, SortDirection.DESC)).getMessage(),
-                        bad);
-                assertEquals(expectedOrderBy, assertThrows(IllegalArgumentException.class,
-                        () -> Filters.orderBy("ok", SortDirection.ASC, bad, SortDirection.DESC, "z", SortDirection.ASC)).getMessage(), bad);
-
-                final String expectedGroupBy = assertThrows(IllegalArgumentException.class, () -> Filters.groupBy(map)).getMessage();
-                assertEquals(expectedGroupBy,
-                        assertThrows(IllegalArgumentException.class, () -> Filters.groupBy("ok", SortDirection.ASC, bad, SortDirection.DESC)).getMessage(),
-                        bad);
-                assertEquals(expectedGroupBy, assertThrows(IllegalArgumentException.class,
-                        () -> Filters.groupBy("ok", SortDirection.ASC, bad, SortDirection.DESC, "z", SortDirection.ASC)).getMessage(), bad);
-            }
-
-            assertEquals("Property name must not contain an unterminated block comment: \"a /*\"",
-                    assertThrows(IllegalArgumentException.class, () -> Filters.orderBy("a /*", SortDirection.ASC, "b", SortDirection.DESC)).getMessage());
-
-            // Null names reach the map constructor, which reports them as invalid names.
-            assertEquals("Property name must not be null, empty, or blank",
-                    assertThrows(IllegalArgumentException.class, () -> Filters.orderBy(null, SortDirection.ASC, "a", SortDirection.ASC)).getMessage());
-            assertEquals("Property name must not be null, empty, or blank", assertThrows(IllegalArgumentException.class,
-                    () -> Filters.groupBy("a", SortDirection.ASC, null, SortDirection.DESC, null, SortDirection.ASC)).getMessage());
-
-            // With a repeated name, an invalid pair is still reported first, in signature order.
-            assertEquals("Property name must not be null, empty, or blank",
-                    assertThrows(IllegalArgumentException.class, () -> Filters.orderBy("a", SortDirection.ASC, " ", SortDirection.ASC, "a", SortDirection.DESC))
-                            .getMessage());
-            assertEquals("SortDirection for 'b' must not be null",
-                    assertThrows(IllegalArgumentException.class, () -> Filters.groupBy("a", SortDirection.ASC, "b", null, "a", SortDirection.DESC))
-                            .getMessage());
-            assertEquals("SortDirection for 'a' must not be null",
-                    assertThrows(IllegalArgumentException.class, () -> Filters.orderBy("a", SortDirection.ASC, "a", null)).getMessage());
-            assertEquals("Duplicate property name: b",
-                    assertThrows(IllegalArgumentException.class, () -> Filters.orderBy("x", SortDirection.ASC, "b", SortDirection.ASC, "b", SortDirection.DESC))
-                            .getMessage());
-            assertEquals("Duplicate property name: x",
-                    assertThrows(IllegalArgumentException.class, () -> Filters.groupBy("x", SortDirection.ASC, "b", SortDirection.ASC, "x", SortDirection.DESC))
-                            .getMessage());
-
-            // Names are compared exactly, so case variants are distinct.
-            assertEquals("ORDER BY a ASC, A DESC", Filters.orderBy("a", SortDirection.ASC, "A", SortDirection.DESC).toString());
-        }
-
-        // R11-5: mixing entities and property maps names the actual rule rather than a nonexistent map overload.
-        @Test
-        void testAnyOfAllEqualMixedEntitiesAndMapsMessage() {
-            final Account account = new Account().setId(9L);
-            final Map<String, Object> props = Map.of("id", 1);
-
-            final String mixed = assertThrows(IllegalArgumentException.class, () -> Filters.anyOfAllEqual(Arrays.asList(account, props))).getMessage();
-            assertTrue(mixed.contains("cannot be mixed"), mixed);
-            assertTrue(mixed.contains("when the first non-null element is an entity"), mixed);
-
-            final String withPropNames = assertThrows(IllegalArgumentException.class,
-                    () -> Filters.anyOfAllEqual(Arrays.asList(account, props), Arrays.asList("id"))).getMessage();
-            assertTrue(withPropNames.contains("anyOfAllEqual(Collection)"), withPropNames);
         }
 
         @Test
@@ -4024,102 +4232,6 @@ public class FiltersTest extends TestBase {
         }
 
         @Test
-        void testSparseMapRowsAreCompactedWithoutChangingCallerOrderOrContents() {
-            final List<Map<String, Integer>> rows = Arrays.asList(null, Map.of("id", 7), null, null, Map.of("id", 9), null);
-            final Or condition = Filters.anyOfAllEqual(rows);
-
-            assertEquals(List.of(7, 9), condition.parameters());
-            assertEquals(2, condition.conditions().size());
-            assertEquals(Arrays.asList(null, Map.of("id", 7), null, null, Map.of("id", 9), null), rows);
-        }
-
-        public static class CountingBean {
-            int reads;
-
-            public String getName() {
-                reads++;
-                return "Ada";
-            }
-
-            public void setName(final String name) {
-                // A writable property lets the bean metadata resolver recognize this fixture.
-            }
-        }
-    }
-
-    @Nested
-    class UncoveredPaths {
-        @Test
-        void testEqualConditionsSortPairsAndPatternValidationEdgeCases() {
-            // Null Map.Entry in equalConditions throws IllegalArgumentException instead of NPE.
-            final Map<String, Object> nullEntryMap = new AbstractMap<>() {
-                @Override
-                public Set<Entry<String, Object>> entrySet() {
-                    return Collections.singleton(null);
-                }
-
-                @Override
-                public int size() {
-                    return 1;
-                }
-            };
-            assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(nullEntryMap));
-            assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual(nullEntryMap));
-
-            // Shrinking live Map inside anyOfAllEqual reports entitiesOrPropMaps rather than 'props'.
-            final Map<String, Object> shrinkingMap = new AbstractMap<>() {
-                private int calls;
-
-                @Override
-                public Set<Entry<String, Object>> entrySet() {
-                    return calls++ == 0 ? Collections.singleton(new SimpleImmutableEntry<>("a", 1)) : Collections.emptySet();
-                }
-
-                @Override
-                public boolean isEmpty() {
-                    return false;
-                }
-
-                @Override
-                public int size() {
-                    return 1;
-                }
-            };
-            shrinkingMap.entrySet(); // consume first call so entrySet() yields empty inside equalConditions
-            final IllegalArgumentException shrinkErr = assertThrows(IllegalArgumentException.class, () -> Filters.anyOfAllEqual(List.of(shrinkingMap)));
-            assertEquals("Map elements of entitiesOrPropMaps must not be empty", shrinkErr.getMessage());
-
-            // Pattern helpers and sort-pair helpers reject NBSP, comment-only, and unclosed comments before null value/direction.
-            for (final String bad : List.of("\u00A0", "/* comment */", "col /* unclosed")) {
-                assertThrows(IllegalArgumentException.class, () -> Filters.contains(bad, null), bad);
-                assertThrows(IllegalArgumentException.class, () -> Filters.notContains(bad, null), bad);
-                assertThrows(IllegalArgumentException.class, () -> Filters.startsWith(bad, null), bad);
-                assertThrows(IllegalArgumentException.class, () -> Filters.notStartsWith(bad, null), bad);
-                assertThrows(IllegalArgumentException.class, () -> Filters.endsWith(bad, null), bad);
-                assertThrows(IllegalArgumentException.class, () -> Filters.notEndsWith(bad, null), bad);
-                assertFalse(assertThrows(IllegalArgumentException.class, () -> Filters.orderBy(bad, null, "b", SortDirection.ASC)).getMessage()
-                        .contains("SortDirection"), bad);
-                assertFalse(assertThrows(IllegalArgumentException.class, () -> Filters.groupBy(bad, null, "b", SortDirection.ASC)).getMessage()
-                        .contains("SortDirection"), bad);
-            }
-
-            // Object-varargs in/notIn unwraps single primitive arrays cleanly via typed AbstractList views.
-            assertEquals(List.of(10, 20), Filters.in("id", (Object) new int[] { 10, 20 }).parameters());
-            assertEquals(List.of(10L, 20L), Filters.notIn("id", (Object) new long[] { 10L, 20L }).parameters());
-        }
-
-        @Test
-        void testPatternFactoriesRejectABlankPropertyName() {
-            final String expected = "Property name must not be null, empty, or blank";
-
-            assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.notContains(" ", "x")).getMessage());
-            assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.startsWith(null, "x")).getMessage());
-            assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.notStartsWith("", "x")).getMessage());
-            assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.endsWith("\t", "x")).getMessage());
-            assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.notEndsWith(" ", "x")).getMessage());
-        }
-
-        @Test
         void testPatternAndSortHelpersAcceptSqlServerTemporaryTableColumns() {
             // A leading #name/##name is a SQL Server temporary-table reference, as the condition constructors read it,
             // not a MySQL '#' comment: the helpers must not reject what new Like("#t.name", ...) accepts.
@@ -4150,6 +4262,46 @@ public class FiltersTest extends TestBase {
             for (final String commentOnly : List.of("# note", "-- note")) {
                 assertThrows(IllegalArgumentException.class, () -> Filters.contains(commentOnly, "x"), commentOnly);
                 assertThrows(IllegalArgumentException.class, () -> Filters.orderBy(commentOnly, SortDirection.ASC, "b", SortDirection.ASC), commentOnly);
+            }
+        }
+
+        @Test
+        void testInvalidPatternAndSortNamesTakePrecedenceOverNullArguments() {
+            // Pattern helpers and sort-pair helpers reject NBSP, comment-only, and unclosed comments before null value/direction.
+            for (final String bad : List.of("\u00A0", "/* comment */", "col /* unclosed")) {
+                assertThrows(IllegalArgumentException.class, () -> Filters.contains(bad, null), bad);
+                assertThrows(IllegalArgumentException.class, () -> Filters.notContains(bad, null), bad);
+                assertThrows(IllegalArgumentException.class, () -> Filters.startsWith(bad, null), bad);
+                assertThrows(IllegalArgumentException.class, () -> Filters.notStartsWith(bad, null), bad);
+                assertThrows(IllegalArgumentException.class, () -> Filters.endsWith(bad, null), bad);
+                assertThrows(IllegalArgumentException.class, () -> Filters.notEndsWith(bad, null), bad);
+                assertFalse(assertThrows(IllegalArgumentException.class, () -> Filters.orderBy(bad, null, "b", SortDirection.ASC)).getMessage()
+                        .contains("SortDirection"), bad);
+                assertFalse(assertThrows(IllegalArgumentException.class, () -> Filters.groupBy(bad, null, "b", SortDirection.ASC)).getMessage()
+                        .contains("SortDirection"), bad);
+            }
+        }
+
+        @Test
+        void testWhereHavingAndOnRejectBlankUnicodeExpressionsWithTheSameMessage() {
+            final String expectedBlankMsg = "'expr' cannot be null or empty or blank";
+            for (final String blank : Arrays.asList((String) null, "", "   ", "\u00A0", "\u3000", "\u2007", "\u202F", "\u0000")) {
+                assertEquals(expectedBlankMsg, assertThrows(IllegalArgumentException.class, () -> Filters.where(blank), String.valueOf(blank)).getMessage());
+                assertEquals(expectedBlankMsg, assertThrows(IllegalArgumentException.class, () -> Filters.having(blank), String.valueOf(blank)).getMessage());
+                assertEquals(expectedBlankMsg, assertThrows(IllegalArgumentException.class, () -> Filters.on(blank), String.valueOf(blank)).getMessage());
+            }
+        }
+
+        public static class CountingBean {
+            int reads;
+
+            public String getName() {
+                reads++;
+                return "Ada";
+            }
+
+            public void setName(final String name) {
+                // A writable property lets the bean metadata resolver recognize this fixture.
             }
         }
     }
@@ -4349,236 +4501,5 @@ public class FiltersTest extends TestBase {
         public void setName(final String name) {
             this.name = name;
         }
-    }
-
-    @Test
-    @SuppressWarnings({ "rawtypes", "unchecked" })
-    void testAnyEqualAndAllEqualMapInvalidInputErrorMessages() {
-        assertEquals("'props' cannot be null or empty",
-                assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual((Map<String, ?>) null)).getMessage());
-        assertEquals("'props' cannot be null or empty",
-                assertThrows(IllegalArgumentException.class, () -> Filters.allEqual((Map<String, ?>) null)).getMessage());
-
-        assertEquals("'props' cannot be null or empty", assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual(Map.of())).getMessage());
-        assertEquals("'props' cannot be null or empty", assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(Map.of())).getMessage());
-
-        final Map<String, Object> disappearingMap = new AbstractMap<>() {
-            @Override
-            public Set<Entry<String, Object>> entrySet() {
-                return new java.util.AbstractSet<>() {
-                    @Override
-                    public Iterator<Entry<String, Object>> iterator() {
-                        return Collections.emptyIterator();
-                    }
-
-                    @Override
-                    public int size() {
-                        return 1;
-                    }
-                };
-            }
-        };
-        assertEquals("'props' cannot be null or empty", assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual(disappearingMap)).getMessage());
-        assertEquals("'props' cannot be null or empty", assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(disappearingMap)).getMessage());
-
-        final Map<String, Object> nullEntryMap = new AbstractMap<>() {
-            @Override
-            public Set<Entry<String, Object>> entrySet() {
-                return Collections.singleton(null);
-            }
-        };
-        assertEquals("Map entries must not be null", assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual(nullEntryMap)).getMessage());
-        assertEquals("Map entries must not be null", assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(nullEntryMap)).getMessage());
-
-        final Map<String, Object> nullKeyMap = new HashMap<>();
-        nullKeyMap.put(null, 1);
-        assertEquals("Map keys must be non-null String values: null",
-                assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual(nullKeyMap)).getMessage());
-        assertEquals("Map keys must be non-null String values: null",
-                assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(nullKeyMap)).getMessage());
-
-        final Map rawNonStringKey = Map.of(123, "v");
-        assertEquals("Map keys must be non-null String values: 123",
-                assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual(rawNonStringKey)).getMessage());
-        assertEquals("Map keys must be non-null String values: 123",
-                assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(rawNonStringKey)).getMessage());
-
-        assertEquals("Property name must not be null, empty, or blank",
-                assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual(Map.of(" ", 1))).getMessage());
-        assertEquals("Property name must not be null, empty, or blank",
-                assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(Map.of(" ", 1))).getMessage());
-
-        assertEquals("Property name must not consist only of SQL comments: \"/* c */\"",
-                assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual(Map.of("/* c */", 1))).getMessage());
-        assertEquals("Property name must not consist only of SQL comments: \"/* c */\"",
-                assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(Map.of("/* c */", 1))).getMessage());
-    }
-
-    @Test
-    void testIsTrueFalseShareBooleanFastPathAndClauseFactoriesRejectUnicodeSpaceOnly() {
-        final Is isTrue = Filters.isTrue("active");
-        final Is isBoolTrue = Filters.is("enabled", Boolean.TRUE);
-        final IsNot isNotTrue = Filters.isNot("archived", Boolean.TRUE);
-        assertSame(isTrue.propValue(), isBoolTrue.propValue());
-        assertSame(isTrue.propValue(), isNotTrue.propValue());
-        assertEquals(SqlExpression.of("TRUE"), isTrue.propValue());
-        assertSame(com.landawn.abacus.util.ImmutableList.empty(), isTrue.parameters());
-        assertSame(com.landawn.abacus.util.ImmutableList.empty(), isBoolTrue.parameters());
-        assertSame(com.landawn.abacus.util.ImmutableList.empty(), isNotTrue.parameters());
-
-        final Is isFalse = Filters.isFalse("deleted");
-        final Is isBoolFalse = Filters.is("disabled", Boolean.FALSE);
-        final IsNot isNotFalse = Filters.isNot("locked", Boolean.FALSE);
-        assertSame(isFalse.propValue(), isBoolFalse.propValue());
-        assertSame(isFalse.propValue(), isNotFalse.propValue());
-        assertEquals(SqlExpression.of("FALSE"), isFalse.propValue());
-        assertSame(com.landawn.abacus.util.ImmutableList.empty(), isFalse.parameters());
-        assertSame(com.landawn.abacus.util.ImmutableList.empty(), isBoolFalse.parameters());
-        assertSame(com.landawn.abacus.util.ImmutableList.empty(), isNotFalse.parameters());
-
-        assertEquals("active IS TRUE", isTrue.toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
-        assertEquals("deleted IS FALSE", isFalse.toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
-        assertSql("SELECT * FROM users WHERE active IS TRUE", List.of(), Dsl.PSC.select("*").from("users").where(isTrue).build());
-        assertSql("SELECT * FROM users WHERE deleted IS FALSE", List.of(), Dsl.PSC.select("*").from("users").where(isFalse).build());
-        assertSql("SELECT * FROM users WHERE archived IS NOT TRUE", List.of(), Dsl.PSC.select("*").from("users").where(isNotTrue).build());
-        assertSql("SELECT * FROM users WHERE locked IS NOT FALSE", List.of(), Dsl.PSC.select("*").from("users").where(isNotFalse).build());
-
-        final String expectedBlankMsg = "'expr' cannot be null or empty or blank";
-        for (final String blank : Arrays.asList((String) null, "", "   ", "\u00A0", "\u3000", "\u2007", "\u202F", "\u0000")) {
-            assertEquals(expectedBlankMsg, assertThrows(IllegalArgumentException.class, () -> Filters.where(blank), String.valueOf(blank)).getMessage());
-            assertEquals(expectedBlankMsg, assertThrows(IllegalArgumentException.class, () -> Filters.having(blank), String.valueOf(blank)).getMessage());
-            assertEquals(expectedBlankMsg, assertThrows(IllegalArgumentException.class, () -> Filters.on(blank), String.valueOf(blank)).getMessage());
-        }
-    }
-
-    @Test
-    public void testBinaryWithoutValueReportsRejectedOperatorBeforeInvalidPropName() {
-        for (final Operator operator : Arrays.asList(Operator.IN, Operator.NOT_IN, Operator.IS, Operator.IS_NOT, Operator.WHERE, Operator.AND, null)) {
-            final String operatorMessage = assertThrows(IllegalArgumentException.class, () -> Filters.binary("x", operator)).getMessage();
-            assertEquals(operatorMessage, assertThrows(IllegalArgumentException.class, () -> Filters.binary(" ", operator)).getMessage());
-            assertEquals(operatorMessage, assertThrows(IllegalArgumentException.class, () -> Filters.binary(null, operator)).getMessage());
-        }
-
-        // Same order as the overload with a value.
-        assertEquals(assertThrows(IllegalArgumentException.class, () -> Filters.binary(" ", null, 1)).getMessage(),
-                assertThrows(IllegalArgumentException.class, () -> Filters.binary(" ", null)).getMessage());
-        assertEquals(assertThrows(IllegalArgumentException.class, () -> Filters.binary(" ", Operator.EQUAL, 1)).getMessage(),
-                assertThrows(IllegalArgumentException.class, () -> Filters.binary(" ", Operator.EQUAL)).getMessage());
-
-        assertTrue(assertThrows(IllegalArgumentException.class, () -> Filters.binary("x", Operator.IN)).getMessage().contains("Filters.in(...)"));
-        assertTrue(assertThrows(IllegalArgumentException.class, () -> Filters.binary("x", Operator.IS_NOT)).getMessage().contains("Filters.is(...)"));
-    }
-
-    // on(...) used to report only the class name and "use a predicate", whatever was wrong with the text.
-    @Test
-    public void testOnNamesTheDefectOfARawExpression() {
-        final String openComment = assertThrows(IllegalArgumentException.class, () -> Filters.on("a = b /* x")).getMessage();
-        assertTrue(openComment.contains("SqlExpression \"a = b /* x\"") && openComment.endsWith("it contains an unterminated block comment"), openComment);
-
-        final String marker = assertThrows(IllegalArgumentException.class, () -> Filters.on(Filters.expr("a = #{b,jdbcTypeName='} AND c = 1 -- '")))
-                .getMessage();
-        assertTrue(marker.contains("it contains a MyBatis #{...} marker"), marker);
-
-        for (final String text : List.of("WHERE a = b", "ON a = b", "/* c */")) {
-            final String other = assertThrows(IllegalArgumentException.class, () -> Filters.on(text)).getMessage();
-            assertTrue(other.contains("\"" + text + "\"") && other.contains("use a predicate"), other);
-        }
-
-        final String join = assertThrows(IllegalArgumentException.class, () -> Filters.leftJoin("t", Filters.expr("a = b /* x"))).getMessage();
-        assertTrue(join.startsWith("Join condition") && join.endsWith("it contains an unterminated block comment"), join);
-
-        final On withoutOperand = new On(Filters.expr("a = b")) {
-            @Override
-            public Condition condition() {
-                return null;
-            }
-        };
-        assertThrows(IllegalArgumentException.class, () -> Filters.leftJoin("t", withoutOperand));
-    }
-
-    @Test
-    public void testNullLikePatternReportsTheSameMessageAcrossTheLikeFamily() {
-        final String likeMessage = assertThrows(IllegalArgumentException.class, () -> Filters.like("x", (String) null)).getMessage();
-        assertEquals(likeMessage, assertThrows(IllegalArgumentException.class, () -> Filters.like("x", (Object) null)).getMessage());
-        assertEquals(likeMessage, assertThrows(IllegalArgumentException.class, () -> Filters.contains("x", null)).getMessage());
-        assertEquals(likeMessage, assertThrows(IllegalArgumentException.class, () -> Filters.startsWith("x", null)).getMessage());
-        assertEquals(likeMessage, assertThrows(IllegalArgumentException.class, () -> Filters.endsWith("x", null)).getMessage());
-
-        final String notLikeMessage = assertThrows(IllegalArgumentException.class, () -> Filters.notLike("x", (String) null)).getMessage();
-        assertEquals(notLikeMessage, assertThrows(IllegalArgumentException.class, () -> Filters.notLike("x", (Object) null)).getMessage());
-        assertEquals(notLikeMessage, assertThrows(IllegalArgumentException.class, () -> Filters.notContains("x", null)).getMessage());
-        assertEquals(notLikeMessage, assertThrows(IllegalArgumentException.class, () -> Filters.notStartsWith("x", null)).getMessage());
-        assertEquals(notLikeMessage, assertThrows(IllegalArgumentException.class, () -> Filters.notEndsWith("x", null)).getMessage());
-
-        assertTrue(likeMessage.contains("LIKE") && !likeMessage.contains("NOT LIKE"), likeMessage);
-        assertTrue(notLikeMessage.contains("NOT LIKE"), notLikeMessage);
-
-        // An invalid name is still reported first.
-        final String nameMessage = assertThrows(IllegalArgumentException.class, () -> Filters.like(" ", "a%")).getMessage();
-        assertEquals(nameMessage, assertThrows(IllegalArgumentException.class, () -> Filters.contains(" ", null)).getMessage());
-        assertEquals(nameMessage, assertThrows(IllegalArgumentException.class, () -> Filters.notEndsWith(" ", null)).getMessage());
-    }
-
-    @Test
-    public void testDeepReviewFiltersFixes() {
-        // FIL-F1: deferred map / EntityId entries validate propName in encounter order before later entries or callbacks.
-        final Map<String, Object> badKeyThenCommentKey = new LinkedHashMap<>();
-        badKeyThenCommentKey.put(" ", Filters.expr("1"));
-        badKeyThenCommentKey.put("/* c */", 1);
-        final IllegalArgumentException blankFirst = assertThrows(IllegalArgumentException.class, () -> Filters.allEqual(badKeyThenCommentKey));
-        assertTrue(blankFirst.getMessage().contains("null, empty, or blank"), blankFirst.getMessage());
-
-        final int[] cloneCalls = { 0 };
-        final java.util.GregorianCalendar countingCal = new java.util.GregorianCalendar() {
-            private static final long serialVersionUID = 1L;
-
-            @Override
-            public Object clone() {
-                cloneCalls[0]++;
-                return super.clone();
-            }
-        };
-        final Map<String, Object> badKeyThenCal = new LinkedHashMap<>();
-        badKeyThenCal.put(" ", Filters.expr("1"));
-        badKeyThenCal.put("b", countingCal);
-        assertThrows(IllegalArgumentException.class, () -> Filters.anyEqual(badKeyThenCal));
-        assertEquals(0, cloneCalls[0], "later Calendar callback must not execute after an earlier invalid key");
-
-        final IllegalArgumentException mixedRow0Bad = assertThrows(IllegalArgumentException.class,
-                () -> Filters.anyOfAllEqual(List.of(Map.of(" ", Filters.expr("1")), new Account())));
-        assertTrue(mixedRow0Bad.getMessage().contains("null, empty, or blank"), mixedRow0Bad.getMessage());
-
-        final IllegalArgumentException entityIdRow0Bad = assertThrows(IllegalArgumentException.class,
-                () -> Filters.idToCond(Arrays.asList(EntityId.of(" ", Filters.expr("1")), null)));
-        assertTrue(entityIdRow0Bad.getMessage().contains("null, empty, or blank"), entityIdRow0Bad.getMessage());
-
-        // FIL-F3: anyOfAllEqual(Collection) validates rows[0] bean metadata first and rejects mixed entity + Map rows before calling getters.
-        final IllegalArgumentException nonBeanErr = assertThrows(IllegalArgumentException.class,
-                () -> Filters.anyOfAllEqual(List.of("notABean", Map.of("id", 1))));
-        assertTrue(nonBeanErr.getMessage().contains("Not a bean class"), nonBeanErr.getMessage());
-        final IllegalArgumentException mixedErr = assertThrows(IllegalArgumentException.class,
-                () -> Filters.anyOfAllEqual(List.of(new Account(), Map.of("id", 1))));
-        assertTrue(mixedErr.getMessage().contains("mixed"), mixedErr.getMessage());
-
-        // FIL-F4 & FIL-F5: two-condition factories produce validated junctions; single-element varargs sort fast path.
-        assertEquals(Filters.and(Filters.gt("age", 18), Filters.lt("age", 65)), Filters.gtAndLt("age", 18, 65));
-        assertEquals(Filters.or(Filters.isNull("note"), Filters.eq("note", "")), Filters.isNullOrEmpty("note"));
-        assertEquals(Filters.and(Filters.isNotNull("qty"), Filters.ne("qty", 0)), Filters.isNotNullAndNotZero("qty"));
-        assertEquals(Filters.orderByAsc("a"), Filters.orderByAsc(new String[] { "a" }));
-        assertEquals(Filters.orderByDesc("a"), Filters.orderByDesc(new String[] { "a" }));
-        assertEquals(Filters.groupByAsc("a"), Filters.groupByAsc(new String[] { "a" }));
-        assertEquals(Filters.groupByDesc("a"), Filters.groupByDesc(new String[] { "a" }));
-
-        // FIL-F6: single like/notLike(String, Object) accepts uncast null and rejects cleanly.
-        assertThrows(IllegalArgumentException.class, () -> Filters.like("email", null));
-        assertThrows(IllegalArgumentException.class, () -> Filters.notLike("email", null));
-
-        // FIL-F7: isNotTrue / isNotFalse match isNot(..., Boolean.TRUE/FALSE) with empty parameters.
-        assertEquals(Filters.isNot("active", Boolean.TRUE), Filters.isNotTrue("active"));
-        assertEquals(Filters.isNot("deleted", Boolean.FALSE), Filters.isNotFalse("deleted"));
-        assertEquals("active IS NOT TRUE", Filters.isNotTrue("active").toSql(NamingPolicy.NO_CHANGE));
-        assertEquals("deleted IS NOT FALSE", Filters.isNotFalse("deleted").toSql(NamingPolicy.NO_CHANGE));
-        assertTrue(Filters.isNotTrue("active").parameters().isEmpty());
-        assertTrue(Filters.isNotFalse("deleted").parameters().isEmpty());
     }
 }

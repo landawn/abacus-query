@@ -22,8 +22,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -254,11 +256,19 @@ public final class QueryUtil {
     }
 
     static <V> Map<String, V> copyDistinctKeys(final Map<?, ? extends V> source, final String argName, final String invalidKeyPrefix) {
+        return copyDistinctKeys(source, argName, invalidKeyPrefix, false);
+    }
+
+    // Compact snapshots may use immutable empty and singleton maps. Other callers need a mutable copy.
+    static <V> Map<String, V> copyDistinctKeys(final Map<?, ? extends V> source, final String argName, final String invalidKeyPrefix, final boolean compact) {
         // AbstractMap.size() can acquire a different entry view from the one being copied.
         final Set<? extends Map.Entry<?, ? extends V>> entries = source.entrySet();
-        final Map<String, V> copy = LinkedHashMap.newLinkedHashMap(mapSnapshotSizeHint(entries));
+        final int hint = mapSnapshotSizeHint(entries);
+        final Iterator<? extends Map.Entry<?, ? extends V>> iterator = entries.iterator();
+        Map<String, V> copy = compact ? null : LinkedHashMap.newLinkedHashMap(hint);
 
-        for (final Map.Entry<?, ? extends V> entry : entries) {
+        while (iterator.hasNext()) {
+            final Map.Entry<?, ? extends V> entry = iterator.next();
             if (entry == null) {
                 throw new IllegalArgumentException(argName + " contains a null entry");
             }
@@ -269,8 +279,16 @@ public final class QueryUtil {
                 throw new IllegalArgumentException(message + rawKey);
             }
 
+            final V value = entry.getValue();
+            if (copy == null) {
+                if (!iterator.hasNext()) {
+                    return Collections.singletonMap(key, value);
+                }
+                copy = LinkedHashMap.newLinkedHashMap(hint);
+            }
+
             final int size = copy.size();
-            copy.put(key, entry.getValue());
+            copy.put(key, value);
 
             // put() also returns null when replacing an existing null, so check the size.
             if (copy.size() == size) {
@@ -278,7 +296,7 @@ public final class QueryUtil {
             }
         }
 
-        return copy;
+        return copy == null ? Collections.emptyMap() : copy;
     }
 
     /**
@@ -5068,39 +5086,71 @@ public final class QueryUtil {
     private static final Set<String> OTHER_EXPRESSION_KEYWORDS = Set.of("DATE", "GROUPS", "IGNORE", "LAST", "RANGE", "RESPECT", "RETURNING", "TIME",
             "TIMESTAMP", "VALUE", "WINDOW", "ZONE");
 
-    /** Per first letter ({@code 'A' & 31} and {@code 'a' & 31} are equal), the lengths of the words in these sets as bits. */
-    private static final long[] EXPRESSION_KEYWORD_LENGTHS = keywordLengths(
-            List.of(OPERAND_PREFIX_KEYWORDS, OPERAND_ENDING_KEYWORDS, OTHER_EXPRESSION_KEYWORDS, Keywords.TOKENS));
+    private static final KeywordIndex EXPRESSION_KEYWORDS = expressionKeywords();
 
-    private static long[] keywordLengths(final List<Set<String>> keywordSets) {
-        final long[] lengths = new long[32];
+    private static KeywordIndex expressionKeywords() {
+        final Set<String> words = new HashSet<>(Keywords.TOKENS);
+        words.addAll(OPERAND_PREFIX_KEYWORDS);
+        words.addAll(OPERAND_ENDING_KEYWORDS);
+        words.addAll(OTHER_EXPRESSION_KEYWORDS);
+        return new KeywordIndex(words);
+    }
 
-        for (final Set<String> keywords : keywordSets) {
-            for (final String keyword : keywords) {
-                lengths[keyword.charAt(0) & 31] |= 1L << keyword.length();
+    /**
+     * Groups uppercase SQL words by length and first letter. This keeps misses cheap for ordinary identifiers
+     * and returns the existing keyword string without uppercasing every candidate in a SQL expression.
+     */
+    static final class KeywordIndex {
+        private record Entry(String word, Entry next) {
+        }
+
+        private final Entry[] buckets;
+
+        KeywordIndex(final Set<String> words) {
+            int longest = 0;
+            for (final String word : words) {
+                longest = Math.max(longest, word.length());
+            }
+            buckets = new Entry[(longest + 1) * 32];
+            for (final String word : words) {
+                // Keywords.TOKENS also contains punctuation and mixed-case variants.
+                if (isUppercaseWord(word)) {
+                    final int bucket = bucket(word);
+                    buckets[bucket] = new Entry(word, buckets[bucket]);
+                }
             }
         }
 
-        return lengths;
+        private static boolean isUppercaseWord(final String word) {
+            for (int i = 0; i < word.length(); i++) {
+                final char ch = word.charAt(i);
+                if ((ch < 'A' || ch > 'Z') && ch != '_') {
+                    return false;
+                }
+            }
+            return !word.isEmpty();
+        }
+
+        private static int bucket(final String word) {
+            return word.length() * 32 + (word.charAt(0) & 31); // 'A' & 31 and 'a' & 31 are equal.
+        }
+
+        String lookup(final String token) {
+            if (token.isEmpty() || token.length() >= buckets.length / 32) {
+                return null;
+            }
+            for (Entry entry = buckets[bucket(token)]; entry != null; entry = entry.next()) {
+                if (equalsAsciiIgnoreCase(token, entry.word())) {
+                    return entry.word();
+                }
+            }
+            return null;
+        }
     }
 
     /** The upper-case spelling of a bare word that SQL can read as a keyword, or {@code null} for any other token. */
     private static String expressionKeyword(final String token) {
-        final int length = token.length();
-
-        // Most words are names. No keyword has their first letter and length, so skip the copy and the lookups.
-        if (length >= Long.SIZE || (EXPRESSION_KEYWORD_LENGTHS[token.charAt(0) & 31] & 1L << length) == 0) {
-            return null;
-        }
-        for (int i = 0; i < length; i++) {
-            final char ch = token.charAt(i);
-            if (!Strings.isAsciiAlpha(ch) && ch != '_') {
-                return null;
-            }
-        }
-        final String upper = token.toUpperCase(Locale.ROOT);
-        return OPERAND_PREFIX_KEYWORDS.contains(upper) || OPERAND_ENDING_KEYWORDS.contains(upper) || OTHER_EXPRESSION_KEYWORDS.contains(upper)
-                || Keywords.TOKENS.contains(upper) ? upper : null;
+        return EXPRESSION_KEYWORDS.lookup(token);
     }
 
     /**

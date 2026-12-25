@@ -14,15 +14,6 @@ import com.landawn.abacus.util.NamingPolicy;
 public class IsNaNTest extends TestBase {
 
     @Test
-    void testAnd() {
-        IsNaN condition = new IsNaN("value");
-        Condition otherCondition = new Equal("name", "test");
-        Condition result = condition.and(otherCondition);
-        assertNotNull(result);
-        assertTrue(result instanceof Junction);
-    }
-
-    @Test
     void testConstructor() {
         IsNaN condition = new IsNaN("value");
         assertNotNull(condition);
@@ -58,74 +49,21 @@ public class IsNaNTest extends TestBase {
     }
 
     @Test
-    void testEquals() {
-        IsNaN condition1 = new IsNaN("field1");
-        IsNaN condition2 = new IsNaN("field1");
-        IsNaN condition3 = new IsNaN("field2");
-
-        assertEquals(condition1, condition1);
-        assertEquals(condition1, condition2);
-        assertNotEquals(condition1, condition3);
-        assertNotEquals(condition1, null);
-        assertNotEquals(condition1, "string");
-    }
-
-    @Test
-    void testEquals_DifferentClass() {
-        IsNaN condition = new IsNaN("value");
-        assertNotEquals(condition, "string");
-    }
-
-    @Test
-    void testEquals_DifferentPropertyNames() {
-        IsNaN cond1 = new IsNaN("value1");
-        IsNaN cond2 = new IsNaN("value2");
-        assertNotEquals(cond1, cond2);
-    }
-
-    @Test
-    void testEquals_EqualObjects() {
-        IsNaN cond1 = new IsNaN("value");
-        IsNaN cond2 = new IsNaN("value");
-        assertEquals(cond1, cond2);
-    }
-
-    @Test
-    void testEquals_Null() {
-        IsNaN condition = new IsNaN("value");
-        assertNotEquals(null, condition);
-    }
-
-    @Test
-    void testEquals_SameObject() {
-        IsNaN condition = new IsNaN("value");
-        assertEquals(condition, condition);
-    }
-
-    @Test
     void testGetOperator() {
         IsNaN condition = new IsNaN("value");
         assertEquals(Operator.IS, condition.operator());
     }
 
     @Test
+    void testParameters() {
+        IsNaN condition = new IsNaN("value");
+        assertTrue(condition.parameters().isEmpty());
+    }
+
+    @Test
     void testGetPropertyName() {
         IsNaN condition = new IsNaN("score");
         assertEquals("score", condition.propName());
-    }
-
-    @Test
-    void testHashCode() {
-        IsNaN cond1 = new IsNaN("value");
-        IsNaN cond2 = new IsNaN("value");
-        assertEquals(cond1.hashCode(), cond2.hashCode());
-    }
-
-    @Test
-    void testHashCode_DifferentProperties() {
-        IsNaN cond1 = new IsNaN("value1");
-        IsNaN cond2 = new IsNaN("value2");
-        assertNotEquals(cond1.hashCode(), cond2.hashCode());
     }
 
     @Test
@@ -154,29 +92,6 @@ public class IsNaNTest extends TestBase {
         assertNotNull(IsNaN.NAN);
         // Verify it's an SqlExpression
         assertTrue(IsNaN.NAN.toString().contains("NAN"));
-    }
-
-    @Test
-    void testNot() {
-        IsNaN condition = new IsNaN("value");
-        Condition result = condition.not();
-        assertNotNull(result);
-        assertTrue(result instanceof Not);
-    }
-
-    @Test
-    void testOr() {
-        IsNaN condition = new IsNaN("value");
-        Condition otherCondition = new Equal("name", "test");
-        Condition result = condition.or(otherCondition);
-        assertNotNull(result);
-        assertTrue(result instanceof Junction);
-    }
-
-    @Test
-    void testParameters() {
-        IsNaN condition = new IsNaN("value");
-        assertTrue(condition.parameters().isEmpty());
     }
 
     @Test
@@ -250,5 +165,90 @@ public class IsNaNTest extends TestBase {
         IsNaN sensorError = new IsNaN("pressure_reading");
         assertNotNull(sensorError);
         assertTrue(sensorError.parameters().isEmpty());
+    }
+
+    @Test
+    void testHashCode() {
+        IsNaN cond1 = new IsNaN("value");
+        IsNaN cond2 = new IsNaN("value");
+        assertEquals(cond1.hashCode(), cond2.hashCode());
+    }
+
+    @Test
+    void testHashCode_DifferentProperties() {
+        IsNaN cond1 = new IsNaN("value1");
+        IsNaN cond2 = new IsNaN("value2");
+        assertNotEquals(cond1.hashCode(), cond2.hashCode());
+    }
+
+    @Test
+    void testEquals() {
+        IsNaN condition1 = new IsNaN("field1");
+        IsNaN condition2 = new IsNaN("field1");
+        IsNaN condition3 = new IsNaN("field2");
+
+        assertEquals(condition1, condition1);
+        assertEquals(condition1, condition2);
+        assertNotEquals(condition1, condition3);
+        assertNotEquals(condition1, null);
+        assertNotEquals(condition1, "string");
+    }
+
+    @Test
+    void testEquals_DifferentClass() {
+        IsNaN condition = new IsNaN("value");
+        assertNotEquals(condition, "string");
+    }
+
+    @Test
+    void testEquals_DifferentPropertyNames() {
+        IsNaN cond1 = new IsNaN("value1");
+        IsNaN cond2 = new IsNaN("value2");
+        assertNotEquals(cond1, cond2);
+    }
+
+    @Test
+    void testEquals_EqualObjects() {
+        IsNaN cond1 = new IsNaN("value");
+        IsNaN cond2 = new IsNaN("value");
+        assertEquals(cond1, cond2);
+    }
+
+    @Test
+    void testEquals_Null() {
+        IsNaN condition = new IsNaN("value");
+        assertNotEquals(null, condition);
+    }
+
+    @Test
+    void testEquals_SameObject() {
+        IsNaN condition = new IsNaN("value");
+        assertEquals(condition, condition);
+    }
+
+    @Test
+    void testNot() {
+        IsNaN condition = new IsNaN("value");
+        Condition result = condition.not();
+        assertNotNull(result);
+        assertTrue(result instanceof Not);
+    }
+
+    @Test
+    void testAnd() {
+        IsNaN condition = new IsNaN("value");
+        Condition otherCondition = new Equal("name", "test");
+        Condition result = condition.and(otherCondition);
+        assertNotNull(result);
+        assertTrue(result instanceof Junction);
+    }
+
+    @Test
+    void testOr() {
+        IsNaN condition = new IsNaN("value");
+        Condition otherCondition = new Equal("name", "test");
+        Condition result = condition.or(otherCondition);
+        assertNotNull(result);
+        assertTrue(result instanceof Junction);
     }
 }

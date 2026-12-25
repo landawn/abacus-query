@@ -950,17 +950,17 @@ public final class Filters {
     private static List<Condition> equalConditions(final Object entity, final Collection<String> includedPropNames, final String mapOverloadName) {
         N.checkArgNotNull(entity, cs.entity);
         N.checkArgument(!(entity instanceof Map), "entity must be a bean object; use %s for maps", mapOverloadName);
-        final List<String> propNameSnapshot = snapshotIncludedPropNames(includedPropNames);
+        final List<?> propNameSnapshot = snapshotIncludedPropNames(includedPropNames);
 
         return equalConditions(entity, checkReadableProperties(entity.getClass(), propNameSnapshot));
     }
 
     /** Check the names before resolving bean metadata or invoking any caller-supplied getters. */
-    private static List<String> snapshotIncludedPropNames(final Collection<String> includedPropNames) {
+    private static List<?> snapshotIncludedPropNames(final Collection<String> includedPropNames) {
         N.checkArgNotNull(includedPropNames, cs.includedPropNames);
         // Use the same untyped snapshot as the entity rows. A live collection may implement
         // toArray() as an atomic snapshot while toArray(T[]) reads through its iterator.
-        final List<String> propNameSnapshot = new ArrayList<>(includedPropNames);
+        final Object[] propNameSnapshot = includedPropNames.toArray();
         N.checkArgNotEmpty(propNameSnapshot, cs.includedPropNames);
 
         for (final Object name : propNameSnapshot) {
@@ -968,7 +968,7 @@ public final class Filters {
             N.checkArgument(!QueryUtil.isBlankOrControlOrSpaceOnly((String) name), "Property name must not be null, empty, or blank");
         }
 
-        return propNameSnapshot;
+        return Arrays.asList(propNameSnapshot);
     }
 
     /** Keep the common direct-property path to one array per class. Dotted paths are resolved once per batch. */
@@ -1015,6 +1015,9 @@ public final class Filters {
         if (columns.direct.length == 1) {
             return List.of(equal(columns.name(0), readers.read(entity, 0)));
         }
+        if (columns.direct.length == 2) {
+            return List.of(equal(columns.name(0), readers.read(entity, 0)), equal(columns.name(1), readers.read(entity, 1)));
+        }
 
         final List<Condition> conditions = new ArrayList<>(columns.direct.length);
 
@@ -1026,14 +1029,14 @@ public final class Filters {
     }
 
     /** Resolve every property before invoking a getter, including scalar leaves of dotted paths. */
-    private static ResolvedEntityProps checkReadableProperties(final Class<?> entityClass, final List<String> propNames) {
+    private static ResolvedEntityProps checkReadableProperties(final Class<?> entityClass, final List<?> propNames) {
         final BeanInfo entityInfo = ParserUtil.getBeanInfo(entityClass);
         final int size = propNames.size();
         final PropInfo[] direct = new PropInfo[size];
         NestedProperty[] nested = null;
 
         for (int i = 0; i < size; i++) {
-            final String propName = propNames.get(i);
+            final String propName = (String) propNames.get(i);
             final PropInfo prop = entityInfo.getPropInfo(propName);
             final PropInfo leaf;
 
@@ -1242,7 +1245,7 @@ public final class Filters {
         final boolean homogeneous = checkEntityRows(rows, count,
                 "All non-null elements must be entity objects; maps require the map overload anyOfAllEqual(Collection), which takes no includedPropNames");
 
-        final List<String> propNames = snapshotIncludedPropNames(includedPropNames);
+        final List<?> propNames = snapshotIncludedPropNames(includedPropNames);
 
         return anyOfAllEqualSnapshot(rows, count, checkReadableProperties(rows[0].getClass(), propNames), homogeneous ? null : propNames);
     }
@@ -1282,10 +1285,15 @@ public final class Filters {
      * class {@code firstResolved} belongs to; otherwise it names the properties to resolve against each other class,
      * which happens before any value is read.
      */
-    private static Or anyOfAllEqualSnapshot(final Object[] rows, final int nonNullCount, final ResolvedEntityProps firstResolved,
-            final List<String> propNames) {
+    private static Or anyOfAllEqualSnapshot(final Object[] rows, final int nonNullCount, final ResolvedEntityProps firstResolved, final List<?> propNames) {
         if (nonNullCount == 1) {
             return Or.ofValidated(List.of(And.ofValidated(equalConditions(rows[0], firstResolved))));
+        }
+        if (nonNullCount == 2) {
+            // Resolve both classes before invoking either bean's getters. Two rows need no lookup map.
+            final ResolvedEntityProps second = propNames == null ? firstResolved : checkReadableProperties(rows[1].getClass(), propNames);
+            return Or.ofValidated(
+                    List.of(And.ofValidated(equalConditions(rows[0], firstResolved)), And.ofValidated(equalConditions(rows[1], firstResolved, second))));
         }
 
         final List<Condition> condList = new ArrayList<>(nonNullCount);

@@ -2058,23 +2058,20 @@ public class SqlExpression extends ComposableCondition {
         // SqlExpression carries no bind parameters.
     }
 
-    private static String function(final String functionName, final String... args) {
-        final StringBuilder sb = new StringBuilder(functionName).append(SK._PARENTHESIS_L);
-
-        for (int i = 0; i < args.length; i++) {
-            checkFunctionArg(functionName, i + 1, args[i]);
-
-            if (i > 0) {
-                sb.append(COMMA_SPACE);
-            }
-
-            sb.append(QueryUtil.terminateLineComment(args[i]));
-        }
-
-        return sb.append(SK._PARENTHESIS_R).toString();
+    // All built-in functions have fixed arity. Concatenation can size the result without a varargs array or a temporary buffer.
+    private static String function(final String name, final String arg) {
+        return name + '(' + functionArg(name, 1, arg) + ')';
     }
 
-    private static void checkFunctionArg(final String functionName, final int argNumber, final String arg) {
+    private static String function(final String name, final String first, final String second) {
+        return name + '(' + functionArg(name, 1, first) + COMMA_SPACE + functionArg(name, 2, second) + ')';
+    }
+
+    private static String function(final String name, final String first, final String second, final String third) {
+        return name + '(' + functionArg(name, 1, first) + COMMA_SPACE + functionArg(name, 2, second) + COMMA_SPACE + functionArg(name, 3, third) + ')';
+    }
+
+    private static String functionArg(final String functionName, final int argNumber, final String arg) {
         switch (sqlFragmentProblem(arg)) {
             case BLANK_SQL_FRAGMENT -> throw new IllegalArgumentException("Argument " + argNumber + " of " + functionName + "() must not be null or blank");
             case COMMENT_ONLY_SQL_FRAGMENT -> throw new IllegalArgumentException(
@@ -2082,7 +2079,7 @@ public class SqlExpression extends ComposableCondition {
             case UNTERMINATED_COMMENT_SQL_FRAGMENT -> throw new IllegalArgumentException(
                     "Argument " + argNumber + " of " + functionName + "() must not contain " + unterminatedBlockCommentDefect(arg) + ": " + arg);
             default -> {
-                // valid
+                return QueryUtil.terminateLineComment(arg);
             }
         }
     }

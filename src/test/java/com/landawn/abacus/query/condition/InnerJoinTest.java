@@ -23,22 +23,6 @@ public class InnerJoinTest extends TestBase {
     private static final On ON_AB = Filters.on("a.id", "b.id");
 
     @Test
-    void testComplexCondition() {
-        And andCondition = new And(Arrays.asList(new Equal("o.customer_id", "c.id"), new GreaterThan("o.total", 100)));
-        InnerJoin join = new InnerJoin("orders o", andCondition);
-        assertEquals(2, join.parameters().size());
-    }
-
-    @Test
-    void testConstructor_MultipleEntities() {
-        List<String> entities = Arrays.asList("orders o", "customers c");
-        InnerJoin join = new InnerJoin(entities, new Equal("o.customer_id", "c.id"));
-        assertNotNull(join);
-        assertEquals(2, join.joinEntities().size());
-        assertEquals(Operator.INNER_JOIN, join.operator());
-    }
-
-    @Test
     void testConstructor_Simple() {
         InnerJoin join = new InnerJoin("orders", ON_AB);
         assertNotNull(join);
@@ -94,18 +78,6 @@ public class InnerJoinTest extends TestBase {
     }
 
     @Test
-    void testConstructorWithMultipleEntities() {
-        List<String> entities = Arrays.asList("orders o", "customers c");
-        Condition condition = Filters.eq("o.customer_id", "c.id");
-        InnerJoin join = new InnerJoin(entities, condition);
-
-        assertNotNull(join);
-        assertEquals(2, join.joinEntities().size());
-        assertTrue(join.joinEntities().containsAll(entities));
-        assertEquals(condition, join.condition());
-    }
-
-    @Test
     @SuppressWarnings("deprecation")
     void testDeprecatedSingleArgConstructorAlwaysThrows() {
         final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new InnerJoin("orders", (Condition) null));
@@ -130,46 +102,48 @@ public class InnerJoinTest extends TestBase {
         assertTrue(ex.getMessage().contains(entityMessage), ex.getMessage());
     }
 
+    @SuppressWarnings("deprecation")
     @Test
-    void testEquals() {
-        Condition condition = Filters.eq("a", "b");
-        InnerJoin join1 = new InnerJoin("table", condition);
-        InnerJoin join2 = new InnerJoin("table", condition);
-        InnerJoin join3 = new InnerJoin("other", condition);
-        InnerJoin join4 = new InnerJoin("table", Filters.eq("a", "c"));
-
-        assertEquals(join1, join1);
-        assertEquals(join1, join2);
-        assertNotEquals(join1, join3);
-        assertNotEquals(join1, join4);
-        assertNotEquals(join1, null);
-        assertNotEquals(join1, "string");
+    void testUnterminatedBlockCommentInJoinEntityIsRejected() {
+        // An open "/*" in the entity would comment out the ON predicate and everything rendered after the join.
+        assertEquals("joinEntity must not contain an unterminated block comment: t /* x",
+                assertThrows(IllegalArgumentException.class, () -> new InnerJoin("t /* x", ON_AB)).getMessage());
+        assertEquals("joinEntity in joinEntities must not contain an unterminated block comment: t /* x",
+                assertThrows(IllegalArgumentException.class, () -> new InnerJoin(List.of("t /* x"), ON_AB)).getMessage());
+        assertEquals("joinEntity must not contain an unterminated block comment: t /* x",
+                assertThrows(IllegalArgumentException.class, () -> new InnerJoin("t /* x", (Condition) null)).getMessage());
+        assertEquals("INNER JOIN t /* x */ ON a.id = b.id", new InnerJoin("t /* x */", ON_AB).toString());
     }
 
     @Test
-    void testEquals_DifferentEntities() {
-        InnerJoin join1 = new InnerJoin("orders", ON_AB);
-        InnerJoin join2 = new InnerJoin("products", ON_AB);
-        assertNotEquals(join1, join2);
+    void testConstructor_MultipleEntities() {
+        List<String> entities = Arrays.asList("orders o", "customers c");
+        InnerJoin join = new InnerJoin(entities, new Equal("o.customer_id", "c.id"));
+        assertNotNull(join);
+        assertEquals(2, join.joinEntities().size());
+        assertEquals(Operator.INNER_JOIN, join.operator());
     }
 
     @Test
-    void testEquals_EqualObjects() {
-        InnerJoin join1 = new InnerJoin("orders o", new Equal("a", "b"));
-        InnerJoin join2 = new InnerJoin("orders o", new Equal("a", "b"));
-        assertEquals(join1, join2);
+    void testConstructorWithMultipleEntities() {
+        List<String> entities = Arrays.asList("orders o", "customers c");
+        Condition condition = Filters.eq("o.customer_id", "c.id");
+        InnerJoin join = new InnerJoin(entities, condition);
+
+        assertNotNull(join);
+        assertEquals(2, join.joinEntities().size());
+        assertTrue(join.joinEntities().containsAll(entities));
+        assertEquals(condition, join.condition());
     }
 
     @Test
-    void testEquals_Null() {
-        InnerJoin join = new InnerJoin("orders", ON_AB);
-        assertNotEquals(null, join);
-    }
-
-    @Test
-    void testEquals_SameObject() {
-        InnerJoin join = new InnerJoin("orders", ON_AB);
-        assertEquals(join, join);
+    void testGetJoinEntities() {
+        List<String> entities = Arrays.asList("table1", "table2");
+        InnerJoin join = new InnerJoin(entities, Filters.on("table1.id", "table2.id"));
+        List<String> result = join.joinEntities();
+        assertEquals(2, result.size());
+        assertTrue(result.contains("table1"));
+        assertTrue(result.contains("table2"));
     }
 
     @Test
@@ -188,38 +162,6 @@ public class InnerJoinTest extends TestBase {
         assertTrue(ex.getMessage().contains("INNER JOIN requires a non-null ON/USING predicate"), ex.getMessage());
         assertThrows(IllegalArgumentException.class, () -> new InnerJoin("orders", null));
         assertThrows(IllegalArgumentException.class, () -> new InnerJoin(Arrays.asList("orders", "items"), null));
-    }
-
-    @Test
-    void testGetJoinEntities() {
-        List<String> entities = Arrays.asList("table1", "table2");
-        InnerJoin join = new InnerJoin(entities, Filters.on("table1.id", "table2.id"));
-        List<String> result = join.joinEntities();
-        assertEquals(2, result.size());
-        assertTrue(result.contains("table1"));
-        assertTrue(result.contains("table2"));
-    }
-
-    @Test
-    void testHashCode() {
-        InnerJoin join1 = new InnerJoin("orders", new Equal("a", "b"));
-        InnerJoin join2 = new InnerJoin("orders", new Equal("a", "b"));
-        assertEquals(join1.hashCode(), join2.hashCode());
-    }
-
-    @Test
-    void testMultipleTableJoin() {
-        // Test joining multiple tables
-        List<String> tables = Arrays.asList("products p", "categories c", "suppliers s");
-        Condition condition = Filters.and(Filters.eq("p.category_id", "c.id"), Filters.eq("p.supplier_id", "s.id"));
-
-        InnerJoin multiJoin = new InnerJoin(tables, condition);
-
-        assertEquals(3, multiJoin.joinEntities().size());
-        String result = multiJoin.toString();
-        assertTrue(result.contains("products p"));
-        assertTrue(result.contains("categories c"));
-        assertTrue(result.contains("suppliers s"));
     }
 
     @Test
@@ -258,6 +200,46 @@ public class InnerJoinTest extends TestBase {
 
         assertNotNull(params);
         assertTrue(params.isEmpty());
+    }
+
+    @Test
+    void testJoinConditionCombinesCustomerAndMinimumOrderTotal() {
+        And andCondition = new And(Arrays.asList(new Equal("o.customer_id", "c.id"), new GreaterThan("o.total", 100)));
+        InnerJoin join = new InnerJoin("orders o", andCondition);
+        assertEquals(2, join.parameters().size());
+    }
+
+    @Test
+    void testMultipleTableJoin() {
+        // Test joining multiple tables
+        List<String> tables = Arrays.asList("products p", "categories c", "suppliers s");
+        Condition condition = Filters.and(Filters.eq("p.category_id", "c.id"), Filters.eq("p.supplier_id", "s.id"));
+
+        InnerJoin multiJoin = new InnerJoin(tables, condition);
+
+        assertEquals(3, multiJoin.joinEntities().size());
+        String result = multiJoin.toString();
+        assertTrue(result.contains("products p"));
+        assertTrue(result.contains("categories c"));
+        assertTrue(result.contains("suppliers s"));
+    }
+
+    @Test
+    void testTypicalUseCases() {
+        // Join orders with customers (only matching records)
+        InnerJoin customerOrders = new InnerJoin("customers c", Filters.eq("orders.customer_id", Filters.expr("c.id")));
+
+        String result = customerOrders.toString();
+        assertTrue(result.contains("INNER JOIN customers c"));
+        assertTrue(result.contains("orders.customer_id = c.id"));
+
+        // Complex join with multiple conditions
+        InnerJoin complexJoin = new InnerJoin("order_items oi",
+                Filters.and(Filters.eq("orders.id", "oi.order_id"), Filters.eq("oi.status", "active"), Filters.gt("oi.quantity", 0)));
+
+        result = complexJoin.toString();
+        assertTrue(result.contains("INNER JOIN order_items oi"));
+        assertTrue(result.contains("AND"));
     }
 
     @Test
@@ -310,37 +292,6 @@ public class InnerJoinTest extends TestBase {
     }
 
     @Test
-    void testTypicalUseCases() {
-        // Join orders with customers (only matching records)
-        InnerJoin customerOrders = new InnerJoin("customers c", Filters.eq("orders.customer_id", Filters.expr("c.id")));
-
-        String result = customerOrders.toString();
-        assertTrue(result.contains("INNER JOIN customers c"));
-        assertTrue(result.contains("orders.customer_id = c.id"));
-
-        // Complex join with multiple conditions
-        InnerJoin complexJoin = new InnerJoin("order_items oi",
-                Filters.and(Filters.eq("orders.id", "oi.order_id"), Filters.eq("oi.status", "active"), Filters.gt("oi.quantity", 0)));
-
-        result = complexJoin.toString();
-        assertTrue(result.contains("INNER JOIN order_items oi"));
-        assertTrue(result.contains("AND"));
-    }
-
-    @SuppressWarnings("deprecation")
-    @Test
-    void testUnterminatedBlockCommentInJoinEntityIsRejected() {
-        // An open "/*" in the entity would comment out the ON predicate and everything rendered after the join.
-        assertEquals("joinEntity must not contain an unterminated block comment: t /* x",
-                assertThrows(IllegalArgumentException.class, () -> new InnerJoin("t /* x", ON_AB)).getMessage());
-        assertEquals("joinEntity in joinEntities must not contain an unterminated block comment: t /* x",
-                assertThrows(IllegalArgumentException.class, () -> new InnerJoin(List.of("t /* x"), ON_AB)).getMessage());
-        assertEquals("joinEntity must not contain an unterminated block comment: t /* x",
-                assertThrows(IllegalArgumentException.class, () -> new InnerJoin("t /* x", (Condition) null)).getMessage());
-        assertEquals("INNER JOIN t /* x */ ON a.id = b.id", new InnerJoin("t /* x */", ON_AB).toString());
-    }
-
-    @Test
     void testWithAlias() {
         InnerJoin join = new InnerJoin("order_details od", ON_AB);
         String result = join.toSql(NamingPolicy.NO_CHANGE);
@@ -361,5 +312,54 @@ public class InnerJoinTest extends TestBase {
                 Arrays.asList(new Equal("order_items.product_id", "p.id"), new Equal("p.active", true), new GreaterThan("p.stock", 0)));
         InnerJoin join = new InnerJoin("products p", multipleConditions);
         assertEquals(3, join.parameters().size());
+    }
+
+    @Test
+    void testHashCode() {
+        InnerJoin join1 = new InnerJoin("orders", new Equal("a", "b"));
+        InnerJoin join2 = new InnerJoin("orders", new Equal("a", "b"));
+        assertEquals(join1.hashCode(), join2.hashCode());
+    }
+
+    @Test
+    void testEquals() {
+        Condition condition = Filters.eq("a", "b");
+        InnerJoin join1 = new InnerJoin("table", condition);
+        InnerJoin join2 = new InnerJoin("table", condition);
+        InnerJoin join3 = new InnerJoin("other", condition);
+        InnerJoin join4 = new InnerJoin("table", Filters.eq("a", "c"));
+
+        assertEquals(join1, join1);
+        assertEquals(join1, join2);
+        assertNotEquals(join1, join3);
+        assertNotEquals(join1, join4);
+        assertNotEquals(join1, null);
+        assertNotEquals(join1, "string");
+    }
+
+    @Test
+    void testEquals_DifferentEntities() {
+        InnerJoin join1 = new InnerJoin("orders", ON_AB);
+        InnerJoin join2 = new InnerJoin("products", ON_AB);
+        assertNotEquals(join1, join2);
+    }
+
+    @Test
+    void testEquals_EqualObjects() {
+        InnerJoin join1 = new InnerJoin("orders o", new Equal("a", "b"));
+        InnerJoin join2 = new InnerJoin("orders o", new Equal("a", "b"));
+        assertEquals(join1, join2);
+    }
+
+    @Test
+    void testEquals_Null() {
+        InnerJoin join = new InnerJoin("orders", ON_AB);
+        assertNotEquals(null, join);
+    }
+
+    @Test
+    void testEquals_SameObject() {
+        InnerJoin join = new InnerJoin("orders", ON_AB);
+        assertEquals(join, join);
     }
 }

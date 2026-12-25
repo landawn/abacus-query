@@ -300,7 +300,11 @@ public class Using extends Cell {
             return super.toSql(namingPolicy);
         }
 
-        final NamingPolicy effectiveNamingPolicy = namingPolicy == null ? NamingPolicy.NO_CHANGE : namingPolicy;
+        // The constructor already stored the validated, parenthesized column list in this expression.
+        if (namingPolicy == null || namingPolicy == NamingPolicy.NO_CHANGE) {
+            return Operator.USING.sqlToken() + " " + ((SqlExpression) condition()).literal();
+        }
+
         final int size = columnNames.size();
         final StringBuilder sb = new StringBuilder(safeCapacity(size, 16, 64) + 8);
         sb.append(Operator.USING.sqlToken()).append(" (");
@@ -313,8 +317,7 @@ public class Using extends Cell {
             final String name = columnNames.get(i);
 
             // A delimited name is kept verbatim: tokenizing one such as "[?]]xY]" would convert part of its content.
-            sb.append(effectiveNamingPolicy == NamingPolicy.NO_CHANGE || isDelimiterStart(name.charAt(0)) ? name
-                    : SqlExpression.of(name).toSql(effectiveNamingPolicy));
+            sb.append(isDelimiterStart(name.charAt(0)) ? name : SqlExpression.of(name).toSql(namingPolicy));
         }
 
         return sb.append(')').toString();

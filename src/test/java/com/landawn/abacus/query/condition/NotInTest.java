@@ -29,15 +29,6 @@ import com.landawn.abacus.util.NamingPolicy;
 public class NotInTest extends TestBase {
 
     @Test
-    void testAnd() {
-        NotIn cond1 = new NotIn("status", Arrays.asList("deleted", "archived"));
-        NotIn cond2 = new NotIn("type", Arrays.asList("test", "demo"));
-        And result = cond1.and(cond2);
-        assertNotNull(result);
-        assertEquals(Integer.valueOf(2), result.conditions().size());
-    }
-
-    @Test
     void testConstructor_BlankPropName() {
         assertThrows(IllegalArgumentException.class, () -> new NotIn("   ", Arrays.asList("active")));
     }
@@ -146,65 +137,13 @@ public class NotInTest extends TestBase {
     }
 
     @Test
-    void testEquals() {
-        List<String> values1 = Arrays.asList("a", "b", "c");
-        List<String> values2 = Arrays.asList("a", "b", "c");
-        List<String> values3 = Arrays.asList("x", "y", "z");
-
-        NotIn notIn1 = Filters.notIn("type", values1);
-        NotIn notIn2 = Filters.notIn("type", values2);
-        NotIn notIn3 = Filters.notIn("type", values3);
-        NotIn notIn4 = Filters.notIn("category", values1);
-
-        assertTrue(notIn1.equals(notIn1));
-        assertTrue(notIn1.equals(notIn2));
-        assertFalse(notIn1.equals(notIn3));
-        assertFalse(notIn1.equals(notIn4));
-        assertFalse(notIn1.equals(null));
-        assertFalse(notIn1.equals("not a NotIn"));
+    void testMultiColumn_RejectsTupleSizeMismatch() {
+        assertThrows(IllegalArgumentException.class, () -> new NotIn(Arrays.asList("a", "b"), Arrays.asList(Arrays.asList(1))));
     }
 
     @Test
-    void testEquals_DifferentPropName() {
-        NotIn c1 = new NotIn("status", Arrays.asList("deleted"));
-        NotIn c2 = new NotIn("state", Arrays.asList("deleted"));
-
-        assertNotEquals(c1, c2);
-    }
-
-    @Test
-    void testEquals_DifferentType() {
-        NotIn condition = new NotIn("status", Arrays.asList("deleted"));
-        String other = "not a NotIn";
-        assertNotEquals(condition, other);
-    }
-
-    @Test
-    void testEquals_DifferentValues() {
-        NotIn c1 = new NotIn("status", Arrays.asList("deleted"));
-        NotIn c2 = new NotIn("status", Arrays.asList("archived"));
-
-        assertNotEquals(c1, c2);
-    }
-
-    @Test
-    void testEquals_EqualObjects() {
-        NotIn c1 = new NotIn("status", Arrays.asList("deleted", "archived"));
-        NotIn c2 = new NotIn("status", Arrays.asList("deleted", "archived"));
-
-        assertEquals(c1, c2);
-    }
-
-    @Test
-    void testEquals_Null() {
-        NotIn condition = new NotIn("status", Arrays.asList("deleted"));
-        assertNotEquals(null, condition);
-    }
-
-    @Test
-    void testEquals_SameObject() {
-        NotIn condition = new NotIn("status", Arrays.asList("deleted"));
-        assertEquals(condition, condition);
+    void testMultiColumn_RejectsUnsupportedRowType() {
+        assertThrows(IllegalArgumentException.class, () -> new NotIn(Arrays.asList("a", "b"), Arrays.asList(42)));
     }
 
     @Test
@@ -224,35 +163,45 @@ public class NotInTest extends TestBase {
     }
 
     @Test
-    void testHashCode() {
-        List<String> values1 = Arrays.asList("a", "b", "c");
-        List<String> values2 = Arrays.asList("a", "b", "c");
-        List<String> values3 = Arrays.asList("x", "y", "z");
+    void testPlainScalarListConstructorValidationAndSnapshot() {
+        final List<Object> callerList = new ArrayList<>(List.of("deleted", "archived"));
+        final NotIn notIn = new NotIn("userId", callerList);
 
-        NotIn notIn1 = Filters.notIn("type", values1);
-        NotIn notIn2 = Filters.notIn("type", values2);
-        NotIn notIn3 = Filters.notIn("type", values3);
-        NotIn notIn4 = Filters.notIn("category", values1);
+        // Mutating the caller's list afterwards must not affect the constructed NotIn condition.
+        callerList.set(0, "mutated");
+        callerList.clear();
 
-        assertEquals(notIn1.hashCode(), notIn2.hashCode());
-        assertNotEquals(notIn1.hashCode(), notIn3.hashCode());
-        assertNotEquals(notIn1.hashCode(), notIn4.hashCode());
+        assertEquals("userId", notIn.propName());
+        assertEquals(List.of("userId"), notIn.propNames());
+        assertEquals(Operator.NOT_IN, notIn.operator());
+        assertFalse(notIn.usesRowValueConstructor());
+        assertEquals(List.of("deleted", "archived"), notIn.values());
+        assertSame(notIn.values(), notIn.parameters());
+        assertSame(notIn.parameters(), notIn.parameters());
+        assertEquals("userId NOT IN ('deleted', 'archived')", notIn.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals("user_id NOT IN ('deleted', 'archived')", notIn.toSql(NamingPolicy.SNAKE_CASE));
+
+        final NotIn equivalent = new NotIn("userId", List.of("deleted", "archived"));
+        assertEquals(equivalent, notIn);
+        assertEquals(equivalent.hashCode(), notIn.hashCode());
+
+        assertThrows(IllegalArgumentException.class, () -> new NotIn("userId", Arrays.asList(1, null)));
+        assertThrows(IllegalArgumentException.class, () -> new NotIn("userId", List.of(Filters.eq("x", 1))));
+        assertThrows(IllegalArgumentException.class, () -> new NotIn("userId", (Collection<?>) null));
+        assertThrows(IllegalArgumentException.class, () -> new NotIn("userId", List.of()));
+        assertThrows(IllegalArgumentException.class, () -> new NotIn("userId", Collections.emptyList()));
+        assertThrows(IllegalArgumentException.class, () -> new NotIn((String) null, List.of(1)));
+        assertThrows(IllegalArgumentException.class, () -> new NotIn("   ", List.of(1)));
+        assertThrows(IllegalArgumentException.class, () -> new NotIn("/* c */", List.of(1)));
     }
 
     @Test
-    void testHashCode_Different() {
-        NotIn c1 = new NotIn("status", Arrays.asList("deleted"));
-        NotIn c2 = new NotIn("status", Arrays.asList("archived"));
-
-        assertNotEquals(c1.hashCode(), c2.hashCode());
-    }
-
-    @Test
-    void testHashCode_Equal() {
-        NotIn c1 = new NotIn("status", Arrays.asList("deleted"));
-        NotIn c2 = new NotIn("status", Arrays.asList("deleted"));
-
-        assertEquals(c1.hashCode(), c2.hashCode());
+    void testRowValuePrimitiveArrayRows() {
+        final NotIn longs = new NotIn(List.of("a", "b"), List.of(new long[] { 1L, 2L }, new long[] { 3L, 4L }));
+        assertEquals("(a, b) NOT IN ((1, 2), (3, 4))", longs.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals(List.of(1L, 2L, 3L, 4L), longs.parameters());
+        assertThrows(IllegalArgumentException.class, () -> new NotIn(List.of("a", "b"), List.of(new long[] { 1L })));
+        assertThrows(IllegalArgumentException.class, () -> new NotIn(List.of("a", "b"), List.of(new long[0])));
     }
 
     @Test
@@ -269,56 +218,6 @@ public class NotInTest extends TestBase {
     }
 
     @Test
-    void testMultiColumn_FromMapAndBeanRows() {
-        Map<String, Object> mapRow = N.asMap("firstName", "John", "lastName", "Doe");
-        Account beanRow = new Account().setFirstName("Jane").setLastName("Roe");
-
-        NotIn condition = new NotIn(Arrays.asList("firstName", "lastName"), Arrays.asList(mapRow, beanRow));
-
-        assertEquals("(first_name, last_name) NOT IN (('John', 'Doe'), ('Jane', 'Roe'))", condition.toSql(NamingPolicy.SNAKE_CASE));
-        assertEquals(Arrays.asList("John", "Doe", "Jane", "Roe"), condition.parameters());
-    }
-
-    @Test
-    void testMultiColumn_RejectsTupleSizeMismatch() {
-        assertThrows(IllegalArgumentException.class, () -> new NotIn(Arrays.asList("a", "b"), Arrays.asList(Arrays.asList(1))));
-    }
-
-    @Test
-    void testMultiColumn_RejectsUnsupportedRowType() {
-        assertThrows(IllegalArgumentException.class, () -> new NotIn(Arrays.asList("a", "b"), Arrays.asList(42)));
-    }
-
-    // --- Row value constructor NOT IN ---
-
-    @Test
-    void testMultiColumn_ToStringAndParameters() {
-        NotIn condition = new NotIn(Arrays.asList("first_name", "last_name"), Arrays.asList(Arrays.asList("John", "Doe"), Arrays.asList("Jane", "Roe")));
-
-        assertEquals("(first_name, last_name) NOT IN (('John', 'Doe'), ('Jane', 'Roe'))", condition.toSql(NamingPolicy.NO_CHANGE));
-        assertEquals(Arrays.asList("John", "Doe", "Jane", "Roe"), condition.parameters());
-        assertEquals(Arrays.asList("first_name", "last_name"), new ArrayList<>(condition.propNames()));
-        assertEquals(Operator.NOT_IN, condition.operator());
-    }
-
-    @Test
-    void testNot() {
-        NotIn condition = new NotIn("status", Arrays.asList("deleted", "archived"));
-        Not result = condition.not();
-        assertNotNull(result);
-        assertEquals(Operator.NOT, result.operator());
-    }
-
-    @Test
-    void testOr() {
-        NotIn cond1 = new NotIn("status", Arrays.asList("deleted"));
-        NotIn cond2 = new NotIn("status", Arrays.asList("archived"));
-        Or result = cond1.or(cond2);
-        assertNotNull(result);
-        assertEquals(Integer.valueOf(2), result.conditions().size());
-    }
-
-    @Test
     void testParameters() {
         List<String> values = Arrays.asList("deleted", "archived");
         NotIn condition = new NotIn("status", values);
@@ -329,7 +228,29 @@ public class NotInTest extends TestBase {
         assertEquals("archived", params.get(1));
     }
 
-    // Characterisation (R16-01/R16-02): positional rejection messages are unchanged and an all-scalar NOT IN
+    @Test
+    void testMultiColumn_FromMapAndBeanRows() {
+        Map<String, Object> mapRow = N.asMap("firstName", "John", "lastName", "Doe");
+        Account beanRow = new Account().setFirstName("Jane").setLastName("Roe");
+
+        NotIn condition = new NotIn(Arrays.asList("firstName", "lastName"), Arrays.asList(mapRow, beanRow));
+
+        assertEquals("(first_name, last_name) NOT IN (('John', 'Doe'), ('Jane', 'Roe'))", condition.toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals(Arrays.asList("John", "Doe", "Jane", "Roe"), condition.parameters());
+    }
+
+    // --- Row value constructor NOT IN ---
+    @Test
+    void testMultiColumn_ToStringAndParameters() {
+        NotIn condition = new NotIn(Arrays.asList("first_name", "last_name"), Arrays.asList(Arrays.asList("John", "Doe"), Arrays.asList("Jane", "Roe")));
+
+        assertEquals("(first_name, last_name) NOT IN (('John', 'Doe'), ('Jane', 'Roe'))", condition.toSql(NamingPolicy.NO_CHANGE));
+        assertEquals(Arrays.asList("John", "Doe", "Jane", "Roe"), condition.parameters());
+        assertEquals(Arrays.asList("first_name", "last_name"), new ArrayList<>(condition.propNames()));
+        assertEquals(Operator.NOT_IN, condition.operator());
+    }
+
+    // Positional rejection messages are unchanged and an all-scalar NOT IN
     // list exposes its membership values as the memoized, unmodifiable parameter list.
     @Test
     void testPositionalRejectionMessagesAndScalarParameterReuse() {
@@ -360,6 +281,19 @@ public class NotInTest extends TestBase {
         NotIn scalar = new NotIn("a", Arrays.asList(1, 2));
         assertNotEquals(scalar, condition);
         assertNotEquals(scalar.hashCode(), condition.hashCode());
+    }
+
+    @Test
+    void testMultiColumnNotInWithHeterogeneousBeanRows() {
+        final List<Object> rows = List.of(new AlphaBean(1, "X"), new BetaBean(2, "Y"), new AlphaBean(3, "Z"), new GammaBean(4, "W"));
+
+        final NotIn notIn = new NotIn(List.of("id", "code"), rows);
+
+        assertTrue(notIn.usesRowValueConstructor());
+        assertEquals(List.of("id", "code"), notIn.propNames());
+        assertEquals(List.of(List.of(1, "X"), List.of(2, "Y"), List.of(3, "Z"), List.of(4, "W")), notIn.values());
+        assertEquals(List.of(1, "X", 2, "Y", 3, "Z", 4, "W"), notIn.parameters());
+        assertEquals("(id, code) NOT IN ((1, 'X'), (2, 'Y'), (3, 'Z'), (4, 'W'))", notIn.toSql(NamingPolicy.NO_CHANGE));
     }
 
     @Test
@@ -455,6 +389,126 @@ public class NotInTest extends TestBase {
         assertTrue(notIn.values().contains(true));
     }
 
+    @Test
+    void testHashCode() {
+        List<String> values1 = Arrays.asList("a", "b", "c");
+        List<String> values2 = Arrays.asList("a", "b", "c");
+        List<String> values3 = Arrays.asList("x", "y", "z");
+
+        NotIn notIn1 = Filters.notIn("type", values1);
+        NotIn notIn2 = Filters.notIn("type", values2);
+        NotIn notIn3 = Filters.notIn("type", values3);
+        NotIn notIn4 = Filters.notIn("category", values1);
+
+        assertEquals(notIn1.hashCode(), notIn2.hashCode());
+        assertNotEquals(notIn1.hashCode(), notIn3.hashCode());
+        assertNotEquals(notIn1.hashCode(), notIn4.hashCode());
+    }
+
+    @Test
+    void testHashCode_Different() {
+        NotIn c1 = new NotIn("status", Arrays.asList("deleted"));
+        NotIn c2 = new NotIn("status", Arrays.asList("archived"));
+
+        assertNotEquals(c1.hashCode(), c2.hashCode());
+    }
+
+    @Test
+    void testHashCode_Equal() {
+        NotIn c1 = new NotIn("status", Arrays.asList("deleted"));
+        NotIn c2 = new NotIn("status", Arrays.asList("deleted"));
+
+        assertEquals(c1.hashCode(), c2.hashCode());
+    }
+
+    @Test
+    void testEquals() {
+        List<String> values1 = Arrays.asList("a", "b", "c");
+        List<String> values2 = Arrays.asList("a", "b", "c");
+        List<String> values3 = Arrays.asList("x", "y", "z");
+
+        NotIn notIn1 = Filters.notIn("type", values1);
+        NotIn notIn2 = Filters.notIn("type", values2);
+        NotIn notIn3 = Filters.notIn("type", values3);
+        NotIn notIn4 = Filters.notIn("category", values1);
+
+        assertTrue(notIn1.equals(notIn1));
+        assertTrue(notIn1.equals(notIn2));
+        assertFalse(notIn1.equals(notIn3));
+        assertFalse(notIn1.equals(notIn4));
+        assertFalse(notIn1.equals(null));
+        assertFalse(notIn1.equals("not a NotIn"));
+    }
+
+    @Test
+    void testEquals_DifferentPropName() {
+        NotIn c1 = new NotIn("status", Arrays.asList("deleted"));
+        NotIn c2 = new NotIn("state", Arrays.asList("deleted"));
+
+        assertNotEquals(c1, c2);
+    }
+
+    @Test
+    void testEquals_DifferentType() {
+        NotIn condition = new NotIn("status", Arrays.asList("deleted"));
+        String other = "not a NotIn";
+        assertNotEquals(condition, other);
+    }
+
+    @Test
+    void testEquals_DifferentValues() {
+        NotIn c1 = new NotIn("status", Arrays.asList("deleted"));
+        NotIn c2 = new NotIn("status", Arrays.asList("archived"));
+
+        assertNotEquals(c1, c2);
+    }
+
+    @Test
+    void testEquals_EqualObjects() {
+        NotIn c1 = new NotIn("status", Arrays.asList("deleted", "archived"));
+        NotIn c2 = new NotIn("status", Arrays.asList("deleted", "archived"));
+
+        assertEquals(c1, c2);
+    }
+
+    @Test
+    void testEquals_Null() {
+        NotIn condition = new NotIn("status", Arrays.asList("deleted"));
+        assertNotEquals(null, condition);
+    }
+
+    @Test
+    void testEquals_SameObject() {
+        NotIn condition = new NotIn("status", Arrays.asList("deleted"));
+        assertEquals(condition, condition);
+    }
+
+    @Test
+    void testNot() {
+        NotIn condition = new NotIn("status", Arrays.asList("deleted", "archived"));
+        Not result = condition.not();
+        assertNotNull(result);
+        assertEquals(Operator.NOT, result.operator());
+    }
+
+    @Test
+    void testAnd() {
+        NotIn cond1 = new NotIn("status", Arrays.asList("deleted", "archived"));
+        NotIn cond2 = new NotIn("type", Arrays.asList("test", "demo"));
+        And result = cond1.and(cond2);
+        assertNotNull(result);
+        assertEquals(Integer.valueOf(2), result.conditions().size());
+    }
+
+    @Test
+    void testOr() {
+        NotIn cond1 = new NotIn("status", Arrays.asList("deleted"));
+        NotIn cond2 = new NotIn("status", Arrays.asList("archived"));
+        Or result = cond1.or(cond2);
+        assertNotNull(result);
+        assertEquals(Integer.valueOf(2), result.conditions().size());
+    }
+
     public static class AlphaBean {
         private int id;
         private String code;
@@ -540,60 +594,5 @@ public class NotInTest extends TestBase {
         public void setCode(final String code) {
             this.code = code;
         }
-    }
-
-    @Test
-    void testMultiColumnNotInWithHeterogeneousBeanRows() {
-        final List<Object> rows = List.of(new AlphaBean(1, "X"), new BetaBean(2, "Y"), new AlphaBean(3, "Z"), new GammaBean(4, "W"));
-
-        final NotIn notIn = new NotIn(List.of("id", "code"), rows);
-
-        assertTrue(notIn.usesRowValueConstructor());
-        assertEquals(List.of("id", "code"), notIn.propNames());
-        assertEquals(List.of(List.of(1, "X"), List.of(2, "Y"), List.of(3, "Z"), List.of(4, "W")), notIn.values());
-        assertEquals(List.of(1, "X", 2, "Y", 3, "Z", 4, "W"), notIn.parameters());
-        assertEquals("(id, code) NOT IN ((1, 'X'), (2, 'Y'), (3, 'Z'), (4, 'W'))", notIn.toSql(NamingPolicy.NO_CHANGE));
-    }
-
-    @Test
-    void testPlainScalarListConstructorValidationAndSnapshot() {
-        final List<Object> callerList = new ArrayList<>(List.of("deleted", "archived"));
-        final NotIn notIn = new NotIn("userId", callerList);
-
-        // Mutating the caller's list afterwards must not affect the constructed NotIn condition.
-        callerList.set(0, "mutated");
-        callerList.clear();
-
-        assertEquals("userId", notIn.propName());
-        assertEquals(List.of("userId"), notIn.propNames());
-        assertEquals(Operator.NOT_IN, notIn.operator());
-        assertFalse(notIn.usesRowValueConstructor());
-        assertEquals(List.of("deleted", "archived"), notIn.values());
-        assertSame(notIn.values(), notIn.parameters());
-        assertSame(notIn.parameters(), notIn.parameters());
-        assertEquals("userId NOT IN ('deleted', 'archived')", notIn.toSql(NamingPolicy.NO_CHANGE));
-        assertEquals("user_id NOT IN ('deleted', 'archived')", notIn.toSql(NamingPolicy.SNAKE_CASE));
-
-        final NotIn equivalent = new NotIn("userId", List.of("deleted", "archived"));
-        assertEquals(equivalent, notIn);
-        assertEquals(equivalent.hashCode(), notIn.hashCode());
-
-        assertThrows(IllegalArgumentException.class, () -> new NotIn("userId", Arrays.asList(1, null)));
-        assertThrows(IllegalArgumentException.class, () -> new NotIn("userId", List.of(Filters.eq("x", 1))));
-        assertThrows(IllegalArgumentException.class, () -> new NotIn("userId", (Collection<?>) null));
-        assertThrows(IllegalArgumentException.class, () -> new NotIn("userId", List.of()));
-        assertThrows(IllegalArgumentException.class, () -> new NotIn("userId", Collections.emptyList()));
-        assertThrows(IllegalArgumentException.class, () -> new NotIn((String) null, List.of(1)));
-        assertThrows(IllegalArgumentException.class, () -> new NotIn("   ", List.of(1)));
-        assertThrows(IllegalArgumentException.class, () -> new NotIn("/* c */", List.of(1)));
-    }
-
-    @Test
-    void testRowValuePrimitiveArrayRows() {
-        final NotIn longs = new NotIn(List.of("a", "b"), List.of(new long[] { 1L, 2L }, new long[] { 3L, 4L }));
-        assertEquals("(a, b) NOT IN ((1, 2), (3, 4))", longs.toSql(NamingPolicy.NO_CHANGE));
-        assertEquals(List.of(1L, 2L, 3L, 4L), longs.parameters());
-        assertThrows(IllegalArgumentException.class, () -> new NotIn(List.of("a", "b"), List.of(new long[] { 1L })));
-        assertThrows(IllegalArgumentException.class, () -> new NotIn(List.of("a", "b"), List.of(new long[0])));
     }
 }

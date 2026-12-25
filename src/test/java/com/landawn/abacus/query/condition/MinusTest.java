@@ -38,6 +38,124 @@ public class MinusTest extends TestBase {
     }
 
     @Test
+    void testGetCondition() {
+        SubQuery subQuery = Filters.subQuery("SELECT DISTINCT customer_id FROM orders");
+        Minus minus = new Minus(subQuery);
+        SubQuery retrieved = (SubQuery) minus.condition();
+        assertNotNull(retrieved);
+        assertEquals(subQuery, retrieved);
+    }
+
+    @Test
+    void testSubQueryAccessor() {
+        SubQuery subQuery = Filters.subQuery("SELECT id FROM table1");
+        Minus minus = new Minus(subQuery);
+        assertSame(subQuery, minus.subQuery());
+    }
+
+    @Test
+    void testSubQueryAccessor_DefaultConstructor_ReturnsNull() {
+        // Uninitialized (Kryo) instance: subQuery() must return null without a ClassCastException.
+        Minus minus = new Minus();
+        assertNull(minus.subQuery());
+    }
+
+    @Test
+    void testParameters() {
+        SubQuery subQuery = Filters.subQuery("sales", List.of("product_id"), new Equal("region", "WEST"));
+        Minus minus = new Minus(subQuery);
+        List<Object> params = minus.parameters();
+        assertEquals(1, params.size());
+        assertEquals("WEST", params.get(0));
+    }
+
+    @Test
+    void testParametersWithRawSqlSubQuery() {
+        SubQuery subQuery = Filters.subQuery("SELECT id FROM archived_records");
+        Minus minus = Filters.minus(subQuery);
+
+        assertTrue(minus.parameters().isEmpty());
+    }
+
+    @Test
+    void testOracleStyle() {
+        SubQuery customersWithOrders = Filters.subQuery("SELECT DISTINCT customer_id FROM orders");
+        Minus minus = new Minus(customersWithOrders);
+        assertNotNull(minus);
+        assertEquals(Operator.MINUS, minus.operator());
+    }
+
+    @Test
+    void testInventoryProductsWithoutSales() {
+        // Find products that are in inventory but have never been sold
+        SubQuery soldProducts = Filters.subQuery("SELECT DISTINCT product_id FROM sales");
+        Minus minus = Filters.minus(soldProducts);
+
+        // This would be used with: SELECT product_id FROM inventory MINUS ...
+        assertEquals(Operator.MINUS, minus.operator());
+        assertEquals(soldProducts, minus.condition());
+    }
+
+    @Test
+    void testToString() {
+        SubQuery subQuery = Filters.subQuery("SELECT product_id FROM inventory");
+        Minus minus = new Minus(subQuery);
+        String result = minus.toSql(NamingPolicy.NO_CHANGE);
+        assertTrue(result.contains("MINUS"));
+    }
+
+    @Test
+    void testToString_NoArgs() {
+        SubQuery subQuery = Filters.subQuery("SELECT product_id FROM inventory");
+        Minus minus = new Minus(subQuery);
+        String result = minus.toString();
+        assertTrue(result.contains("MINUS"));
+    }
+
+    @Test
+    void testFindUnassignedEmployees() {
+        SubQuery assignedEmployees = Filters.subQuery("project_assignments", List.of("employee_id"), new Equal("status", "ACTIVE"));
+        Minus minus = new Minus(assignedEmployees);
+        assertEquals(1, minus.parameters().size());
+    }
+
+    @Test
+    void testFindUnsoldProducts() {
+        SubQuery soldProducts = Filters.subQuery("SELECT product_id FROM sales");
+        Minus minus = new Minus(soldProducts);
+        assertEquals(Operator.MINUS, minus.operator());
+    }
+
+    @Test
+    void testWithComplexSubQuery() {
+        SubQuery subQuery = Filters.subQuery("orders", Arrays.asList("customer_id"),
+                Filters.and(Filters.eq("status", "cancelled"), Filters.gt("date", "2023-01-01")));
+        Minus minus = Filters.minus(subQuery);
+
+        assertEquals(subQuery, minus.condition());
+        assertEquals(2, minus.parameters().size());
+    }
+
+    @Test
+    void testWithParameterizedSubQuery() {
+        // Find customers who haven't ordered in the last year
+        SubQuery recentCustomers = Filters.subQuery("orders", Arrays.asList("customer_id"), Filters.gt("order_date", "2023-01-01"));
+        Minus minus = Filters.minus(recentCustomers);
+
+        assertEquals(1, minus.parameters().size());
+        assertEquals("2023-01-01", minus.parameters().get(0));
+    }
+
+    @Test
+    void testHashCode() {
+        SubQuery subQuery1 = Filters.subQuery("SELECT id FROM table1");
+        SubQuery subQuery2 = Filters.subQuery("SELECT id FROM table1");
+        Minus minus1 = new Minus(subQuery1);
+        Minus minus2 = new Minus(subQuery2);
+        assertEquals(minus1.hashCode(), minus2.hashCode());
+    }
+
+    @Test
     void testEquals() {
         SubQuery subQuery1 = Filters.subQuery("SELECT id FROM test");
         SubQuery subQuery2 = Filters.subQuery("SELECT id FROM test");
@@ -92,123 +210,5 @@ public class MinusTest extends TestBase {
         SubQuery subQuery = Filters.subQuery("SELECT id FROM table1");
         Minus minus = new Minus(subQuery);
         assertEquals(minus, minus);
-    }
-
-    @Test
-    void testFindUnassignedEmployees() {
-        SubQuery assignedEmployees = Filters.subQuery("project_assignments", List.of("employee_id"), new Equal("status", "ACTIVE"));
-        Minus minus = new Minus(assignedEmployees);
-        assertEquals(1, minus.parameters().size());
-    }
-
-    @Test
-    void testFindUnsoldProducts() {
-        SubQuery soldProducts = Filters.subQuery("SELECT product_id FROM sales");
-        Minus minus = new Minus(soldProducts);
-        assertEquals(Operator.MINUS, minus.operator());
-    }
-
-    @Test
-    void testGetCondition() {
-        SubQuery subQuery = Filters.subQuery("SELECT DISTINCT customer_id FROM orders");
-        Minus minus = new Minus(subQuery);
-        SubQuery retrieved = (SubQuery) minus.condition();
-        assertNotNull(retrieved);
-        assertEquals(subQuery, retrieved);
-    }
-
-    @Test
-    void testHashCode() {
-        SubQuery subQuery1 = Filters.subQuery("SELECT id FROM table1");
-        SubQuery subQuery2 = Filters.subQuery("SELECT id FROM table1");
-        Minus minus1 = new Minus(subQuery1);
-        Minus minus2 = new Minus(subQuery2);
-        assertEquals(minus1.hashCode(), minus2.hashCode());
-    }
-
-    @Test
-    void testOracleStyle() {
-        SubQuery customersWithOrders = Filters.subQuery("SELECT DISTINCT customer_id FROM orders");
-        Minus minus = new Minus(customersWithOrders);
-        assertNotNull(minus);
-        assertEquals(Operator.MINUS, minus.operator());
-    }
-
-    @Test
-    void testParameters() {
-        SubQuery subQuery = Filters.subQuery("sales", List.of("product_id"), new Equal("region", "WEST"));
-        Minus minus = new Minus(subQuery);
-        List<Object> params = minus.parameters();
-        assertEquals(1, params.size());
-        assertEquals("WEST", params.get(0));
-    }
-
-    @Test
-    void testParametersWithRawSqlSubQuery() {
-        SubQuery subQuery = Filters.subQuery("SELECT id FROM archived_records");
-        Minus minus = Filters.minus(subQuery);
-
-        assertTrue(minus.parameters().isEmpty());
-    }
-
-    @Test
-    void testPracticalExample() {
-        // Find products that are in inventory but have never been sold
-        SubQuery soldProducts = Filters.subQuery("SELECT DISTINCT product_id FROM sales");
-        Minus minus = Filters.minus(soldProducts);
-
-        // This would be used with: SELECT product_id FROM inventory MINUS ...
-        assertEquals(Operator.MINUS, minus.operator());
-        assertEquals(soldProducts, minus.condition());
-    }
-
-    @Test
-    void testSubQueryAccessor() {
-        SubQuery subQuery = Filters.subQuery("SELECT id FROM table1");
-        Minus minus = new Minus(subQuery);
-        assertSame(subQuery, minus.subQuery());
-    }
-
-    @Test
-    void testSubQueryAccessor_DefaultConstructor_ReturnsNull() {
-        // Uninitialized (Kryo) instance: subQuery() must return null without a ClassCastException.
-        Minus minus = new Minus();
-        assertNull(minus.subQuery());
-    }
-
-    @Test
-    void testToString() {
-        SubQuery subQuery = Filters.subQuery("SELECT product_id FROM inventory");
-        Minus minus = new Minus(subQuery);
-        String result = minus.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(result.contains("MINUS"));
-    }
-
-    @Test
-    void testToString_NoArgs() {
-        SubQuery subQuery = Filters.subQuery("SELECT product_id FROM inventory");
-        Minus minus = new Minus(subQuery);
-        String result = minus.toString();
-        assertTrue(result.contains("MINUS"));
-    }
-
-    @Test
-    void testWithComplexSubQuery() {
-        SubQuery subQuery = Filters.subQuery("orders", Arrays.asList("customer_id"),
-                Filters.and(Filters.eq("status", "cancelled"), Filters.gt("date", "2023-01-01")));
-        Minus minus = Filters.minus(subQuery);
-
-        assertEquals(subQuery, minus.condition());
-        assertEquals(2, minus.parameters().size());
-    }
-
-    @Test
-    void testWithParameterizedSubQuery() {
-        // Find customers who haven't ordered in the last year
-        SubQuery recentCustomers = Filters.subQuery("orders", Arrays.asList("customer_id"), Filters.gt("order_date", "2023-01-01"));
-        Minus minus = Filters.minus(recentCustomers);
-
-        assertEquals(1, minus.parameters().size());
-        assertEquals("2023-01-01", minus.parameters().get(0));
     }
 }

@@ -569,7 +569,8 @@ public final class SqlParser {
             nonAsciiCaseInsensitiveSeparators = source.nonAsciiCaseInsensitiveSeparators;
             whitespaceSeparatorParts = source.whitespaceSeparatorParts;
             this.semicolonlessBatches = semicolonlessBatches;
-            hashCode = 31 * separators.hashCode() + Boolean.hashCode(semicolonlessBatches);
+            // The shared separator set is immutable. Only the Boolean term of the hash changes.
+            hashCode = source.hashCode - Boolean.hashCode(source.semicolonlessBatches) + Boolean.hashCode(semicolonlessBatches);
         }
 
         private TokenizerConfig(final Set<String> configuredSeparators, final boolean semicolonlessBatches) {
@@ -2705,11 +2706,13 @@ public final class SqlParser {
     /** Compares source ranges without allocating the tokens preceding a match. */
     private static int findToken(final String sql, final String token, final int fromIndex, final boolean caseSensitive, final TokenizerConfig tokenizerConfig,
             HashScanMemo memo) {
+        // Multi-character separators (including whitespace) must still be matched as a unit.
+        final WhitespaceMode whitespace = token.length() == 1 && isTokenWhitespace(token.charAt(0)) ? WhitespaceMode.EMIT : WhitespaceMode.SKIP_SINGLE;
         for (int index = 0; index < sql.length();) {
-            long bounds = nextSearchTokenBounds(sql, index, tokenizerConfig, memo, WhitespaceMode.EMIT);
+            long bounds = nextSearchTokenBounds(sql, index, tokenizerConfig, memo, whitespace);
             if (bounds < 0) {
                 memo = new HashScanMemo(sql);
-                bounds = resumeSearchTokenBounds(sql, bounds, tokenizerConfig, memo, WhitespaceMode.EMIT);
+                bounds = resumeSearchTokenBounds(sql, bounds, tokenizerConfig, memo, whitespace);
             }
             final int start = (int) (bounds >>> 32);
             final int end = (int) bounds;
@@ -3045,9 +3048,19 @@ public final class SqlParser {
         int start = tokenStart;
         for (int index = Math.max(0, fromIndex); index < len; index++) {
             final char ch = sql.charAt(index);
-            if (ch < 128 ? tokenizerConfig.asciiCharacterKinds[ch] == 0 : !tokenizerConfig.hasNonAsciiSeparators) {
+            final int kind = ch < 128 ? tokenizerConfig.asciiCharacterKinds[ch] : tokenizerConfig.hasNonAsciiSeparators ? TokenizerConfig.SPECIAL_START : 0;
+            if (kind == 0) {
                 if (start < 0) {
                     start = index;
+                }
+                continue;
+            }
+            if (kind == TokenizerConfig.SINGLE_SEPARATOR) {
+                if (start >= 0) {
+                    return tokenBounds(start, index);
+                }
+                if (whitespace == WhitespaceMode.EMIT || !isTokenWhitespace(ch)) {
+                    return tokenBounds(index, index + 1);
                 }
                 continue;
             }

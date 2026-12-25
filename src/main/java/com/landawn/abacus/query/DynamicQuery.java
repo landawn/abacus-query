@@ -136,11 +136,12 @@ public final class DynamicQuery {
      *
      * @param values the SQL fragments to copy and validate
      * @param argName the argument name used in exception messages
+     * @param elementName the diagnostic label for an individual element
      * @return a snapshot of {@code values} preserving iteration order
      * @throws IllegalArgumentException if any captured element is not a string, is null, empty or blank,
      *         or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
      */
-    private static String[] copyAndCheckSqlFragments(final Collection<String> values, final String argName) {
+    private static String[] copyAndCheckSqlFragments(final Collection<String> values, final String argName, final String elementName) {
         // The collection may grow or shrink immediately after toArray(). Only the
         // captured elements determine whether there is anything to append.
         final String[] copy = QueryUtil.snapshotStrings(values, argName);
@@ -148,7 +149,6 @@ public final class DynamicQuery {
             return N.EMPTY_STRING_ARRAY;
         }
 
-        final String elementName = "Element in " + argName;
         for (final String value : copy) {
             AbstractQueryBuilder.checkSqlFragmentNotBlank(value, elementName);
         }
@@ -160,12 +160,12 @@ public final class DynamicQuery {
     }
 
     /**
-     * Snapshots {@code values} into an alternating {@code [key0, val0, key1, val1, ...]} array and validates each key and
+     * Snapshots {@code values} into an alternating {@code [key0, val0, key1, val1, ...]} list and validates each key and
      * value. A null or empty snapshot contributes no pairs.
      */
-    private static String[] copyAndCheckColumnAliases(final Map<String, String> values) {
+    private static List<String> copyAndCheckColumnAliases(final Map<String, String> values) {
         if (values == null) {
-            return N.EMPTY_STRING_ARRAY;
+            return List.of();
         }
 
         // Snapshot through entrySet() once so AbstractMap subclasses that inherit size() from entrySet()
@@ -192,7 +192,7 @@ public final class DynamicQuery {
             AbstractQueryBuilder.checkNoUnterminatedBlockComment("Value in columnAliases", pairs.get(i + 1));
         }
 
-        return pairs.toArray(N.EMPTY_STRING_ARRAY);
+        return pairs;
     }
 
     /**
@@ -1000,7 +1000,7 @@ public final class DynamicQuery {
      * open, which a later fragment could close (see {@link #appendFragment(StringBuilder, FragmentState, String)}).
      * Starts closed: an empty buffer is outside every region.
      */
-    static final class FragmentState {
+    static class FragmentState {
         boolean mayEndInsideOpenRegion;
 
         /**
@@ -1009,11 +1009,11 @@ public final class DynamicQuery {
          */
         int nextOpenRegionRescan;
 
-        private boolean trackBoundaries;
-        private boolean mayHaveOpenBlock;
-        private boolean mayHaveOpenMyBatisMarker;
-        private boolean mayHaveMyBatisMarker;
-        private boolean spansFragments;
+        boolean trackBoundaries;
+        boolean mayHaveOpenBlock;
+        boolean mayHaveOpenMyBatisMarker;
+        boolean mayHaveMyBatisMarker;
+        boolean spansFragments;
         private byte previousQuotedMarker;
         // The next whole-buffer line-comment check of an open state waits for a buffer of 1 << commentScanShift
         // characters (0: the next one is due); see EXACT_COMMENT_SCAN_LENGTH.
@@ -1024,7 +1024,7 @@ public final class DynamicQuery {
         private int[] boundaries;
         private int boundaryCount;
 
-        boolean mayContinueIntoNextClause() {
+        final boolean mayContinueIntoNextClause() {
             return mayEndInsideOpenRegion || recheckAtMerge;
         }
 
@@ -1037,6 +1037,11 @@ public final class DynamicQuery {
                 commentScanShift = nextCommentScanShift(length);
             }
             return true;
+        }
+
+        void clearBoundaries() {
+            boundaries = null;
+            boundaryCount = 0;
         }
 
         void recordBoundary(final int end) {
@@ -1111,28 +1116,26 @@ public final class DynamicQuery {
      * Appends each alternating {@code [key, value]} pair as {@code key + separator + value}, entries separated
      * by {@code ", "}, each fragment through {@link #appendFragment(StringBuilder, FragmentState, String)}.
      */
-    private static void appendFragmentPairs(final StringBuilder sb, final FragmentState state, final String[] fragmentPairs, final String separator) {
-        final int sepLen = separator.length();
-        long required = sb.length();
-        int pairCount = 0;
-        for (int i = 0; i < fragmentPairs.length; i += 2) {
-            if (pairCount > 0) {
-                required += 2L;
+    private static void appendFragmentPairs(final StringBuilder sb, final FragmentState state, final List<String> fragmentPairs, final String separator) {
+        final int size = fragmentPairs.size();
+        if (size > 2) {
+            final int pairCount = size / 2;
+            long required = sb.length() + (pairCount - 1) * 2L + (long) pairCount * separator.length();
+            for (int i = 0; i < size; i++) {
+                required += fragmentPairs.get(i).length();
             }
-            required += (long) fragmentPairs[i].length() + sepLen + fragmentPairs[i + 1].length();
-            pairCount++;
-        }
-        if (pairCount > 1 && required > sb.capacity() && required <= Integer.MAX_VALUE) {
-            sb.ensureCapacity((int) required);
+            if (required > sb.capacity() && required <= Integer.MAX_VALUE) {
+                sb.ensureCapacity((int) required);
+            }
         }
 
-        for (int i = 0; i < fragmentPairs.length; i += 2) {
+        for (int i = 0; i < size; i += 2) {
             if (i > 0) {
                 sb.append(", ");
             }
 
-            appendFragment(sb, state, fragmentPairs[i]).append(separator);
-            appendFragment(sb, state, fragmentPairs[i + 1]);
+            appendFragment(sb, state, fragmentPairs.get(i)).append(separator);
+            appendFragment(sb, state, fragmentPairs.get(i + 1));
         }
     }
 
@@ -1907,13 +1910,13 @@ public final class DynamicQuery {
             }
             if (clause.sb == merged) {
                 // The first clause already occupies the target. Its final quote state still affects the next clause.
-                return clause.fragmentState.mayContinueIntoNextClause();
+                return clause.mayContinueIntoNextClause();
             }
             if (!merged.isEmpty()) {
                 merged.append(' ');
             }
 
-            final FragmentState state = clause.fragmentState;
+            final FragmentState state = clause;
             if (!mayBeOpen) {
                 merged.append(clause.sb);
                 return state.mayContinueIntoNextClause();
@@ -2070,8 +2073,8 @@ public final class DynamicQuery {
             long length = 0;
 
             if (parts != null) {
-                for (final String part : parts) {
-                    length += part.length() + 1; // the part and a separating space or terminating line feed
+                for (int i = 0, size = parts.size(); i < size; i++) {
+                    length += parts.get(i).length() + 1L; // the part and a separating space or terminating line feed
                 }
             }
 
@@ -2205,7 +2208,7 @@ public final class DynamicQuery {
                 }
 
                 final StringBuilder target = first == null ? borrowedMergeBuffer : first.sb;
-                boolean open = selectClause != null && selectClause.fragmentState.mayContinueIntoNextClause();
+                boolean open = selectClause != null && selectClause.mayContinueIntoNextClause();
 
                 reserveBuildCapacity(target);
 
@@ -2295,14 +2298,12 @@ public final class DynamicQuery {
     /**
      * Base class for the typed clause builders ({@link SelectClause}, {@link FromClause},
      * {@link WhereClause}, {@link GroupByClause}, {@link HavingClause}, and {@link OrderByClause}).
-     * Holds the shared clause buffer until the owning {@link Builder#build()} completes.
+     * Holds the shared clause buffer until the owning {@link Builder#build()} completes. Each clause
+     * stores its lexical state directly to avoid allocating a second object for every clause.
      */
-    static abstract class ClauseBuilder {
+    static abstract class ClauseBuilder extends FragmentState {
         /** The buffer holding this clause's SQL fragments; released (cleared to {@code null}) by {@link #close()}. */
         StringBuilder sb;
-
-        /** Lexical state of {@link #sb} across appended fragments. */
-        final FragmentState fragmentState = new FragmentState();
 
         /**
          * Creates a new clause builder wrapping the given buffer.
@@ -2311,7 +2312,7 @@ public final class DynamicQuery {
          */
         ClauseBuilder(final StringBuilder sb) {
             this.sb = sb;
-            fragmentState.trackBoundaries = !(this instanceof SelectClause);
+            trackBoundaries = !(this instanceof SelectClause);
         }
 
         /**
@@ -2326,9 +2327,9 @@ public final class DynamicQuery {
             }
         }
 
-        final String[] snapshotFragments(final Collection<String> values, final String argName) {
+        final String[] snapshotFragments(final Collection<String> values, final String argName, final String elementName) {
             assertNotClosed();
-            final String[] snapshot = copyAndCheckSqlFragments(values, argName);
+            final String[] snapshot = copyAndCheckSqlFragments(values, argName, elementName);
             // An input collection can call build() from toArray() or iterator() and release this buffer.
             assertNotClosed();
             return snapshot;
@@ -2338,7 +2339,7 @@ public final class DynamicQuery {
             assertNotClosed();
             checkSqlFragment(value, argName);
             startClauseFragment(sb, keyword, separator);
-            appendFragment(sb, fragmentState, value);
+            appendFragment(sb, this, value);
         }
 
         final void appendConditional(final String keyword, final String separator, final boolean b, final String textToAppend, final String argName) {
@@ -2346,7 +2347,7 @@ public final class DynamicQuery {
             if (b) {
                 checkSqlFragment(textToAppend, argName);
                 startClauseFragment(sb, keyword, separator);
-                appendFragment(sb, fragmentState, textToAppend);
+                appendFragment(sb, this, textToAppend);
             }
         }
 
@@ -2355,27 +2356,27 @@ public final class DynamicQuery {
             assertNotClosed();
             checkSqlFragments(whenTrue, trueArgName, whenFalse, falseArgName);
             startClauseFragment(sb, keyword, separator);
-            appendFragment(sb, fragmentState, b ? whenTrue : whenFalse);
+            appendFragment(sb, this, b ? whenTrue : whenFalse);
         }
 
-        final void appendCollection(final String keyword, final String separator, final Collection<String> values, final String argName) {
-            final String[] snapshot = snapshotFragments(values, argName);
+        final void appendColumns(final String keyword, final Collection<String> values) {
+            final String[] snapshot = snapshotFragments(values, "columns", "Element in columns");
             if (snapshot.length == 0) {
                 return;
             }
-            startClauseFragment(sb, keyword, separator);
-            appendFragments(sb, fragmentState, snapshot);
+            startClauseFragment(sb, keyword, ", ");
+            appendFragments(sb, this, snapshot);
         }
 
         final void appendPlaceholderSequence(final String clauseName, final int placeholderCount) {
             checkPlaceholderRequest(clauseName, placeholderCount);
             if (placeholderCount > 0) {
-                if (fragmentState.mayEndInsideOpenRegion && fragmentState.mayHaveOpenBlock || fragmentState.mayHaveOpenMyBatisMarker
-                        || (fragmentState.spansFragments || fragmentState.mayEndInsideOpenRegion) && fragmentState.mayHaveMyBatisMarker) {
+                if (mayEndInsideOpenRegion && mayHaveOpenBlock || mayHaveOpenMyBatisMarker
+                        || (spansFragments || mayEndInsideOpenRegion) && mayHaveMyBatisMarker) {
                     AbstractQueryBuilder.checkNoUnterminatedBlockComment("SQL before placeholders", sb.toString());
                 }
                 sb.ensureCapacity(QueryUtil.checkPlaceholderLength(placeholderCount, sb.length()));
-                fragmentState.recordPlaceholders(sb.length());
+                recordPlaceholders(sb.length());
                 QueryUtil.appendPlaceholders(sb, placeholderCount);
             }
         }
@@ -2394,16 +2395,16 @@ public final class DynamicQuery {
                 // exposing an unterminated block comment. Check before appending anything, even if postfix closes it.
                 final char before = sb.charAt(sb.length() - 1);
                 final boolean prefixHasBlockOpener = !QueryUtil.hasIndependentBlockClosers(prefix, prefix.indexOf("/*"));
-                final boolean hasAnyBlockOpener = fragmentState.mayHaveOpenBlock || prefixHasBlockOpener;
+                final boolean hasAnyBlockOpener = mayHaveOpenBlock || prefixHasBlockOpener;
                 final boolean joinedOpener = before == '/' && prefix.startsWith("*")
                         || hasAnyBlockOpener && (before == '-' && prefix.startsWith("-") || before == '/' && prefix.startsWith("/"));
-                final boolean exposedOpener = fragmentState.mayEndInsideOpenRegion && hasAnyBlockOpener
+                final boolean exposedOpener = mayEndInsideOpenRegion && hasAnyBlockOpener
                         || prefixHasBlockOpener && mayContinuePrecedingToken(sb, sb.length(), prefix);
                 // Also detect cross-fragment MyBatis #{...} markers (including markers completed in earlier fragments,
                 // context-dependent markers after an open bracket/dollar quote, or escaped '\#{' / split '#{' across prefix).
-                final boolean completesMyBatisMarker = fragmentState.mayHaveOpenMyBatisMarker || before == '\\' && prefix.startsWith("#{")
-                        || before == '#' && prefix.startsWith("{") || (fragmentState.spansFragments || fragmentState.mayEndInsideOpenRegion)
-                                && (fragmentState.mayHaveMyBatisMarker || prefix.contains("#{"));
+                final boolean completesMyBatisMarker = mayHaveOpenMyBatisMarker || before == '\\' && prefix.startsWith("#{")
+                        || before == '#' && prefix.startsWith("{")
+                        || (spansFragments || mayEndInsideOpenRegion) && (mayHaveMyBatisMarker || prefix.contains("#{"));
                 if (joinedOpener || exposedOpener || completesMyBatisMarker) {
                     final String joined = sb.toString() + prefix;
 
@@ -2421,10 +2422,10 @@ public final class DynamicQuery {
                 // Reserve a possible line feed after each fragment that could end in a line comment.
                 final long surroundingLength = sb.length() + framedLength(prefix) + framedLength(postfix);
                 sb.ensureCapacity(QueryUtil.checkPlaceholderLength(placeholderCount, surroundingLength));
-                appendFragment(sb, fragmentState, prefix);
-                fragmentState.recordPlaceholders(sb.length());
+                appendFragment(sb, this, prefix);
+                recordPlaceholders(sb.length());
                 QueryUtil.appendPlaceholders(sb, placeholderCount);
-                appendFragment(sb, fragmentState, postfix);
+                appendFragment(sb, this, postfix);
             }
         }
 
@@ -2458,8 +2459,7 @@ public final class DynamicQuery {
         final void close() {
             // Retained clause handles must not pin the buffer or the offsets of a large projection after build().
             sb = null;
-            fragmentState.boundaries = null;
-            fragmentState.boundaryCount = 0;
+            clearBoundaries();
         }
     }
 
@@ -2538,8 +2538,8 @@ public final class DynamicQuery {
 
             startClauseFragment(sb, "SELECT ", ", ");
 
-            appendFragment(sb, fragmentState, column).append(" AS ");
-            appendFragment(sb, fragmentState, alias);
+            appendFragment(sb, this, column).append(" AS ");
+            appendFragment(sb, this, alias);
 
             return this;
         }
@@ -2563,7 +2563,7 @@ public final class DynamicQuery {
          *                                  or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public SelectClause append(final Collection<String> columns) {
-            appendCollection("SELECT ", ", ", columns, "columns");
+            appendColumns("SELECT ", columns);
 
             return this;
         }
@@ -2594,15 +2594,15 @@ public final class DynamicQuery {
          */
         public SelectClause append(final Map<String, String> columnAliases) {
             assertNotClosed();
-            final String[] columnAliasesSnapshot = copyAndCheckColumnAliases(columnAliases);
+            final List<String> columnAliasesSnapshot = copyAndCheckColumnAliases(columnAliases);
             assertNotClosed();
-            if (columnAliasesSnapshot.length == 0) {
+            if (columnAliasesSnapshot.isEmpty()) {
                 return this;
             }
 
             startClauseFragment(sb, "SELECT ", ", ");
 
-            appendFragmentPairs(sb, fragmentState, columnAliasesSnapshot, " AS ");
+            appendFragmentPairs(sb, this, columnAliasesSnapshot, " AS ");
 
             return this;
         }
@@ -2765,15 +2765,15 @@ public final class DynamicQuery {
          *                                  or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public FromClause append(final Collection<String> tables) {
-            final String[] tablesSnapshot = snapshotFragments(tables, "tables");
+            final String[] tablesSnapshot = snapshotFragments(tables, "tables", "Element in tables");
             if (tablesSnapshot.length == 0) {
                 return this;
             }
 
             final int mark = sb.length();
-            final long stateSnapshot = fragmentState.snapshot();
+            final long stateSnapshot = snapshot();
             startClauseFragment(sb, "FROM ", ", ");
-            appendFragments(sb, fragmentState, tablesSnapshot);
+            appendFragments(sb, this, tablesSnapshot);
             checkComposedNoUnterminatedBlockComment(mark, stateSnapshot);
 
             return this;
@@ -3071,7 +3071,7 @@ public final class DynamicQuery {
          */
         private FromClause appendParts(final String lead, final String first, final String between, final String second) {
             final int mark = sb.length();
-            final long stateSnapshot = fragmentState.snapshot();
+            final long stateSnapshot = snapshot();
 
             if (lead == null) {
                 startClauseFragment(sb, "FROM ", ", ");
@@ -3079,11 +3079,11 @@ public final class DynamicQuery {
                 sb.append(lead);
             }
 
-            appendFragment(sb, fragmentState, first);
+            appendFragment(sb, this, first);
 
             if (second != null) {
                 sb.append(between);
-                appendFragment(sb, fragmentState, second);
+                appendFragment(sb, this, second);
             }
 
             checkComposedNoUnterminatedBlockComment(mark, stateSnapshot);
@@ -3092,16 +3092,16 @@ public final class DynamicQuery {
         }
 
         /**
-         * Rolls back the buffer to {@code mark} and restores {@link #fragmentState} to {@code stateSnapshot},
+         * Rolls back the buffer to {@code mark} and restores the lexical state to {@code stateSnapshot},
          * rejecting a composed {@code FROM} clause when quote pairing across adjacent fragments exposes a {@code /*}
          * opener that neither fragment left unclosed on its own.
          */
         private void checkComposedNoUnterminatedBlockComment(final int mark, final long stateSnapshot) {
-            final boolean checkBlock = fragmentState.mayHaveOpenBlock && fragmentState.mayEndInsideOpenRegion;
+            final boolean checkBlock = mayHaveOpenBlock && mayEndInsideOpenRegion;
             // Also re-check when an unclosed MyBatis #{ marker is paired with a '}' in the newly appended text,
             // or when an open region (such as '[' or '$tag$') precedes a newly appended #{...} marker.
-            final boolean checkMyBatis = fragmentState.mayHaveOpenMyBatisMarker && sb.indexOf("}", mark) >= 0
-                    || (fragmentState.spansFragments || fragmentState.mayEndInsideOpenRegion) && sb.indexOf("#{", mark) >= 0;
+            final boolean checkMyBatis = mayHaveOpenMyBatisMarker && sb.indexOf("}", mark) >= 0
+                    || (spansFragments || mayEndInsideOpenRegion) && sb.indexOf("#{", mark) >= 0;
             if (checkBlock || checkMyBatis) {
                 final String composed = sb.toString();
 
@@ -3110,7 +3110,7 @@ public final class DynamicQuery {
                     final String message = QueryUtil.hasAmbiguousMyBatisMarker(composed) ? QueryUtil.ambiguousMyBatisMarkerMessage("FROM clause", composed)
                             : "FROM clause must not contain an unterminated block comment";
                     sb.setLength(mark);
-                    fragmentState.rollback(mark, stateSnapshot);
+                    rollback(mark, stateSnapshot);
                     throw new IllegalArgumentException(message);
                 }
             }
@@ -3576,7 +3576,7 @@ public final class DynamicQuery {
          *                                  or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public GroupByClause append(final Collection<String> columns) {
-            appendCollection("GROUP BY ", ", ", columns, "columns");
+            appendColumns("GROUP BY ", columns);
 
             return this;
         }
@@ -4024,7 +4024,7 @@ public final class DynamicQuery {
          *                                  or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public OrderByClause append(final Collection<String> columns) {
-            appendCollection("ORDER BY ", ", ", columns, "columns");
+            appendColumns("ORDER BY ", columns);
 
             return this;
         }

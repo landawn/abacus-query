@@ -10,43 +10,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.util.NamingPolicy;
 
 public class IsInfiniteTest extends TestBase {
-
-    @Test
-    void testAnd() {
-        IsInfinite cond1 = new IsInfinite("val1");
-        IsInfinite cond2 = new IsInfinite("val2");
-        And result = cond1.and(cond2);
-        assertEquals(Integer.valueOf(2), result.conditions().size());
-    }
-
-    @Test
-    void testCommonInfinityScenarios() {
-        // Test common scenarios that might produce infinity
-        IsInfinite divisionByZero = new IsInfinite("division_result");
-        IsInfinite overflow = new IsInfinite("overflow_value");
-        IsInfinite logarithm = new IsInfinite("log_result");
-
-        String result1 = divisionByZero.toString();
-        String result2 = overflow.toString();
-        String result3 = logarithm.toString();
-
-        assertTrue(result1.contains("division_result IS INFINITE"));
-        assertTrue(result2.contains("overflow_value IS INFINITE"));
-        assertTrue(result3.contains("log_result IS INFINITE"));
-    }
-
-    @Test
-    void testComplexPropertyName() {
-        IsInfinite condition = new IsInfinite("calculation.result.value");
-        assertEquals("calculation.result.value", condition.propName());
-        String str = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(str.contains("calculation.result.value"));
-    }
 
     @Test
     void testConstructor() {
@@ -55,14 +26,11 @@ public class IsInfiniteTest extends TestBase {
         assertEquals(Operator.IS, condition.operator());
     }
 
-    @Test
-    void testConstructor_EmptyPropertyName() {
-        assertThrows(IllegalArgumentException.class, () -> new IsInfinite(""));
-    }
-
-    @Test
-    void testConstructor_NullPropertyName() {
-        assertThrows(IllegalArgumentException.class, () -> new IsInfinite(null));
+    @ParameterizedTest(name = "[{index}] invalid property name {0}")
+    @NullSource
+    @ValueSource(strings = { "" })
+    void testConstructorRejectsMissingPropertyName(final String property) {
+        assertThrows(IllegalArgumentException.class, () -> new IsInfinite(property));
     }
 
     @Test
@@ -89,90 +57,9 @@ public class IsInfiniteTest extends TestBase {
     }
 
     @Test
-    void testDivisionByZeroScenario() {
-        // Represents checking if division resulted in infinity
-        IsInfinite condition = new IsInfinite("averagePerUnit");
-        String sql = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(sql.contains("averagePerUnit"));
-        assertTrue(sql.contains("IS INFINITE"));
-    }
-
-    @Test
-    void testEquals() {
-        IsInfinite condition1 = new IsInfinite("field1");
-        IsInfinite condition2 = new IsInfinite("field1");
-        IsInfinite condition3 = new IsInfinite("field2");
-
-        assertEquals(condition1, condition1);
-        assertEquals(condition1, condition2);
-        assertNotEquals(condition1, condition3);
-        assertNotEquals(condition1, null);
-        assertNotEquals(condition1, "string");
-    }
-
-    @Test
-    void testEquals_DifferentClass() {
-        IsInfinite condition = new IsInfinite("field");
-        assertNotEquals(condition, "string");
-    }
-
-    @Test
-    void testEquals_DifferentPropName() {
-        IsInfinite cond1 = new IsInfinite("field1");
-        IsInfinite cond2 = new IsInfinite("field2");
-        assertNotEquals(cond1, cond2);
-    }
-
-    @Test
-    void testEquals_EqualObjects() {
-        IsInfinite cond1 = new IsInfinite("ratio");
-        IsInfinite cond2 = new IsInfinite("ratio");
-        assertEquals(cond1, cond2);
-    }
-
-    @Test
-    void testEquals_Null() {
-        IsInfinite condition = new IsInfinite("field");
-        assertNotEquals(null, condition);
-    }
-
-    @Test
-    void testEquals_SameObject() {
-        IsInfinite condition = new IsInfinite("field");
-        assertEquals(condition, condition);
-    }
-
-    @Test
     void testGetOperator() {
         IsInfinite condition = new IsInfinite("field");
         assertEquals(Operator.IS, condition.operator());
-    }
-
-    @Test
-    void testGetPropName() {
-        IsInfinite condition = new IsInfinite("calculatedRatio");
-        assertEquals("calculatedRatio", condition.propName());
-    }
-
-    @Test
-    void testHashCode() {
-        IsInfinite cond1 = new IsInfinite("value");
-        IsInfinite cond2 = new IsInfinite("value");
-        assertEquals(cond1.hashCode(), cond2.hashCode());
-    }
-
-    @Test
-    void testHashCode_DifferentValues() {
-        IsInfinite cond1 = new IsInfinite("value1");
-        IsInfinite cond2 = new IsInfinite("value2");
-        assertNotEquals(cond1.hashCode(), cond2.hashCode());
-    }
-
-    @Test
-    void testINFINITEConstant() {
-        assertNotNull(IsInfinite.INFINITE);
-        // Verify it's an SqlExpression
-        assertTrue(IsInfinite.INFINITE.toString().contains("INFINITE"));
     }
 
     @Test
@@ -182,6 +69,60 @@ public class IsInfiniteTest extends TestBase {
         assertTrue(condition instanceof Binary);
         assertTrue(condition instanceof AbstractCondition);
         assertTrue(condition instanceof Condition);
+    }
+
+    @Test
+    void testGetPropName() {
+        IsInfinite condition = new IsInfinite("calculatedRatio");
+        assertEquals("calculatedRatio", condition.propName());
+    }
+
+    @Test
+    void testPropValueAs() {
+        IsInfinite condition = new IsInfinite("value");
+        SqlExpression value = condition.propValueAs(SqlExpression.class);
+        assertNotNull(value);
+        assertTrue(value.toString().contains("INFINITE"));
+    }
+
+    @Test
+    void testParameters() {
+        IsInfinite condition = new IsInfinite("divisionResult");
+        List<Object> params = condition.parameters();
+        assertNotNull(params);
+        assertTrue(params.isEmpty());
+    }
+
+    @Test
+    void testCommonInfinityScenarios() {
+        // Test common scenarios that might produce infinity
+        IsInfinite divisionByZero = new IsInfinite("division_result");
+        IsInfinite overflow = new IsInfinite("overflow_value");
+        IsInfinite logarithm = new IsInfinite("log_result");
+
+        String result1 = divisionByZero.toString();
+        String result2 = overflow.toString();
+        String result3 = logarithm.toString();
+
+        assertTrue(result1.contains("division_result IS INFINITE"));
+        assertTrue(result2.contains("overflow_value IS INFINITE"));
+        assertTrue(result3.contains("log_result IS INFINITE"));
+    }
+
+    @Test
+    void testDivisionByZeroScenario() {
+        // Represents checking if division resulted in infinity
+        IsInfinite condition = new IsInfinite("averagePerUnit");
+        String sql = condition.toSql(NamingPolicy.NO_CHANGE);
+        assertTrue(sql.contains("averagePerUnit"));
+        assertTrue(sql.contains("IS INFINITE"));
+    }
+
+    @Test
+    void testINFINITEConstant() {
+        assertNotNull(IsInfinite.INFINITE);
+        // Verify it's an SqlExpression
+        assertTrue(IsInfinite.INFINITE.toString().contains("INFINITE"));
     }
 
     @Test
@@ -206,14 +147,6 @@ public class IsInfiniteTest extends TestBase {
     }
 
     @Test
-    void testNot() {
-        IsInfinite condition = new IsInfinite("field");
-        Not result = condition.not();
-        assertNotNull(result);
-        assertEquals(Operator.NOT, result.operator());
-    }
-
-    @Test
     void testNumericFieldNames() {
         // Test with various numeric field names
         String[] numericFields = { "price_ratio", "growth_rate", "interest_rate", "profit_margin", "conversion_rate", "performance_metric" };
@@ -230,34 +163,10 @@ public class IsInfiniteTest extends TestBase {
     }
 
     @Test
-    void testOr() {
-        IsInfinite cond1 = new IsInfinite("value1");
-        IsInfinite cond2 = new IsInfinite("value2");
-        Or result = cond1.or(cond2);
-        assertEquals(Integer.valueOf(2), result.conditions().size());
-    }
-
-    @Test
     void testOverflowCheckScenario() {
         IsInfinite condition = new IsInfinite("exponentialGrowth");
         assertNotNull(condition.propName());
         assertNotNull(condition.propValue());
-    }
-
-    @Test
-    void testParameters() {
-        IsInfinite condition = new IsInfinite("divisionResult");
-        List<Object> params = condition.parameters();
-        assertNotNull(params);
-        assertTrue(params.isEmpty());
-    }
-
-    @Test
-    void testPropValueAs() {
-        IsInfinite condition = new IsInfinite("value");
-        SqlExpression value = condition.propValueAs(SqlExpression.class);
-        assertNotNull(value);
-        assertTrue(value.toString().contains("INFINITE"));
     }
 
     @Test
@@ -310,5 +219,96 @@ public class IsInfiniteTest extends TestBase {
         assertTrue(result.contains("INTEREST_RATE"));
         assertTrue(result.contains("IS"));
         assertTrue(result.contains("INFINITE"));
+    }
+
+    @Test
+    void testComplexPropertyName() {
+        IsInfinite condition = new IsInfinite("calculation.result.value");
+        assertEquals("calculation.result.value", condition.propName());
+        String str = condition.toSql(NamingPolicy.NO_CHANGE);
+        assertTrue(str.contains("calculation.result.value"));
+    }
+
+    @Test
+    void testHashCode() {
+        IsInfinite cond1 = new IsInfinite("value");
+        IsInfinite cond2 = new IsInfinite("value");
+        assertEquals(cond1.hashCode(), cond2.hashCode());
+    }
+
+    @Test
+    void testHashCode_DifferentValues() {
+        IsInfinite cond1 = new IsInfinite("value1");
+        IsInfinite cond2 = new IsInfinite("value2");
+        assertNotEquals(cond1.hashCode(), cond2.hashCode());
+    }
+
+    @Test
+    void testEquals() {
+        IsInfinite condition1 = new IsInfinite("field1");
+        IsInfinite condition2 = new IsInfinite("field1");
+        IsInfinite condition3 = new IsInfinite("field2");
+
+        assertEquals(condition1, condition1);
+        assertEquals(condition1, condition2);
+        assertNotEquals(condition1, condition3);
+        assertNotEquals(condition1, null);
+        assertNotEquals(condition1, "string");
+    }
+
+    @Test
+    void testEquals_DifferentClass() {
+        IsInfinite condition = new IsInfinite("field");
+        assertNotEquals(condition, "string");
+    }
+
+    @Test
+    void testEquals_DifferentPropName() {
+        IsInfinite cond1 = new IsInfinite("field1");
+        IsInfinite cond2 = new IsInfinite("field2");
+        assertNotEquals(cond1, cond2);
+    }
+
+    @Test
+    void testEquals_EqualObjects() {
+        IsInfinite cond1 = new IsInfinite("ratio");
+        IsInfinite cond2 = new IsInfinite("ratio");
+        assertEquals(cond1, cond2);
+    }
+
+    @Test
+    void testEquals_Null() {
+        IsInfinite condition = new IsInfinite("field");
+        assertNotEquals(null, condition);
+    }
+
+    @Test
+    void testEquals_SameObject() {
+        IsInfinite condition = new IsInfinite("field");
+        assertEquals(condition, condition);
+    }
+
+    @Test
+    void testNot() {
+        IsInfinite condition = new IsInfinite("field");
+        Not result = condition.not();
+        assertNotNull(result);
+        assertEquals(Operator.NOT, result.operator());
+    }
+
+    @Test
+    void testAnd() {
+        IsInfinite cond1 = new IsInfinite("val1");
+        IsInfinite cond2 = new IsInfinite("val2");
+        And result = cond1.and(cond2);
+        assertEquals(Integer.valueOf(2), result.conditions().size());
+    }
+
+    @Test
+    void testOr() {
+        IsInfinite cond1 = new IsInfinite("value1");
+        IsInfinite cond2 = new IsInfinite("value2");
+        Or result = cond1.or(cond2);
+        assertEquals(Integer.valueOf(2), result.conditions().size());
     }
 }

@@ -17,9 +17,7 @@ package com.landawn.abacus.query.condition;
 import static com.landawn.abacus.util.SK._SPACE;
 
 import java.util.List;
-import java.util.Locale;
 import java.util.OptionalInt;
-import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -462,9 +460,6 @@ public class Limit extends Clause {
         }
     }
 
-    /** SQL keywords upper-cased by {@link #normalizeAndFormat(String)}. */
-    private static final Set<String> KEYWORDS = Set.of("LIMIT", "OFFSET", "FETCH", "FIRST", "NEXT", "ROW", "ROWS", "ONLY");
-
     /**
      * Matches the {@code LIMIT}-family forms: {@code LIMIT count}, {@code LIMIT count OFFSET offset}, and
      * MySQL's {@code LIMIT offset, count}. Group 1 is the leading slot, group 2 the MySQL trailing count
@@ -513,18 +508,27 @@ public class Limit extends Clause {
     }
 
     /**
-     * Parses a slot token as a non-negative {@code int}, or returns {@code null} when the integer literal
-     * overflows {@code int} (in which case the value stays unresolved).
+     * Parses a digit run without throwing an exception for an out-of-range count.
      *
      * @param token a count/offset slot token: a non-empty run of ASCII digits (a {@code \d+} group of the grammar patterns)
-     * @return the parsed value, or {@code null} if the token overflows {@code int}
+     * @return the parsed value, or {@code null} if the token is invalid or overflows {@code int}
      */
     private static Integer toInt(final String token) {
-        try {
-            return Integer.parseInt(token);
-        } catch (final NumberFormatException e) {
+        if (Strings.isEmpty(token)) {
             return null;
         }
+        long value = 0;
+        for (int i = 0, len = token.length(); i < len; i++) {
+            final int digit = token.charAt(i) - '0';
+            if (digit < 0 || digit > 9) {
+                return null;
+            }
+            value = value * 10 + digit;
+            if (value > Integer.MAX_VALUE) {
+                return null;
+            }
+        }
+        return (int) value;
     }
 
     /**
@@ -564,9 +568,11 @@ public class Limit extends Clause {
         return shouldPrefixLimit(formatted) ? SK.LIMIT + _SPACE + formatted : formatted;
     }
 
+    private static final String[] KEYWORDS = { "LIMIT", "OFFSET", "FETCH", "FIRST", "NEXT", "ROW", "ROWS", "ONLY" };
+
     /**
-     * Collapses internal whitespace runs to a single space and upper-cases whole-word SQL keywords in a
-     * segment. Leading/trailing whitespace is preserved as a single space.
+     * Collapses each whitespace run to a single space and upper-cases whole ASCII keywords, leaving other tokens
+     * unchanged. Leading/trailing whitespace is preserved as a single space.
      *
      * @param segment the expression segment to normalize
      * @return the collapsed, keyword-upper-cased segment
@@ -579,33 +585,31 @@ public class Limit extends Clause {
         }
 
         final StringBuilder sb = new StringBuilder(len);
-        int i = 0;
-
-        while (i < len) {
-            if (isAsciiWhitespace(segment.charAt(i))) {
+        tokenLoop: for (int i = 0; i < len; i++) {
+            final char ch = segment.charAt(i);
+            if (isAsciiWhitespace(ch)) {
                 sb.append(' ');
-
-                while (++i < len && isAsciiWhitespace(segment.charAt(i))) {
-                    // collapse contiguous whitespace runs into a single space
+                while (i + 1 < len && isAsciiWhitespace(segment.charAt(i + 1))) {
+                    i++;
                 }
             } else {
-                final int tokenStart = i;
-
-                while (++i < len && !isAsciiWhitespace(segment.charAt(i))) {
-                    // advance to end of token
+                final int start = i;
+                boolean letters = Strings.isAsciiAlpha(ch);
+                while (i + 1 < len && !isAsciiWhitespace(segment.charAt(i + 1))) {
+                    i++;
+                    letters &= Strings.isAsciiAlpha(segment.charAt(i));
                 }
-
-                final int tokenLen = i - tokenStart;
-
-                // Every character must be an ASCII letter: Unicode case folding would otherwise turn a non-keyword into one
-                // (U+0131 dotless i in "l\u0131m\u0131t" upper-cases to 'I'; the U+FB01 ligature in "\uFB01rst" to "FI").
-                if (tokenLen >= 3 && tokenLen <= 6 && isAsciiAlphaToken(segment, tokenStart, i)) {
-                    final String token = segment.substring(tokenStart, i);
-                    final String upper = token.toUpperCase(Locale.ROOT);
-                    sb.append(KEYWORDS.contains(upper) ? upper : token);
-                } else {
-                    sb.append(segment, tokenStart, i);
+                // Exclude Unicode case-fold equivalents such as dotless i before regionMatches.
+                final int length = i + 1 - start;
+                if (letters && length >= 3 && length <= 6) {
+                    for (final String keyword : KEYWORDS) {
+                        if (length == keyword.length() && segment.regionMatches(true, start, keyword, 0, length)) {
+                            sb.append(keyword);
+                            continue tokenLoop;
+                        }
+                    }
                 }
+                sb.append(segment, start, i + 1);
             }
         }
 
@@ -622,17 +626,6 @@ public class Limit extends Clause {
         }
 
         return false;
-    }
-
-    /** Returns {@code true} if every character of {@code segment[start, end)} is an ASCII letter. */
-    private static boolean isAsciiAlphaToken(final String segment, final int start, final int end) {
-        for (int k = start; k < end; k++) {
-            if (!Strings.isAsciiAlpha(segment.charAt(k))) {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     /** Matches Java's default regex {@code \s} character class ({@code [ \t\n\x0B\f\r]}). */

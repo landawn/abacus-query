@@ -80,6 +80,115 @@ public class ClauseTest extends TestBase {
     }
 
     @Test
+    void testGetOperator() {
+        TestClause clause = new TestClause(Operator.GROUP_BY, Filters.eq("test", "value"));
+        assertEquals(Operator.GROUP_BY, clause.operator());
+    }
+
+    @Test
+    void testGetCondition() {
+        Condition condition = Filters.eq("status", "active");
+        TestClause clause = new TestClause(Operator.WHERE, condition);
+
+        Condition retrieved = clause.condition();
+
+        assertEquals(condition, retrieved);
+    }
+
+    @Test
+    void testParameters() {
+        Condition condition = Filters.between("age", 18, 65);
+        TestClause clause = new TestClause(Operator.WHERE, condition);
+
+        java.util.List<Object> params = clause.parameters();
+
+        assertNotNull(params);
+        assertEquals(2, params.size());
+        assertEquals(18, params.get(0));
+        assertEquals(65, params.get(1));
+    }
+
+    @Test
+    void testInheritedMethodsFromCell() {
+        GreaterThan gt = Filters.gt("price", 100);
+        TestClause clause = new TestClause(Operator.WHERE, gt);
+
+        // Test condition
+        Condition retrieved = clause.condition();
+        assertEquals(gt, retrieved);
+
+        // Test parameters
+        var params = clause.parameters();
+        assertEquals(1, params.size());
+        assertEquals(100, params.get(0));
+    }
+
+    @Test
+    void testTrustedFlagFalseAndDeserializedClauseValidation() {
+        // Package-private Clause(op, cond, false) honors trusted=false and rejects invalid operands.
+        assertThrows(IllegalArgumentException.class, () -> new Clause(Operator.WHERE, Filters.where(Filters.eq("a", 1)), false) {
+        });
+        assertThrows(IllegalArgumentException.class, () -> new Clause(Operator.WHERE, SqlExpression.of("/* open"), false) {
+        });
+
+        // Deserialized/uninitialized Clause (operator == null) still validates its operand on validateCurrentOperand.
+        final Clause uninit = new Clause() {
+        };
+        assertThrows(IllegalArgumentException.class, () -> uninit.validateCurrentOperand(Operator.WHERE, SqlExpression.of("ORDER BY x")));
+        assertEquals(Filters.eq("a", 1), uninit.validateCurrentOperand(Operator.WHERE, Filters.eq("a", 1)));
+    }
+
+    @Test
+    void testToString() {
+        Equal eq = Filters.eq("status", "active");
+        TestClause clause = new TestClause(Operator.WHERE, eq);
+
+        String result = clause.toString();
+        assertTrue(result.contains("WHERE"));
+        assertTrue(result.contains("status = 'active'"));
+    }
+
+    @Test
+    void testToString_DefaultNamingPolicy() {
+        Condition condition = Filters.eq("status", "active");
+        TestClause clause = new TestClause(Operator.HAVING, condition);
+
+        String result = clause.toString();
+
+        assertNotNull(result);
+        assertTrue(result.contains("HAVING"));
+    }
+
+    @Test
+    void testToString_WithNamingPolicy() {
+        Condition condition = Filters.eq("userName", "John");
+        TestClause clause = new TestClause(Operator.WHERE, condition);
+
+        String result = clause.toSql(com.landawn.abacus.util.NamingPolicy.SNAKE_CASE);
+
+        assertNotNull(result);
+        assertTrue(result.contains("WHERE"));
+    }
+
+    @Test
+    void testWithComplexCondition() {
+        Condition complex = Filters.and(Filters.eq("status", "active"), Filters.gt("age", 18), Filters.isNotNull("email"));
+        TestClause clause = new TestClause(Operator.WHERE, complex);
+
+        java.util.List<Object> params = clause.parameters();
+        assertEquals(2, params.size());
+    }
+
+    @Test
+    void testHashCode() {
+        Condition condition = Filters.eq("test", "value");
+        TestClause clause1 = new TestClause(Operator.WHERE, condition);
+        TestClause clause2 = new TestClause(Operator.WHERE, Filters.eq("test", "value"));
+
+        assertEquals(clause1.hashCode(), clause2.hashCode());
+    }
+
+    @Test
     void testEquals() {
         Equal eq1 = Filters.eq("id", 1);
         Equal eq2 = Filters.eq("id", 1);
@@ -132,130 +241,6 @@ public class ClauseTest extends TestBase {
     void testEquals_SameInstance() {
         TestClause clause = new TestClause(Operator.WHERE, Filters.eq("a", 1));
         assertEquals(clause, clause);
-    }
-
-    @Test
-    void testGetCondition() {
-        Condition condition = Filters.eq("status", "active");
-        TestClause clause = new TestClause(Operator.WHERE, condition);
-
-        Condition retrieved = clause.condition();
-
-        assertEquals(condition, retrieved);
-    }
-
-    @Test
-    void testGetOperator() {
-        TestClause clause = new TestClause(Operator.GROUP_BY, Filters.eq("test", "value"));
-        assertEquals(Operator.GROUP_BY, clause.operator());
-    }
-
-    @Test
-    void testHashCode() {
-        Condition condition = Filters.eq("test", "value");
-        TestClause clause1 = new TestClause(Operator.WHERE, condition);
-        TestClause clause2 = new TestClause(Operator.WHERE, Filters.eq("test", "value"));
-
-        assertEquals(clause1.hashCode(), clause2.hashCode());
-    }
-
-    @Test
-    void testInheritedMethodsFromCell() {
-        GreaterThan gt = Filters.gt("price", 100);
-        TestClause clause = new TestClause(Operator.WHERE, gt);
-
-        // Test condition
-        Condition retrieved = clause.condition();
-        assertEquals(gt, retrieved);
-
-        // Test parameters
-        var params = clause.parameters();
-        assertEquals(1, params.size());
-        assertEquals(100, params.get(0));
-    }
-
-    @Test
-    void testParameters() {
-        Condition condition = Filters.between("age", 18, 65);
-        TestClause clause = new TestClause(Operator.WHERE, condition);
-
-        java.util.List<Object> params = clause.parameters();
-
-        assertNotNull(params);
-        assertEquals(2, params.size());
-        assertEquals(18, params.get(0));
-        assertEquals(65, params.get(1));
-    }
-
-    @Test
-    void testToString() {
-        Equal eq = Filters.eq("status", "active");
-        TestClause clause = new TestClause(Operator.WHERE, eq);
-
-        String result = clause.toString();
-        assertTrue(result.contains("WHERE"));
-        assertTrue(result.contains("status = 'active'"));
-    }
-
-    @Test
-    void testToString_DefaultNamingPolicy() {
-        Condition condition = Filters.eq("status", "active");
-        TestClause clause = new TestClause(Operator.HAVING, condition);
-
-        String result = clause.toString();
-
-        assertNotNull(result);
-        assertTrue(result.contains("HAVING"));
-    }
-
-    @Test
-    void testToString_WithNamingPolicy() {
-        Condition condition = Filters.eq("userName", "John");
-        TestClause clause = new TestClause(Operator.WHERE, condition);
-
-        String result = clause.toSql(com.landawn.abacus.util.NamingPolicy.SNAKE_CASE);
-
-        assertNotNull(result);
-        assertTrue(result.contains("WHERE"));
-    }
-
-    @Test
-    void testWithComplexCondition() {
-        Condition complex = Filters.and(Filters.eq("status", "active"), Filters.gt("age", 18), Filters.isNotNull("email"));
-        TestClause clause = new TestClause(Operator.WHERE, complex);
-
-        java.util.List<Object> params = clause.parameters();
-        assertEquals(2, params.size());
-    }
-
-    @Test
-    void testWrappersAndSetOperationsRejectUninitializedSubQuery() {
-        final SubQuery uninitialized = new SubQuery();
-        assertThrows(IllegalArgumentException.class, () -> new All(uninitialized));
-        assertThrows(IllegalArgumentException.class, () -> new Any(uninitialized));
-        assertThrows(IllegalArgumentException.class, () -> new Some(uninitialized));
-        assertThrows(IllegalArgumentException.class, () -> new Exists(uninitialized));
-        assertThrows(IllegalArgumentException.class, () -> new NotExists(uninitialized));
-        assertThrows(IllegalArgumentException.class, () -> new Union(uninitialized));
-        assertThrows(IllegalArgumentException.class, () -> new UnionAll(uninitialized));
-        assertThrows(IllegalArgumentException.class, () -> new Intersect(uninitialized));
-        assertThrows(IllegalArgumentException.class, () -> new Except(uninitialized));
-        assertThrows(IllegalArgumentException.class, () -> new Minus(uninitialized));
-    }
-
-    @Test
-    void testTrustedFlagFalseAndDeserializedClauseValidation() {
-        // CC-F2: package-private Clause(op, cond, false) honors trusted=false and rejects invalid operands.
-        assertThrows(IllegalArgumentException.class, () -> new Clause(Operator.WHERE, Filters.where(Filters.eq("a", 1)), false) {
-        });
-        assertThrows(IllegalArgumentException.class, () -> new Clause(Operator.WHERE, SqlExpression.of("/* open"), false) {
-        });
-
-        // Deserialized/uninitialized Clause (operator == null) still validates its operand on validateCurrentOperand.
-        final Clause uninit = new Clause() {
-        };
-        assertThrows(IllegalArgumentException.class, () -> uninit.validateCurrentOperand(Operator.WHERE, SqlExpression.of("ORDER BY x")));
-        assertEquals(Filters.eq("a", 1), uninit.validateCurrentOperand(Operator.WHERE, Filters.eq("a", 1)));
     }
 
     private static class TestClause extends Clause {
