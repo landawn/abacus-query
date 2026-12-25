@@ -141,21 +141,22 @@ public abstract class AbstractIn extends ComposableCondition {
      * equality; {@link #values()} and {@link #parameters()} hand out defensive copies of such elements.
      * Other application-defined values are retained by reference. {@code null} elements are rejected because
      * SQL membership predicates do not treat {@code NULL} as an ordinary value. Individual elements may be
-     * literal values, {@link SqlExpression}s or scalar {@link SubQuery}s; the latter two have their parameters
-     * spliced into {@link #parameters()}. Any other {@link Condition} element is rejected.
+     * literal values, {@link SqlExpression}s (which carry no parameters), or scalar {@link SubQuery}s (whose
+     * parameters are spliced into {@link #parameters()}). Any other {@link Condition} element is rejected.
      *
      * @param propName the property/column name (must not be {@code null}, empty, or blank)
      * @param operator the operator ({@link Operator#IN} or {@link Operator#NOT_IN})
      * @param values the collection of values to check membership against (must not be {@code null}, empty,
      *               or contain {@code null})
      * @throws IllegalArgumentException if {@code operator} is {@code null} or is neither {@link Operator#IN} nor {@link Operator#NOT_IN},
-     *                                  if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment, if {@code values} is
+     *                                  if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment
+     *                                  or ambiguous MyBatis {@code #{...}} marker, if {@code values} is
      *                                  {@code null}/empty or contains {@code null}, if any element is a {@link NamedProperty}
      *                                  (use {@code Filters.expr("col")} for a column reference),
-     *                                  or if any element is a {@link Condition} other than a valid scalar {@link SqlExpression}
-     *                                  or a scalar {@link SubQuery} (predicates, clauses, {@link Criteria}, JOIN/ON/USING
+     *                                  if any element is a {@link Condition} other than a valid scalar {@link SqlExpression}
+     *                                  or an initialized scalar {@link SubQuery} (predicates, clauses, {@link Criteria}, JOIN/ON/USING
      *                                  connectors and {@link All}/{@link Any}/{@link Some} quantified operands are all rejected),
-     *                                  if a scalar {@link SubQuery} has a known, non-wildcard projection with a column count
+     *                                  if a structured {@link SubQuery} has a known, non-wildcard projection with a column count
      *                                  other than one, or if an element is a cyclic object array
      */
     protected AbstractIn(final String propName, final Operator operator, final Collection<?> values) {
@@ -194,8 +195,8 @@ public abstract class AbstractIn extends ComposableCondition {
      * tuple elements are snapshotted (deep-copied) at construction and exposed as defensive copies by
      * {@link #values()} and {@link #parameters()}, as in the single-column form; other application-defined
      * values are retained by reference. Individual row values may be literal values, {@link SqlExpression}s
-     * or scalar {@link SubQuery}s; the latter two have their parameters spliced into {@link #parameters()}.
-     * Any other {@link Condition} element is rejected.
+     * (which carry no parameters), or scalar {@link SubQuery}s (whose parameters are spliced into
+     * {@link #parameters()}). Any other {@link Condition} element is rejected.
      *
      * <p>Every resolved tuple element must be non-{@code null}. Missing map keys are reported separately
      * from explicitly mapped {@code null} values so a property-name typo cannot silently change SQL
@@ -215,10 +216,10 @@ public abstract class AbstractIn extends ComposableCondition {
      *                                  unsupported type, if a positional row's width does not match {@code propNames.size()},
      *                                  if a map row is missing a requested key, if a tuple element is {@code null},
      *                                  if a bean row does not expose a requested property, if any tuple element is a
-     *                                  {@link NamedProperty} or a {@link Condition} other than a valid scalar {@link SqlExpression} or a scalar
+     *                                  {@link NamedProperty} or a {@link Condition} other than a valid scalar {@link SqlExpression} or an initialized scalar
      *                                  {@link SubQuery} (predicates, clauses, {@link Criteria}, JOIN/ON/USING connectors
      *                                  and {@link All}/{@link Any}/{@link Some} quantified operands are all rejected),
-     *                                  if a scalar {@link SubQuery} has a known, non-wildcard projection with a column count
+     *                                  if a structured {@link SubQuery} has a known, non-wildcard projection with a column count
      *                                  other than one, or if a tuple element is a cyclic object array
      * @throws RuntimeException if inspecting bean-row metadata or invoking a requested property getter fails
      */
@@ -699,7 +700,8 @@ public abstract class AbstractIn extends ComposableCondition {
      * scalar condition the parameters are the values from {@link #values()}; for a row-value
      * condition they are the row tuples flattened row by row, column within row. Any individual value
      * that is itself a {@link Condition} (a nested sub-condition) has its parameters spliced into the
-     * result in place of that value; non-{@code Condition} values are included as-is.
+     * result in place of that value; non-{@code Condition} values are included as-is (with defensive copies
+     * returned for arrays, {@code Date}s, and {@code Calendar}s).
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -821,9 +823,9 @@ public abstract class AbstractIn extends ComposableCondition {
      * Converts this condition to its SQL representation.
      * The format is {@code propName IN (v1, v2, ...)} for {@link In}, or
      * {@code propName NOT IN (v1, v2, ...)} for {@link NotIn}; a row value constructor condition renders
-     * as {@code (p1, p2) IN ((v1a, v1b), (v2a, v2b), ...)}. If the operator is {@code null}
-     * (only possible for an uninitialized instance), the literal {@code "null"} is rendered
-     * in place of the operator.
+     * as {@code (p1, p2) IN ((v1a, v1b), (v2a, v2b), ...)}. For an uninitialized instance (e.g. created via
+     * the no-arg serialization constructor), missing property names and a {@code null} operator each render as
+     * the literal {@code "null"} (for example {@code "null null ()"}).
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code

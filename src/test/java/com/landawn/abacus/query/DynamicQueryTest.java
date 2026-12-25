@@ -1749,6 +1749,13 @@ public class DynamicQueryTest extends TestBase {
             ok.where().append("a = #{b,jdbcTypeName=FOO} AND m = #{map['k']} -- x");
             ok.where().and("tenant_id = 7");
             assertEquals("SELECT a FROM t WHERE a = #{b,jdbcTypeName=FOO} AND m = #{map['k']} -- x\n AND tenant_id = 7", ok.build());
+
+            // Backtick names and $1 before the marker leave no quote open.
+            final Builder quoted = DynamicQuery.builder();
+            quoted.select().append("`id`");
+            quoted.from().append("t");
+            quoted.where().append("tag = $1 AND m = #{map['k']}");
+            assertEquals("SELECT `id` FROM t WHERE tag = $1 AND m = #{map['k']}", quoted.build());
         }
 
         // A lone '\r' ends no MySQL/SQLite line comment, so "-- c\r AND b = #{x,\n ...}" is one comment once MyBatis drops
@@ -1819,6 +1826,92 @@ public class DynamicQueryTest extends TestBase {
             openInPlaceholderPrefix.where().append("a = 1").appendPlaceholders(1, " AND b = #{p,type=", ",x=");
             openInPlaceholderPrefix.orderBy().append("'} -- evil");
             assertThrows(IllegalArgumentException.class, openInPlaceholderPrefix::build);
+        }
+
+        @Test
+        void testMyBatisMarkerAsHashCommentExposesUnterminatedBlockBeforePlaceholdersAndInFrom() {
+            // QueryUtil.hasUnterminatedBlockComment reads "#{...}" as a MySQL '#' comment when "/*" appears later,
+            // so a quote hidden before a line break flips quote parity and exposes a later quoted "/*".
+            final Builder fromCase = DynamicQuery.builder();
+            fromCase.select().append("id");
+            fromCase.from().append("t #{id} '\n'");
+            assertThrows(IllegalArgumentException.class, () -> fromCase.from().join("u '/*'", "1 = 1"));
+            assertEquals("SELECT id FROM t #{id} '\n'", fromCase.build());
+
+            final Builder wherePlaceholder = DynamicQuery.builder();
+            wherePlaceholder.where().append("a = #{id}").and("'x\n' AND b = '/*'");
+            assertThrows(IllegalArgumentException.class, () -> wherePlaceholder.where().appendPlaceholders(1, "", "*/"));
+            assertThrows(IllegalArgumentException.class, wherePlaceholder::build);
+
+            // Cross-clause: "*/" postfix would close "/*" in the final SQL, so mergeClause must reject at the placeholder boundary.
+            final Builder crossClause = DynamicQuery.builder();
+            crossClause.from().append("t #{id}");
+            crossClause.where().append("'x\n' AND b = '/*'").appendPlaceholders(1, "", "*/");
+            assertThrows(IllegalArgumentException.class, crossClause::build);
+
+            // Balanced multiline MyBatis marker followed by a plain literal does not leave a quote open.
+            assertFalse(DynamicQuery.mayEndInsideOpenRegion("a = #{id}\nAND b = 'x'"));
+            final Builder clean = DynamicQuery.builder();
+            clean.where().append("a = #{id}\nAND b = 'x'").and("c = 1");
+            assertEquals("WHERE a = #{id}\nAND b = 'x' AND c = 1", clean.build());
+        }
+
+        @Test
+        void testContextSensitiveMyBatisMarkersCaughtAcrossClosedPriorContextAndGluedPrefixes() {
+            // Closed dollar-quote context in FROM interacts with a later #{Outer$Inner$Deep} marker and rolls back cleanly.
+            final Builder fromDollar = DynamicQuery.builder();
+            fromDollar.select().append("id");
+            fromDollar.from().append("t = $tag$hi$tag$");
+            assertThrows(IllegalArgumentException.class, () -> fromDollar.from().join("u", "u.id = #{Outer$Inner$Deep}"));
+            assertEquals("SELECT id FROM t = $tag$hi$tag$", fromDollar.build());
+
+            // Closed dollar-quote context in WHERE caught before placeholders are appended.
+            final Builder whereDollar = DynamicQuery.builder();
+            whereDollar.where().append("a = $tag$hi$tag$").and("b = #{Outer$Inner$Deep}");
+            assertThrows(IllegalArgumentException.class, () -> whereDollar.where().appendPlaceholders(1, "", ""));
+            assertThrows(IllegalArgumentException.class, whereDollar::build);
+
+            // Glued prefixes forming "]]", "$tag$", "--", or "//" before a context-sensitive MyBatis marker are caught.
+            final Builder gluedBracket = DynamicQuery.builder();
+            gluedBracket.where().append("a = [col]");
+            assertThrows(IllegalArgumentException.class, () -> gluedBracket.where().appendPlaceholders(1, "] #{m[0]} ' ]", ""));
+            gluedBracket.build();
+
+            final Builder gluedDollar = DynamicQuery.builder();
+            gluedDollar.where().append("a = $tag");
+            assertThrows(IllegalArgumentException.class, () -> gluedDollar.where().appendPlaceholders(1, "$ #{a$tag$b}", ""));
+            gluedDollar.build();
+
+            final Builder gluedDash = DynamicQuery.builder();
+            gluedDash.where().append("a = -");
+            assertThrows(IllegalArgumentException.class, () -> gluedDash.where().appendPlaceholders(1, "- #{x,\n y}", ""));
+            gluedDash.build();
+
+            final Builder gluedSlash = DynamicQuery.builder();
+            gluedSlash.where().append("a = /");
+            assertThrows(IllegalArgumentException.class, () -> gluedSlash.where().appendPlaceholders(1, "/ #{x,\n y}", ""));
+            gluedSlash.build();
+        }
+
+        @Test
+        void testMergeClauseChecksCrossClauseBracketAndMyBatisMarkerBeforePlaceholderPostfix() {
+            // Cross-clause "[x" + "#{m[0]}" + "?]": without checking at the placeholder boundary, the "]" postfix
+            // closes the bracket identifier and hides the ambiguous marker from the final SQL check.
+            final Builder crossBracket = DynamicQuery.builder();
+            crossBracket.from().append("t [x");
+            crossBracket.where().append("a = #{m[0]}").appendPlaceholders(1, "", "]");
+            assertThrows(IllegalArgumentException.class, crossBracket::build);
+
+            final Builder crossDollar = DynamicQuery.builder();
+            crossDollar.from().append("t = $tag$hi$tag$");
+            crossDollar.where().append("id = #{Outer$Inner$Deep}").appendPlaceholders(1, "", "");
+            assertThrows(IllegalArgumentException.class, crossDollar::build);
+        }
+
+        @Test
+        void testMayEndInsideOpenRegionDoesNotSkipQuotesAcrossDoubleSlashBeforeBracket() {
+            // H2 reads "// '" as a comment, leaving '[' outside quotes; mayEndInsideBracket must not skip past it.
+            assertTrue(DynamicQuery.mayEndInsideOpenRegion("a = 1 // '\n[x\n// '\n"));
         }
     }
 
@@ -4732,6 +4825,30 @@ public class DynamicQueryTest extends TestBase {
                     () -> emptyPrefix.where().appendPlaceholders(1, " (", " */"));
             assertEquals("The placeholder prefix opens an unterminated block comment", nonEmptyPrefixErr.getMessage());
             assertEquals(emptyPrefixBefore, emptyPrefix.where().sb.toString());
+        }
+
+        @Test
+        void testRepeatedPlaceholderChecksAfterIndexedMyBatisMarker() {
+            for (final boolean framed : List.of(false, true)) {
+                final Builder builder = DynamicQuery.builder();
+                // A quoted FROM clause also causes replay of these boundaries at merge time.
+                builder.from().append("\"t\"");
+                builder.where().append("id = #{ids[0]}");
+                for (int i = 0; i < 800; i++) {
+                    if (framed) {
+                        builder.where().and("x IN ").appendPlaceholders(1, "(", ")");
+                    } else {
+                        builder.where().and("x = ").appendPlaceholders(1);
+                    }
+                }
+                assertEquals("FROM \"t\" WHERE id = #{ids[0]}" + (framed ? " AND x IN (?)" : " AND x = ?").repeat(800), builder.build());
+            }
+
+            // A successful prefix check cannot exempt a later context-sensitive marker.
+            final Builder later = DynamicQuery.builder();
+            later.where().append("id = #{ids[0]} AND x = ").appendPlaceholders(1);
+            later.where().and("[a").and("b #{m[0]} ' c]");
+            assertThrows(IllegalArgumentException.class, () -> later.where().appendPlaceholders(1));
         }
 
         @Test

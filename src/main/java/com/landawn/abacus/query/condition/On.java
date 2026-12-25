@@ -91,18 +91,24 @@ import com.landawn.abacus.util.N;
  */
 public class On extends Cell {
 
+    // False on deserialized/uninitialized instances so Join never skips validating a tampered operand.
+    private transient final boolean validatedState;
+
     /**
      * Default constructor for serialization frameworks like Kryo.
      * This constructor creates an uninitialized On instance and should not be used
      * directly in application code. It exists solely for serialization/deserialization purposes.
      */
     On() {
+        validatedState = false;
     }
 
     /**
      * Creates an ON clause with a custom condition.
-     * This is the most flexible constructor, accepting any predicate that does not
-     * contain a clause, connector, quantified-subquery operand, or {@link SqlExpression} with no SQL tokens or an unterminated block comment. It is typically used for
+     * This is the most flexible constructor, accepting any predicate that is acyclic and does not
+     * contain a clause, connector, quantified-subquery operand, or {@link SqlExpression} with no SQL tokens,
+     * an unterminated block comment, an ambiguous MyBatis {@code #{...}} marker (or escaped <code>\#{</code>),
+     * or a MySQL executable comment hiding a delimiter. It is typically used for
      * complex joins that go beyond simple column equality.
      *
      * <p><b>Usage Examples:</b></p>
@@ -138,20 +144,26 @@ public class On extends Cell {
      * @param condition the join condition. Any non-clause, non-{@code null} predicate is allowed, including
      *            {@link SqlExpression}, {@link Equal}, {@link And}, {@link Or}, or {@link Between}.
      *            Must not be {@code null}.
-     * @throws IllegalArgumentException if {@code condition} is {@code null}, or is or contains a {@link Criteria},
+     * @throws IllegalArgumentException if {@code condition} is {@code null}, is a cyclic condition tree, or is or contains a {@link Criteria},
      *                                  a null operator, a SQL clause, an {@code ON}/{@code USING} connector, a standalone
      *                                  {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (one that is not
      *                                  the direct right-hand side of a comparison such as {@code a = ANY (...)}), a
-     *                                  standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens or an unterminated block comment. An empty {@link Junction}
-     *                                  is accepted and renders its Boolean identity (for example {@code ON 1 = 1})
+     *                                  standalone {@link SubQuery}, or a {@link SqlExpression} with no SQL tokens, an unterminated block comment,
+     *                                  an ambiguous MyBatis {@code #{...}} marker (or escaped <code>\#{</code>), or a MySQL executable comment hiding a delimiter.
+     *                                  An empty {@link Junction} is accepted and renders its Boolean identity (for example {@code ON 1 = 1})
      */
     public On(final Condition condition) {
         super(Operator.ON, validateOnCondition(condition));
+        validatedState = true;
     }
 
-    @SuppressWarnings("unused")
     private On(final Condition validatedCondition, final boolean trusted) {
         super(Operator.ON, validatedCondition);
+        validatedState = trusted;
+    }
+
+    final boolean hasValidatedState() {
+        return validatedState && getClass() == On.class;
     }
 
     // Read customized operands once. The ordinary constructor would apply dialect-neutral
@@ -167,7 +179,7 @@ public class On extends Cell {
             throw new IllegalArgumentException("ON condition must not be null");
         }
         final Condition checked = snapshotPredicate(current, "ON", prepare);
-        return getClass() == On.class && checked == current ? this : new On(checked, true);
+        return hasValidatedState() && checked == current ? this : new On(checked, prepare == null);
     }
 
     /**

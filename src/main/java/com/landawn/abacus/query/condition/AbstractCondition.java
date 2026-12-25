@@ -371,7 +371,7 @@ public abstract class AbstractCondition implements Condition {
                 // A direction or list separator identifies an unreserved column name. Keep
                 // OFFSET 5, OFFSET ? ROWS and other actual clauses out of the sort-key slot.
                 if ((position != ExpressionPosition.PREDICATE && continuesScalarExpression(literal, firstToken, rawSecondToken, position))
-                        || (position == ExpressionPosition.SORT_KEY && isSortKeyFollower(rawSecondToken))) {
+                        || (position == ExpressionPosition.SORT_KEY && isSortKeyFollower(literal, secondTokenStart, rawSecondToken))) {
                     return false;
                 }
             }
@@ -443,8 +443,8 @@ public abstract class AbstractCondition implements Condition {
     }
 
     // In GROUP BY / ORDER BY, a bare keyword-named column ("where", "on", "having", "union", "join", "using")
-    // followed only by EOF, a comma, or a sort modifier is accepted across all dialects, whereas multi-token
-    // clause prefixes ("WHERE x = 1", "ON a = b", "UNION SELECT 1") stay rejected.
+    // followed only by EOF, a comma, or a valid sort modifier sequence is accepted across all dialects, whereas
+    // multi-token clause prefixes ("WHERE desc = 'foo'", "ON desc = b.desc", "HAVING nulls > 0") stay rejected.
     private static boolean isBareSortKey(final String tokenSource, final String rawFirstToken, final String firstToken,
             final boolean normalizedNonAsciiSpaces) {
         if (rawFirstToken.length() != firstToken.length()) {
@@ -452,13 +452,92 @@ public abstract class AbstractCondition implements Condition {
         }
         final String src = !normalizedNonAsciiSpaces && containsNonAsciiSpace(tokenSource) ? normalizeSpacesForTokenChecks(tokenSource) : tokenSource;
         final int secondTokenStart = SqlParser.nextTokenEndIndex(src, 0);
-        return isSortKeyFollower(SqlParser.nextToken(src, secondTokenStart));
+        return isSortKeyFollower(src, secondTokenStart, SqlParser.nextToken(src, secondTokenStart));
     }
 
-    private static boolean isSortKeyFollower(final String rawSecondToken) {
-        return rawSecondToken.isEmpty() || ",".equals(rawSecondToken) || equalsAsciiIgnoreCase("ASC", rawSecondToken)
-                || equalsAsciiIgnoreCase("DESC", rawSecondToken) || equalsAsciiIgnoreCase("NULLS", rawSecondToken)
-                || equalsAsciiIgnoreCase("COLLATE", rawSecondToken);
+    // Validate the full trailing sort-modifier sequence [COLLATE <name>[.<name>]] [ASC|DESC] [NULLS (FIRST|LAST)]
+    // ending at EOF or ','. Checking only the first following token would accept clauses whose predicate column
+    // happens to be named desc/nulls/collate (e.g. "WHERE desc = 'foo'", "HAVING nulls > 0", "WHERE nulls").
+    private static boolean isSortKeyFollower(final String src, final int secondTokenStart, final String rawSecondToken) {
+        if (rawSecondToken.isEmpty() || ",".equals(rawSecondToken)) {
+            return true;
+        }
+
+        int pos = secondTokenStart;
+        String tok = rawSecondToken;
+
+        if (equalsAsciiIgnoreCase("COLLATE", tok)) {
+            pos = SqlParser.nextTokenEndIndex(src, pos);
+            tok = SqlParser.nextToken(src, pos);
+            if (!isCollationNameToken(tok)) {
+                return false;
+            }
+            // Allow schema/catalog-qualified collation names (e.g. pg_catalog."default" or "pg_catalog"."default").
+            while (true) {
+                final boolean trailingDot = tok.endsWith(".");
+                pos = SqlParser.nextTokenEndIndex(src, pos);
+                tok = SqlParser.nextToken(src, pos);
+                if (trailingDot) {
+                    if (!isCollationNameToken(tok)) {
+                        return false;
+                    }
+                } else if (tok.length() > 1 && tok.charAt(0) == '.') {
+                    // After a quoted qualifier the tokenizer keeps the dot with the next name (."default").
+                    tok = tok.substring(1);
+                    if (!isCollationNameToken(tok)) {
+                        return false;
+                    }
+                } else if (".".equals(tok)) {
+                    pos = SqlParser.nextTokenEndIndex(src, pos);
+                    tok = SqlParser.nextToken(src, pos);
+                    if (!isCollationNameToken(tok)) {
+                        return false;
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+
+        if (equalsAsciiIgnoreCase("ASC", tok) || equalsAsciiIgnoreCase("DESC", tok)) {
+            pos = SqlParser.nextTokenEndIndex(src, pos);
+            tok = SqlParser.nextToken(src, pos);
+        }
+
+        if (equalsAsciiIgnoreCase("NULLS", tok)) {
+            pos = SqlParser.nextTokenEndIndex(src, pos);
+            tok = SqlParser.nextToken(src, pos);
+            if (!equalsAsciiIgnoreCase("FIRST", tok) && !equalsAsciiIgnoreCase("LAST", tok)) {
+                return false;
+            }
+            pos = SqlParser.nextTokenEndIndex(src, pos);
+            tok = SqlParser.nextToken(src, pos);
+        }
+
+        return tok.isEmpty() || ",".equals(tok);
+    }
+
+    private static boolean isCollationNameToken(final String token) {
+        if (token.isEmpty()) {
+            return false;
+        }
+        final char first = token.charAt(0);
+        if (first == '"' || first == '\'' || first == '`' || first == '[') {
+            return true;
+        }
+        final int cp = token.codePointAt(0);
+        if (cp != '_' && !Character.isUnicodeIdentifierStart(cp)) {
+            return false;
+        }
+        // Reject SQL boolean/predicate/sort keywords that would turn "WHERE collate ISNULL" or "WHERE collate ASC"
+        // into an accepted bare sort key.
+        return !equalsAsciiIgnoreCase("ASC", token) && !equalsAsciiIgnoreCase("DESC", token) && !equalsAsciiIgnoreCase("NULLS", token)
+                && !equalsAsciiIgnoreCase("AND", token) && !equalsAsciiIgnoreCase("OR", token) && !equalsAsciiIgnoreCase("NOT", token)
+                && !equalsAsciiIgnoreCase("IS", token) && !equalsAsciiIgnoreCase("IN", token) && !equalsAsciiIgnoreCase("LIKE", token)
+                && !equalsAsciiIgnoreCase("ILIKE", token) && !equalsAsciiIgnoreCase("BETWEEN", token) && !equalsAsciiIgnoreCase("ISNULL", token)
+                && !equalsAsciiIgnoreCase("NOTNULL", token) && !equalsAsciiIgnoreCase("REGEXP", token) && !equalsAsciiIgnoreCase("RLIKE", token)
+                && !equalsAsciiIgnoreCase("GLOB", token) && !equalsAsciiIgnoreCase("MATCH", token) && !equalsAsciiIgnoreCase("SIMILAR", token)
+                && !equalsAsciiIgnoreCase("SOUNDS", token);
     }
 
     /**
@@ -862,8 +941,9 @@ public abstract class AbstractCondition implements Condition {
      * Tests whether a condition tree contains a component that cannot stand as a SQL predicate.
      * In addition to checking the root, this method descends into junctions and unary wrappers so
      * custom {@link Cell} and {@link ComposableCell} subclasses cannot hide a clause, join connector,
-     * quantified-subquery operand, standalone {@link SubQuery}, {@link SqlExpression} that is blank, comment-only
-     * or contains an unterminated block comment, {@link Criteria},
+     * quantified-subquery operand, standalone {@link SubQuery}, {@link SqlExpression} that is blank, comment-only,
+     * contains an unterminated block comment, an ambiguous MyBatis {@code #{...}} marker (or escaped <code>\#{</code>),
+     * or a MySQL executable comment hiding a delimiter, {@link Criteria},
      * or null operator. {@link Exists} and {@link NotExists} are complete predicates, so their
      * necessarily wrapped subqueries are not treated as standalone operands. Empty junctions are
      * complete predicates through their Boolean identities ({@code 1 = 1} / {@code 1 = 0}) and are accepted.
@@ -1030,7 +1110,7 @@ public abstract class AbstractCondition implements Condition {
                 }
 
                 if (current instanceof final Junction junction) {
-                    if (check == PredicateCheck.VALIDATE) {
+                    if (prepare == null && check == PredicateCheck.VALIDATE) {
                         junction.markOperandsValidated();
                     } else if (capture && !Junction.isStandardJunction(junction)) {
                         // Even an empty junction's Boolean identity depends on its captured operator.
@@ -1057,7 +1137,9 @@ public abstract class AbstractCondition implements Condition {
                 if (pending.previous != null && !pending.changed) {
                     visited.put(current, current);
                 }
-                if (check == PredicateCheck.VALIDATE || pending.changed) {
+                // Only cache dialect-neutral validation: a dialect preparer (prepare != null) may accept syntax such as
+                // PostgreSQL ARRAY[#{ids[0]}, 'x'] that must not poison later dialect-neutral validation checks.
+                if (prepare == null && (check == PredicateCheck.VALIDATE || pending.changed)) {
                     if (checked instanceof final Junction junction) {
                         junction.markOperandsValidated();
                     } else if (checked instanceof final Not not) {
@@ -1290,9 +1372,10 @@ public abstract class AbstractCondition implements Condition {
         if (classification != SQL_EXPR_VALID) {
             // Boolean predicate checks must still return false. Rendering can report the actual marker or comment defect
             // using the captured text, without reading a custom expression a second time; the generic "condition type is
-            // not allowed" message would call "a = 1 /* x" blank or a clause.
-            if (capture && literal != null
-                    && (classification == SQL_EXPR_UNTERMINATED_BLOCK_COMMENT || literal.contains("#{") && QueryUtil.hasAmbiguousMyBatisMarker(literal))) {
+            // not allowed" message would call "a = 1 /* x" blank or a clause. Skip the dialect-neutral MyBatis marker
+            // check when a DialectExpressionPreparer already validated markers under the target dialect's rules.
+            if (capture && literal != null && (classification == SQL_EXPR_UNTERMINATED_BLOCK_COMMENT
+                    || !(prepare instanceof DialectExpressionPreparer) && literal.contains("#{") && QueryUtil.hasAmbiguousMyBatisMarker(literal))) {
                 throw new IllegalArgumentException("SQL expression must not contain " + unterminatedBlockCommentDefect(literal) + ": " + literal);
             }
             return null;
@@ -1312,7 +1395,8 @@ public abstract class AbstractCondition implements Condition {
      * @return the original, unmodified SQL text
      * @throws IllegalArgumentException if the expression is null or uninitialized, its operator is
      *         structural or quantified, or its text is blank, contains only comments, starts with a
-     *         clause or join connector, or includes an unterminated block comment
+     *         clause or join connector, or includes an unterminated block comment, an ambiguous MyBatis
+     *         {@code #{...}} marker (or escaped <code>\#{</code>), or a MySQL executable comment hiding a delimiter
      */
     @Internal
     public static String validateScalarExpression(final SqlExpression expr, final String argumentName) {
@@ -1483,12 +1567,14 @@ public abstract class AbstractCondition implements Condition {
      *
      * <p>This checks selected-property metadata; it does not parse raw query text, expand wildcard
      * projections, or determine how many rows a subquery returns. Each unambiguous top-level select item
-     * counts as one column, even if a custom subquery returns a comma-separated list as one property.</p>
+     * counts as one column, even if a custom subquery returns a comma-separated list as one property.
+     * Dialect-dependent text, such as a comma on a possible MySQL {@code #} comment line, only sets a minimum:
+     * it is rejected when the columns that every dialect reads already exceed {@code expectedArity}.</p>
      *
      * @param expectedArity the number of columns required by the enclosing SQL construct
      * @param subQuery the subquery whose explicit structured projection is inspected
-     * @throws IllegalArgumentException if {@code subQuery} is {@code null} or has a {@code null} operator, or if a known
-     *         projection has a different number of columns
+     * @throws IllegalArgumentException if {@code subQuery} is {@code null} or has a {@code null} operator, if a known
+     *         projection has a different number of columns, or if a dialect-dependent one has more columns than required
      */
     static void validateSubQuerySelectArity(final int expectedArity, final SubQuery subQuery) {
         checkSubQuery(subQuery);
@@ -1509,15 +1595,18 @@ public abstract class AbstractCondition implements Condition {
         if (subQuerySelectPropNames != null) {
             final int width = projectionWidth(subQuerySelectPropNames);
 
-            if (width >= 0 && width != expectedArity) {
-                throw new IllegalArgumentException(
-                        "The number of selected columns in subQuery (" + width + ") must match the required arity (" + expectedArity + ")");
+            // A negative width is only a minimum: the database checks the rest, unless it is already too large.
+            if (width >= 0 ? width != expectedArity : -width > expectedArity) {
+                throw new IllegalArgumentException("The number of selected columns in subQuery (" + (width < 0 ? "at least " : "") + Math.abs(width)
+                        + ") must match the required arity (" + expectedArity + ")");
             }
         }
     }
 
+    /** Returns the number of selected columns, or the negated minimum if a wildcard or dialect-dependent text leaves it open. */
     private static int projectionWidth(final Collection<String> selectPropNames) {
         int width = 0;
+        boolean exact = true;
         for (final String property : selectPropNames) {
             // A wildcard has an unknown width. Check it in this pass so a custom projection
             // is inspected once and ordinary lists need only one iterator.
@@ -1526,18 +1615,24 @@ public abstract class AbstractCondition implements Condition {
             }
 
             final int count = scanProjectionItems(property, null);
-            if (count < 0) {
-                return -1;
-            }
-            width += count;
+            exact &= count > 0;
+            width += Math.abs(count);
         }
-        return width;
+        return exact ? width : -width;
     }
 
     /**
      * Counts top-level items and, for a list of at least two, optionally appends each one to the
      * projection snapshot. This keeps alias boundaries and arity checks consistent. Ambiguous
      * dialect-specific text stays intact and has unknown width ({@code -1}).
+     *
+     * <p>A comma on a possible {@code #} comment line is dialect-dependent too: {@code "id, flags # 1, name"} selects
+     * three columns in PostgreSQL, where {@code #} is XOR, and two in MySQL. The items around that line are still split,
+     * so each keeps its own name mapping and alias, but the line stays in one item and only a minimum is returned.</p>
+     *
+     * @param item the select item or comma-separated list
+     * @param split receives the items if there are at least two, otherwise nothing; may be {@code null}
+     * @return the number of columns, or the negated minimum (at least one) if dialects disagree on it
      */
     static int scanProjectionItems(final String item, final List<String> split) {
         if (item == null || item.indexOf(',') < 0) {
@@ -1550,19 +1645,26 @@ public abstract class AbstractCondition implements Condition {
         // The synthetic FROM context reads a #temp qualifier as SQL Server does. Use source
         // offsets rather than rejoining tokens, which would lose quotes, whitespace and comments.
         final String prefix = "FROM ";
-        final SqlParser.TokenCursor cursor = SqlParser.cursor(prefix + item);
+        final SqlParser.TokenCursor cursor = QueryUtil.projectionCursor(prefix + item);
         cursor.next(); // FROM
         int depth = 0;
         int count = 1;
         int start = 0;
         int markerEnd = -1;
         final int lastBrace = item.lastIndexOf('}');
+        final boolean mayHoldHashLine = item.indexOf('#') >= 0;
+        int previousEnd = 0;
+        int minimum = 0; // the items up to the first '#' line holding a comma, which every dialect reads alike; 0 if none
 
         while (cursor.next()) {
             final int index = cursor.startIndex() - prefix.length();
             // A key can be glued to a qualifier, or start in the token that closed the
             // preceding marker. A comma inside its JDBC options never separates columns.
             final int end = cursor.endIndex() - prefix.length();
+            if (mayHoldHashLine && minimum == 0 && skipsHashLineWithComma(item, previousEnd, index)) {
+                minimum = count;
+            }
+            previousEnd = end;
             for (int i = Math.max(index, markerEnd); i < end && i < lastBrace; i++) {
                 final char ch = item.charAt(i);
                 if (ch == SK._SINGLE_QUOTE || ch == SK._DOUBLE_QUOTE || ch == SK._BACKTICK || ch == '[') {
@@ -1597,7 +1699,35 @@ public abstract class AbstractCondition implements Condition {
         if (split != null && count > 1) {
             split.add(QueryUtil.stripControlAndSpacePadding(item.substring(start)));
         }
-        return count;
+        if (mayHoldHashLine && minimum == 0 && skipsHashLineWithComma(item, previousEnd, item.length())) {
+            minimum = count;
+        }
+        return minimum == 0 ? count : -minimum;
+    }
+
+    /**
+     * Whether the whitespace and comments between two cursor tokens include a {@code #} line that holds a comma. MySQL skips
+     * that line, PostgreSQL reads {@code #} as XOR and SQL Server a {@code #temp} name, so the comma can separate columns.
+     */
+    private static boolean skipsHashLineWithComma(final String item, final int from, final int to) {
+        for (int i = from; i < to; i++) {
+            final char ch = item.charAt(i);
+
+            if (ch == '/') {
+                i = item.indexOf("*/", i + 2) + 1;
+                if (i == 0) {
+                    return false;
+                }
+            } else if (ch == '-' || ch == '#') {
+                for (i++; i < to && item.charAt(i) != '\n' && item.charAt(i) != '\r'; i++) {
+                    if (ch == '#' && item.charAt(i) == ',') {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
     }
 
     // Look for dialect-dependent syntax before adding any items to the caller's list. In
@@ -1606,7 +1736,8 @@ public abstract class AbstractCondition implements Condition {
         if (item.contains("//")) {
             // H2 reads the remainder of the line as a comment, while DuckDB can read // as division.
             // Splitting at a comma on that line could move comment text into the next SELECT item.
-            for (final String token : QueryUtil.tokenizeCommentedExpression(item)) {
+            // Prepend "FROM " to match scanProjectionItems' '#' comment vs #temp classification.
+            for (final String token : QueryUtil.tokenizeCommentedExpression("FROM " + item)) {
                 if (token.startsWith("//") && token.indexOf(',') >= 0) {
                     return true;
                 }
@@ -1808,8 +1939,9 @@ public abstract class AbstractCondition implements Condition {
      * @throws IllegalArgumentException if {@code operand} is a {@link NamedProperty}, or a condition other than a {@link SqlExpression} or
      *                                  {@link SubQuery} (including an {@code ALL}/{@code ANY}/{@code SOME} quantified
      *                                  operand), is a {@link SqlExpression} with no SQL token, a leading clause or join
-     *                                  connector, or an unterminated block comment, or is a structured subquery whose
-     *                                  known projection arity is not one
+     *                                  connector, an unterminated block comment, an ambiguous MyBatis {@code #{...}} marker
+     *                                  (or escaped <code>\#{</code>), or a MySQL executable comment hiding a delimiter, or is
+     *                                  a structured subquery whose known projection arity is not one
      */
     @Internal
     public static <T> T validateNonQuantifiedValueOperand(final T operand, final String argumentName) {
@@ -2535,7 +2667,9 @@ public abstract class AbstractCondition implements Condition {
      * Validates that the given condition is a valid operand for composable operations (AND, OR, NOT, XOR).
      * Conditions that are or recursively contain a {@link Criteria}, a standalone {@link SubQuery}, a SQL clause (WHERE, ORDER BY, etc.), an
      * {@code ON}/{@code USING} connector, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand (a comparison
-     * wrapping one, such as {@code a = ANY (subquery)}, is accepted), a {@link SqlExpression} with no SQL tokens or an unterminated block comment, or a {@code null} operator
+     * wrapping one, such as {@code a = ANY (subquery)}, is accepted), a {@link SqlExpression} with no SQL tokens, an unterminated block comment,
+     * an ambiguous MyBatis {@code #{...}} marker (or escaped <code>\#{</code>), or a MySQL executable comment hiding a delimiter, a cyclic condition tree,
+     * or a {@code null} operator
      * (including a {@code null} {@code cond}) cannot participate in logical composition. An empty
      * {@link Junction} is accepted: it composes through its Boolean identity ({@code 1 = 1} / {@code 1 = 0}).
      *
@@ -2553,11 +2687,12 @@ public abstract class AbstractCondition implements Condition {
      * @param cond the condition to validate; may be {@code null} (will trigger the exception)
      * @param methodName the name of the composable method being called (for error messages)
      * @return {@code cond} unchanged, after validation succeeds
-     * @throws IllegalArgumentException if {@code cond} is {@code null}, or is or recursively contains a condition
+     * @throws IllegalArgumentException if {@code cond} is {@code null}, is a cyclic condition tree, or is or recursively contains a condition
      *                                  with a {@code null} operator, a {@link Criteria}, a standalone {@link SubQuery}, a SQL clause, an
      *                                  {@code ON}/{@code USING} connector, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand
      *                                  (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted),
-     *                                  or a {@link SqlExpression} with no SQL tokens or an unterminated block comment
+     *                                  or a {@link SqlExpression} with no SQL tokens, an unterminated block comment, an ambiguous MyBatis
+     *                                  {@code #{...}} marker (or escaped <code>\#{</code>), or a MySQL executable comment hiding a delimiter
      */
     protected static Condition validateComposableOperand(final Condition cond, final String methodName) {
         N.checkArgNotNull(cond, cs.condition);
@@ -2591,7 +2726,8 @@ public abstract class AbstractCondition implements Condition {
     /**
      * Validates that the given property name is non-{@code null}, non-empty, not blank or control/space-only,
      * does not consist solely of SQL comments (while preserving a leading SQL Server {@code #name}/{@code ##name}
-     * temporary-table reference), and does not contain an unterminated {@code /*} block comment. Used by subclass
+     * temporary-table reference), and does not contain an unterminated {@code /*} block comment or an ambiguous
+     * MyBatis {@code #{...}} marker (or escaped <code>\#{</code>). Used by subclass
      * constructors, sort/grouping helpers and the {@code Filters} factories to reject invalid property/column names
      * consistently, with the same messages.
      *
@@ -2600,7 +2736,7 @@ public abstract class AbstractCondition implements Condition {
      *
      * @param propName the property name to validate
      * @throws IllegalArgumentException if {@code propName} is {@code null}, empty, blank, comment-only, or contains an
-     *         unterminated block comment
+     *         unterminated block comment or an ambiguous MyBatis {@code #{...}} marker (or escaped <code>\#{</code>)
      */
     @Internal
     public static void checkPropName(final String propName) {

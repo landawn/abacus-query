@@ -106,8 +106,9 @@ public abstract class AbstractBetween extends ComposableCondition {
      *                                  if {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment,
      *                                  if either bound is {@code null}, a {@link NamedProperty}, an ordinary predicate or query clause,
      *                                  a {@link SqlExpression} with no SQL tokens, that starts with a recognized clause (such as {@code WHERE})
-     *                                  or {@code ON}/{@code USING}, or that contains an unterminated block comment, an {@link All}, {@link Any}, or {@link Some}
-     *                                  quantified operand, or a scalar {@link SubQuery} with a known, non-wildcard
+     *                                  or {@code ON}/{@code USING}, or that contains an unterminated block comment, an ambiguous MyBatis {@code #{...}}
+     *                                  marker (or escaped <code>\#{</code>), or a MySQL executable comment hiding a delimiter, an {@link All}, {@link Any}, or {@link Some}
+     *                                  quantified operand, an uninitialized {@link SubQuery} or a structured {@link SubQuery} with a known, non-wildcard
      *                                  projection with a column count other than one, or if either bound is a cyclic object array
      */
     protected AbstractBetween(final String propName, final Operator operator, final Object minValue, final Object maxValue) {
@@ -402,7 +403,8 @@ public abstract class AbstractBetween extends ComposableCondition {
      * }</pre>
      *
      * @param namingPolicy the naming policy to apply to the property name (an expression property name is converted as
-     *                     {@link QueryUtil#convertPropName(String, NamingPolicy)} describes);
+     *                     {@link QueryUtil#convertPropName(String, NamingPolicy)} describes) and to any nested
+     *                     {@link SqlExpression} or {@link SubQuery} bounds;
      *                     if {@code null}, {@link com.landawn.abacus.util.NamingPolicy#NO_CHANGE} is used
      * @return a SQL representation of this condition
      * @throws IllegalArgumentException if either bound is a {@code NaN} or infinite {@link Float}/{@link Double},

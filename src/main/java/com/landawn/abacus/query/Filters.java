@@ -138,8 +138,9 @@ import com.landawn.abacus.util.SK;
  * <p>Wherever a factory documents rejecting text that contains an unterminated block comment, the same check also rejects
  * a MyBatis {@code #{...}} marker whose body holds a quote, comment or escape character, or an escaped <code>\#{</code>
  * (for example {@code a = #{b,jdbcTypeName='} AND c = 1 -- '}): MyBatis replaces such a marker with {@code ?}, which
- * changes where quotes and comments end. A predicate, sort key or grouping key is also rejected when it holds a MySQL
- * executable comment whose body opens a quote or comment.</p>
+ * changes where quotes and comments end. A predicate, scalar expression, sort key, or grouping key is also rejected
+ * when it holds a MySQL executable comment whose body hides a quote, comment, or statement terminator
+ * ({@link QueryUtil#hasExecutableCommentHidingDelimiter(String)}).</p>
  *
  * <p><b>Usage Examples:</b></p>
  * <pre>{@code
@@ -529,9 +530,9 @@ public final class Filters {
      *              iteration order before calling custom clone methods or validating condition operands.
      *              Later map changes do not affect the result. Mutable values follow {@link Binary}'s copying rules
      * @return an {@link Or} condition
-     * @throws IllegalArgumentException if {@code props} is {@code null} or empty, or any property name key is {@code null}, empty, blank, comment-only, or contains an unterminated block comment;
-     *                                  if a condition-valued entry is invalid as a scalar operand, including a structured
-     *                                  {@link SubQuery} whose known, non-wildcard projection contains more than one column;
+     * @throws IllegalArgumentException if {@code props} is {@code null} or empty, contains a {@code null} entry, or any property name key is not a {@link String} or is {@code null}, empty, blank, comment-only, or contains an unterminated block comment;
+     *                                  if a value is a {@link NamedProperty} or a condition-valued entry that is invalid as a scalar operand, including a structured
+     *                                  {@link SubQuery} whose known, non-wildcard projection has a column count other than one;
      *                                  or if a value is a cyclic object array
      * @see NamedProperty#equalsAny(Object...)
      */
@@ -561,8 +562,8 @@ public final class Filters {
      * @return an {@link Or} condition
      * @throws IllegalArgumentException if {@code entity} is {@code null}, is a map (use {@link #anyEqual(Map)}),
      *                                  or its class is not a bean class or declares no selectable property;
-     *                                  if a condition-valued entry is invalid as a scalar operand, including a structured
-     *                                  {@link SubQuery} whose known, non-wildcard projection contains more than one column;
+     *                                  if a property value is a {@link NamedProperty} or a {@link Condition} that is invalid as a scalar operand, including a structured
+     *                                  {@link SubQuery} whose known, non-wildcard projection has a column count other than one;
      *                                  or if a value is a cyclic object array
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
      *         for a {@code LocalDate} or {@code LocalTime} property
@@ -595,8 +596,8 @@ public final class Filters {
      *                                  {@code includedPropNames} is {@code null}, empty, or contains a
      *                                  non-string, null, blank, unreadable or non-scalar property path, or if the class of
      *                                  {@code entity} is not a bean class (declares no bean property);
-     *                                  if a condition-valued entry is invalid as a scalar operand, including a structured
-     *                                  {@link SubQuery} whose known, non-wildcard projection contains more than one column;
+     *                                  if a property value is a {@link NamedProperty} or a {@link Condition} that is invalid as a scalar operand, including a structured
+     *                                  {@link SubQuery} whose known, non-wildcard projection has a column count other than one;
      *                                  or if a value is a cyclic object array
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
      *         for a {@code LocalDate} or {@code LocalTime} property
@@ -622,8 +623,8 @@ public final class Filters {
      * @param propValue2 second property value
      * @return an {@link Or} condition
      * @throws IllegalArgumentException if any property name is {@code null}, empty, blank, comment-only, or contains an unterminated block comment;
-     *                                  if a condition-valued entry is invalid as a scalar operand, including a structured
-     *                                  {@link SubQuery} whose known, non-wildcard projection contains more than one column;
+     *                                  if a value is a {@link NamedProperty} or a {@link Condition} that is invalid as a scalar operand, including a structured
+     *                                  {@link SubQuery} whose known, non-wildcard projection has a column count other than one;
      *                                  or if a value is a cyclic object array
      */
     public static Or anyEqual(final String propName1, final Object propValue1, final String propName2, final Object propValue2) {
@@ -653,8 +654,8 @@ public final class Filters {
      * @param propValue3 third property value
      * @return an {@link Or} condition
      * @throws IllegalArgumentException if any property name is {@code null}, empty, blank, comment-only, or contains an unterminated block comment;
-     *                                  if a condition-valued entry is invalid as a scalar operand, including a structured
-     *                                  {@link SubQuery} whose known, non-wildcard projection contains more than one column;
+     *                                  if a value is a {@link NamedProperty} or a {@link Condition} that is invalid as a scalar operand, including a structured
+     *                                  {@link SubQuery} whose known, non-wildcard projection has a column count other than one;
      *                                  or if a value is a cyclic object array
      */
     public static Or anyEqual(final String propName1, final Object propValue1, final String propName2, final Object propValue2, final String propName3,
@@ -679,9 +680,9 @@ public final class Filters {
      *              iteration order before calling custom clone methods or validating condition operands.
      *              Later map changes do not affect the result. Mutable values follow {@link Binary}'s copying rules
      * @return an {@link And} condition
-     * @throws IllegalArgumentException if {@code props} is {@code null} or empty, or any property name key is {@code null}, empty, blank, comment-only, or contains an unterminated block comment;
-     *                                  if a condition-valued entry is invalid as a scalar operand, including a structured
-     *                                  {@link SubQuery} whose known, non-wildcard projection contains more than one column;
+     * @throws IllegalArgumentException if {@code props} is {@code null} or empty, contains a {@code null} entry, or any property name key is not a {@link String} or is {@code null}, empty, blank, comment-only, or contains an unterminated block comment;
+     *                                  if a value is a {@link NamedProperty} or a condition-valued entry that is invalid as a scalar operand, including a structured
+     *                                  {@link SubQuery} whose known, non-wildcard projection has a column count other than one;
      *                                  or if a value is a cyclic object array
      */
     public static And allEqual(final Map<String, ?> props) {
@@ -867,8 +868,8 @@ public final class Filters {
      * @return an {@link And} condition
      * @throws IllegalArgumentException if {@code entity} is {@code null}, is a map (use {@link #allEqual(Map)}),
      *                                  or its class is not a bean class or declares no selectable property;
-     *                                  if a condition-valued entry is invalid as a scalar operand, including a structured
-     *                                  {@link SubQuery} whose known, non-wildcard projection contains more than one column;
+     *                                  if a property value is a {@link NamedProperty} or a {@link Condition} that is invalid as a scalar operand, including a structured
+     *                                  {@link SubQuery} whose known, non-wildcard projection has a column count other than one;
      *                                  or if a value is a cyclic object array
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
      *         for a {@code LocalDate} or {@code LocalTime} property
@@ -908,8 +909,8 @@ public final class Filters {
      *                                  {@code includedPropNames} is {@code null}, empty, or contains a
      *                                  non-string, null, blank, unreadable or non-scalar property path, or if the class of
      *                                  {@code entity} is not a bean class (declares no bean property);
-     *                                  if a condition-valued entry is invalid as a scalar operand, including a structured
-     *                                  {@link SubQuery} whose known, non-wildcard projection contains more than one column;
+     *                                  if a property value is a {@link NamedProperty} or a {@link Condition} that is invalid as a scalar operand, including a structured
+     *                                  {@link SubQuery} whose known, non-wildcard projection has a column count other than one;
      *                                  or if a value is a cyclic object array
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
      *         for a {@code LocalDate} or {@code LocalTime} property
@@ -1085,8 +1086,8 @@ public final class Filters {
      * @param propValue2 second property value
      * @return an {@link And} condition
      * @throws IllegalArgumentException if any property name is {@code null}, empty, blank, comment-only, or contains an unterminated block comment;
-     *                                  if a condition-valued entry is invalid as a scalar operand, including a structured
-     *                                  {@link SubQuery} whose known, non-wildcard projection contains more than one column;
+     *                                  if a value is a {@link NamedProperty} or a {@link Condition} that is invalid as a scalar operand, including a structured
+     *                                  {@link SubQuery} whose known, non-wildcard projection has a column count other than one;
      *                                  or if a value is a cyclic object array
      */
     public static And allEqual(final String propName1, final Object propValue1, final String propName2, final Object propValue2) {
@@ -1116,8 +1117,8 @@ public final class Filters {
      * @param propValue3 third property value
      * @return an {@link And} condition
      * @throws IllegalArgumentException if any property name is {@code null}, empty, blank, comment-only, or contains an unterminated block comment;
-     *                                  if a condition-valued entry is invalid as a scalar operand, including a structured
-     *                                  {@link SubQuery} whose known, non-wildcard projection contains more than one column;
+     *                                  if a value is a {@link NamedProperty} or a {@link Condition} that is invalid as a scalar operand, including a structured
+     *                                  {@link SubQuery} whose known, non-wildcard projection has a column count other than one;
      *                                  or if a value is a cyclic object array
      */
     public static And allEqual(final String propName1, final Object propValue1, final String propName2, final Object propValue2, final String propName3,
@@ -1168,11 +1169,12 @@ public final class Filters {
      * @param entitiesOrPropMaps collection of property maps or entity objects (must not be empty)
      * @return an {@link Or} condition
      * @throws IllegalArgumentException if {@code entitiesOrPropMaps} is {@code null} or empty, if all elements are {@code null}, if maps and entities
-     *                                  are mixed, if a map is empty, if a map key is not a non-blank {@link String}, if the first entity class is not a
-     *                                  bean class or declares no selectable property, or if a selected property is unreadable
-     *                                  from an entity;
-     *                                  if a condition-valued entry is invalid as a scalar operand, including a structured
-     *                                  {@link SubQuery} whose known, non-wildcard projection contains more than one column;
+     *                                  are mixed, if a map is empty or contains a {@code null} entry, if a map key is not a valid {@link String} property name
+     *                                  (non-{@code null}, non-blank, not comment-only, and with no unterminated block comment), if any entity class is not a
+     *                                  bean class, if the first entity class declares no selectable property, or if a selected property is unreadable
+     *                                  or resolves to a sub-entity on an entity;
+     *                                  if a value is a {@link NamedProperty} or a {@link Condition} that is invalid as a scalar operand, including a structured
+     *                                  {@link SubQuery} whose known, non-wildcard projection has a column count other than one;
      *                                  or if a value is a cyclic object array
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
      *         for a {@code LocalDate} or {@code LocalTime} property
@@ -1225,9 +1227,9 @@ public final class Filters {
      * @return an {@link Or} condition
      * @throws IllegalArgumentException if {@code entities} or {@code includedPropNames} is {@code null} or empty,
      *                                  all entities are null, an element is a map, an entity's class is not a bean class,
-     *                                  or a property path is null, non-string, blank, unreadable, crosses a scalar column or ends at a sub-entity,
-     *                                  if a condition-valued entry is invalid as a scalar operand, including a structured
-     *                                  {@link SubQuery} whose known, non-wildcard projection contains more than one column;
+     *                                  or a property path is null, non-string, blank, unreadable, crosses a scalar column or ends at a sub-entity;
+     *                                  if a property value is a {@link NamedProperty} or a {@link Condition} that is invalid as a scalar operand, including a structured
+     *                                  {@link SubQuery} whose known, non-wildcard projection has a column count other than one;
      *                                  or if a value is a cyclic object array
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
      *         for a {@code LocalDate} or {@code LocalTime} property
@@ -1574,8 +1576,8 @@ public final class Filters {
      *
      * @param entityId the {@link EntityId} containing key-value pairs (must not be {@code null})
      * @return an {@link And} condition
-     * @throws IllegalArgumentException if {@code entityId} is {@code null} or contains no keys, or if a key/value pair
-     *                                  is rejected by {@link #equal(String, Object)}
+     * @throws IllegalArgumentException if {@code entityId} is {@code null}, has no keys, contains a {@code null} entry
+     *                                  or a non-string key, or has a key/value pair rejected by {@link #equal(String, Object)}
      * @deprecated the digit-abbreviation name is inconsistent with this class's spelled-out naming
      *             convention; use {@link #idToCond(EntityId)} instead
      */
@@ -1590,8 +1592,8 @@ public final class Filters {
      *
      * @param entityIds collection of {@link EntityId}s (must not be {@code null}, empty, or contain {@code null})
      * @return an {@link Or} condition
-     * @throws IllegalArgumentException if {@code entityIds} is {@code null}, empty, contains {@code null},
-     *         or contains an {@link EntityId} with no keys or with a key/value pair rejected by {@link #equal(String, Object)}
+     * @throws IllegalArgumentException if {@code entityIds} is {@code null} or empty, an element is {@code null}
+     *         or is not an {@link EntityId}, or an ID is rejected by {@link #idToCond(EntityId)}
      * @deprecated the digit-abbreviation name is inconsistent with this class's spelled-out naming
      *             convention; use {@link #idToCond(Collection)} instead
      */

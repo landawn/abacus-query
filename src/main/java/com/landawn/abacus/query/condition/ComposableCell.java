@@ -249,8 +249,8 @@ public abstract class ComposableCell extends ComposableCondition {
      * // Edge: different concrete subclass -> never equal, even with equal operator/condition
      * SubQuery sub = Filters.subQuery("SELECT 1");
      * Exists exists = new Exists(sub);
-     * NotExists notExists = new NotExists(sub);
-     * exists.equals(notExists);   // returns false
+     * ComposableCell customExists = new ComposableCell(Operator.EXISTS, sub) { };
+     * exists.equals(customExists);   // returns false
      *
      * a.equals(null); // returns false
      * }</pre>

@@ -968,6 +968,18 @@ class QueryBuilderProjectionAndTableTest extends TestBase {
             assertSql("SELECT FINAL.id AS \"id\" FROM account FINAL WHERE FINAL.id = ?", List.of(1),
                     dialect("PostgreSQL").selectFrom(account("FINAL")).where(Filters.eq("id", 1)).build());
         }
+
+        @Test
+        void testMixedCaseKeywordTableAliasPreservedUnderSnakeCase() {
+            assertSql("SELECT Value.id FROM orders Value", List.of(), PSC.select("Value.id").from("orders Value").build());
+        }
+
+        @Test
+        void testSubpartitionAndNonIdentifierTrailingParensNotMistakenForAliasColumnList() {
+            assertSql("SELECT o.id FROM orders SUBPARTITION (p0) o", List.of(), PSC.select("o.id").from("orders SUBPARTITION (p0) o").build());
+            assertSql("SELECT id FROM fn('a')", List.of(), PSC.select("id").from("fn('a')").build());
+            assertSql("SELECT id FROM t VERSION(1)", List.of(), PSC.select("id").from("t VERSION(1)").build());
+        }
     }
 
     @Nested

@@ -111,12 +111,13 @@ public abstract class Clause extends Cell {
      * @param condition the condition to wrap (must not be {@code null})
      * @throws IllegalArgumentException if {@code operator} is {@code null}, is not a SQL clause operator, is a JOIN operator
      *         (JOINs use {@link Join} rather than this prefix-wrapper representation), or if {@code condition} is
-     *         {@code null}, is a {@link Criteria} or another clause (e.g. {@code WHERE}, {@code HAVING}), is a
-     *         standalone {@link SubQuery} except as the required operand of a set-operation clause, is not a
+     *         {@code null}, is a cyclic condition tree, is a {@link Criteria} or another clause (e.g. {@code WHERE}, {@code HAVING}), is a
+     *         standalone {@link SubQuery} except as the required operand of a set-operation clause, is not an initialized
      *         {@link SubQuery} when the operator is a set operation, is or contains an {@code ON}/{@code USING}
-     *         condition or another non-predicate component (including a null operator), is an
-     *         {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand, or is a {@link SqlExpression} whose text begins with a
-     *         SQL clause keyword or with {@code ON}/{@code USING}, or one with no SQL tokens, an unterminated block comment, or a
+     *         condition, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand, or another non-predicate
+     *         component (including a null operator), or is or contains a {@link SqlExpression} whose text begins with a
+     *         SQL clause keyword or with {@code ON}/{@code USING}, or one with no SQL tokens, an unterminated block comment,
+     *         a MySQL executable comment hiding a delimiter, or a
      *         MyBatis {@code #{...}} marker whose body holds a quote, comment or escape character (or an escaped <code>\#{</code>)
      *         — none of which can be nested inside a clause. A raw GROUP BY or ORDER BY list must also have
      *         no empty top-level item. An empty {@link Junction} is accepted and renders its
@@ -209,10 +210,11 @@ public abstract class Clause extends Cell {
      * @param current the operand that will be used, read once by the caller
      * @return the validated operand
      * @throws IllegalArgumentException if {@code operator} is {@code null}, is not a clause operator, or is a JOIN operator;
-     *         if {@code current} is {@code null}; if a set operation does not wrap an initialized {@link SubQuery}; if
+     *         if {@code current} is {@code null} or is a cyclic condition tree; if a set operation does not wrap an initialized {@link SubQuery}; if
      *         {@code current} is or contains a non-predicate component; or if {@code current} is a {@link SqlExpression} that
-     *         starts with a clause keyword or {@code ON}/{@code USING}, has no SQL tokens, or has an unterminated block comment
-     *         or an ambiguous MyBatis {@code #{...}} marker. A raw sort or grouping list with an empty item is also rejected
+     *         starts with a clause keyword or {@code ON}/{@code USING}, has no SQL tokens, or has an unterminated block comment,
+     *         a MySQL executable comment hiding a delimiter, or an ambiguous MyBatis {@code #{...}} marker (or escaped <code>\#{</code>).
+     *         A raw sort or grouping list with an empty item is also rejected
      */
     @Internal
     public final Condition validateCurrentOperand(final Operator operator, final Condition current) {

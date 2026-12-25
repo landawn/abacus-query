@@ -163,10 +163,11 @@ public class And extends Junction {
      * list copies and subtree re-validation.
      *
      * @param validatedConditions an already-validated, caller-owned list of conditions (must not be {@code null} or contain {@code null} elements) that will not be mutated afterwards
-     * @return a new {@link And} wrapping {@code validatedConditions} directly
+     * @return a new {@link And} wrapping {@code validatedConditions} directly (or an {@link java.util.ArrayList} copy if {@code validatedConditions} does not implement {@link java.util.RandomAccess})
      * @throws IllegalArgumentException if {@code validatedConditions} is {@code null}, contains a {@code null} element, or
      *             contains a {@link SqlExpression} that is not a predicate (one whose text begins with a recognized clause (such as {@code WHERE}) or with
-     *             {@code ON}/{@code USING}, has no SQL tokens, or has an unterminated block comment)
+     *             {@code ON}/{@code USING}, has no SQL tokens, or has an unterminated block comment, an ambiguous MyBatis {@code #{...}} marker,
+     *             or a MySQL executable comment hiding a delimiter)
      */
     @Internal
     public static And ofValidated(final List<? extends Condition> validatedConditions) {
@@ -222,10 +223,10 @@ public class And extends Junction {
      * // extended is a new instance with all conditions
      * }</pre>
      *
-     * @param condition the condition to add to this AND. Must not be {@code null} and must be
-     *             composable (i.e. must not be or contain a {@link Criteria}, a {@link Clause}, an {@code ON}/{@code USING} connector,
-     *             a bare {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery operand, a standalone {@link SubQuery},
-     *             or an expression with no SQL tokens or an unterminated block comment).
+     * @param condition the condition to add to this AND. Must be a valid predicate as defined in
+     *             {@link ComposableCondition} (non-{@code null}, acyclic, and containing no {@link Criteria},
+     *             {@link Clause}, {@code ON}/{@code USING} connector, bare {@code ANY}/{@code ALL}/{@code SOME}
+     *             quantified-subquery operand, standalone {@link SubQuery}, or invalid {@link SqlExpression}).
      * @return a new {@link And} condition containing all existing conditions plus the new one
      * @throws IllegalArgumentException if this condition or {@code condition} is not a valid predicate, as defined in
      *         {@link ComposableCondition}

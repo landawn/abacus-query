@@ -493,6 +493,62 @@ class QueryBuilderClauseAndValidationTest extends TestBase {
                 assertSql("SELECT * FROM a JOIN " + table + " ON a.id = f.id", List.of(), PSC.select("*").from("a").append(criteria).build());
             }
         }
+
+        @Test
+        void testFromSeparatorDoesNotSplitAtQualifiedJoinIdentifier() {
+            assertSql("SELECT * FROM schema. join a, other", List.of(), PSC.select("*").from("schema. join a, other").build());
+        }
+
+        @Test
+        void testCrossJoinRejectsPlainEscapeStringConnectorOutsidePostgresAndMysql() {
+            for (final Dsl dsl : List.of(PSC, dialect("SQL Server"), dialect("SQLite"), dialect("Oracle"))) {
+                assertThrows(IllegalArgumentException.class, () -> dsl.select("*").from("a").crossJoin("(SELECT E'\\') t ON 1=1"));
+            }
+        }
+
+        @Test
+        void testJoinConnectorOwedFloorAndLoneCarriageReturnFlagLifecycle() {
+            // Two joins owe two connectors; an ON with a second ON and a trailing comma is rejected immediately.
+            final SqlBuilder doubleJoin = PSC.select("*").from("a").join("b JOIN c");
+            assertThrows(IllegalArgumentException.class, () -> doubleJoin.on("c.id = b.id ON 1=1, d"));
+            doubleJoin.releaseResources();
+
+            // Paying a connector hidden behind a lone '\r' comment clears the lone-CR hint for later joins.
+            final SqlBuilder cleared = PSC.select("*").from("a").join("b -- x\r ON 1=1").on("b.id = a.id").join("c");
+            final IllegalStateException plainMissing = assertThrows(IllegalStateException.class, () -> cleared.where("a.id = 1"));
+            assertFalse(plainMissing.getMessage().contains("lone carriage return"), plainMissing.getMessage());
+            cleared.releaseResources();
+
+            // A join opened inside on(...) whose own ON follows a retained lone '\r' comment sets the lone-CR hint.
+            final SqlBuilder nestedHidden = dialect("SQLite").select("*").from("a").join("b").on("b.id = a.id JOIN c -- x\r ON c.id = b.id");
+            final IllegalStateException hiddenErr = assertThrows(IllegalStateException.class, () -> nestedHidden.where("a.id = 1"));
+            assertTrue(hiddenErr.getMessage().contains("lone carriage return"), hiddenErr.getMessage());
+            nestedHidden.releaseResources();
+        }
+
+        @Test
+        void testExecutableCommentsDetectCommaAndLineCommentsInJoinConnectors() {
+            final Dsl mysql = dialect("MySQL");
+
+            final SqlBuilder commaInComment = mysql.select("*").from("a");
+            assertThrows(IllegalArgumentException.class, () -> commaInComment.join("b /*!50000 , c */ /*!99999 ON 1=1 */"));
+            commaInComment.releaseResources();
+
+            final SqlBuilder commentJoin = mysql.select("*").from("a").join("b /*!50000 -- it's\n JOIN c */ /*!99999 ON 1=1 */");
+            assertThrows(IllegalStateException.class, () -> commentJoin.where("a.id = 1"));
+            commentJoin.releaseResources();
+        }
+
+        @Test
+        void testEntityAliasRejectsNbspInHintsAmbiguousMarkerAndClosingOpenMyBatisMarker() {
+            assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from(Account.class, "a\u00A0USE INDEX (i)"));
+            assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from(Account.class, "a USE INDEX (#{x,y='})"));
+
+            final SqlBuilder openJoin = PSC.select("*").from("t #{open");
+            assertThrows(IllegalArgumentException.class, () -> openJoin.join("u} ON 1=1"));
+            assertThrows(IllegalArgumentException.class, () -> openJoin.join(Account.class, "u USE INDEX (idx})"));
+            openJoin.releaseResources();
+        }
     }
 
     @Nested
@@ -605,6 +661,20 @@ class QueryBuilderClauseAndValidationTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> builder.using("\"left", "right\""));
             assertThrows(IllegalArgumentException.class, () -> builder.using("(\"broken)"));
             assertEquals("SELECT * FROM a JOIN b USING (\"left,right\", id)", builder.using("\"left,right\"", "id").build().query());
+        }
+
+        @Test
+        void testUsingEnforcesStrictUescapeRules() {
+            for (final Dsl dsl : List.of(PSC, dialect("PostgreSQL"), dialect("H2"))) {
+                assertSql("SELECT * FROM a JOIN b USING (u&\"id\" uescape '!')", List.of(),
+                        dsl.select("*").from("a").join("b").using("U&\"id\" UESCAPE '!'").build());
+                for (final String invalid : List.of("U&\"id\" UESCAPE 'ab'", "U&\"id\" UESCAPE '\0'", "U&\"id\" UESCAPE 'a'", "U&\"id\" UESCAPE ' '",
+                        "U&\"id\" UE\u017FCAPE '!'")) {
+                    final SqlBuilder builder = dsl.select("*").from("a").join("b");
+                    assertThrows(IllegalArgumentException.class, () -> builder.using(invalid), invalid);
+                    builder.releaseResources();
+                }
+            }
         }
     }
 
@@ -951,6 +1021,35 @@ class QueryBuilderClauseAndValidationTest extends TestBase {
             }
             assertEquals("SELECT * FROM t ORDER BY id", query.orderBy("id").build().query());
         }
+
+        @Test
+        void testSubclassOrderByRejectsSubEntityAndCompoundSortHandlesPaddedLabelAndGroupBy() {
+            // Subclass orderBy(String, SortDirection) expands qualified sub-entity property and rejects conflicting inline direction.
+            final SqlBuilder sub = new SqlBuilder(PSC.sqlDialect()) {
+            };
+            sub._op = OperationType.QUERY;
+            sub._propOrColumnNames = List.of("id");
+            sub.from(Account.class, "a");
+            assertThrows(IllegalArgumentException.class, () -> sub.orderBy("a.devices ASC", SortDirection.DESC));
+            final String expanded = sub.orderBy("a.devices", SortDirection.DESC).build().query();
+            assertTrue(expanded.contains("ORDER BY device."), expanded);
+            assertTrue(expanded.contains(" DESC"), expanded);
+
+            // Padded result label on compound ORDER BY matches first-operand projection label.
+            final String ordered = PSC.select("id AS devices").from(Account.class, "a").union("SELECT id FROM account").orderBy(" devices ").build().query();
+            assertTrue(ordered.endsWith("ORDER BY devices"), ordered);
+
+            // Post-UNION GROUP BY on the second operand is not a compound ORDER BY result-label slot, so it expands the
+            // sub-entity property rather than treating "devices" as a first-operand result label.
+            final String postUnionGroupBy = PSC.select("id AS devices")
+                    .from(Account.class, "a")
+                    .unionSelect(List.of("id"))
+                    .from(Account.class, "a")
+                    .groupBy("devices")
+                    .build()
+                    .query();
+            assertTrue(postUnionGroupBy.contains("GROUP BY device."), postUnionGroupBy);
+        }
     }
 
     @Nested
@@ -1017,6 +1116,24 @@ class QueryBuilderClauseAndValidationTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> query.append(criteria));
             limit.available = true;
             assertSql("SELECT id FROM items WHERE id = ? LIMIT 7", List.of(4), query.append(criteria).build());
+        }
+
+        @Test
+        void testOffsetRowsIsRejectedAfterLimit() {
+            // H2 has no ROWS after LIMIT ... OFFSET. The rejection leaves the builder usable.
+            final SqlBuilder query = dialect("H2").select("id").from("items").limit(5);
+            assertThrows(IllegalStateException.class, () -> query.offsetRows(2));
+            assertSql("SELECT id FROM items LIMIT 5 OFFSET 2", List.of(), query.offset(2).build());
+            assertSql("SELECT id FROM items OFFSET 2 ROWS FETCH NEXT 5 ROWS ONLY", List.of(),
+                    dialect("H2").select("id").from("items").offsetRows(2).fetchNextRows(5).build());
+
+            // PostgreSQL, CockroachDB and DuckDB accept it, and the dialect-agnostic default does not know the target.
+            for (final Dsl dsl : List.of(PSC, dialect("PostgreSQL"), dialect("CockroachDB"), dialect("DuckDB"))) {
+                assertSql("SELECT id FROM items LIMIT 5 OFFSET 2 ROWS", List.of(), dsl.select("id").from("items").limit(5).offsetRows(2).build());
+                final SqlBuilder twice = dsl.select("id").from("items").limit(5, 2);
+                assertThrows(IllegalStateException.class, () -> twice.offsetRows(3));
+                twice.releaseResources();
+            }
         }
     }
 

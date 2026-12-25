@@ -100,8 +100,8 @@ import com.landawn.abacus.util.Strings;
  * <p>When used as a predicate or a value in another condition, an expression must contain a SQL token
  * and no unterminated block comment. The unterminated block-comment guard also rejects ambiguous MyBatis
  * {@code #{...}} markers (whose body holds a quote, comment, or escape character, or an escaped <code>\#{</code>),
- * and scalar {@code SqlExpression} operands additionally reject MySQL executable comments hiding a delimiter
- * ({@link QueryUtil#hasExecutableCommentHidingDelimiter(String)}). Leading clauses and join connectors such as
+ * and both predicate and scalar {@code SqlExpression} operands additionally reject MySQL executable comments hiding a
+ * quote, comment, or statement terminator ({@link QueryUtil#hasExecutableCommentHidingDelimiter(String)}). Leading clauses and join connectors such as
  * {@code WHERE} or {@code ON} are rejected in these positions and for {@code SqlExpression} operands in static helpers.
  * Raw SQL strings such as the column argument of {@link #equal(String, Object)} receive only blank
  * and comment checks. Supply trusted SQL fragments in those positions.</p>
@@ -2124,8 +2124,8 @@ public class SqlExpression extends ComposableCondition {
      * {@link QueryUtil#SIMPLE_COLUMN_NAME_PATTERN} this rejects {@code '-'} (a hyphen may be SQL subtraction
      * and must be split into operands by the tokenizer) and allocates no {@code Matcher}.
      *
-     * @param literal the non-empty literal to check
-     * @return {@code true} if every character is in {@code [A-Za-z0-9_]}
+     * @param literal the literal to check (must not be {@code null})
+     * @return {@code true} if {@code literal} is non-empty and every character is in {@code [A-Za-z0-9_]}
      */
     static boolean isSimpleIdentifier(final String literal) {
         final int len = literal.length();
@@ -2155,6 +2155,8 @@ public class SqlExpression extends ComposableCondition {
      *   <li>the leading name of a token that glues more to it: {@code unitPrice::numeric(10, 2)} renders as
      *       {@code unit_price::numeric(10, 2)} and {@code myTags[:tagIndex]} as {@code my_tags[:tagIndex]};</li>
      *   <li>names inside an array subscript or constructor: {@code ARRAY[firstName, 2]} renders as {@code ARRAY[first_name, 2]}. An
+     *       array constructor with a space before its brackets also converts nested elements, e.g.
+     *       {@code ARRAY [[firstName, lastName]]} renders as {@code array [[first_name, last_name]]}. An
      *       interior with a comment or a {@code #} outside a string literal is copied unchanged, except that a closed
      *       binding marker allows conversion to continue, e.g. <code>ARRAY[#{first}, lastName]</code> becomes
      *       <code>ARRAY[#{first}, last_name]</code>;</li>
@@ -2178,8 +2180,8 @@ public class SqlExpression extends ComposableCondition {
      *       {@code UNKNOWN} and {@code DEFAULT} in any case;</li>
      *   <li>PostgreSQL dollar-quoted strings that start a word ({@code $$aB cD$$}, {@code $tag$...$tag$}), in subscripts too;</li>
      *   <li>nested block comments, MySQL/MariaDB executable comments ({@code /*!...*}{@code /}, {@code /*M!...*}{@code /}) and optimizer
-     *       hints ({@code /*+...*}{@code /}). Predicate validation without a dialect still rejects an executable comment whose body opens
-     *       a quote or comment ({@link QueryUtil#hasExecutableCommentHidingDelimiter(String)}).</li>
+     *       hints ({@code /*+...*}{@code /}). Predicate and scalar validation without a dialect still rejects an executable comment whose
+     *       body hides a quote, comment, or statement terminator ({@link QueryUtil#hasExecutableCommentHidingDelimiter(String)}).</li>
      * </ul>
      *
      * <p><b>Normalized:</b></p>
@@ -2187,7 +2189,7 @@ public class SqlExpression extends ComposableCondition {
      *   <li>a run of whitespace becomes one space, except that a line break between two string literals is kept, because adjacent
      *       literals are concatenated only across one;</li>
      *   <li>a non-ASCII space inside a word (such as U+3000 or NBSP) becomes one space and the words around it are rendered
-     *       separately, except in quoted text, markers, subscripts, tokens starting with {@code $} and verbatim text;</li>
+     *       separately, except in quoted text, markers, subscripts, dollar-quoted strings and verbatim text;</li>
      *   <li>ordinary comments are removed.</li>
      * </ul>
      *

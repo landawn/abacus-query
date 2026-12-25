@@ -1202,6 +1202,53 @@ public class JoinTest extends TestBase {
         }
     }
 
+    @Nested
+    class DialectConnectorAndDeserializationGuards {
+        @Test
+        void testRejectsTopLevelConnectorHiddenByDialectSpecificQuoting() {
+            // Non-Oracle standard quote where q'!...' is ordinary identifier + string literal.
+            assertThrows(IllegalArgumentException.class, () -> new CrossJoin("(SELECT q'!a') t ON 1=1 AND x = '!'"));
+            // PostgreSQL E'...' with non-Oracle q'...'.
+            assertThrows(IllegalArgumentException.class, () -> new CrossJoin("(SELECT E'\\'', q'!a') t ON 1=1 AND x = '!'"));
+            // H2 '$$'-only dollar quotes without '//' (where '$a$' is not a dollar quote).
+            assertThrows(IllegalArgumentException.class, () -> new CrossJoin("(SELECT $a$, $$')$$) t ON 1=1"));
+            // BigQuery triple-quoted string with backslash escape, backslash-escaped backtick, and compact --x / # comments.
+            assertThrows(IllegalArgumentException.class, () -> new CrossJoin("(SELECT '''a\\'b''') t ON 1=1"));
+            assertThrows(IllegalArgumentException.class, () -> new CrossJoin("(SELECT `a\\`b`) t ON 1=1"));
+            assertThrows(IllegalArgumentException.class, () -> new CrossJoin("(SELECT 'a\\'' --x\n) t ON 1=1"));
+            // CockroachDB byte strings b'...' with nested block comments and LF-only '--' comments.
+            assertThrows(IllegalArgumentException.class, () -> new CrossJoin("(SELECT /* /* c */ */ b'\\'') t ON 1=1"));
+            assertThrows(IllegalArgumentException.class, () -> new CrossJoin("(SELECT /* /* */ ( */ 1 -- c\r'\n) t ON 1=1"));
+
+            // Legitimate SQL Server bracket alias containing ON stays accepted.
+            assertDoesNotThrow(() -> new CrossJoin("(SELECT 1) [a ON 1=1]"));
+        }
+
+        @Test
+        void testDeserializedOnAndUsingDoNotBypassValidation() throws Exception {
+            final java.lang.reflect.Field opField = AbstractCondition.class.getDeclaredField("operator");
+            final java.lang.reflect.Field condField = Cell.class.getDeclaredField("condition");
+            opField.setAccessible(true);
+            condField.setAccessible(true);
+
+            // Deserialized On holding a clause SqlExpression (SqlExpression is in STABLE_PREDICATES).
+            final On deserializedOn = new On();
+            opField.set(deserializedOn, Operator.ON);
+            condField.set(deserializedOn, Filters.expr("WHERE 1 = 1"));
+            assertFalse(deserializedOn.hasValidatedState());
+            assertThrows(IllegalArgumentException.class, () -> new Join("orders", deserializedOn));
+            assertThrows(IllegalArgumentException.class, () -> Join.snapshotJoinCondition(deserializedOn, null));
+
+            // Deserialized Using holding a clause SqlExpression.
+            final Using deserializedUsing = new Using();
+            opField.set(deserializedUsing, Operator.USING);
+            condField.set(deserializedUsing, Filters.expr("WHERE 1 = 1"));
+            assertFalse(deserializedUsing.hasValidatedColumns());
+            assertThrows(IllegalArgumentException.class, () -> new Join("orders", deserializedUsing));
+            assertThrows(IllegalArgumentException.class, () -> Join.snapshotJoinCondition(deserializedUsing, null));
+        }
+    }
+
     private static final class TestComposableWrapper extends ComposableCell {
         TestComposableWrapper(final Condition condition) {
             super(Operator.NOT, condition);

@@ -981,6 +981,22 @@ public class SubQueryTest extends TestBase {
                     new SubQuery("#" + sup + "tmp userAlias", "id", null).toSql(NamingPolicy.SNAKE_CASE));
         }
 
+        // '#' is XOR in PostgreSQL and starts a comment in MySQL, so the text from it on stays in one item. The items before it
+        // keep their own @Column mapping and alias.
+        @Test
+        void testHashOperatorKeepsTheMappingOfTheColumnsBeforeIt() {
+            assertEquals("SELECT email_col, flag_bits#1, last_name ln\n FROM users u",
+                    new SubQuery(MappedEmailEntity.class, "emailAddress, flagBits#1, lastName ln", null).toSql(NamingPolicy.SNAKE_CASE));
+
+            final SubQuery aliased = new SubQuery(MappedEmailEntity.class, "emailAddress AS mail, flagBits # 1", null);
+            assertEquals(List.of("emailAddress AS mail", "flagBits # 1"), aliased.selectPropNames());
+            final SubQuery withTail = new SubQuery(MappedEmailEntity.class, "id AS x, flagBits # 1, lastName AS y", null);
+            assertEquals(List.of("id AS x", "flagBits # 1, lastName AS y"), withTail.selectPropNames());
+            final Dsl postgres = Dsl.forDialect(Dsl.PSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of("PostgreSQL")).build());
+            assertEquals("SELECT id FROM t WHERE EXISTS (SELECT id AS x, flag_bits # 1, last_name AS y FROM users u\n)",
+                    postgres.select("id").from("t").where(Filters.exists(withTail)).build().query());
+        }
+
         // An index hint in the @Table alias is rendered after the table name, but only the identifier "a" qualifies columns,
         // so "a.fullName" still resolves to its mapped column.
         @Test
@@ -2895,6 +2911,83 @@ public class SubQueryTest extends TestBase {
             assertEquals(one, same);
             assertNotEquals(one, longer);
             assertNotEquals(longer, one);
+        }
+
+        @Test
+        void testTableReferenceWithHashPreservesLineBreakBeforeAlias() {
+            assertEquals("SELECT id FROM tab_name#c\nx", new SubQuery("tabName#c\n x", "id", null).toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("SELECT id FROM tab_name#c\nx", new SubQuery("tabName#c /*\n*/ x", "id", null).toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("SELECT id FROM tab_name#c x\n", new SubQuery("tabName#c x /* \n */", "id", null).toSql(NamingPolicy.SNAKE_CASE));
+        }
+
+        @Test
+        void testProjectionWithHashAndLaterSlashCommentPreservesLineBreak() {
+            final String rendered = new SubQuery("t", List.of("flagBits # mask\n + firstName // note\n + lastName AS x"), null).toSql(NamingPolicy.SNAKE_CASE);
+            assertTrue(rendered.contains("// note\n"), rendered);
+            assertTrue(rendered.contains("first_name"), rendered);
+            assertTrue(rendered.contains("last_name"), rendered);
+            assertTrue(rendered.endsWith(" AS x FROM t"), rendered);
+        }
+
+        @Test
+        void testParenthesizedAndSpacedArraySubscriptsKeepLiteralsAndConvertIdentifiers() {
+            assertEquals("SELECT (ARRAY[firstCol])[']  as  x'] FROM u",
+                    new SubQuery("u", List.of("(ARRAY[firstCol])[']  as  x']"), null).toSql(NamingPolicy.NO_CHANGE));
+            assertEquals("SELECT (ARRAY[first_col])[']  as  x'] FROM u",
+                    new SubQuery("u", List.of("(ARRAY[firstCol])[']  as  x']"), null).toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("SELECT (ARRAY[first_col])[my_idx] AS resultName FROM u",
+                    new SubQuery("u", List.of("(ARRAY[firstCol])[myIdx] AS resultName"), null).toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("SELECT ARRAY [']  as  x'] FROM u", new SubQuery("u", List.of("ARRAY [']  as  x']"), null).toSql(NamingPolicy.NO_CHANGE));
+            assertEquals("SELECT array [first_col] FROM u", new SubQuery("u", List.of("ARRAY [firstCol]"), null).toSql(NamingPolicy.SNAKE_CASE));
+        }
+
+        @Test
+        void testArrayCommentsAndLiteralsPreserveProjectionBoundaries() {
+            for (final String gap : List.of(" /* hi */ ", " -- hi\n ", " /* a */ /* b */ ")) {
+                final String array = "ARRAY" + gap + "[']  as  x']";
+                final SubQuery query = new SubQuery("t", array + " AS valueAlias, lastName", null);
+                assertEquals(List.of(array + " AS valueAlias", "lastName"), query.selectPropNames());
+                assertEquals("SELECT " + array + " AS valueAlias, lastName FROM t", query.toSql(NamingPolicy.NO_CHANGE));
+                final String converted = query.toSql(NamingPolicy.SNAKE_CASE);
+                assertTrue(converted.contains("[']  as  x'] AS valueAlias, last_name"), converted);
+            }
+        }
+
+        @Test
+        void testArrayProjectionArityUsesExpressionBrackets() {
+            final String matrix = "ARRAY [[firstName, lastName],[lastName, firstName]]";
+            final SubQuery scalar = new SubQuery("t", matrix, null);
+            assertEquals(List.of(matrix), scalar.selectPropNames());
+            assertEquals("SELECT array [[first_name, last_name],[last_name, first_name]] FROM t", scalar.toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals(scalar, new Equal("x", scalar).propValue());
+            for (final String array : List.of("ARRAY [']']", "(ARRAY[firstCol])[']']", "(ARRAY[firstCol])[1][']']")) {
+                final SubQuery pair = new SubQuery("t", array + ", lastName", null);
+                assertEquals(List.of(array, "lastName"), pair.selectPropNames());
+                assertThrows(IllegalArgumentException.class, () -> new Equal("x", pair));
+            }
+        }
+
+        @Test
+        void testManyArrayGroupsAndScalarBracketAliases() {
+            final String expression = "(ARRAY[firstName])[myIdx] + ".repeat(800) + "0 AS total";
+            final String expected = "(ARRAY[first_name])[my_idx] + ".repeat(800) + "0 AS total";
+            assertEquals("SELECT " + expected + " FROM t", new SubQuery("t", expression, null).toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals(List.of("SUM(x)[Bob's total]", "lastName"), new SubQuery("t", "SUM(x)[Bob's total], lastName", null).selectPropNames());
+        }
+
+        @Test
+        void testImplicitAliasWithTrailingNewlineDoesNotInjectNewlineBeforeAlias() {
+            assertEquals("SELECT \"a#b\" myAlias FROM t", new SubQuery("t", List.of("\"a#b\" myAlias\n"), null).toSql(NamingPolicy.NO_CHANGE));
+            assertEquals("SELECT \"a#b\"\n myAlias FROM t", new SubQuery("t", List.of("\"a#b\"\n myAlias"), null).toSql(NamingPolicy.NO_CHANGE));
+        }
+
+        @Test
+        void testRawSubQueryReportsUnterminatedBlockCommentAndAmbiguousMarkerInsteadOfCommentOnly() {
+            final IllegalArgumentException unclosed = assertThrows(IllegalArgumentException.class, () -> new SubQuery("/* unclosed"));
+            assertTrue(unclosed.getMessage().contains("unterminated block comment"), unclosed.getMessage());
+
+            final IllegalArgumentException marker = assertThrows(IllegalArgumentException.class, () -> new SubQuery("-- #{b,jdbcTypeName='}"));
+            assertTrue(marker.getMessage().contains("MyBatis"), marker.getMessage());
         }
     }
 

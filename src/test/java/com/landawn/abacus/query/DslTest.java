@@ -1341,6 +1341,23 @@ class DslTest extends TestBase {
 
             assertEquals(activeBefore, AbstractQueryBuilder.activeStringBuilderCounter.get());
         }
+
+        @Test
+        void testSelectFromKeepsParentAliasWhenChildSharesExactSameTableAndAlias() {
+            final String sql = PSC.selectFrom(SameTableAliasParent.class, (String) null, true, null).build().query();
+            assertTrue(sql.contains("FROM shared_tbl s"), sql);
+            assertTrue(sql.contains("s.id"), sql);
+        }
+
+        @Test
+        void testSelectFromBlankAliasWithExcludedSubEntitiesSkipsUnusedBadTableAlias() {
+            final String expected = "SELECT id AS \"id\" FROM clean_tbl";
+            assertEquals(expected, PSC.selectFrom(BlankAliasParentWithBadTableAlias.class, "   ", true, Set.of("child")).build().query());
+            assertEquals(expected, PSC.selectFrom(
+                    Selection.builder(BlankAliasParentWithBadTableAlias.class).includeSubEntityProperties(true).excludedPropNames(Set.of("child")).build())
+                    .build()
+                    .query());
+        }
     }
 
     @Nested
@@ -10914,6 +10931,72 @@ class DslTest extends TestBase {
 
     @Table(name = "parent // note", alias = "p")
     static class SlashCommentParentEntity {
+        private long id;
+        private PlainSubChild child;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public PlainSubChild getChild() {
+            return child;
+        }
+
+        public void setChild(final PlainSubChild child) {
+            this.child = child;
+        }
+    }
+
+    @Table(name = "shared_tbl", alias = "s")
+    static class SameTableAliasChild {
+        private long id;
+        private String label;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public String getLabel() {
+            return label;
+        }
+
+        public void setLabel(final String label) {
+            this.label = label;
+        }
+    }
+
+    @Table(name = "shared_tbl", alias = "s")
+    static class SameTableAliasParent {
+        private long id;
+        private SameTableAliasChild child;
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(final long id) {
+            this.id = id;
+        }
+
+        public SameTableAliasChild getChild() {
+            return child;
+        }
+
+        public void setChild(final SameTableAliasChild child) {
+            this.child = child;
+        }
+    }
+
+    @Table(name = "clean_tbl", alias = "bad alias")
+    static class BlankAliasParentWithBadTableAlias {
         private long id;
         private PlainSubChild child;
 

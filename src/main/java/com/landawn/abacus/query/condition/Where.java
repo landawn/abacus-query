@@ -93,7 +93,7 @@ public class Where extends Clause {
      * }</pre>
      *
      * @param condition the condition to apply in the WHERE clause. Must not be {@code null}.
-     * @throws IllegalArgumentException if {@code condition} is {@code null}, or is or contains a condition with a null operator,
+     * @throws IllegalArgumentException if {@code condition} is {@code null}, is a cyclic condition tree, or is or contains a condition with a null operator,
      *             a {@link Criteria}, a standalone {@link SubQuery}, another clause, an
      *             {@code ON}/{@code USING} condition, an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery
      *             operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted),

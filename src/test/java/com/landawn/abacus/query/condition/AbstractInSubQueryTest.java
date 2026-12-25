@@ -283,6 +283,15 @@ public class AbstractInSubQueryTest extends TestBase {
         assertEquals(condition.toSql(NamingPolicy.NO_CHANGE), condition.toSql(null));
     }
 
+    @Test
+    void testCapacityForSqlDoesNotOverflowInt() {
+        assertEquals(78, AbstractInSubQuery.capacityForSql(2, 30));
+        // Previously safeCapacity(Integer.MAX_VALUE / 16, 16, 64) + subQueryLength + 16 overflowed int to negative.
+        assertEquals(64, AbstractInSubQuery.capacityForSql(Integer.MAX_VALUE / 16, 100));
+        assertEquals(64, AbstractInSubQuery.capacityForSql(2, Integer.MAX_VALUE - 20));
+        assertEquals(64, AbstractInSubQuery.capacityForSql(Integer.MAX_VALUE, Integer.MAX_VALUE));
+    }
+
     private static final class NominallyNonEmptyCollection<E> extends AbstractCollection<E> {
         @Override
         public Iterator<E> iterator() {

@@ -7911,6 +7911,103 @@ public class ParsedSqlTest extends TestBase {
         assertTrue(parsed.namedParameters().isEmpty(), sql);
     }
 
+    @Test
+    public void testDollarQuotedLiteralDoesNotStartSubscriptChain() {
+        for (final String literal : List.of("$$hello$$", "$tag$hello$tag$")) {
+            final String namedSql = "SELECT " + literal + "[a :b] FROM t";
+            final ParsedSql named = ParsedSql.parse(namedSql);
+            assertEquals(namedSql, named.parameterizedSql());
+            assertEquals(0, named.parameterCount());
+            assertTrue(named.namedParameters().isEmpty());
+
+            final String bracketIdSql = "SELECT " + literal + "[what?] FROM t";
+            final ParsedSql bracketId = ParsedSql.parse(bracketIdSql);
+            assertEquals(0, bracketId.parameterCount());
+            assertArrayEquals(new int[0], bracketId.positionalParameterOffsets());
+            assertArrayEquals(new int[0], ParsedSql.subscriptOpeningOffsets(bracketIdSql, SqlParser.tokenizer()));
+
+            final String chainedSql = "SELECT " + literal + "[?]['a', ?] FROM t";
+            final ParsedSql chained = ParsedSql.parse(chainedSql);
+            assertEquals(1, chained.parameterCount());
+            assertArrayEquals(new int[] { chainedSql.indexOf('?') }, chained.positionalParameterOffsets());
+        }
+
+        // Control: an unquoted identifier ending in '$' still starts a subscript chain.
+        assertEquals(2, ParsedSql.parse("SELECT col$[?]['a', ?] FROM t").parameterCount());
+    }
+
+    @Test
+    public void testFirebirdFirstNamedMarkerSkipMixedStyleRejected() {
+        assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("SELECT FIRST :n SKIP ? id FROM t"));
+        assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("SELECT FIRST #{n} SKIP ? id FROM t"));
+        assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("SELECT FIRST #{ n } SKIP ? id FROM t"));
+        assertThrows(IllegalArgumentException.class, () -> ParsedSql.parse("SELECT FIRST :n SKIP ?-1 id FROM t"));
+    }
+
+    @Test
+    public void testCommentOnlyIbatisMarkerTreatedAsBlankForAmbiguousSkip() {
+        assertEquals(1, ParsedSql.parse("SELECT skip ? x, ARRAY[#{/* c */}] FROM t").parameterCount());
+        assertEquals(1, ParsedSql.parse("SELECT skip ? x, #{/* /* nested */ */} FROM t").parameterCount());
+        assertEquals(1, ParsedSql.parse("-- Keep comments\nSELECT skip ? x, #{/* c */} FROM t").parameterCount());
+        assertEquals(1, ParsedSql.parse("SELECT skip ? x, #{/*+ hint */} FROM t").parameterCount());
+        assertEquals(1, ParsedSql.parse("SELECT skip ? x, ARRAY[#{-- c\n}] FROM t").parameterCount());
+    }
+
+    @Test
+    public void testSubscriptUnicodeStringAdjacencyAndBareHashLineAndNestedRowLimit() {
+        // Spaced "u & 'k'" inside a subscript is not a PostgreSQL U&'k' string literal.
+        assertEquals(1, ParsedSql.parse("SELECT ARRAY[(SELECT skip ? u & 'k' FROM t)]").parameterCount());
+        assertEquals(0, ParsedSql.parse("SELECT ARRAY[(SELECT skip ? U&'k' FROM t)]").parameterCount());
+        assertEquals(1, ParsedSql.parse("SELECT ARRAY[(SELECT TOP (1) ? u & 'k' FROM t)]").parameterCount());
+        assertEquals(0, ParsedSql.parse("SELECT ARRAY[doc ? escape u & 'k'] FROM t").parameterCount());
+
+        // Bare "#\n" resets previousWord to "#" so contextual columns on the next line remain JSON operands.
+        assertEquals(0, ParsedSql.parse("SELECT 1 #\n values ? 'k' FROM t").parameterCount());
+        assertEquals(0, ParsedSql.parse("SELECT a #\n xor ? 'k' FROM t").parameterCount());
+        assertEquals(0, ParsedSql.parse("SELECT a #\n glob ? 'k' FROM t").parameterCount());
+        assertEquals(0, ParsedSql.parse("SELECT a #\n offset ? 'k' FROM t").parameterCount());
+        assertEquals(1, ParsedSql.parse("SELECT flags #\n ? result FROM t").parameterCount());
+
+        // Before a row limit the bare "#" is an empty MySQL comment line, so LIMIT and OFFSET keep their bindings whatever follows.
+        assertEquals(1, ParsedSql.parse("SELECT a FROM t\n#\nLIMIT ? LOCK IN SHARE MODE").parameterCount());
+        assertEquals(1, ParsedSql.parse("SELECT a FROM t\n#\n#\n-- c\n#\nLIMIT ? LOCK IN SHARE MODE").parameterCount());
+        assertEquals(2, ParsedSql.parse("SELECT a FROM t WHERE b = ?\n#  \r\nLIMIT /* n */ ? LOCK IN SHARE MODE").parameterCount());
+        assertEquals(2, ParsedSql.parse("SELECT a FROM t\n#\nLIMIT ? ROWS EXAMINED ?").parameterCount());
+        assertEquals(1, ParsedSql.parse("SELECT a FROM t LIMIT 5\n#\nOFFSET ? LOCK IN SHARE MODE").parameterCount());
+        assertEquals(2, ParsedSql.parse("(SELECT a FROM t\n#\nLIMIT ?) UNION ALL (SELECT b FROM u\n#\nLIMIT ? FOR UPDATE)").parameterCount());
+        // A string, dollar-quoted string or binding after the '?' is a JSON key, which no row limit takes.
+        assertEquals(0, ParsedSql.parse("SELECT a #\n limit ? E'k' FROM t").parameterCount());
+        assertEquals(0, ParsedSql.parse("SELECT a #\n offset ? $$k$$ FROM t").parameterCount());
+        assertEquals(1, ParsedSql.parse("SELECT a #\n offset ? ? FROM t").parameterCount());
+        // A run of bare "#" lines shares one look-ahead.
+        final String hashLines = "SELECT a FROM t\n" + "#\n".repeat(100_000) + "LIMIT ? LOCK IN SHARE MODE";
+        assertEquals(1, assertTimeoutPreemptively(java.time.Duration.ofSeconds(10), () -> ParsedSql.parse(hashLines)).parameterCount());
+
+        // Nested parenthesized row-limit groups keep outer and inner depths on a stack.
+        assertEquals(1, ParsedSql.parse("SELECT TOP ((SELECT TOP (5) ? x FROM t)) a FROM u").parameterCount());
+        assertEquals(2, ParsedSql.parse("SELECT TOP ((SELECT TOP (5) ? x FROM t)) ? y FROM u").parameterCount());
+        assertEquals(1, ParsedSql.parse("SELECT FIRST (SELECT FIRST (5) ? x FROM t) a FROM u").parameterCount());
+    }
+
+    @Test
+    public void testExplicitGeometricOperandSkipsSubscriptsBeforeCast() {
+        for (final String operand : List.of("?- line[1]::line", "?| lseg[1]::lseg", "?- line[1][2]::line")) {
+            final String sql = "SELECT ARRAY[" + operand + "] FROM shapes WHERE id = :id";
+            final ParsedSql parsed = ParsedSql.parse(sql);
+            assertEquals(1, parsed.parameterCount(), sql);
+            assertEquals(sql.replace(":id", "?"), parsed.parameterizedSql());
+        }
+        assertEquals(1, ParsedSql.parse("SELECT ARRAY[?- line[?]::line] FROM shapes").parameterCount());
+        assertEquals(2, ParsedSql.parse("SELECT ARRAY[?- line[?]::text] FROM shapes").parameterCount());
+        assertEquals(0, ParsedSql.parse("SELECT ARRAY[?- coords[1]::line] FROM shapes").parameterCount());
+        assertEquals(1, ParsedSql.parse("SELECT ARRAY[?- coords[?]::line] FROM shapes").parameterCount());
+        assertEquals(0, ParsedSql.parse("SELECT ?- matrix[1][2]::line FROM shapes").parameterCount());
+        assertEquals(0, ParsedSql.parse("SELECT ?- get_lines(id)[1]::line FROM shapes").parameterCount());
+        assertEquals(0, ParsedSql.parse("SELECT ?- (coords)[1]::line FROM shapes").parameterCount());
+        assertEquals(1, ParsedSql.parse("SELECT ?- CAST(? AS line[])[1]::line FROM shapes").parameterCount());
+        assertEquals(1, ParsedSql.parse("SELECT ARRAY[?- coords[1]::text] FROM shapes").parameterCount());
+    }
+
     // A '#' line after SQL text is a MySQL comment and a PostgreSQL XOR, so one holding a marker (or ended by a lone CR
     // with text after it) is rejected rather than bound under one reading only.
     static void assertAmbiguousHashLine(final String sql) {

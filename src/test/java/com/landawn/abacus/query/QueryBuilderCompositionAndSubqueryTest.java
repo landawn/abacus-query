@@ -308,6 +308,21 @@ class QueryBuilderCompositionAndSubqueryTest extends TestBase {
                 simple.releaseResources();
             }
         }
+
+        @Test
+        void testMysqlAnsiQuotesProjectionRecognizesLabelAfterBackslashIdentifier() throws ReflectiveOperationException {
+            final Dsl mysqlAnsi = Dsl.forDialect(PSC.sqlDialect()
+                    .toBuilder()
+                    .productInfo(SqlDialect.ProductInfo.of("MySQL"))
+                    .identifierQuote(SqlDialect.IdentifierQuote.DOUBLE_QUOTE)
+                    .build());
+            final SqlBuilder builder = rawProjection(mysqlAnsi, "SELECT \"col\\\" AS total FROM t UNION SELECT 1 FROM u");
+            try {
+                assertEquals(Set.of("total"), resultLabels(builder));
+            } finally {
+                builder.releaseResources();
+            }
+        }
     }
 
     @Nested
@@ -434,6 +449,14 @@ class QueryBuilderCompositionAndSubqueryTest extends TestBase {
                     assertTrue(rawClause(dsl, "WHERE a = ARRAY ['" + marker + "']").contains("'" + marker + "'"));
                 }
             }
+        }
+
+        @Test
+        void testRawClauseChecksPlainEscapeStringsAndQualifiedSqlServerTempTables() {
+            for (final Dsl dsl : List.of(PSC, dialect("SQL Server"), dialect("SQLite"))) {
+                assertThrows(IllegalArgumentException.class, () -> rawClause(dsl, "WHERE a = E'\\' AND id = ?"));
+            }
+            assertThrows(IllegalArgumentException.class, () -> rawClause(dialect("SQL Server"), "WHERE dbo.#tmp.a = ?"));
         }
     }
 
@@ -592,6 +615,19 @@ class QueryBuilderCompositionAndSubqueryTest extends TestBase {
             assertTrue(invokeIsInlineQueryForDialect(h2, "(// don't\nSELECT 1)"));
             assertFalse(invokeIsInlineQueryForDialect(pg, "(// select\nSELECT 1)"));
             assertFalse(invokeIsInlineQueryForDialect(pg, "(// don't\nSELECT 1)"));
+        }
+
+        @Test
+        void testStatementTerminatorAfterHashRejectedOutsideMysqlAndSetOpRejectsClosingOpenMarker() {
+            for (final Dsl dsl : List.of(PSC, dialect("PostgreSQL"), dialect("Oracle"), dialect("SQL Server"))) {
+                final SqlBuilder builder = dsl.select("id").from("t");
+                assertThrows(IllegalArgumentException.class, () -> builder.union("SELECT emp# FROM u; DELETE FROM u"));
+                builder.releaseResources();
+            }
+
+            final SqlBuilder open = PSC.select("id").from("t #{open");
+            assertThrows(IllegalArgumentException.class, () -> open.union("SELECT 1} FROM u"));
+            open.releaseResources();
         }
     }
 
@@ -1101,6 +1137,99 @@ class QueryBuilderCompositionAndSubqueryTest extends TestBase {
             assertTrue(sql.contains("::text"), sql);
             assertTrue(sql.contains(":id") && sql.contains(":id_2"), sql);
             assertTrue(sql.contains("UNION"), sql);
+        }
+
+        @Test
+        void testChildParameterRenameHandlesPlainEscapeStringsMysqlNoBackslashEscapesLoneCrAndCollision() {
+            // SQL Server reads E'\' as identifier E + literal '\', so :id after it is live and gets renamed.
+            final Dsl sqlServer = dialect(NSC, "SQL Server");
+            final SqlBuilder ssChild = sqlServer.select("id").from("u").where(Filters.and(Filters.expr("a = E'\\'"), Filters.eq("id", 2)));
+            assertSql("SELECT id FROM t WHERE id = :id UNION SELECT id FROM u WHERE (a = E'\\') AND (id = :id_2)", List.of(1, 2),
+                    sqlServer.select("id").from("t").where(Filters.eq("id", 1)).union(ssChild).build());
+
+            // Explicit MySQL falls back to NO_BACKSLASH_ESCAPES when default MySQL leaves a quote open.
+            final Dsl mysql = dialect(NSC, "MySQL");
+            final SqlBuilder myChild = mysql.select("'C:\\' AS path", "id").from("u").where(Filters.eq("id", 2));
+            assertSql("SELECT id FROM t WHERE id = :id UNION SELECT 'C:\\' AS path, id FROM u WHERE id = :id_2", List.of(1, 2),
+                    mysql.select("id").from("t").where(Filters.eq("id", 1)).union(myChild).build());
+
+            // DEFAULT fails closed on E'\' and lone '\r' comment ambiguity.
+            final SqlBuilder defaultEscapeChild = NSC.select("id").from("u").where(Filters.and(Filters.expr("a = E'\\'"), Filters.eq("id", 2)));
+            assertThrows(IllegalArgumentException.class, () -> NSC.select("id").from("t").where(Filters.eq("id", 1)).union(defaultEscapeChild));
+            defaultEscapeChild.releaseResources();
+
+            final SqlBuilder defaultLoneCrChild = NSC.select("id").from("u").where(Filters.eq("id", 2)).append("AND (1 = 1 -- note\r OR id = :id\n)");
+            assertThrows(IllegalArgumentException.class, () -> NSC.select("id").from("t").where(Filters.eq("id", 1)).union(defaultLoneCrChild));
+            defaultLoneCrChild.releaseResources();
+        }
+
+        @Test
+        void testChildParameterRenameFollowsMysqlStringUnderDoubleQuoteIdentifiers() {
+            // The identifier quote only says how this builder quotes names. The server can still read "it\"s" as a string, and
+            // under ANSI_QUOTES alone the name after it would look quoted: :id then stood for both 1 and 2.
+            final Dsl mysql = Dsl.forDialect(dialect(NSC, "MySQL").sqlDialect().toBuilder().identifierQuote(SqlDialect.IdentifierQuote.DOUBLE_QUOTE).build());
+            for (final String text : List.of("\"it\\\"s\"", "\"{\\\"k\\\":1}\"", "'it\\'s'", "\"a\\\\\"")) {
+                final SqlBuilder union = mysql.select("id").from("u").where(Filters.and(Filters.expr("a = " + text), Filters.eq("id", 2)));
+                assertSql("SELECT id FROM t WHERE id = :id UNION SELECT id FROM u WHERE (a = " + text + ") AND (id = :id_2)", List.of(1, 2),
+                        mysql.select("id").from("t").where(Filters.eq("id", 1)).union(union).build());
+
+                final SubQuery in = mysql.select("id").from("u").where(Filters.and(Filters.expr("a = " + text), Filters.eq("id", 2))).toSubQuery();
+                assertSql("SELECT id FROM t WHERE (id = :id) AND (id IN (SELECT id FROM u WHERE (a = " + text + ") AND (id = :id_2)))", List.of(1, 2),
+                        mysql.select("id").from("t").where(Filters.and(Filters.eq("id", 1), Filters.in("id", in))).build());
+            }
+
+            // 'C:\' needs NO_BACKSLASH_ESCAPES and "it\"s" needs backslash escapes, so no SQL mode reads both: reject the
+            // rename rather than leave :id to both values. Without a collision there is nothing to rename.
+            for (final Dsl dsl : List.of(mysql, dialect(NSC, "MySQL"))) {
+                final String unreadable = "'C:\\' AND b = \"it\\\"s\"";
+                final SqlBuilder child = dsl.select("id").from("u").where(Filters.eq("id", 2)).append("AND a = " + unreadable);
+                assertThrows(IllegalArgumentException.class, () -> dsl.select("id").from("t").where(Filters.eq("id", 1)).union(child));
+                child.releaseResources();
+                assertSql("SELECT id FROM t WHERE k = :k UNION SELECT id FROM u WHERE id = :id AND a = " + unreadable, List.of(1, 2),
+                        dsl.select("id")
+                                .from("t")
+                                .where(Filters.eq("k", 1))
+                                .union(dsl.select("id").from("u").where(Filters.eq("id", 2)).append("AND a = " + unreadable))
+                                .build());
+            }
+        }
+
+        @Test
+        void testChildParameterRenameOnDefaultAcceptsEscapeStringOnlyItsOwnDialectCanRead() {
+            // A dialect without E'...' strings leaves a quote open after E'it\'s', so it has no competing reading.
+            for (final String text : List.of("E'it\\'s'", "ARRAY[E'it\\'s']", "E'it\\'s \\'x'", "E'a\\'b\\'c\\'d'")) {
+                final SqlBuilder union = NSC.select("id").from("u").where(Filters.and(Filters.expr("a = " + text), Filters.eq("id", 2)));
+                assertSql("SELECT id FROM t WHERE id = :id UNION SELECT id FROM u WHERE (a = " + text + ") AND (id = :id_2)", List.of(1, 2),
+                        NSC.select("id").from("t").where(Filters.eq("id", 1)).union(union).build());
+
+                final SubQuery in = NSC.select("id").from("u").where(Filters.and(Filters.expr("a = " + text), Filters.eq("id", 2))).toSubQuery();
+                assertSql("SELECT id FROM t WHERE (id = :id) AND (id IN (SELECT id FROM u WHERE (a = " + text + ") AND (id = :id_2)))", List.of(1, 2),
+                        NSC.select("id").from("t").where(Filters.and(Filters.eq("id", 1), Filters.in("id", in))).build());
+            }
+
+            // SQL Server ends that literal at E'a\', so its :id is live there and the rename would miss it.
+            final SqlBuilder ambiguous = NSC.select("id").from("u").where(Filters.eq("id", 2)).append("AND a = E'a\\' AND id = :id AND b = \\'c'");
+            assertThrows(IllegalArgumentException.class, () -> NSC.select("id").from("t").where(Filters.eq("id", 1)).union(ambiguous));
+            ambiguous.releaseResources();
+        }
+
+        @Test
+        void testRenamedParameterWithUnchangedTokenIsVisitedOnce() {
+            // Both handlers are one-to-one. The child's a becomes the parent's a_2 with exactly the
+            // same token. The later literal a_2 base must skip that slot when its turn comes.
+            final List<String> calls = new ArrayList<>();
+            final Dsl parentDsl = Dsl.forDialect(NSC.sqlDialect().toBuilder().namedParameterHandler((sb, name) -> {
+                calls.add(name);
+                sb.append('@').append(name);
+            }).build());
+            final Dsl childDsl = Dsl.forDialect(
+                    NSC.sqlDialect().toBuilder().namedParameterHandler((sb, name) -> sb.append("a".equals(name) ? "@a_2" : "@child_" + name)).build());
+            final SqlBuilder parent = parentDsl.select("id").from("t").where(Filters.eq("a", 1));
+            final SqlBuilder child = childDsl.select("id").from("u").where(Filters.and(Filters.eq("a", 2), Filters.eq("a", 3), Filters.eq("a_2", 4)));
+            calls.clear();
+            assertSql("SELECT id FROM t WHERE a = @a UNION SELECT id FROM u WHERE (a = @a_2) AND (a = @a_3) AND (a_2 = @a_2_2)", List.of(1, 2, 3, 4),
+                    parent.union(child).build());
+            assertEquals(List.of("a_3", "a_2", "a_2_2"), calls);
         }
     }
 

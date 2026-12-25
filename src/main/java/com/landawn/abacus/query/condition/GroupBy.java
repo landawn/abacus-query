@@ -108,11 +108,12 @@ public class GroupBy extends Clause {
      * }</pre>
      *
      * @param condition the grouping condition or expression. Must not be {@code null}.
-     * @throws IllegalArgumentException if {@code condition} is {@code null}, has (or recursively contains) a null operator,
-     *             is or contains a {@link Criteria}, a standalone {@link SubQuery}, or another clause, contains an
+     * @throws IllegalArgumentException if {@code condition} is {@code null}, is a cyclic condition tree, has (or recursively contains) a null operator,
+     *             is or contains a {@link Criteria}, a standalone {@link SubQuery}, or another clause, is or contains an
      *             {@code ON}/{@code USING} condition or an {@code ANY}/{@code ALL}/{@code SOME} quantified-subquery
      *             operand (a comparison wrapping one, such as {@code a = ANY (subquery)}, is accepted), or is or contains a {@link SqlExpression}
-     *             whose text begins with a recognized clause (such as {@code WHERE}) or with {@code ON}/{@code USING}, or one with no SQL tokens,
+     *             whose text begins with a recognized clause (such as {@code WHERE}) or with {@code ON}/{@code USING}
+     *             (except a bare keyword-named grouping column such as {@code "where"} or {@code "limit"}), or one with no SQL tokens,
      *             an unterminated block comment, a MySQL executable comment hiding a delimiter, or an ambiguous MyBatis {@code #{...}} marker
      *             (or escaped <code>\#{</code>). A grouping expression with an empty top-level item,
      *             such as {@code "region, , city"}, is also rejected.

@@ -1376,7 +1376,8 @@ public final class Dsl {
      * }</pre>
      *
      * @param entityClass the entity class to select from
-     * @param tableAlias the table alias to use; a {@code null}, empty, or blank alias (including Unicode space and ASCII control characters) renders the table without one
+     * @param tableAlias the table alias to use; a {@code null}, empty, or blank alias (including Unicode space and ASCII control characters,
+     *        other than line breaks such as CR, LF, or NEL, which are rejected) renders the table without one
      *        (the entity's {@code @Table} alias is not applied, unlike {@link #selectFrom(Class)})
      * @return a new SqlBuilder instance configured for SELECT operation
      * @throws IllegalArgumentException if {@code entityClass} is {@code null} or not a valid entity bean class, no selectable property
@@ -1444,7 +1445,8 @@ public final class Dsl {
      * }</pre>
      *
      * @param entityClass the entity class to select from
-     * @param tableAlias the table alias to use (with {@code includeSubEntityProperties}, when the generated FROM clause lists at least
+     * @param tableAlias the table alias to use (a line break such as CR, LF, or NEL is rejected even in a blank alias;
+     *        with {@code includeSubEntityProperties}, when the generated FROM clause lists at least
      *        one sub-entity table, a {@code null}, empty, or blank alias falls back to the entity's
      *        {@code @Table} alias, keeping the parent columns qualified next to the sub-entity tables; if the entity declares no
      *        {@code @Table} alias either, the parent columns and the property references of later WHERE, ORDER BY and ON clauses
@@ -1506,7 +1508,8 @@ public final class Dsl {
      * }</pre>
      *
      * @param entityClass the entity class to select from
-     * @param tableAlias the table alias to use; a {@code null}, empty, or blank alias (including Unicode space and ASCII control characters) renders the table without one
+     * @param tableAlias the table alias to use; a {@code null}, empty, or blank alias (including Unicode space and ASCII control characters,
+     *        other than line breaks such as CR, LF, or NEL, which are rejected) renders the table without one
      *        (the entity's {@code @Table} alias is not applied, unlike {@link #selectFrom(Class, Set)})
      * @param excludedPropNames set of property names to exclude from selection
      * @return a new SqlBuilder instance configured for SELECT operation
@@ -1582,7 +1585,8 @@ public final class Dsl {
      * }</pre>
      *
      * @param entityClass the entity class to select from
-     * @param tableAlias the table alias to use (with {@code includeSubEntityProperties}, when the generated FROM clause lists at least
+     * @param tableAlias the table alias to use (a line break such as CR, LF, or NEL is rejected even in a blank alias;
+     *        with {@code includeSubEntityProperties}, when the generated FROM clause lists at least
      *        one sub-entity table, a {@code null}, empty, or blank alias falls back to the entity's
      *        {@code @Table} alias, keeping the parent columns qualified next to the sub-entity tables; if the entity declares no
      *        {@code @Table} alias either, the parent columns and the property references of later WHERE, ORDER BY and ON clauses
@@ -1601,8 +1605,9 @@ public final class Dsl {
      *             clause lists a sub-entity table, {@code t // note} is rejected on every dialect</li>
      *         <li>{@code tableAlias}, the {@code @Table} alias it falls back to (checked only when the FROM clause lists a
      *             sub-entity table), or a listed sub-entity's {@code @Table} alias is not one plain or delimited identifier
-     *             after an optional {@code AS}, is an unquoted reserved keyword, or contains a line break or a SQL comment
-     *             token</li>
+     *             after an optional {@code AS} (parent aliases may also carry trailing MySQL index hints or a SQL Server
+     *             {@code WITH (...)} table hint), is an unquoted reserved keyword, or contains a line break (even when
+     *             otherwise blank) or a SQL comment token</li>
      *         <li>two included sub-entity properties would read the same table reference (same table and alias; a
      *             self-referencing sub-entity property is not expanded)</li>
      *         </ul>
@@ -1621,9 +1626,9 @@ public final class Dsl {
         try {
             if (includesSubEntityTables) {
                 final List<String> selectTableNames = builder.buildValidatedSubEntityFromTableRefs(entityClass, tableAlias, builder._propOrColumnNames);
-                // Like selectFrom(List): the @Table alias fallback applies only when the FROM clause actually lists a
-                // sub-entity table, not when every sub-entity column has been excluded.
-                if (selectTableNames.size() > 1) {
+                // Like selectFrom(List): the @Table alias fallback applies whenever a sub-entity table is listed,
+                // including when parent and sub-entity share the same table+alias reference and deduplicate to 1 entry.
+                if (!selectTableNames.isEmpty()) {
                     return builder.from(entityClass, selectTableNames);
                 }
             }
@@ -1808,8 +1813,9 @@ public final class Dsl {
      *             no properties in total</li>
      *         <li>an included property name is {@code null}, empty, or blank</li>
      *         <li>a table alias is blank, is not one plain or delimited identifier after an optional {@code AS}, is an unquoted
-     *             reserved keyword, or contains a line break or a SQL comment token. A comment token that depends on the
-     *             dialect is reported by the {@code from(...)} call that renders the selections</li>
+     *             reserved keyword, or contains a line break or a SQL comment token. Dialect-dependent alias rejections
+     *             (such as bracket-quoted aliases on non-bracket dialects, ClickHouse {@code FINAL}, or dialect-specific
+     *             comment tokens) are reported by the {@code from(...)} call that renders the selections</li>
      *         <li>a class alias is blank, contains a quote character or a SQL comment token, or has an embedded line break</li>
      *         <li>an entity class is not a valid entity bean class and lists no included property names, or is neither a bean
      *             nor a {@code Map} type and has a table alias. A Map selection with a table alias qualifies its plain column
@@ -2165,7 +2171,9 @@ public final class Dsl {
      *         for a {@code LocalDate} or {@code LocalTime} property
      * @throws IllegalStateException if {@code condition} is a {@link com.landawn.abacus.query.condition.Criteria} carrying joins,
      *                               set operations, or a select modifier, or is a standalone set-operation clause:
-     *                               a condition-only builder has no SELECT segment for them to attach to; or a
+     *                               a condition-only builder has no SELECT segment for them to attach to; if on SQL Server
+     *                               {@code condition} emits a {@code Limit} without a preceding {@code OrderBy}
+     *                               (see {@link AbstractQueryBuilder#append(Condition)}); or if a
      *                               named-parameter handler emits an empty token under {@code NAMED_SQL}
      * @throws RuntimeException if a custom condition renderer, value renderer, or named-parameter handler throws an exception
      */
@@ -2219,7 +2227,9 @@ public final class Dsl {
      *                                  unterminated block comment, or a trailing line comment under this DSL's dialect)
      * @throws IllegalStateException if {@code condition} is a {@link com.landawn.abacus.query.condition.Criteria} carrying joins,
      *                               set operations, or a select modifier, or is a standalone set-operation clause:
-     *                               a condition-only builder has no SELECT segment for them to attach to; or a
+     *                               a condition-only builder has no SELECT segment for them to attach to; if on SQL Server
+     *                               {@code condition} emits a {@code Limit} without a preceding {@code OrderBy}
+     *                               (see {@link AbstractQueryBuilder#append(Condition)}); or if a
      *                               named-parameter handler emits an empty token under {@code NAMED_SQL}
      * @throws UnsupportedOperationException if inspected bean metadata uses the {@code long} date format
      *         for a {@code LocalDate} or {@code LocalTime} property

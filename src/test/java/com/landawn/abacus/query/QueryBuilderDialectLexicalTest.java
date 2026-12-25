@@ -35,6 +35,36 @@ class QueryBuilderDialectLexicalTest extends TestBase {
     @Nested
     class TableAndClauseComments {
         @Test
+        void testQuotedMapKeysAfterPostgreSqlArrayLiterals() {
+            final Dsl pg = dialect("PostgreSQL");
+            for (final String array : List.of("ARRAY['a']", "ARRAY['a]b']", "ARRAY[['a'],['b']]")) {
+                final String predicate = "x = " + array + " AND v = #{map['k']}";
+                assertEquals("SELECT 1 FROM t WHERE " + predicate, pg.select("1").from("t").where(predicate).build().query());
+            }
+            assertEquals("SELECT 1 FROM t WHERE x = ARRAY['a'] AND id = #{id} AND v = #{map['k']}",
+                    pg.select("1").from("t").where("x = ARRAY['a'] AND id = #{id}").append("AND v = #{map['k']}").build().query());
+            assertThrows(IllegalArgumentException.class, () -> pg.select("1").from("t").where("x = ARRAY['a #{map['k']}']"));
+            assertThrows(IllegalArgumentException.class, () -> PSC.select("1").from("t").where("x = ARRAY['a'] AND v = #{map['k']}"));
+        }
+
+        @Test
+        void testQuotedMapKeysAfterClosedQuotesAndPlaceholders() {
+            for (final Dsl dsl : List.of(PSC, dialect("MySQL"), dialect("PostgreSQL"))) {
+                for (final String predicate : List.of("`a` = #{map['k']}", "tag = $1 AND a = #{map['k']}", "path LIKE 'a\\_b' AND a = #{map['k']}")) {
+                    assertEquals("SELECT id FROM t WHERE " + predicate, dsl.select("id").from("t").where(predicate).build().query());
+                    assertEquals("SELECT id FROM t WHERE " + predicate, dsl.select("id").from("t").where(Filters.expr(predicate)).build().query());
+                }
+                assertEquals("UPDATE t SET `a` = #{map['k']} WHERE id = 1", dsl.update("t").set("`a` = #{map['k']}").where("id = 1").build().query());
+                final SqlBuilder open = dsl.select("id").from("t");
+                assertThrows(IllegalArgumentException.class, () -> open.where("a = 'C:\\' AND b = #{map['k']}"));
+                open.releaseResources();
+            }
+            // The names that the builder itself quotes with backticks count as closed too.
+            final Dsl mysql = dialect("MySQL");
+            assertEquals("SELECT `id` FROM `t` WHERE a = #{map['k']}", mysql.select("`id`").from("`t`").where("a = #{map['k']}").build().query());
+        }
+
+        @Test
         void testCommentReadingsPreserveTableNamesAndProtectPredicates() {
             assertSql("DELETE FROM account ##archived\n WHERE id = ?", List.of(2), PSC.deleteFrom("account ##archived").where(Filters.eq("id", 2)).build());
             assertSql("SELECT id FROM ##stage s WHERE id = ?", List.of(2), PSC.select("id").from("##stage s").where(Filters.eq("id", 2)).build());
@@ -535,6 +565,69 @@ class QueryBuilderDialectLexicalTest extends TestBase {
             final SqlBuilder child = postgres.select("id").from("a").where(Filters.eq("id", 2)).append(tail);
             assertSql("SELECT id FROM t WHERE id = :id UNION SELECT id FROM a WHERE id = :id_2 " + tail, List.of(1, 2),
                     postgres.select("id").from("t").where(Filters.eq("id", 1)).union(child).build());
+        }
+
+        @Test
+        void testDialectAwareMyBatisMarkersAcceptedInFromJoinAndAppend() {
+            final Dsl pg = dialect("PostgreSQL");
+            assertSql("SELECT id FROM t WHERE ARRAY[#{ids[0]}, 'x'] IS NOT NULL", List.of(),
+                    pg.select("id").from("t").append("WHERE ARRAY[#{ids[0]}, 'x'] IS NOT NULL").build());
+            assertSql("SELECT id FROM fn(ARRAY[#{ids[0]}, 'x']) t", List.of(), pg.select("id").from("fn(ARRAY[#{ids[0]}, 'x']) t").build());
+
+            final Dsl mysql = dialect("MySQL");
+            assertSql("SELECT id FROM t WHERE a = #{a, typeHandler=p.$x$}", List.of(),
+                    mysql.select("id").from("t").append("WHERE a = #{a, typeHandler=p.$x$}").build());
+        }
+
+        @Test
+        void testAppendStringExprTerminatesTrailingCommentsAcrossDialectEdgeCases() {
+            final Dsl pg = dialect("PostgreSQL");
+            final Dsl mysql = dialect("MySQL");
+            final Dsl oracle = dialect("Oracle");
+            final Dsl sqlite = dialect("SQLite");
+
+            // Non-Oracle q'...' splits at the apostrophe, exposing the trailing -- comment.
+            assertTrue(pg.select("id").from("t").where("a = q'!x' -- c !'").orderBy("id").build().query().endsWith("\n ORDER BY id"));
+            // Non-bracket dialect treats '[' as punctuation, exposing -- c inside [a -- c].
+            assertTrue(pg.select("id").from("t").where("a = [x -- c]").orderBy("id").build().query().endsWith("\n ORDER BY id"));
+            // Flat-comment dialects close /* /* */ at the first */, exposing the trailing -- comment that the nested tokenizer retained.
+            for (final Dsl dsl : List.of(mysql, oracle, sqlite)) {
+                assertTrue(dsl.select("id").from("t").where("a = 1 /* /* */ -- c */").orderBy("id").build().query().endsWith("\n ORDER BY id"));
+            }
+            // MySQL backtick identifier ending in backslash and NO_BACKSLASH_ESCAPES fallback terminate trailing comments.
+            assertTrue(mysql.select("id").from("t").where("`a\\` = 1 -- c").orderBy("id").build().query().endsWith("\n ORDER BY id"));
+            assertTrue(mysql.select("id").from("t").where("a = E'\\' -- c").orderBy("id").build().query().endsWith("\n ORDER BY id"));
+        }
+
+        @Test
+        void testStripDialectIgnoredCommentsHandlesH2PlainEscapeAndHash() {
+            final Dsl h2 = dialect("H2");
+            final SqlBuilder h2Query = h2.select("id");
+            try {
+                // H2 reads E'\' as identifier E + literal '\', so // starts the comment tail and devices.name after it is ignored.
+                assertEquals(List.of(), h2Query.buildValidatedSubEntityFromTableRefs(Account.class, "a", List.of("id", "E'\\' // ' AND devices.name = 'x'")));
+                // H2 has no '#' line comments, so '#' must not swallow '//' and expose devices.name on the next line.
+                assertEquals(List.of(),
+                        h2Query.buildValidatedSubEntityFromTableRefs(Account.class, "a", List.of("id", "a.id = 1 # x // note\n AND devices.name = 'y'")));
+                // Positive control: devices.name before the first H2 '//' comment still discovers the device sub-entity.
+                assertEquals(List.of("account a", "device"),
+                        h2Query.buildValidatedSubEntityFromTableRefs(Account.class, "a", List.of("id", "a.id = 1 AND devices.name = 'y' // trailing")));
+            } finally {
+                h2Query.releaseResources();
+            }
+        }
+
+        @Test
+        void testContainsSetAssignmentHandlesPlainEscapeStringsAndMysqlAnsiQuotes() {
+            for (final Dsl dsl : List.of(PSC, dialect("SQL Server"), dialect("SQLite"))) {
+                assertSql("UPDATE t SET E'\\' = 1", List.of(), dsl.update("t").set("E'\\' = 1").build());
+            }
+            final Dsl mysqlAnsi = Dsl.forDialect(PSC.sqlDialect()
+                    .toBuilder()
+                    .productInfo(SqlDialect.ProductInfo.of("MySQL"))
+                    .identifierQuote(SqlDialect.IdentifierQuote.DOUBLE_QUOTE)
+                    .build());
+            assertSql("UPDATE t SET \"metric\\\" = 1", List.of(), mysqlAnsi.update("t").set("\"metric\\\" = 1").build());
         }
     }
 

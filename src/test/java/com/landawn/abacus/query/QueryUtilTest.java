@@ -74,6 +74,7 @@ import com.landawn.abacus.parser.ParserUtil;
 import com.landawn.abacus.parser.ParserUtil.BeanInfo;
 import com.landawn.abacus.parser.ParserUtil.PropInfo;
 import com.landawn.abacus.query.condition.SqlExpression;
+import com.landawn.abacus.query.condition.SubQuery;
 import com.landawn.abacus.query.entity.Account;
 import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.ImmutableMap;
@@ -1463,6 +1464,49 @@ public class QueryUtilTest extends TestBase {
             final String many = "#{a} ".repeat(100_000) + "#{l[0]} ".repeat(100_000) + "#{x,\n y} ".repeat(50_000);
             assertTimeoutPreemptively(Duration.ofSeconds(5), () -> assertFalse(QueryUtil.hasAmbiguousMyBatisMarker(many)));
             assertTimeoutPreemptively(Duration.ofSeconds(5), () -> assertTrue(QueryUtil.hasAmbiguousMyBatisMarker(many + "#{q,x='}")));
+        }
+
+        @Test
+        void testQuotedMapKeyIsAcceptedAfterTextThatLeavesNoQuoteOpen() {
+            // Backtick names, $1, a backslash that no reading takes for an escaped quote, and a finished "-- " comment leave no
+            // quote open, so the quotes in a later map key change nothing. The first line-comment check benefits as well.
+            for (final String prefix : List.of("`a` = ", "`a b`.`c-d` = ", "`a``b` = ", "tag = $1 AND a = ", "v$session.x = ", "a = ${t} AND b = ",
+                    "x LIKE 'a\\_b' AND a = ", "x = 'C:\\\\' AND a = ", "x = 'a\\\"b' AND a = ", "x = 1 -- it's\n AND a = ", "x = 1 --\tit's\r\n AND a = ",
+                    "x = 1 -- \"q [z $$ /* `\n-- it's\n AND a = ")) {
+                for (final boolean bracketIdentifiers : new boolean[] { true, false }) {
+                    for (final String marker : List.of("#{map['k']}", "#{map[\"k\"]}", "#{x,\n y}")) {
+                        assertFalse(QueryUtil.hasAmbiguousMyBatisMarker(prefix + marker, 0, bracketIdentifiers, true), prefix + marker);
+                    }
+                }
+            }
+
+            // Some dialect may still be inside a quote here.
+            for (final String prefix : List.of("x = 'a ", "`a = ", "`it's` = ", "`a\\` = ", "x = 'C:\\' AND a = ", "x = 'it\\'s' AND a = ",
+                    "x = 'a\\\\\\' AND a = ", "x = $$ AND a = ", "x = $t$ AND a = ", "x = q'[a]' AND a = ", "x = \\ AND a = ", "x = 1 --it's\n AND a = ",
+                    "x = 1 # it's\n AND a = ", "x = 1 // it's\n AND a = ", "x = q'k it's ")) {
+                for (final boolean bracketIdentifiers : new boolean[] { true, false }) {
+                    assertTrue(QueryUtil.hasAmbiguousMyBatisMarker(prefix + "#{map['k']}", 0, bracketIdentifiers, true), prefix);
+                }
+            }
+            // The line-comment check stays conservative after a delimiter in an earlier comment.
+            assertTrue(QueryUtil.hasAmbiguousMyBatisMarker("x = 1 -- it's\n AND u = 'https://a' AND b = #{x,\n y}"));
+            // A comment that is still open swallows the text after a line feed that MyBatis drops.
+            for (final String prefix : List.of("`a` = 1 -- it's ", "`a` = 1 -- it's\r AND b = ", "tag = $1 -- ' AND b = ", "x = 'a\\_b' -- ' AND b = ")) {
+                assertTrue(QueryUtil.hasAmbiguousMyBatisMarker(prefix + "#{x,\n y}"), prefix);
+            }
+
+            // The state saved between appends gives the answers of a full scan.
+            final QueryUtil.MyBatisMarkerContext prefix = new QueryUtil.MyBatisMarkerContext();
+            final String first = "`a` = #{m['k']}";
+            assertFalse(QueryUtil.hasAmbiguousMyBatisMarker(first, 0, true, true, prefix));
+            final String second = first + " AND b = 1 -- it's #{p}";
+            assertFalse(QueryUtil.hasAmbiguousMyBatisMarker(second, first.length(), true, true, prefix));
+            final String third = second + " still 'open\n AND c = #{m['k']}";
+            assertFalse(QueryUtil.hasAmbiguousMyBatisMarker(third, second.length(), true, true, prefix));
+            assertTrue(QueryUtil.hasAmbiguousMyBatisMarker(second + " #{x,\n y}", second.length(), true, true, prefix));
+
+            final String many = "`a` = $1 -- it's\n AND 'a\\_b' = #{m['k']} AND v$abcdefghij = 1 ".repeat(50_000);
+            assertTimeoutPreemptively(Duration.ofSeconds(5), () -> assertFalse(QueryUtil.hasAmbiguousMyBatisMarker(many)));
         }
 
         // V5-1: the literal-aware context scan read q'[it's]' and '''it's''' as two plain literals, so the "-- '" after them looked
@@ -3300,7 +3344,7 @@ public class QueryUtilTest extends TestBase {
             final var tokenizer = SqlParser.tokenizer();
             QueryUtil.appendRawExpression(sql, source, tokenizer.tokenize(source), tokenizer, false, word -> "outer_" + word,
                     word -> QueryUtil.convertIdentifier(word, NamingPolicy.SNAKE_CASE), null,
-                    (word, names) -> word.contains(".") && !names.usesUnqualified("a"), false, false);
+                    (word, names) -> word.contains(".") && !names.usesUnqualified("a"), false, false, true);
             assertEquals("(select a.first_name from f(outer_a.id) a)", sql.toString());
         }
 
@@ -3310,7 +3354,7 @@ public class QueryUtilTest extends TestBase {
             final StringBuilder sql = new StringBuilder();
             final var tokenizer = SqlParser.tokenizer();
             QueryUtil.appendRawExpression(sql, source, tokenizer.tokenize(source), tokenizer, false, word -> "outer_" + word, NamingPolicy.SNAKE_CASE::convert,
-                    null, (word, names) -> !names.usesUnqualified("ownerId"), false, false);
+                    null, (word, names) -> !names.usesUnqualified("ownerId"), false, false, true);
             assertEquals("(select owner_id, owner_id.first_name from people)", sql.toString());
         }
 
@@ -3322,7 +3366,7 @@ public class QueryUtilTest extends TestBase {
                 final StringBuilder sql = new StringBuilder();
                 QueryUtil.appendRawExpression(sql, source, tokenizer.tokenize(source), tokenizer, false, word -> "outer_" + word,
                         word -> QueryUtil.convertIdentifier(word, NamingPolicy.SNAKE_CASE), null,
-                        (word, names) -> word.contains(".") && !names.usesUnqualified("uD"), false, false);
+                        (word, names) -> word.contains(".") && !names.usesUnqualified("uD"), false, false, true);
                 final String rendered = NamingPolicy.SNAKE_CASE.convert(alias);
                 assertEquals("(select u_d.id from people u_d union select " + rendered + ".id from archive " + rendered + ")", sql.toString());
             }
@@ -3850,13 +3894,13 @@ public class QueryUtilTest extends TestBase {
 
         @Test
         void testSubscriptCommentGuardPreservesQuotedAndBracketedText() throws Exception {
-            final var contains = QueryUtil.class.getDeclaredMethod("containsUnquotedCommentOrHash", String.class, boolean.class);
+            final var contains = QueryUtil.class.getDeclaredMethod("containsUnquotedCommentOrHash", String.class, boolean.class, boolean.class);
             contains.setAccessible(true);
-            assertEquals(true, contains.invoke(null, "[name'#']", false));
-            assertEquals(false, contains.invoke(null, "'#' / -", false));
-            assertEquals(true, contains.invoke(null, "'#' + #", false));
-            assertEquals(false, contains.invoke(null, "[firstName, '#'], [lastName]", true));
-            assertEquals(true, contains.invoke(null, "[firstName, '#'], /* gap */ [lastName]", true));
+            assertEquals(true, contains.invoke(null, "[name'#']", false, true));
+            assertEquals(false, contains.invoke(null, "'#' / -", false, true));
+            assertEquals(true, contains.invoke(null, "'#' + #", false, true));
+            assertEquals(false, contains.invoke(null, "[firstName, '#'], [lastName]", true, true));
+            assertEquals(true, contains.invoke(null, "[firstName, '#'], /* gap */ [lastName]", true, true));
             final var ends = QueryUtil.class.getDeclaredMethod("endsWithDelimiter", String.class);
             ends.setAccessible(true);
             assertEquals(false, ends.invoke(null, ""));
@@ -3889,9 +3933,9 @@ public class QueryUtilTest extends TestBase {
             assertEquals("my_tags[$$a$$$$'$$]", renderRaw("myTags[$$a$$$$'$$]", false, verbatimFrom));
             assertEquals("my_tags[$$a$$$$#b$$]", renderRaw("myTags[$$a$$$$#b$$]", false, verbatimFrom));
             assertEquals("my_tags[$$unclosed]", renderRaw("myTags[$$unclosed]", false, verbatimFrom));
-            final var containsCommentOrHash = QueryUtil.class.getDeclaredMethod("containsUnquotedCommentOrHash", String.class, boolean.class);
+            final var containsCommentOrHash = QueryUtil.class.getDeclaredMethod("containsUnquotedCommentOrHash", String.class, boolean.class, boolean.class);
             containsCommentOrHash.setAccessible(true);
-            assertEquals(false, containsCommentOrHash.invoke(null, "myTags[$$a$$$$#b$$]", false));
+            assertEquals(false, containsCommentOrHash.invoke(null, "myTags[$$a$$$$#b$$]", false, true));
         }
 
         @Test
@@ -5678,6 +5722,223 @@ public class QueryUtilTest extends TestBase {
     static class TransientOnly {
         @Transient
         private String note;
+    }
+
+    @Test
+    public void testAmbiguousMyBatisOgnlKeyAndExecutableComments() {
+        // Quoted OGNL index keys inside an open quote or dialect-specific literal alter literal boundaries on substitution.
+        assertTrue(QueryUtil.hasAmbiguousMyBatisMarker("x = q'k it's #{map['k']} k' -- '"));
+        assertTrue(QueryUtil.hasAmbiguousMyBatisMarker("x = q'k it's #{map['k']}"));
+        assertTrue(QueryUtil.hasAmbiguousMyBatisMarker("x = 'a #{map['E']}\\' -- '"));
+        assertTrue(QueryUtil.hasAmbiguousMyBatisMarker("x = 'a #{map['q']} it's ]' ' -- '"));
+        assertFalse(QueryUtil.hasAmbiguousMyBatisMarker("x = #{map['k']} AND y = 'ok'"));
+        assertFalse(QueryUtil.hasAmbiguousMyBatisMarker("x = 1 -- #{map['k']}"));
+
+        // Overlapping "/*/" inside executable comments and escaped "\#{" inside/before executable comments.
+        assertTrue(QueryUtil.hasExecutableCommentHidingDelimiter("/*!/*/"));
+        assertTrue(QueryUtil.hasExecutableCommentHidingDelimiter("a = 1 /*! /*/"));
+        assertTrue(QueryUtil.hasExecutableCommentHidingDelimiter("a = 1 /*M!100001 /*/"));
+        assertTrue(QueryUtil.hasExecutableCommentHidingDelimiter("a = 1 /*! /*/ AND b = 2 */ */"));
+        assertTrue(QueryUtil.hasExecutableCommentHidingDelimiter("/*! a = \\#{b} */"));
+        assertNull(QueryUtil.exposeUnconditionalMySqlComments("b \\#{x} /*! ON 1 = 1 */"));
+        assertEquals("b     /*/ ON a.id = b.id */   ", QueryUtil.withExecutableCommentDelimitersBlanked("b /*! /*/ ON a.id = b.id */ */", true, true));
+        assertEquals("b     /* */ JOIN c    ON a.id = b.id",
+                QueryUtil.withExecutableCommentDelimitersBlanked("b /*! /* */ JOIN c */ ON a.id = b.id", true, true));
+
+        final Dsl mysqlDsl = Dsl.forDialect(SqlDialect.builder().productInfo(SqlDialect.ProductInfo.of("MySQL")).build());
+        assertThrows(IllegalArgumentException.class, () -> mysqlDsl.select("*").from("t").where("a = 1 /*! /*/"));
+        assertThrows(IllegalArgumentException.class, () -> Dsl.PSC.select("*").from("t").where("a = 1 /*! /*/ AND b = 2 */ */"));
+        assertThrows(IllegalStateException.class, () -> mysqlDsl.select("*").from("a").join("b /*! /*/ ON a.id = b.id */ */").build());
+        assertThrows(IllegalStateException.class, () -> Dsl.PSC.select("*").from("a").join("b /*! /* */ JOIN c */ ON a.id = b.id").build());
+    }
+
+    @Test
+    public void testBracedPlaceholderEndAndSubscriptBackslashModeAndGluedArray() {
+        // Unclosed '#{' before comments, dollar-quoted strings, or bracket identifiers must not corrupt conversion.
+        assertEquals("a = #{unclosed /*+ } */ + first_name",
+                com.landawn.abacus.query.condition.SqlExpression.of("a = #{unclosed /*+ } */ + firstName").toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("a = #{unclosed /*+ }\u3000}.firstName*/",
+                com.landawn.abacus.query.condition.SqlExpression.of("a = #{unclosed /*+ }\u3000}.firstName*/").toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("a = #{unclosed + $$x}.firstName$$",
+                com.landawn.abacus.query.condition.SqlExpression.of("a = #{unclosed + $$x}.firstName$$").toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("a = #{unclosed + first_name + [a}b]",
+                com.landawn.abacus.query.condition.SqlExpression.of("a = #{unclosed + firstName + [a}b]").toSql(NamingPolicy.SNAKE_CASE));
+
+        // MySQL backslashEscapesOnly=true must not treat $$ inside subscripts as PostgreSQL dollar-quoted strings.
+        final int[] vf = { 0 };
+        assertEquals("arr[$$colA + first_name]", renderRaw("arr[$$colA + firstName]", true, vf));
+        assertEquals(-1, vf[0]);
+        assertEquals("arr[$$a + first_name + $$b]", renderRaw("arr[$$a + \u3000firstName + $$b]", true, vf));
+        assertEquals("arr[$$a#b$$]", renderRaw("arr[$$a#b$$]", true, vf));
+
+        // JSON_OBJECT(keyName:ARRAY[[aB, cD]]) preserves ARRAY and converts elements inside nested bare rows.
+        assertEquals("JSON_OBJECT(key_name:ARRAY[[a_b, c_d]])",
+                com.landawn.abacus.query.condition.SqlExpression.of("JSON_OBJECT(keyName:ARRAY[[aB, cD]])").toSql(NamingPolicy.SNAKE_CASE));
+        final StringBuilder mapped = new StringBuilder();
+        final String expr = "JSON_OBJECT(keyName:ARRAY[[aB, cD]])";
+        final SqlParser.Tokenizer tokenizer = SqlParser.tokenizer();
+        QueryUtil.appendRawExpression(mapped, expr, tokenizer.tokenize(expr), tokenizer, false, w -> "col_" + w, w -> "col_" + w);
+        assertEquals("JSON_OBJECT(col_keyName:ARRAY[[col_aB, col_cD]])", mapped.toString());
+
+        // MySQL digit-led column names reject '#' (comment) and '@' (variable).
+        for (final String invalid : List.of("123#comment", "0x1F#comment", "0b101#comment", "1e2#comment", "123@x", "0x1F@x", "0b101@x", "1e2@x")) {
+            assertFalse(QueryUtil.isDigitLedColumnName(invalid, 0), invalid);
+        }
+        assertTrue(QueryUtil.isDigitLedColumnName("0x#comment", 0));
+        assertTrue(QueryUtil.isDigitLedColumnName("0b#comment", 0));
+        assertTrue(QueryUtil.isDigitLedColumnName("1st_col", 0));
+        assertTrue(QueryUtil.isDigitLedColumnName("2$part", 0));
+    }
+
+    @Test
+    public void testNestedNamesQuotedSchemaGroupedScopesCompoundDerivedAndOuterMappedPath() {
+        // Quoted-schema and spaced-dot table references declare their local alias and shadow outer entity u.
+        assertEquals("SELECT 1 FROM users u WHERE EXISTS (SELECT u.first_name FROM \"schema\".t1 u)",
+                Dsl.PSC.select("1").from(ShadowOuterUser.class, "u").where("EXISTS (SELECT u.firstName FROM \"schema\".t1 u)").build().query());
+        assertEquals("SELECT 1 FROM users u WHERE EXISTS (SELECT u.first_name FROM \"schema\".t1 AS u)",
+                Dsl.PSC.select("1").from(ShadowOuterUser.class, "u").where("EXISTS (SELECT u.firstName FROM \"schema\".t1 AS u)").build().query());
+        assertEquals("SELECT 1 FROM users u WHERE EXISTS (SELECT u.first_name FROM [dbo].u)",
+                Dsl.PSC.select("1").from(ShadowOuterUser.class, "u").where("EXISTS (SELECT u.firstName FROM [dbo].u)").build().query());
+        assertEquals("SELECT 1 FROM users u WHERE EXISTS (SELECT u.first_name FROM `db`.u)",
+                Dsl.PSC.select("1").from(ShadowOuterUser.class, "u").where("EXISTS (SELECT u.firstName FROM `db`.u)").build().query());
+        assertEquals("SELECT 1 FROM users u WHERE EXISTS (SELECT u.first_name FROM [db]..u)",
+                Dsl.PSC.select("1").from(ShadowOuterUser.class, "u").where("EXISTS (SELECT u.firstName FROM [db]..u)").build().query());
+        assertEquals("SELECT 1 FROM users u WHERE EXISTS (SELECT u.first_name FROM schema .t1 u)",
+                Dsl.PSC.select("1").from(ShadowOuterUser.class, "u").where("EXISTS (SELECT u.firstName FROM schema .t1 u)").build().query());
+
+        // Aliased join group + top-level alias (in both orders) and sibling aliased join groups preserve local visibility.
+        assertEquals("SELECT 1 FROM users u WHERE EXISTS (SELECT u.first_name FROM (t1 AS u JOIN t2 ON u.id = t2.id) AS g JOIN t3 AS u ON g.id = u.id)",
+                Dsl.PSC.select("1")
+                        .from(ShadowOuterUser.class, "u")
+                        .where("EXISTS (SELECT u.firstName FROM (t1 AS u JOIN t2 ON u.id = t2.id) AS g JOIN t3 AS u ON g.id = u.id)")
+                        .build()
+                        .query());
+        assertEquals("SELECT 1 FROM users u WHERE EXISTS (SELECT u.first_name FROM t3 AS u JOIN (t1 AS u JOIN t2 ON u.id = t2.id) AS g ON g.id = u.id)",
+                Dsl.PSC.select("1")
+                        .from(ShadowOuterUser.class, "u")
+                        .where("EXISTS (SELECT u.firstName FROM t3 AS u JOIN (t1 AS u JOIN t2 ON u.id = t2.id) AS g ON g.id = u.id)")
+                        .build()
+                        .query());
+        assertEquals(
+                "SELECT 1 FROM users u WHERE EXISTS (SELECT 1 FROM (t1 AS u JOIN t2 ON u.first_name = t2.x) AS g1 JOIN (t3 AS u JOIN t4 ON u.first_name = t4.x) AS g2 ON g1.id = g2.id)",
+                Dsl.PSC.select("1")
+                        .from(ShadowOuterUser.class, "u")
+                        .where("EXISTS (SELECT 1 FROM (t1 AS u JOIN t2 ON u.firstName = t2.x) AS g1 JOIN (t3 AS u JOIN t4 ON u.firstName = t4.x) AS g2 ON g1.id = g2.id)")
+                        .build()
+                        .query());
+
+        // The first derived table inside a grouped join still declares its alias in this scope.
+        for (final String table : List.of("(SELECT 1 AS first_name)", "((SELECT 1 AS first_name))",
+                "((SELECT 1 AS first_name) UNION (SELECT 2 AS first_name))")) {
+            final String join = "(" + table + " AS u JOIN t2 ON u.firstName = t2.x)";
+            assertEquals("SELECT 1 FROM users u WHERE EXISTS (SELECT u.first_name FROM " + join.replace("firstName", "first_name") + ")",
+                    Dsl.PSC.select("1").from(ShadowOuterUser.class, "u").where("EXISTS (SELECT u.firstName FROM " + join + ")").build().query());
+        }
+
+        // Double-parenthesized compound derived table preserves local alias u.
+        assertEquals("SELECT 1 FROM users u WHERE EXISTS (SELECT u.first_name FROM ((SELECT 1 AS first_name) UNION (SELECT 2 AS first_name)) AS u)",
+                Dsl.PSC.select("1")
+                        .from(ShadowOuterUser.class, "u")
+                        .where("EXISTS (SELECT u.firstName FROM ((SELECT 1 AS firstName) UNION (SELECT 2 AS firstName)) AS u)")
+                        .build()
+                        .query());
+
+        // Outer entity property named "not" must not leak mappedPath() into a nested query's afterOperand state.
+        assertEquals("SELECT 1 FROM outer_not_tbl o WHERE EXISTS (SELECT 1 FROM t1 WHERE not d_esc = 1)",
+                Dsl.PSC.select("1").from(OuterNotPropEntity.class, "o").where("EXISTS (SELECT 1 FROM t1 WHERE not dEsc = 1)").build().query());
+    }
+
+    @Table(name = "users", alias = "u")
+    static class ShadowOuterUser {
+        @Column("fname")
+        private String firstName;
+
+        public String getFirstName() {
+            return firstName;
+        }
+
+        public void setFirstName(final String firstName) {
+            this.firstName = firstName;
+        }
+    }
+
+    @Test
+    void testSpacedArrayIsSyntaxEvenWhenItMatchesAProperty() {
+        assertEquals("aRRay [first_name]", SqlExpression.of("aRRay [firstName]").toSql(NamingPolicy.SNAKE_CASE));
+        assertEquals("array [[first_name, last_name]]", SqlExpression.of("ARRAY [[firstName, lastName]]").toSql(NamingPolicy.SNAKE_CASE));
+        final String sql = Dsl.PSC.select("array [firstName]", "array").from(ArrayProperty.class, "p").build().query();
+        assertEquals("SELECT array [p.fname] AS \"array [firstName]\", p.arr_col AS \"array\" FROM array_properties p", sql);
+    }
+
+    @Test
+    void testSpacedArrayIsAnAliasedNameOnSqlServerAndSqlite() {
+        // Neither has an ARRAY constructor: "array [firstName]" is a column (or table) with a bracket-quoted alias.
+        for (final String product : List.of("SQL Server", "SQLite")) {
+            final Dsl dsl = Dsl.forDialect(Dsl.PSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of(product)).build());
+            assertEquals("SELECT array [firstName] FROM t", dsl.select("array [firstName]").from("t").build().query());
+
+            for (final String gap : List.of(" ", " /* c */ ", "\n")) {
+                final String nested = "id IN (SELECT id FROM array" + gap + "[oI] WHERE [oI].id = 1)";
+                final String expected = "SELECT id FROM t WHERE id IN (SELECT id FROM array [oI] WHERE [oI].id = 1)";
+                assertEquals(expected, dsl.select("id").from("t").where(nested).build().query());
+                assertEquals(expected, dsl.select("id").from("t").where(Filters.expr(nested)).build().query());
+            }
+            assertEquals("SELECT id FROM t WHERE a = E'x\\' AND id IN (SELECT id FROM array [oI])",
+                    dsl.select("id").from("t").where("a = E'x\\' AND id IN (SELECT id FROM array [oI])").build().query());
+            assertEquals("SELECT id FROM t WHERE id IN (SELECT id FROM array [oI]) AND a = E'x\\'",
+                    dsl.select("id").from("t").where("id IN (SELECT id FROM array [oI]) AND a = E'x\\'").build().query());
+            assertEquals("SELECT id FROM t WHERE id IN (SELECT array [firstName] FROM u)",
+                    dsl.select("id").from("t").where(Filters.in("id", new SubQuery("u", List.of("array [firstName]"), null))).build().query());
+        }
+
+        // SQLite keeps a "--" comment that a lone '\r' does not end, and maps the text on each side of it.
+        final Dsl sqlite = Dsl.forDialect(Dsl.PSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of("SQLite")).build());
+        assertEquals("SELECT id FROM t WHERE a = 1 -- c\r x\nAND id IN (SELECT id FROM array [oI])",
+                sqlite.select("id").from("t").where("a = 1 -- c\r x\nAND id IN (SELECT id FROM array [oI])").build().query());
+
+        // The other targets have arrays or read no brackets as quotes, so the constructor stays.
+        for (final String product : List.of("PostgreSQL", "H2")) {
+            final Dsl dsl = Dsl.forDialect(Dsl.PSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of(product)).build());
+            assertEquals("SELECT id FROM t WHERE x = f(array [first_name])", dsl.select("id").from("t").where("x = f(array [firstName])").build().query());
+        }
+    }
+
+    @Table(name = "array_properties")
+    static class ArrayProperty {
+        @Column("arr_col")
+        private String array;
+        @Column("fname")
+        private String firstName;
+
+        public String getArray() {
+            return array;
+        }
+
+        public void setArray(final String array) {
+            this.array = array;
+        }
+
+        public String getFirstName() {
+            return firstName;
+        }
+
+        public void setFirstName(final String firstName) {
+            this.firstName = firstName;
+        }
+    }
+
+    @Table(name = "outer_not_tbl", alias = "o")
+    static class OuterNotPropEntity {
+        @Column("not_flag")
+        private boolean not;
+
+        public boolean isNot() {
+            return not;
+        }
+
+        public void setNot(final boolean not) {
+            this.not = not;
+        }
     }
 
     @Table(name = "events")

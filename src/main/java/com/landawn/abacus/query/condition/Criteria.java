@@ -850,8 +850,9 @@ public class Criteria extends AbstractCondition {
      * <p>Wherever a method documents rejecting text or a {@link SqlExpression} that contains an unterminated block comment,
      * the same check also rejects a MyBatis {@code #{...}} marker whose body holds a quote, comment or escape character,
      * or an escaped <code>\#{</code> (for example {@code a = #{b,jdbcTypeName='} AND c = 1 -- '}): MyBatis replaces such a
-     * marker with {@code ?}, which changes where quotes and comments end. A predicate, sort key or grouping key is also
-     * rejected when it holds a MySQL executable comment whose body opens a quote or comment.</p>
+     * marker with {@code ?}, which changes where quotes and comments end. A predicate, sort key, grouping key, or join
+     * entity is also rejected when it holds a MySQL executable comment whose body hides a quote, comment, or statement
+     * terminator ({@link QueryUtil#hasExecutableCommentHidingDelimiter(String)}).</p>
      *
      * <p><b>Sort and grouping names:</b> a name passed to an {@code orderBy*} or {@code groupBy*} method is invalid if it is
      * {@code null}, blank or comment-only, begins with a SQL clause or join connector, has an empty comma-separated item at
@@ -935,7 +936,7 @@ public class Criteria extends AbstractCondition {
          * // null, empty, or blank falls back to a plain DISTINCT (no parentheses).
          * Criteria.builder().distinctOn(null).build().selectModifier();     // returns "DISTINCT"
          * Criteria.builder().distinctOn("").build().selectModifier();       // returns "DISTINCT"
-         * Criteria.builder().distinctOn("\u00A0").build().selectModifier(); // returns "DISTINCT" (no-break space only)
+         * Criteria.builder().distinctOn("\u005Cu00A0").build().selectModifier(); // returns "DISTINCT" (no-break space only)
          * }</pre>
          *
          * @param columnNames the expressions for {@code DISTINCT ON}; if {@code null}, empty, blank, Unicode-space-only,
@@ -2446,10 +2447,12 @@ public class Criteria extends AbstractCondition {
          * When rendered by a SQL builder, the parsed count/offset is re-emitted in that builder dialect's
          * pagination syntax whichever accepted form was passed (for example
          * {@code OFFSET m ROWS FETCH NEXT n ROWS ONLY} on Oracle, DB2 or SQL Server, {@code LIMIT n OFFSET m}
-         * elsewhere); an expression whose numbers exceed the {@code int} range is re-rendered only when it is a
+         * elsewhere; {@code UPDATE}/{@code DELETE} statements with a count-only limit render {@code LIMIT n} where supported);
+         * an expression whose numbers exceed the {@code int} range is re-rendered only when it is a
          * generic {@code LIMIT count [OFFSET offset]} or MySQL {@code LIMIT offset, count} form (SQL Server builders
-         * also normalize such a {@code FETCH}-form expression, and MySQL, MariaDB and SQLite builders, which have no
-         * {@code FETCH} clause, render it as {@code LIMIT count [OFFSET offset]}); any other out-of-range form is emitted as written.
+         * also normalize such a {@code FETCH}-form expression, and dialects that emit {@code OFFSET ... FETCH} or
+         * MySQL, MariaDB and SQLite builders, which have no {@code FETCH} clause, normalize accordingly); any other
+         * out-of-range form is emitted as written.
          *
          * <p><b>Usage Examples:</b></p>
          * <pre>{@code
@@ -2645,15 +2648,16 @@ public class Criteria extends AbstractCondition {
          *
          * @param condition the condition to add (must not be {@code null})
          * @return this Builder instance for method chaining
-         * @throws IllegalArgumentException if {@code condition} is {@code null}, reports a {@code null} operator,
+         * @throws IllegalArgumentException if {@code condition} is {@code null}, is a cyclic condition tree, reports a {@code null} operator,
          *         is or contains a nested {@link Criteria}, uses or contains an
          *         {@code ON}/{@code USING} operator, is or contains an {@code ANY}/{@code ALL}/{@code SOME} quantified operand,
          *         is or contains a standalone {@link SubQuery},
-         *         is or contains a {@link SqlExpression} with no SQL tokens or an unterminated block comment or ambiguous MyBatis
+         *         is or contains a {@link SqlExpression} with no SQL tokens, an unterminated block comment, a MySQL executable
+         *         comment hiding a delimiter, or an ambiguous MyBatis
          *         {@code #{...}} marker (see {@link Builder}), reports a routed
          *         operator without being the corresponding clause type, is a set-operation clause whose {@code subQuery()} is
          *         {@code null}, reports a {@code null} operator, or differs from its wrapped {@code condition()},
-         *         is a clause condition that cannot be
+         *         is a {@link Join} whose entities or join condition fail validation, is a clause condition that cannot be
          *         routed (an {@link SqlExpression} whose literal begins with a clause keyword such as
          *         {@code LIMIT 10}, or a non-{@link Join} condition reporting a JOIN, {@code OFFSET}, or
          *         {@code FOR UPDATE} operator), or a previously accumulated custom {@code WHERE} predicate has changed

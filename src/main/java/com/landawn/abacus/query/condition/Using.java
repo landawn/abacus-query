@@ -111,6 +111,9 @@ public class Using extends Cell {
     /** Lazily memoized immutable view returned by {@link #columnNames()} (performance only). */
     private transient ImmutableList<String> cachedColumnNamesView;
 
+    // False on deserialized/uninitialized instances and captured snapshots so fast paths never trust unchecked columns.
+    private transient final boolean validatedColumns;
+
     /**
      * Default constructor for serialization frameworks like Kryo.
      * This constructor creates an uninitialized Using instance and should not be used
@@ -118,6 +121,7 @@ public class Using extends Cell {
      */
     Using() {
         columnNames = null;
+        validatedColumns = false;
     }
 
     /**
@@ -152,8 +156,8 @@ public class Using extends Cell {
      *                    All columns must exist in both tables with identical names. Must not be {@code null} or empty,
      *                    and individual names must not be {@code null}, empty, or blank. Names must be unqualified
      *                    (cannot contain a {@code .}) and must each be a single, optionally quoted, column name (cannot contain
-     *                    {@code ,}, {@code (}, or {@code )}; an unquoted name also no inner whitespace or other non-identifier character
-     *                    such as {@code -}, and no numeric literal). Surrounding whitespace is removed. Quoted names use {@code "..."}, {@code `...`} or
+     *                    {@code ,}, {@code (}, or {@code )}; an unquoted name also cannot contain inner whitespace or another non-identifier character
+     *                    such as {@code -}, and cannot be a numeric literal). Surrounding whitespace is removed. Quoted names use {@code "..."}, {@code `...`} or
      *                    {@code [...]}; a single-quoted {@code '...'} item is a string literal and is rejected.
      * @throws IllegalArgumentException if {@code columnNames} is {@code null}, empty, contains a {@code null}, empty,
      *                                  or blank entry, a qualified (dotted) column name, unquoted non-whitespace control characters,
@@ -171,7 +175,7 @@ public class Using extends Cell {
      */
     @Beta
     public Using(final String... columnNames) {
-        this(prepare(columnNames));
+        this(prepare(columnNames), true);
     }
 
     /**
@@ -207,8 +211,8 @@ public class Using extends Cell {
      * @param columnNames collection of column names to join on. Must not be {@code null} or empty, and individual
      *                    names must not be {@code null}, empty, or blank. Names must be unqualified
      *                    (cannot contain a {@code .}) and must each be a single, optionally quoted, column name (cannot contain
-     *                    {@code ,}, {@code (}, or {@code )}; an unquoted name also no inner whitespace or other non-identifier character
-     *                    such as {@code -}, and no numeric literal). Surrounding whitespace is removed. Quoted names use {@code "..."}, {@code `...`} or
+     *                    {@code ,}, {@code (}, or {@code )}; an unquoted name also cannot contain inner whitespace or another non-identifier character
+     *                    such as {@code -}, and cannot be a numeric literal). Surrounding whitespace is removed. Quoted names use {@code "..."}, {@code `...`} or
      *                    {@code [...]}; a single-quoted {@code '...'} item is a string literal and is rejected.
      *                    The collection is read once and snapshotted. Order matters for some databases; use a
      *                    {@code LinkedHashSet} or {@code List} to preserve insertion order.
@@ -229,19 +233,58 @@ public class Using extends Cell {
      */
     @Beta
     public Using(final Collection<String> columnNames) {
-        this(prepare(columnNames));
+        this(prepare(columnNames), true);
     }
 
-    private Using(final Prepared prepared) {
+    private Using(final Prepared prepared, final boolean validatedColumns) {
         super(Operator.USING, prepared.condition);
 
         this.columnNames = prepared.columnNames;
+        this.validatedColumns = validatedColumns;
+    }
+
+    /**
+     * Reports whether this instance is an exact {@code Using} constructed via a validating constructor
+     * whose {@link #columnNames()} and wrapped condition are guaranteed consistent and checked.
+     *
+     * @return {@code true} if this exact {@code Using} instance was created via a validating constructor
+     */
+    @Internal
+    public final boolean hasValidatedColumns() {
+        return validatedColumns && getClass() == Using.class;
+    }
+
+    /**
+     * Returns a checked column snapshot for rendering. After deserialization the original
+     * validation flag is lost, so copy and validate the columns and check that they still
+     * describe the stored expression. Customized operands keep their expression path.
+     *
+     * @return a validated instance, or {@code null} if only the operand can be used
+     */
+    @Internal
+    public final Using validatedSnapshot() {
+        if (hasValidatedColumns()) {
+            return this;
+        }
+        if (getClass() != Using.class || operator() != Operator.USING || columnNames == null || columnNames.isEmpty()
+                || !(condition() instanceof final SqlExpression expression) || expression.getClass() != SqlExpression.class
+                || expression.operator() != Operator.EMPTY) {
+            return null;
+        }
+
+        try {
+            final Prepared checked = prepare(columnNames);
+            return checked.condition.equals(expression) ? new Using(checked, true) : null;
+        } catch (final IllegalArgumentException | ClassCastException ex) {
+            // An inconsistent serialized form must still go through the normal operand checks.
+            return null;
+        }
     }
 
     // A subclass can expose an operand unrelated to the columns passed to its constructor.
     // Preserve the checked operand for the renderer's expression path, without reading it again.
     static Using captured(final Condition operand) {
-        return new Using(new Prepared(null, operand));
+        return new Using(new Prepared(null, operand), false);
     }
 
     /**
@@ -289,6 +332,7 @@ public class Using extends Cell {
      * independently according to the specified naming policy. Rendering columns individually prevents
      * dialect-specific syntax in one column (such as a bracket-quoted identifier starting with {@code [:})
      * from swallowing later columns, and avoids expression tokenization on plain and delimited column names.
+     * After deserialization, the column list is revalidated against the stored expression before use.
      *
      * @param namingPolicy the naming policy to apply to unquoted identifiers; if {@code null},
      *                     {@link NamingPolicy#NO_CHANGE} is used
@@ -296,8 +340,12 @@ public class Using extends Cell {
      */
     @Override
     public String toSql(final NamingPolicy namingPolicy) {
-        if (getClass() != Using.class || columnNames == null || columnNames.isEmpty()) {
+        final Using checked = validatedSnapshot();
+        if (checked == null) {
             return super.toSql(namingPolicy);
+        }
+        if (checked != this) {
+            return checked.toSql(namingPolicy);
         }
 
         // The constructor already stored the validated, parenthesized column list in this expression.

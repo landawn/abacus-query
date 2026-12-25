@@ -228,7 +228,7 @@ public class Limit extends Clause {
      * <p>The expression is retained even when its count and offset were successfully resolved. Numeric
      * constructors do not create an expression.</p>
      *
-     * @return the normalized expression, or {@code null} if this instance was created numerically
+     * @return the normalized expression, or {@code null} if this instance was created numerically or is an uninitialized serialization instance
      * @see #hasExpression()
      */
     public String expression() {

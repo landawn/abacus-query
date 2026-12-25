@@ -251,6 +251,13 @@ public final class DynamicQuery {
         if (!state.mayHaveMyBatisMarker && (flags & FLAG_MYBATIS_OPEN) != 0) {
             state.mayHaveMyBatisMarker = true;
         }
+        if ((flags & FLAG_MYBATIS_CONTEXT_SENSITIVE) != 0) {
+            state.mayHaveContextSensitiveMyBatisMarker = true;
+            state.pendingMarkerCheck = true;
+        }
+        if (!state.mayHaveMyBatisContext && (flags & (FLAG_REGION_DELIMITER | FLAG_BACKSLASH)) != 0) {
+            state.mayHaveMyBatisContext = true;
+        }
         if (!state.mayEndInsideOpenRegion && (flags & FLAG_REGION_DELIMITER) == 0) {
             state.previousQuotedMarker = 0;
             return sb;
@@ -452,6 +459,7 @@ public final class DynamicQuery {
     private static final int FLAG_REGION_DELIMITER = 1 << 14;
     private static final int FLAG_MYBATIS_UNCLOSED = 1 << 15;
     private static final int FLAG_MYBATIS_OPEN = 1 << 16;
+    private static final int FLAG_MYBATIS_CONTEXT_SENSITIVE = 1 << 17;
     private static final int FLAG_REGION_TERMINATOR_MASK = FLAG_SINGLE_QUOTE | FLAG_DOUBLE_QUOTE | FLAG_BACKTICK | FLAG_RBRACKET | FLAG_DOLLAR
             | FLAG_BLOCK_CLOSE;
 
@@ -466,8 +474,13 @@ public final class DynamicQuery {
             if (before == '/' && first == '*') {
                 flags |= FLAG_REGION_DELIMITER;
             } else if (before == '#' && first == '{') {
-                flags |= FLAG_REGION_DELIMITER | FLAG_MYBATIS_OPEN;
+                // Split "#{" across two fragments was not checked as a marker on its own; mark unclosed so
+                // composed checks inspect it even if it closes within this fragment.
+                flags |= FLAG_REGION_DELIMITER | FLAG_MYBATIS_OPEN | FLAG_MYBATIS_UNCLOSED | FLAG_MYBATIS_CONTEXT_SENSITIVE;
                 openMyBatis = true;
+            } else if (before == '\\' && first == '#' && len > 1 && text.charAt(1) == '{') {
+                // Split "\#{" across two fragments is always ambiguous.
+                flags |= FLAG_REGION_DELIMITER | FLAG_MYBATIS_OPEN | FLAG_MYBATIS_UNCLOSED | FLAG_MYBATIS_CONTEXT_SENSITIVE;
             }
         }
         char prev = 0;
@@ -475,6 +488,9 @@ public final class DynamicQuery {
         for (int i = 0; i < len; i++) {
             final char ch = text.charAt(i);
             if (ch == '\'' || ch == '"') {
+                if (openMyBatis) {
+                    flags |= FLAG_MYBATIS_CONTEXT_SENSITIVE;
+                }
                 quoteRun = ch == prev ? quoteRun + 1 : 1;
                 if (quoteRun >= 3) {
                     flags |= FLAG_DIALECT_QUOTE;
@@ -501,9 +517,20 @@ public final class DynamicQuery {
                         if (prev == ']') {
                             flags |= FLAG_DOUBLE_RBRACKET;
                         }
+                        if (openMyBatis) {
+                            flags |= FLAG_MYBATIS_CONTEXT_SENSITIVE;
+                        }
                         break;
                     case '$':
                         flags |= FLAG_DOLLAR | FLAG_REGION_DELIMITER;
+                        if (openMyBatis) {
+                            flags |= FLAG_MYBATIS_CONTEXT_SENSITIVE;
+                        }
+                        break;
+                    case '\n':
+                        if (openMyBatis) {
+                            flags |= FLAG_MYBATIS_CONTEXT_SENSITIVE;
+                        }
                         break;
                     case '#':
                         flags |= FLAG_HASH | FLAG_REGION_DELIMITER;
@@ -749,6 +776,13 @@ public final class DynamicQuery {
             return true;
         }
 
+        if ((flags & FLAG_MYBATIS_OPEN) != 0 && (flags & (FLAG_SINGLE_QUOTE | FLAG_DOUBLE_QUOTE | FLAG_BACKTICK)) != 0
+                && (text.indexOf('\n') >= 0 || text.indexOf('\r') >= 0) && mayEndInsideQuoteWithMyBatisAsHashComment(text)) {
+            // QueryUtil.hasUnterminatedBlockComment reads "#{...}" as a MySQL '#' line comment whenever a later "/*"
+            // appears, so a quote hidden before a line break can leave an unmatched quote after it (e.g. "#{id} '\n'").
+            return true;
+        }
+
         if ((flags & (FLAG_SINGLE_QUOTE | FLAG_DOUBLE_QUOTE)) != 0) {
             // A lone apostrophe cannot close an Oracle alternative quote or a triple-quoted literal.
             if ((flags & FLAG_DIALECT_QUOTE) != 0 && QueryUtil.endsInDialectQuote(text)) {
@@ -776,14 +810,64 @@ public final class DynamicQuery {
     }
 
     /**
+     * Checks whether {@code text} can end inside a single-, double-, or backtick-quoted region when every {@code '#'}
+     * (including a MyBatis {@code #{...}} marker, matching {@link QueryUtil#hasUnterminatedBlockComment(String)}'s
+     * hash-comment reading) starts a line comment.
+     */
+    private static boolean mayEndInsideQuoteWithMyBatisAsHashComment(final String text) {
+        return endsInQuoteUnderHashComments(text, false, false) || endsInQuoteUnderHashComments(text, true, false)
+                || endsInQuoteUnderHashComments(text, false, true) || endsInQuoteUnderHashComments(text, true, true);
+    }
+
+    private static boolean endsInQuoteUnderHashComments(final String text, final boolean backslashEscapes, final boolean crEndsLine) {
+        char openQuote = 0;
+
+        for (int i = 0, len = text.length(); i < len; i++) {
+            final char ch = text.charAt(i);
+            if (openQuote != 0) {
+                if (backslashEscapes && openQuote != '`' && ch == '\\') {
+                    i++;
+                } else if (ch == openQuote) {
+                    if (i + 1 < len && text.charAt(i + 1) == openQuote) {
+                        i++;
+                    } else {
+                        openQuote = 0;
+                    }
+                }
+            } else if (ch == '\'' || ch == '"' || ch == '`') {
+                openQuote = ch;
+            } else if (ch == '#') {
+                while (i + 1 < len && text.charAt(i + 1) != '\n' && !(crEndsLine && text.charAt(i + 1) == '\r')) {
+                    i++;
+                }
+            } else if (ch == '-' && i + 1 < len && text.charAt(i + 1) == '-' && (i + 2 >= len || text.charAt(i + 2) <= ' ' || text.charAt(i + 2) == 0x7F)) {
+                i++;
+                while (i + 1 < len && text.charAt(i + 1) != '\n' && !(crEndsLine && text.charAt(i + 1) == '\r')) {
+                    i++;
+                }
+            } else if (ch == '/' && i + 1 < len && text.charAt(i + 1) == '*') {
+                final int close = text.indexOf("*/", i + 2);
+                if (close < 0) {
+                    return false;
+                }
+                i = close + 1;
+            }
+        }
+
+        return openQuote != 0;
+    }
+
+    /**
      * Whether a {@code [} in {@code text} may be left open. A {@code [} inside a
      * {@code '...'} or {@code "..."} string or a {@code --} comment opens nothing, and skipping those keeps one
      * {@code '[item'} from marking every later fragment of the clause as possibly open (each then pays a whole-buffer
      * rescan). The skip is safe only where every reading agrees on where those regions end, so it is used only for text
      * without a backslash (escaping readings), {@code $} (dollar quotes), lone {@code '\r'} (CockroachDB ends {@code --}
-     * at a line feed only), {@code /*} (nested block comments), a non-MyBatis {@code #} (MySQL hash comments; a
-     * {@code #{...}} marker still allows skipping when no {@code [} occurs at or after it), or a backtick (a MySQL quote, but no quote at all where
-     * {@code [} opens an identifier). Other text tracks non-nesting SQL Server / SQLite bracket state directly.
+     * at a line feed only), {@code /*} (nested block comments), a non-MyBatis {@code #}
+     * (MySQL hash comments; a {@code #{...}} marker still allows skipping when no {@code [} occurs at or after it), or a
+     * backtick (a MySQL quote, but no quote at all where {@code [} opens an identifier). An H2 {@code //} line comment fails
+     * closed when any region opener appears on the remainder of its line. Other text tracks non-nesting SQL
+     * Server / SQLite bracket state directly.
      */
     private static boolean mayEndInsideBracket(final String text) {
         final boolean skipQuotedText = text.indexOf('\\') < 0 && text.indexOf('$') < 0 && text.indexOf('`') < 0 && !text.contains("/*")
@@ -835,6 +919,20 @@ public final class DynamicQuery {
 
                     if (lineEnd < 0) {
                         return false; // the rest is a line comment, which the caller's checks report
+                    }
+
+                    i = lineEnd;
+                } else if (ch == '/' && i + 1 < len && text.charAt(i + 1) == '/') {
+                    // H2 reads "//" as a line comment while other dialects read division; any opener on the rest of
+                    // the line (such as "'" before a later "[") can cause readings to diverge on quote/bracket state.
+                    final int lineEnd = text.indexOf('\n', i + 2);
+                    final int end = lineEnd < 0 ? len : lineEnd;
+                    if (regionOpenerIndex(text, i + 2, end, false) >= 0) {
+                        return true;
+                    }
+
+                    if (lineEnd < 0) {
+                        return false;
                     }
 
                     i = lineEnd;
@@ -1011,6 +1109,11 @@ public final class DynamicQuery {
         boolean mayHaveOpenBlock;
         boolean mayHaveOpenMyBatisMarker;
         boolean mayHaveMyBatisMarker;
+        boolean mayHaveMyBatisContext;
+        boolean mayHaveContextSensitiveMyBatisMarker;
+        // Merge needs the history of the whole clause. Local checks only need new markers
+        // since the last successful placeholder boundary, which ends in a generated '?'.
+        boolean pendingMarkerCheck;
         boolean spansFragments;
         private byte previousQuotedMarker;
         // The next whole-buffer line-comment check of an open state waits for a buffer of 1 << commentScanShift
@@ -1055,6 +1158,7 @@ public final class DynamicQuery {
         // A negative entry marks the boundary immediately before a generated marker. A
         // later postfix can close the comment and make the final SQL look balanced.
         void recordPlaceholders(final int offset) {
+            pendingMarkerCheck = false;
             previousQuotedMarker = 0;
             if (trackBoundaries) {
                 recordBoundary(~offset);
@@ -1065,7 +1169,8 @@ public final class DynamicQuery {
         long snapshot() {
             final int flags = (mayEndInsideOpenRegion ? 1 : 0) | (mayHaveOpenBlock ? 2 : 0) | (spansFragments ? 4 : 0) | (recheckAtMerge ? 8 : 0)
                     | (previousQuotedMarker << 4) | (commentScanShift << 8) | (mayHaveOpenMyBatisMarker ? (1 << 13) : 0)
-                    | (mayHaveMyBatisMarker ? (1 << 14) : 0);
+                    | (mayHaveMyBatisMarker ? (1 << 14) : 0) | (mayHaveMyBatisContext ? (1 << 15) : 0) | (mayHaveContextSensitiveMyBatisMarker ? (1 << 16) : 0)
+                    | (pendingMarkerCheck ? (1 << 17) : 0);
             return (((long) flags) << 32) | (nextOpenRegionRescan & 0xFFFFFFFFL);
         }
 
@@ -1079,6 +1184,9 @@ public final class DynamicQuery {
             commentScanShift = (byte) ((flags >>> 8) & 0x1F);
             mayHaveOpenMyBatisMarker = (flags & (1 << 13)) != 0;
             mayHaveMyBatisMarker = (flags & (1 << 14)) != 0;
+            mayHaveMyBatisContext = (flags & (1 << 15)) != 0;
+            mayHaveContextSensitiveMyBatisMarker = (flags & (1 << 16)) != 0;
+            pendingMarkerCheck = (flags & (1 << 17)) != 0;
             nextOpenRegionRescan = (int) snapshot;
             while (boundaryCount > 0 && (boundaries[boundaryCount - 1] < 0 ? ~boundaries[boundaryCount - 1] : boundaries[boundaryCount - 1]) > mark) {
                 boundaryCount--;
@@ -1892,32 +2000,82 @@ public final class DynamicQuery {
             }
         }
 
+        private static final int MERGE_OPEN = 1;
+        private static final int MERGE_MYBATIS = 2;
+        private static final int MERGE_MYBATIS_CONTEXT = 4;
+        private static final int MERGE_OPEN_MYBATIS = 8;
+        private static final int MERGE_MYBATIS_MASK = MERGE_MYBATIS | MERGE_MYBATIS_CONTEXT | MERGE_OPEN_MYBATIS;
+
+        private static int clauseMergeFlags(final FragmentState state) {
+            return (state.mayContinueIntoNextClause() ? MERGE_OPEN : 0) | (state.mayHaveMyBatisMarker ? MERGE_MYBATIS : 0)
+                    | (state.mayHaveMyBatisContext ? MERGE_MYBATIS_CONTEXT : 0) | (state.mayHaveOpenMyBatisMarker ? MERGE_OPEN_MYBATIS : 0);
+        }
+
+        // A generated '?' separates successive prefixes. Without block comments, a checked
+        // marker cannot change meaning unless a new marker opens or a previously open one closes.
+        // Keep the full check for blocks whose interpretation can depend on a later delimiter.
+        private static int checkMergedPlaceholderPrefix(final StringBuilder merged, final int checkedThrough) {
+            if (checkedThrough == 0 || merged.indexOf("#{", checkedThrough) >= 0 || merged.indexOf("}", checkedThrough) >= 0
+                    || merged.indexOf("/*", checkedThrough) >= 0) {
+                AbstractQueryBuilder.checkNoUnterminatedBlockComment("SQL before placeholders", merged.toString());
+                if (merged.indexOf("/*") >= 0) {
+                    return 0;
+                }
+            }
+            return merged.length();
+        }
+
         /**
          * Appends a nonempty clause and carries the lexical state across the separator.
          * An earlier clause can leave a quote open that this one closes, exposing a line comment
          * that would swallow later clauses or pagination. In that case a line feed ends the comment.
+         * Also replays placeholder boundaries when prior clauses carried a MyBatis marker or context
+         * that can expose an unterminated block comment or ambiguous marker before a placeholder postfix closes it.
          *
          * @param merged the destination buffer accumulating the assembled statement
-         * @param mayBeOpen whether {@code merged} may currently end inside an open quote or comment
+         * @param mergeFlags bitmask carrying open-region and prior MyBatis state across clauses
          * @param clause the clause to append, or {@code null} if never accessed
-         * @return whether the merged statement may now end inside an open region
+         * @return updated merge bitmask for subsequent clauses
          */
-        private static boolean mergeClause(final StringBuilder merged, final boolean mayBeOpen, final ClauseBuilder clause) {
+        private static int mergeClause(final StringBuilder merged, final int mergeFlags, final ClauseBuilder clause) {
             if (clause == null || clause.sb.isEmpty()) {
-                return mayBeOpen;
+                return mergeFlags;
             }
             if (clause.sb == merged) {
-                // The first clause already occupies the target. Its final quote state still affects the next clause.
-                return clause.mayContinueIntoNextClause();
+                // The first clause already occupies the target. Its final quote and MyBatis state still affect the next clause.
+                return clauseMergeFlags(clause);
             }
             if (!merged.isEmpty()) {
                 merged.append(' ');
             }
 
             final FragmentState state = clause;
-            if (!mayBeOpen) {
-                merged.append(clause.sb);
-                return state.mayContinueIntoNextClause();
+            int checkedThrough = 0;
+            final int priorMyBatisBits = mergeFlags & MERGE_MYBATIS_MASK;
+            final int combinedMyBatisBits = priorMyBatisBits | (clauseMergeFlags(state) & MERGE_MYBATIS_MASK);
+            if ((mergeFlags & MERGE_OPEN) == 0) {
+                // Even when no quote or comment is open at the end of merged, an earlier MyBatis marker (which
+                // hasUnterminatedBlockComment reads as a '#' comment) or MyBatis context ($tag$, backtick, etc.) can
+                // expose an unterminated block comment or ambiguous marker at a placeholder boundary before a postfix closes it.
+                final boolean checkPriorMyBatisPlaceholders = state.boundaryCount > 0
+                        && ((mergeFlags & MERGE_OPEN_MYBATIS) != 0 || (mergeFlags & MERGE_MYBATIS) != 0 && state.mayHaveOpenBlock
+                                || (mergeFlags & MERGE_MYBATIS_CONTEXT) != 0 && state.mayHaveContextSensitiveMyBatisMarker);
+                if (!checkPriorMyBatisPlaceholders) {
+                    merged.append(clause.sb);
+                    return (state.mayContinueIntoNextClause() ? MERGE_OPEN : 0) | combinedMyBatisBits;
+                }
+
+                int start = 0;
+                for (int i = 0; i < state.boundaryCount; i++) {
+                    if (state.boundaries[i] < 0) {
+                        final int end = ~state.boundaries[i];
+                        merged.append(clause.sb, start, end);
+                        checkedThrough = checkMergedPlaceholderPrefix(merged, checkedThrough);
+                        start = end;
+                    }
+                }
+                merged.append(clause.sb, start, clause.sb.length());
+                return (state.mayContinueIntoNextClause() ? MERGE_OPEN : 0) | combinedMyBatisBits;
             }
 
             // The previous clause left a quote or comment open. Replay only ambiguous boundaries.
@@ -1934,10 +2092,12 @@ public final class DynamicQuery {
                 if (placeholders) {
                     previousQuotedMarker = 0;
                     if (checkBlocks < 0) {
-                        checkBlocks = state.mayHaveOpenBlock || !QueryUtil.hasIndependentBlockClosers(merged, merged.indexOf("/*")) ? 1 : 0;
+                        checkBlocks = state.mayHaveOpenBlock || state.mayHaveOpenMyBatisMarker || state.mayHaveMyBatisMarker
+                                || state.mayHaveContextSensitiveMyBatisMarker || priorMyBatisBits != 0
+                                || !QueryUtil.hasIndependentBlockClosers(merged, merged.indexOf("/*")) || merged.indexOf("#{") >= 0 ? 1 : 0;
                     }
                     if (checkBlocks == 1) {
-                        AbstractQueryBuilder.checkNoUnterminatedBlockComment("SQL before placeholders", merged.toString());
+                        checkedThrough = checkMergedPlaceholderPrefix(merged, checkedThrough);
                     }
                     start = end;
                     continue;
@@ -1967,8 +2127,20 @@ public final class DynamicQuery {
                 // remains ambiguous, space the extra probes geometrically, just as appendFragment does.
                 if (!state.spansFragments && i + 1 < state.boundaryCount && merged.length() >= nextRescan) {
                     if (closedUnderAllReadings(prefix == null || needsLineFeed ? merged.toString() : prefix)) {
-                        merged.append(clause.sb, end, clause.sb.length());
-                        return state.mayContinueIntoNextClause();
+                        // Still check any remaining placeholder boundaries if prior MyBatis state can trigger them.
+                        int tailStart = end;
+                        if (priorMyBatisBits != 0) {
+                            for (int j = i + 1; j < state.boundaryCount; j++) {
+                                if (state.boundaries[j] < 0) {
+                                    final int pEnd = ~state.boundaries[j];
+                                    merged.append(clause.sb, tailStart, pEnd);
+                                    checkedThrough = checkMergedPlaceholderPrefix(merged, checkedThrough);
+                                    tailStart = pEnd;
+                                }
+                            }
+                        }
+                        merged.append(clause.sb, tailStart, clause.sb.length());
+                        return (state.mayContinueIntoNextClause() ? MERGE_OPEN : 0) | combinedMyBatisBits;
                     }
 
                     nextRescan = merged.length() > Integer.MAX_VALUE / 2 ? Integer.MAX_VALUE : 2 * merged.length();
@@ -1978,7 +2150,8 @@ public final class DynamicQuery {
             }
 
             merged.append(clause.sb, start, clause.sb.length());
-            return (scanFragmentFlags(clause.sb, (char) 0) & FLAG_REGION_TERMINATOR_MASK) == 0 || mayEndInsideOpenRegion(merged.toString());
+            final boolean stillOpen = (scanFragmentFlags(clause.sb, (char) 0) & FLAG_REGION_TERMINATOR_MASK) == 0 || mayEndInsideOpenRegion(merged.toString());
+            return (stillOpen ? MERGE_OPEN : 0) | combinedMyBatisBits;
         }
 
         /**
@@ -2020,12 +2193,12 @@ public final class DynamicQuery {
          * terminated before the next set operation. An empty statement drops the first operator's leading space.
          *
          * @param merged the statement merged so far
-         * @param mayBeOpen whether {@code merged} may end inside an open region
-         * @return whether {@code merged} may now end inside an open region
+         * @param mergeFlags bitmask carrying open-region and prior MyBatis state across clauses
+         * @return the flags for {@code merged} after the set operations
          */
-        private boolean mergeSetOperations(final StringBuilder merged, final boolean mayBeOpen) {
+        private int mergeSetOperations(final StringBuilder merged, final int mergeFlags) {
             final FragmentState state = new FragmentState();
-            state.mayEndInsideOpenRegion = mayBeOpen;
+            state.mayEndInsideOpenRegion = (mergeFlags & MERGE_OPEN) != 0;
 
             for (int i = 0, size = setOperations.size(); i < size; i += 2) {
                 final String keyword = setOperations.get(i);
@@ -2033,7 +2206,7 @@ public final class DynamicQuery {
                 appendFragment(merged, state, setOperations.get(i + 1));
             }
 
-            return state.mayContinueIntoNextClause();
+            return (mergeFlags & MERGE_MYBATIS_MASK) | clauseMergeFlags(state);
         }
 
         /**
@@ -2206,27 +2379,27 @@ public final class DynamicQuery {
                 }
 
                 final StringBuilder target = first == null ? borrowedMergeBuffer : first.sb;
-                boolean open = selectClause != null && selectClause.mayContinueIntoNextClause();
+                int mergeFlags = selectClause != null ? clauseMergeFlags(selectClause) : 0;
 
                 reserveBuildCapacity(target);
 
-                // A quote or block comment may span clauses, including an intervening set operation.
-                open = mergeClause(target, open, fromClause);
-                open = mergeClause(target, open, whereClause);
-                open = mergeClause(target, open, groupByClause);
-                open = mergeClause(target, open, havingClause);
+                // A quote, block comment, or MyBatis context may span clauses, including an intervening set operation.
+                mergeFlags = mergeClause(target, mergeFlags, fromClause);
+                mergeFlags = mergeClause(target, mergeFlags, whereClause);
+                mergeFlags = mergeClause(target, mergeFlags, groupByClause);
+                mergeFlags = mergeClause(target, mergeFlags, havingClause);
 
                 if (setOperations != null) {
-                    open = mergeSetOperations(target, open);
+                    mergeFlags = mergeSetOperations(target, mergeFlags);
                 }
 
-                open = mergeClause(target, open, orderByClause);
+                mergeFlags = mergeClause(target, mergeFlags, orderByClause);
 
                 // Typed pagination holds no quote or comment delimiter, so the state carries over to the raw parts.
                 appendPagination(target);
 
                 if (moreParts != null) {
-                    mergeRawParts(target, open);
+                    mergeRawParts(target, (mergeFlags & MERGE_OPEN) != 0);
                 }
 
                 final String sql = target.toString();
@@ -2369,8 +2542,8 @@ public final class DynamicQuery {
         final void appendPlaceholderSequence(final String clauseName, final int placeholderCount) {
             checkPlaceholderRequest(clauseName, placeholderCount);
             if (placeholderCount > 0) {
-                if (mayEndInsideOpenRegion && mayHaveOpenBlock || mayHaveOpenMyBatisMarker
-                        || (spansFragments || mayEndInsideOpenRegion) && mayHaveMyBatisMarker) {
+                if ((mayEndInsideOpenRegion || mayHaveMyBatisMarker) && mayHaveOpenBlock || mayHaveOpenMyBatisMarker
+                        || (spansFragments || mayEndInsideOpenRegion || mayHaveMyBatisContext) && pendingMarkerCheck) {
                     AbstractQueryBuilder.checkNoUnterminatedBlockComment("SQL before placeholders", sb.toString());
                 }
                 sb.ensureCapacity(QueryUtil.checkPlaceholderLength(placeholderCount, sb.length()));
@@ -2396,13 +2569,17 @@ public final class DynamicQuery {
                 final boolean hasAnyBlockOpener = mayHaveOpenBlock || prefixHasBlockOpener;
                 final boolean joinedOpener = before == '/' && prefix.startsWith("*")
                         || hasAnyBlockOpener && (before == '-' && prefix.startsWith("-") || before == '/' && prefix.startsWith("/"));
-                final boolean exposedOpener = mayEndInsideOpenRegion && hasAnyBlockOpener
+                final boolean exposedOpener = (mayEndInsideOpenRegion || mayHaveMyBatisMarker) && hasAnyBlockOpener
                         || prefixHasBlockOpener && mayContinuePrecedingToken(sb, sb.length(), prefix);
                 // Also detect cross-fragment MyBatis #{...} markers (including markers completed in earlier fragments,
-                // context-dependent markers after an open bracket/dollar quote, or escaped '\#{' / split '#{' across prefix).
+                // context-dependent markers after an open/closed delimiter such as $tag$, backtick, or glued "]]"/"--"/"//",
+                // or escaped '\#{' / split '#{' across prefix).
+                final boolean prefixHasMyBatis = prefix.contains("#{");
                 final boolean completesMyBatisMarker = mayHaveOpenMyBatisMarker || before == '\\' && prefix.startsWith("#{")
                         || before == '#' && prefix.startsWith("{")
-                        || (spansFragments || mayEndInsideOpenRegion) && (mayHaveMyBatisMarker || prefix.contains("#{"));
+                        || (spansFragments || mayEndInsideOpenRegion || mayHaveMyBatisContext) && (pendingMarkerCheck || prefixHasMyBatis)
+                        || prefixHasMyBatis && (before == '-' && prefix.startsWith("-") || before == '/' && prefix.startsWith("/")
+                                || mayContinuePrecedingToken(sb, sb.length(), prefix));
                 if (joinedOpener || exposedOpener || completesMyBatisMarker) {
                     final String joined = sb.toString() + prefix;
 
@@ -2544,7 +2721,7 @@ public final class DynamicQuery {
 
         /**
          * Appends multiple columns to the {@code SELECT} clause.
-         * Columns are separated by commas. If the collection is empty, this method does nothing.
+         * Columns are separated by commas. If the collection is {@code null} or empty, this method does nothing.
          * Validation and rendering use a single snapshot. An empty snapshot adds no columns, even if the collection grows later.
          *
          * <p><b>Usage Examples:</b></p>
@@ -2568,7 +2745,7 @@ public final class DynamicQuery {
 
         /**
          * Appends multiple columns with their aliases to the {@code SELECT} clause.
-         * Each entry in the map represents a column-alias pair. If the map is empty, this method does nothing.
+         * Each entry in the map represents a column-alias pair. If the map is {@code null} or empty, this method does nothing.
          * Columns are emitted in the map's iteration order, so use a {@link java.util.LinkedHashMap}
          * if a stable column order matters.
          * Validation and rendering use a single snapshot; an empty snapshot adds no columns, even if the map reports a nonzero size or grows later.
@@ -2669,10 +2846,10 @@ public final class DynamicQuery {
      *     .innerJoin("products p", "o.product_id = p.id");
      * }</pre>
      *
-     * <p>A table, alias or join fragment that opens a {@code /*} block comment without closing it is rejected with
-     * {@link IllegalArgumentException}, as is one whose quotes pair with a quote an earlier fragment left open so that
-     * the composed clause would end inside a block comment ({@code append("t 'a")} then {@code join("u 'b /*'", "1 = 1")});
-     * a rejected call leaves the clause unchanged.</p>
+     * <p>A table, alias or join fragment that opens a {@code /*} block comment without closing it or contains an ambiguous
+     * MyBatis <code>#{...}</code> marker is rejected with {@link IllegalArgumentException}, as is one that combines with
+     * earlier {@code FROM} fragments to leave a block comment unclosed ({@code append("t 'a")} then {@code join("u 'b /*'", "1 = 1")})
+     * or form an ambiguous MyBatis <code>#{...}</code> marker; a rejected call leaves the clause unchanged.</p>
      *
      * <p>Once the owning {@link Builder#build()} completes, this clause is closed: its internal buffer is
      * released and any subsequent operation on it throws {@link IllegalStateException}.</p>
@@ -2746,7 +2923,7 @@ public final class DynamicQuery {
 
         /**
          * Appends multiple tables to the {@code FROM} clause.
-         * Tables are separated by commas (creating a cross join). If the collection is empty, this method does nothing.
+         * Tables are separated by commas (creating a cross join). If the collection is {@code null} or empty, this method does nothing.
          * Validation and rendering use a single snapshot. An empty snapshot adds no fragments, even if the collection grows later.
          *
          * <p><b>Usage Examples:</b></p>
@@ -2760,7 +2937,7 @@ public final class DynamicQuery {
          * @return this {@link FromClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
          * @throws IllegalArgumentException if any captured element is not a string, is null, empty or blank,
-         *                                  or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
+         *                                  or contains (or forms with earlier {@code FROM} fragments) an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public FromClause append(final Collection<String> tables) {
             final String[] tablesSnapshot = snapshotFragments(tables, "tables", "Element in tables");
@@ -2792,7 +2969,7 @@ public final class DynamicQuery {
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}, or if the
          *         {@code FROM} clause has not been initialized by a prior call that actually appended a table
          *         (e.g. {@code append(...)}, {@code appendIf(...)} with a {@code true} condition, or {@code appendIfOrElse(...)})
-         * @throws IllegalArgumentException if {@code joinExpr} or {@code expr} is {@code null}, empty, or blank, or contains an
+         * @throws IllegalArgumentException if {@code joinExpr} or {@code expr} is {@code null}, empty, or blank, or contains (or forms with earlier {@code FROM} fragments) an
          *         unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public FromClause join(final String joinExpr, final String expr) {
@@ -2815,7 +2992,7 @@ public final class DynamicQuery {
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}, or if the
          *         {@code FROM} clause has not been initialized by a prior call that actually appended a table
          *         (e.g. {@code append(...)}, {@code appendIf(...)} with a {@code true} condition, or {@code appendIfOrElse(...)})
-         * @throws IllegalArgumentException if {@code joinExpr} or {@code expr} is {@code null}, empty, or blank, or contains an
+         * @throws IllegalArgumentException if {@code joinExpr} or {@code expr} is {@code null}, empty, or blank, or contains (or forms with earlier {@code FROM} fragments) an
          *         unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public FromClause innerJoin(final String joinExpr, final String expr) {
@@ -2838,7 +3015,7 @@ public final class DynamicQuery {
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}, or if the
          *         {@code FROM} clause has not been initialized by a prior call that actually appended a table
          *         (e.g. {@code append(...)}, {@code appendIf(...)} with a {@code true} condition, or {@code appendIfOrElse(...)})
-         * @throws IllegalArgumentException if {@code joinExpr} or {@code expr} is {@code null}, empty, or blank, or contains an
+         * @throws IllegalArgumentException if {@code joinExpr} or {@code expr} is {@code null}, empty, or blank, or contains (or forms with earlier {@code FROM} fragments) an
          *         unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public FromClause leftJoin(final String joinExpr, final String expr) {
@@ -2861,7 +3038,7 @@ public final class DynamicQuery {
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}, or if the
          *         {@code FROM} clause has not been initialized by a prior call that actually appended a table
          *         (e.g. {@code append(...)}, {@code appendIf(...)} with a {@code true} condition, or {@code appendIfOrElse(...)})
-         * @throws IllegalArgumentException if {@code joinExpr} or {@code expr} is {@code null}, empty, or blank, or contains an
+         * @throws IllegalArgumentException if {@code joinExpr} or {@code expr} is {@code null}, empty, or blank, or contains (or forms with earlier {@code FROM} fragments) an
          *         unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public FromClause rightJoin(final String joinExpr, final String expr) {
@@ -2885,7 +3062,7 @@ public final class DynamicQuery {
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}, or if the
          *         {@code FROM} clause has not been initialized by a prior call that actually appended a table
          *         (e.g. {@code append(...)}, {@code appendIf(...)} with a {@code true} condition, or {@code appendIfOrElse(...)})
-         * @throws IllegalArgumentException if {@code joinExpr} or {@code expr} is {@code null}, empty, or blank, or contains an
+         * @throws IllegalArgumentException if {@code joinExpr} or {@code expr} is {@code null}, empty, or blank, or contains (or forms with earlier {@code FROM} fragments) an
          *         unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public FromClause fullJoin(final String joinExpr, final String expr) {
@@ -2908,7 +3085,7 @@ public final class DynamicQuery {
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}, or if the
          *         {@code FROM} clause has not been initialized by a prior call that actually appended a table
          *         (e.g. {@code append(...)}, {@code appendIf(...)} with a {@code true} condition, or {@code appendIfOrElse(...)})
-         * @throws IllegalArgumentException if {@code joinExpr} is {@code null}, empty, or blank, or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
+         * @throws IllegalArgumentException if {@code joinExpr} is {@code null}, empty, or blank, or contains (or forms with earlier {@code FROM} fragments) an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public FromClause join(final String joinExpr) {
             return appendSingleArgJoin(" JOIN ", joinExpr);
@@ -2930,7 +3107,7 @@ public final class DynamicQuery {
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}, or if the
          *         {@code FROM} clause has not been initialized by a prior call that actually appended a table
          *         (e.g. {@code append(...)}, {@code appendIf(...)} with a {@code true} condition, or {@code appendIfOrElse(...)})
-         * @throws IllegalArgumentException if {@code joinExpr} is {@code null}, empty, or blank, or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
+         * @throws IllegalArgumentException if {@code joinExpr} is {@code null}, empty, or blank, or contains (or forms with earlier {@code FROM} fragments) an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public FromClause innerJoin(final String joinExpr) {
             return appendSingleArgJoin(" INNER JOIN ", joinExpr);
@@ -2952,7 +3129,7 @@ public final class DynamicQuery {
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}, or if the
          *         {@code FROM} clause has not been initialized by a prior call that actually appended a table
          *         (e.g. {@code append(...)}, {@code appendIf(...)} with a {@code true} condition, or {@code appendIfOrElse(...)})
-         * @throws IllegalArgumentException if {@code joinExpr} is {@code null}, empty, or blank, or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
+         * @throws IllegalArgumentException if {@code joinExpr} is {@code null}, empty, or blank, or contains (or forms with earlier {@code FROM} fragments) an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public FromClause leftJoin(final String joinExpr) {
             return appendSingleArgJoin(" LEFT JOIN ", joinExpr);
@@ -2974,7 +3151,7 @@ public final class DynamicQuery {
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}, or if the
          *         {@code FROM} clause has not been initialized by a prior call that actually appended a table
          *         (e.g. {@code append(...)}, {@code appendIf(...)} with a {@code true} condition, or {@code appendIfOrElse(...)})
-         * @throws IllegalArgumentException if {@code joinExpr} is {@code null}, empty, or blank, or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
+         * @throws IllegalArgumentException if {@code joinExpr} is {@code null}, empty, or blank, or contains (or forms with earlier {@code FROM} fragments) an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public FromClause rightJoin(final String joinExpr) {
             return appendSingleArgJoin(" RIGHT JOIN ", joinExpr);
@@ -2996,7 +3173,7 @@ public final class DynamicQuery {
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}, or if the
          *         {@code FROM} clause has not been initialized by a prior call that actually appended a table
          *         (e.g. {@code append(...)}, {@code appendIf(...)} with a {@code true} condition, or {@code appendIfOrElse(...)})
-         * @throws IllegalArgumentException if {@code joinExpr} is {@code null}, empty, or blank, or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
+         * @throws IllegalArgumentException if {@code joinExpr} is {@code null}, empty, or blank, or contains (or forms with earlier {@code FROM} fragments) an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public FromClause fullJoin(final String joinExpr) {
             return appendSingleArgJoin(" FULL JOIN ", joinExpr);
@@ -3017,7 +3194,7 @@ public final class DynamicQuery {
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}, or if the
          *         {@code FROM} clause has not been initialized by a prior call that actually appended a table
          *         (e.g. {@code append(...)}, {@code appendIf(...)} with a {@code true} condition, or {@code appendIfOrElse(...)})
-         * @throws IllegalArgumentException if {@code joinExpr} is {@code null}, empty, or blank, or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
+         * @throws IllegalArgumentException if {@code joinExpr} is {@code null}, empty, or blank, or contains (or forms with earlier {@code FROM} fragments) an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public FromClause crossJoin(final String joinExpr) {
             return appendSingleArgJoin(" CROSS JOIN ", joinExpr);
@@ -3038,7 +3215,7 @@ public final class DynamicQuery {
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}, or if the
          *         {@code FROM} clause has not been initialized by a prior call that actually appended a table
          *         (e.g. {@code append(...)}, {@code appendIf(...)} with a {@code true} condition, or {@code appendIfOrElse(...)})
-         * @throws IllegalArgumentException if {@code joinExpr} is {@code null}, empty, or blank, or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
+         * @throws IllegalArgumentException if {@code joinExpr} is {@code null}, empty, or blank, or contains (or forms with earlier {@code FROM} fragments) an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public FromClause naturalJoin(final String joinExpr) {
             return appendSingleArgJoin(" NATURAL JOIN ", joinExpr);
@@ -3091,15 +3268,19 @@ public final class DynamicQuery {
 
         /**
          * Rolls back the buffer to {@code mark} and restores the lexical state to {@code stateSnapshot},
-         * rejecting a composed {@code FROM} clause when quote pairing across adjacent fragments exposes a {@code /*}
-         * opener that neither fragment left unclosed on its own.
+         * rejecting a composed {@code FROM} clause when adjacent fragments expose an unterminated {@code /*}
+         * block comment or form an ambiguous MyBatis <code>#{...}</code> marker that neither fragment showed on its own.
          */
         private void checkComposedNoUnterminatedBlockComment(final int mark, final long stateSnapshot) {
-            final boolean checkBlock = mayHaveOpenBlock && mayEndInsideOpenRegion;
+            final boolean checkBlock = mayHaveOpenBlock && (mayEndInsideOpenRegion || mayHaveMyBatisMarker);
             // Also re-check when an unclosed MyBatis #{ marker is paired with a '}' in the newly appended text,
-            // or when an open region (such as '[' or '$tag$') precedes a newly appended #{...} marker.
+            // when a prior delimiter context ($tag$, backtick, bracket, etc.) interacts with a context-sensitive
+            // #{...} marker, or when '\#{' / '#{' straddles the fragment boundary.
             final boolean checkMyBatis = mayHaveOpenMyBatisMarker && sb.indexOf("}", mark) >= 0
-                    || (spansFragments || mayEndInsideOpenRegion) && sb.indexOf("#{", mark) >= 0;
+                    || (spansFragments || mayEndInsideOpenRegion || mayHaveMyBatisContext)
+                            && (mayHaveContextSensitiveMyBatisMarker || sb.indexOf("#{", mark) >= 0)
+                    || mark > 0
+                            && (sb.charAt(mark - 1) == '\\' && sb.indexOf("#{", mark) == mark || sb.charAt(mark - 1) == '#' && sb.indexOf("{", mark) == mark);
             if (checkBlock || checkMyBatis) {
                 final String composed = sb.toString();
 
@@ -3141,7 +3322,7 @@ public final class DynamicQuery {
          * @return this {@link FromClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
          * @throws IllegalArgumentException if {@code b} is {@code true} and {@code textToAppend} is {@code null}, empty, or blank,
-         *         or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
+         *         or contains (or forms with earlier {@code FROM} fragments) an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker
          */
         public FromClause appendIf(final boolean b, final String textToAppend) {
             assertNotClosed();
@@ -3169,7 +3350,7 @@ public final class DynamicQuery {
          * @return this {@link FromClause} instance for method chaining
          * @throws IllegalStateException if this clause builder has already been closed by {@code build()}
          * @throws IllegalArgumentException if {@code textToAppendWhenTrue} or {@code textToAppendWhenFalse} is {@code null}, empty, or blank,
-         *         or contains an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker (both are checked, whichever is appended)
+         *         or contains (or forms with earlier {@code FROM} fragments) an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker (both are checked, whichever is appended)
          */
         public FromClause appendIfOrElse(final boolean b, final String textToAppendWhenTrue, final String textToAppendWhenFalse) {
             assertNotClosed();
@@ -3294,9 +3475,10 @@ public final class DynamicQuery {
          *         {@code WHERE} clause has not been initialized by a prior call that actually appended a condition
          *         (e.g. {@code append(...)}, {@code and(...)}, or {@code or(...)})
          * @throws IllegalArgumentException if {@code placeholderCount} is negative, either surrounding fragment is
-         *         {@code null}, a nonzero count follows or opens (in {@code prefix}, {@code postfix}, or combined with earlier fragments)
-         *         an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker,
-         *         or the clause including space for possible line breaks would exceed
+         *         {@code null}, a nonzero count follows or opens (in {@code prefix} or {@code postfix} alone, or in
+         *         {@code prefix} combined with earlier fragments; {@code postfix} combined with earlier fragments is
+         *         validated at {@link Builder#build()} time) an unterminated block comment or an ambiguous MyBatis
+         *         <code>#{...}</code> marker, or the clause including space for possible line breaks would exceed
          *         {@code Integer.MAX_VALUE - 8} characters
          */
         public WhereClause appendPlaceholders(final int placeholderCount, final String prefix, final String postfix) {
@@ -3308,7 +3490,7 @@ public final class DynamicQuery {
         /**
          * Adds an {@code AND} condition to the {@code WHERE} clause.
          * If no condition has been appended yet (by {@link #append(String)} or any other method), this acts as the
-         * first condition and emits {@code WHERE cond} with no leading {@code AND}.
+         * first condition and emits {@code WHERE expr} with no leading {@code AND}.
          *
          * <p><b>Usage Examples:</b></p>
          * <pre>{@code
@@ -3379,7 +3561,7 @@ public final class DynamicQuery {
         /**
          * Adds an {@code OR} condition to the {@code WHERE} clause.
          * If no condition has been appended yet (by {@link #append(String)} or any other method), this acts as the
-         * first condition and emits {@code WHERE cond} with no leading {@code OR}.
+         * first condition and emits {@code WHERE expr} with no leading {@code OR}.
          *
          * <p><b>Usage Examples:</b></p>
          * <pre>{@code
@@ -3557,7 +3739,7 @@ public final class DynamicQuery {
 
         /**
          * Appends multiple columns to the {@code GROUP BY} clause.
-         * Columns are separated by commas. If the collection is empty, this method does nothing.
+         * Columns are separated by commas. If the collection is {@code null} or empty, this method does nothing.
          * Validation and rendering use a single snapshot. An empty snapshot adds no fragments, even if the collection grows later.
          *
          * <p><b>Usage Examples:</b></p>
@@ -3741,9 +3923,10 @@ public final class DynamicQuery {
          *         {@code HAVING} clause has not been initialized by a prior call that actually appended a condition
          *         (e.g. {@code append(...)}, {@code and(...)}, or {@code or(...)})
          * @throws IllegalArgumentException if {@code placeholderCount} is negative, either surrounding fragment is
-         *         {@code null}, a nonzero count follows or opens (in {@code prefix}, {@code postfix}, or combined with earlier fragments)
-         *         an unterminated block comment or an ambiguous MyBatis <code>#{...}</code> marker,
-         *         or the clause including space for possible line breaks would exceed
+         *         {@code null}, a nonzero count follows or opens (in {@code prefix} or {@code postfix} alone, or in
+         *         {@code prefix} combined with earlier fragments; {@code postfix} combined with earlier fragments is
+         *         validated at {@link Builder#build()} time) an unterminated block comment or an ambiguous MyBatis
+         *         <code>#{...}</code> marker, or the clause including space for possible line breaks would exceed
          *         {@code Integer.MAX_VALUE - 8} characters
          */
         public HavingClause appendPlaceholders(final int placeholderCount, final String prefix, final String postfix) {
@@ -3755,7 +3938,7 @@ public final class DynamicQuery {
         /**
          * Adds an {@code AND} condition to the {@code HAVING} clause.
          * If no condition has been appended yet (by {@link #append(String)} or any other method), this acts as the
-         * first condition and emits {@code HAVING cond} with no leading {@code AND}.
+         * first condition and emits {@code HAVING expr} with no leading {@code AND}.
          *
          * <p><b>Usage Examples:</b></p>
          * <pre>{@code
@@ -3826,7 +4009,7 @@ public final class DynamicQuery {
         /**
          * Adds an {@code OR} condition to the {@code HAVING} clause.
          * If no condition has been appended yet (by {@link #append(String)} or any other method), this acts as the
-         * first condition and emits {@code HAVING cond} with no leading {@code OR}.
+         * first condition and emits {@code HAVING expr} with no leading {@code OR}.
          *
          * <p><b>Usage Examples:</b></p>
          * <pre>{@code
@@ -4005,7 +4188,7 @@ public final class DynamicQuery {
         /**
          * Appends multiple columns to the {@code ORDER BY} clause.
          * Columns are separated by commas. Sort direction can be included with each column.
-         * If the collection is empty, this method does nothing.
+         * If the collection is {@code null} or empty, this method does nothing.
          * Validation and rendering use a single snapshot. An empty snapshot adds no fragments, even if the collection grows later.
          *
          * <p><b>Usage Examples:</b></p>

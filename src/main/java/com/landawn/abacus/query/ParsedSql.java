@@ -1469,8 +1469,9 @@ public final class ParsedSql {
      * @param inputSql the SQL (not {@code null}); its surrounding whitespace is kept in the cache key
      * @param cache the cache to consult and fill, or {@code null} to parse without caching
      * @return the cached instance, or a newly parsed one
-     * @throws IllegalArgumentException if the SQL is empty or blank after {@link String#trim()} or is rejected by parameter
-     *         detection (see {@link #parse(String)})
+     * @throws IllegalArgumentException if the SQL is empty or consists only of
+     *         {@linkplain QueryUtil#isBlankOrControlOrSpaceOnly(String) control characters and spaces}
+     *         (including nonbreaking spaces), or is rejected by parameter detection (see {@link #parse(String)})
      */
     static ParsedSql parse(final String inputSql, final KeyedObjectPool<String, PoolableAdapter<ParsedSql>> cache) {
         if (cache == null || inputSql.length() > MAX_CACHEABLE_SQL_LENGTH) {
@@ -1842,8 +1843,11 @@ public final class ParsedSql {
      * whitespace and the discarded comments the tokenizer dropped before it (see
      * {@link #resolvePositionalParameterOffsets(String, List, IntList, IntList)}).
      *
+     * @param sql the trimmed original SQL string
+     * @param word the non-blank token to locate
      * @param nextWord the token after {@code word}, or {@code null}; used only to recognize a separate {@code '#'} token in
      *        {@code "##{key}"} and {@code "#@temp"}
+     * @param cursor the source offset at which to begin searching
      * @return the token's offset in {@code sql}, or {@code -1} if it cannot be located
      */
     private static int locateToken(final String sql, final String word, final String nextWord, int cursor) {
@@ -2930,9 +2934,10 @@ public final class ParsedSql {
 
             // A custom separator may be the final part of the identifier ("arr" in "arr[0]").
             // Tokenization then emits the first group separately even though the source is glued.
+            // A complete dollar-quoted literal ($$hello$$, $tag$hello$tag$) ends in '$' and is not a subscript root.
             if (!chainIsOpen && i > 0 && token.startsWith("[")) {
                 final String preceding = words.get(i - 1);
-                chainIsOpen = SqlParser.isGluedSubscript(preceding, preceding.length());
+                chainIsOpen = !SqlParser.startsWithDollarQuoteOpener(preceding) && SqlParser.isGluedSubscript(preceding, preceding.length());
             }
 
             if ((chainIsOpen && isCompleteBracketGroupToken(token)) || (token.startsWith("[") && SqlParser.followsBracketIdentifierPrefix(words, i))) {
@@ -3024,7 +3029,7 @@ public final class ParsedSql {
      * Returns {@code true} if a named ({@code :name}) or MyBatis (<code>#{</code>) marker opener precedes the opaque part of a
      * token that {@link #isQuotedToken(String)} reports as quoted, so the binding still reaches the marker scanners:
      * a trailing quoted alias or cast type that holds a bracket ({@code :id"a[b"}, <code>#{id}"a[b"</code>,
-     * {@code :x::"int4"[]}), a SQL Server bracket-quoted identifier after a {@code ':'} key/value separator
+     * {@code :x::"my[type]"}), a SQL Server bracket-quoted identifier after a {@code ':'} key/value separator
      * ({@code JSON_OBJECT(:key:[lastName])}), or a qualified/cast bracket-quoted suffix without quotes
      * (<code>#{key}.[a #{b}]</code>, <code>#{key}::[a #{b}]</code>). When the first bracket opens a bracket-quoted
      * suffix, {@link #collectUnquotedMarkerIndexes} stops at that bracket. Bracketed suffixes holding a quote
@@ -3807,6 +3812,7 @@ public final class ParsedSql {
         private final List<String> words;
         private final IntList wordOffsets;
         private int[] closingParentheses;
+        private int[] closingBrackets;
 
         /** Memoized {@link #containsNamedMarker()} result; {@code null} until first asked. */
         private Boolean namedMarkerPresent;
@@ -3839,7 +3845,11 @@ public final class ParsedSql {
 
             final String word = words.get(index);
 
-            if (equalsAsciiIgnoreCase(word, "U") && index + 2 < words.size() && words.get(index + 1).equals("&") && words.get(index + 2).startsWith("'")) {
+            // Inside a subscript (wordOffsets != null), whitespace is omitted from words, so check offsets
+            // to avoid misreading a spaced expression "u & 'k'" as a PostgreSQL Unicode-escape string U&'k'.
+            if (equalsAsciiIgnoreCase(word, "U") && index + 2 < words.size() && words.get(index + 1).equals("&") && words.get(index + 2).startsWith("'")
+                    && (wordOffsets == null
+                            || wordOffsets.get(index + 1) == wordOffsets.get(index) + 1 && wordOffsets.get(index + 2) == wordOffsets.get(index + 1) + 1)) {
                 return word + '&' + words.get(index + 2);
             }
 
@@ -3907,6 +3917,7 @@ public final class ParsedSql {
             boolean previousEndsRowLimit = false;
             boolean previousIsRowLimitWith = false;
             int rowLimitGroupDepth = 0;
+            IntList enclosingRowLimitGroupDepths = null;
             int distinctOnDepth = 0; // depth of the innermost DISTINCT ON group, 0 if none
             IntList enclosingDistinctOnDepths = null;
             int depth = 0;
@@ -3914,14 +3925,37 @@ public final class ParsedSql {
             // Parallel to jsonDepths: whether the constructor is JSON_OBJECT/JSON_OBJECTAGG, whose entries may open with KEY.
             boolean[] jsonObjectScopes = null;
             int jsonDepthCount = 0;
+            // The next SQL word after the last bare '#' line looked at, and whether it starts a row limit. A run of such
+            // lines shares one look-ahead, so it stays linear.
+            int wordAfterHashLine = 0;
+            boolean rowLimitAfterHashLine = false;
 
             for (int i = 0, size = words.size(); i < size; i++) {
                 final String word = words.get(i);
 
                 if (isCommentOrSpaceToken(word)) {
-                    // In "flags #\n ? result", the line ends immediately after PostgreSQL's XOR.
-                    // The next token starts its RHS, even with an implicit alias after the placeholder.
-                    if (word.charAt(0) == '#' && isBareHashLine(word)) {
+                    final boolean bareHashLine = word.charAt(0) == '#' && isBareHashLine(word);
+
+                    if (bareHashLine && wordAfterHashLine <= i) {
+                        final int next = nextNonCommentWord(words, i + 1);
+                        rowLimitAfterHashLine = startsRowLimitClause(next);
+                        wordAfterHashLine = next < 0 ? size : next;
+                    }
+
+                    // In "flags #\n ? result" or "SELECT 1 #\n values ? 'k'", the line ends immediately after
+                    // PostgreSQL's XOR: advance previousWord to "#" and clear prefix flags so contextual keywords
+                    // on the next line see "#" as their predecessor rather than the token before '#'.
+                    // Before a row limit it is an empty MySQL comment line instead ("FROM t\n#\nLIMIT ? FOR SHARE"), and
+                    // the word before it stays the predecessor, or LIMIT would name a column and '?' be its operator.
+                    if (bareHashLine && !rowLimitAfterHashLine) {
+                        wordBeforePrevious = previousWord;
+                        previousWord = "#";
+                        beforePreviousClosesDistinctOn = previousClosesDistinctOn;
+                        previousClosesDistinctOn = false;
+                        previousIsRowLimitKeyword = false;
+                        previousEndsRowLimit = false;
+                        previousIsRowLimitWith = false;
+                        previousIsSelectHead = false;
                         previousIsOperand = false;
                         previousOperandUnknown = false;
                     }
@@ -3956,8 +3990,17 @@ public final class ParsedSql {
                 if (word.equals("(") || word.equals("[")) {
                     depth++;
 
-                    // Firebird FIRST and SKIP accept expressions in parentheses too.
-                    if (word.equals("(") && rowLimitGroupDepth == 0 && previousIsRowLimitKeyword && isRowLimitGroup(i)) {
+                    // Firebird FIRST/SKIP and SQL Server TOP accept parenthesized scalar subqueries that may
+                    // themselves contain a parenthesized row-limit clause (e.g. TOP ((SELECT TOP (5) ? x FROM t))).
+                    if (word.equals("(") && previousIsRowLimitKeyword && isRowLimitGroup(i)) {
+                        if (rowLimitGroupDepth > 0) {
+                            if (enclosingRowLimitGroupDepths == null) {
+                                enclosingRowLimitGroupDepths = new IntList(2);
+                            }
+
+                            enclosingRowLimitGroupDepths.add(rowLimitGroupDepth);
+                        }
+
                         rowLimitGroupDepth = depth;
                     }
 
@@ -4002,7 +4045,8 @@ public final class ParsedSql {
 
                     if (rowLimitGroupDepth > 0 && rowLimitGroupDepth == depth && word.equals(")")) {
                         closesRowLimitGroup = true;
-                        rowLimitGroupDepth = 0;
+                        rowLimitGroupDepth = enclosingRowLimitGroupDepths == null || enclosingRowLimitGroupDepths.isEmpty() ? 0
+                                : enclosingRowLimitGroupDepths.removeLast();
                     }
 
                     depth = Math.max(0, depth - 1);
@@ -4133,6 +4177,27 @@ public final class ParsedSql {
             }
             final String key = words.get(next);
             return !offset || !(equalsAsciiIgnoreCase(key, "ROW") || equalsAsciiIgnoreCase(key, "ROWS"));
+        }
+
+        /**
+         * Whether the word at {@code index} is a {@code LIMIT} or {@code OFFSET} whose count is a bare {@code ?} binding.
+         * A string or binding after the {@code ?} is a JSON key, which no row limit takes, so {@code offset ? 'k'} still
+         * tests a column.
+         */
+        private boolean startsRowLimitClause(final int index) {
+            if (index < 0 || !(equalsAsciiIgnoreCase(words.get(index), "LIMIT") || equalsAsciiIgnoreCase(words.get(index), "OFFSET"))) {
+                return false;
+            }
+
+            final int count = nextNonCommentWord(words, index + 1);
+
+            if (count < 0 || !words.get(count).equals(SK.QUESTION_MARK)) {
+                return false;
+            }
+
+            final String key = operandWordAt(nextNonCommentWord(words, count + 1));
+
+            return !(isStringLiteralToken(key) || SqlParser.startsWithDollarQuoteOpener(key) || isRowLimitMarker(key));
         }
 
         private static boolean isBareHashLine(final String word) {
@@ -4968,7 +5033,7 @@ public final class ParsedSql {
                 final int bindingEnd = splitIbatisBindingEnd(start);
 
                 if (bindingEnd > start) {
-                    final int after = nextNonCommentWord(words, bindingEnd + 1);
+                    final int after = skipSubscripts(nextNonCommentWord(words, bindingEnd + 1), end);
                     return isGeometricCast(bindingEnd, end) || (after >= 0 && after < end && isGeometricCast(after, end));
                 }
 
@@ -4991,10 +5056,14 @@ public final class ParsedSql {
                         return false;
                     }
 
-                    final int after = nextNonCommentWord(words, close + 1);
+                    final int rawAfter = nextNonCommentWord(words, close + 1);
+                    final int after = skipSubscripts(rawAfter, end);
 
                     if (after >= 0 && after < end && words.get(after).startsWith("::")) {
                         return isGeometricCast(after, end);
+                    }
+                    if (after != rawAfter) {
+                        return false;
                     }
 
                     end = close;
@@ -5004,10 +5073,14 @@ public final class ParsedSql {
 
                 if (equalsAsciiIgnoreCase(word, "CAST") && next >= 0 && next < end && words.get(next).equals("(")) {
                     final int close = closingParenthesis(next);
-                    final int after = close > next && close < end ? nextNonCommentWord(words, close + 1) : -1;
+                    final int rawAfter = close > next && close < end ? nextNonCommentWord(words, close + 1) : -1;
+                    final int after = skipSubscripts(rawAfter, end);
 
                     if (after >= 0 && after < end && words.get(after).startsWith("::")) {
                         return isGeometricCast(after, end);
+                    }
+                    if (after != rawAfter) {
+                        return false;
                     }
 
                     int type = close > next && close < end ? previousNonCommentWord(words, close - 1) : -1;
@@ -5044,6 +5117,13 @@ public final class ParsedSql {
 
                     final String following = words.get(followingIndex);
 
+                    // Inside an array the lexer splits line[1] into separate tokens. A column named
+                    // line or lseg can take subscripts and a cast just like any other column.
+                    if (following.startsWith("[") || following.startsWith("::")) {
+                        final int after = skipSubscripts(followingIndex, end);
+                        return after >= 0 && after < end && isGeometricCast(after, end);
+                    }
+
                     if (isSqlStringLiteral(following)) {
                         return hasGeometricFinalType(followingIndex, end);
                     }
@@ -5070,8 +5150,13 @@ public final class ParsedSql {
 
                     if (words.get(next).equals("(")) {
                         final int close = closingParenthesis(next);
-                        final int after = close > next && close < end ? nextNonCommentWord(words, close + 1) : -1;
+                        final int after = close > next && close < end ? skipSubscripts(nextNonCommentWord(words, close + 1), end) : -1;
                         return after >= 0 && after < end && isGeometricCast(after, end);
+                    }
+
+                    final int afterSubscripts = skipSubscripts(next, end);
+                    if (afterSubscripts != next && afterSubscripts >= 0 && afterSubscripts < end && isGeometricCast(afterSubscripts, end)) {
+                        return true;
                     }
                 }
 
@@ -5512,6 +5597,68 @@ public final class ParsedSql {
         }
 
         /**
+         * Skips consecutive array-subscript groups ({@code [...]} emitted as separate tokens inside brackets or
+         * as single closed bracket tokens outside brackets) so a trailing {@code ::line}/{@code ::lseg} cast is found.
+         */
+        private int skipSubscripts(int index, final int end) {
+            while (index >= 0 && index < end) {
+                final String word = words.get(index);
+                if (word.equals("[")) {
+                    final int close = closingBracket(index);
+                    if (close <= index || close >= end) {
+                        return -1;
+                    }
+                    index = nextNonCommentWord(words, close + 1);
+                } else if (word.length() > 1 && word.charAt(0) == '[' && word.charAt(word.length() - 1) == ']') {
+                    index = nextNonCommentWord(words, index + 1);
+                } else {
+                    return index;
+                }
+            }
+            return index;
+        }
+
+        private int closingBracket(final int opening) {
+            if (closingBrackets == null) {
+                final int size = words.size();
+                closingBrackets = new int[size];
+                int top = -1;
+
+                for (int i = 0; i < size; i++) {
+                    if (isCommentOrSpaceToken(words.get(i))) {
+                        continue;
+                    }
+
+                    final int bindingEnd = splitIbatisBindingEnd(i);
+
+                    if (bindingEnd > i) {
+                        i = bindingEnd;
+                        continue;
+                    }
+
+                    final String word = words.get(i);
+
+                    if (word.equals("[")) {
+                        closingBrackets[i] = top;
+                        top = i;
+                    } else if (word.equals("]") && top >= 0) {
+                        final int open = top;
+                        top = closingBrackets[open];
+                        closingBrackets[open] = i;
+                    }
+                }
+
+                while (top >= 0) {
+                    final int open = top;
+                    top = closingBrackets[open];
+                    closingBrackets[open] = 0;
+                }
+            }
+
+            return closingBrackets[opening];
+        }
+
+        /**
          * Returns the last token of a split MyBatis binding, or the input index for an ordinary token.
          *
          * @throws IllegalArgumentException if an incomplete MyBatis token is a standalone bracket group whose
@@ -5717,7 +5864,7 @@ public final class ParsedSql {
                 return !isStringLiteralToken(nextWord) && !SqlParser.startsWithDollarQuoteOpener(nextWord) && !classifier.containsNamedMarker();
             }
 
-            return wordBeforePrevious.equals(SK.QUESTION_MARK) || wordBeforePrevious.equals(")")
+            return QuestionMarkClassifier.isRowLimitMarker(wordBeforePrevious) || wordBeforePrevious.equals(")") || wordBeforePrevious.endsWith("}")
                     || (!wordBeforePrevious.isEmpty() && Character.isDigit(wordBeforePrevious.charAt(0)));
         }
 
@@ -5784,19 +5931,19 @@ public final class ParsedSql {
 
     /**
      * Returns {@code true} if the <code>#{</code> at {@code markerIndex} of {@code words[index]} is closed with empty or blank
-     * content, which the constructor keeps as text and does not bind. The closing <code>'}'</code> is looked up as the
-     * constructor does: in the same token, or else in the following tokens it would join ({@code #{ }} is split by the
-     * tokenizer). A malformed or unclosed marker is not blank.
+     * content (apart from block and dash-line comments), which the constructor keeps as text and does not bind.
+     * The closing <code>'}'</code> is looked up as the constructor does: in the same token, or else in the following tokens
+     * it would join ({@code #{ }} is split by the tokenizer). A malformed or unclosed marker is not blank.
      */
     private static boolean isBlankIbatisMarker(final List<String> words, final int index, final int markerIndex) {
         final String token = words.get(index);
         final int closingIndex = findIbatisClosingBraceIndex(token, markerIndex + 2);
 
         if (closingIndex >= 0) {
-            return isBlankRange(token, markerIndex + 2, closingIndex);
+            return isBlankOrCommentRange(token, markerIndex + 2, closingIndex);
         }
 
-        if (closingIndex == MALFORMED_IBATIS_MARKER || !isBlankRange(token, markerIndex + 2, token.length())) {
+        if (closingIndex == MALFORMED_IBATIS_MARKER || !isBlankOrCommentRange(token, markerIndex + 2, token.length())) {
             return false;
         }
 
@@ -5805,10 +5952,10 @@ public final class ParsedSql {
             final int braceIndex = findIbatisContinuationClosingBraceIndex(nextWord);
 
             if (braceIndex >= 0) {
-                return isBlankRange(nextWord, 0, braceIndex);
+                return isBlankOrCommentRange(nextWord, 0, braceIndex);
             }
 
-            if (braceIndex == MALFORMED_IBATIS_MARKER || !isBlankRange(nextWord, 0, nextWord.length())) {
+            if (braceIndex == MALFORMED_IBATIS_MARKER || !isBlankOrCommentRange(nextWord, 0, nextWord.length())) {
                 return false;
             }
         }
@@ -5816,11 +5963,21 @@ public final class ParsedSql {
         return false;
     }
 
-    private static boolean isBlankRange(final String text, final int fromIndex, final int toIndex) {
+    private static boolean isBlankOrCommentRange(final String text, final int fromIndex, final int toIndex) {
         for (int i = fromIndex; i < toIndex; i++) {
-            if (!isWhitespaceOrSpaceChar(text.charAt(i))) {
-                return false;
+            final char ch = text.charAt(i);
+            if (isWhitespaceOrSpaceChar(ch)) {
+                continue;
             }
+            // Mirror extractIbatisNamedParameter: block and dash-line comments inside #{...} are inert.
+            if (ch == '/' || ch == '-') {
+                final int commentEnd = commentEndAt(text, i, toIndex);
+                if (commentEnd > i) {
+                    i = commentEnd - 1;
+                    continue;
+                }
+            }
+            return false;
         }
 
         return true;
@@ -5860,8 +6017,9 @@ public final class ParsedSql {
      * ParsedSql.canFollowJsonQuestionOperator("ROWS");  // true when ROWS names a column
      * }</pre>
      *
-     * @param word the first token after the question mark
-     * @return whether the token can start the key expression
+     * @param word the first token after the question mark; may be {@code null} or empty
+     * @return {@code true} if the token can start the key expression, or {@code false} if {@code word} is {@code null},
+     *         empty, or cannot follow a JSON question-mark operator
      * @throws IllegalArgumentException if the colon at the start of {@code word} is immediately followed by
      *         an unpaired UTF-16 surrogate
      */

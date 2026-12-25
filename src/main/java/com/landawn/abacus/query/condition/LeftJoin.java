@@ -123,7 +123,7 @@ public class LeftJoin extends Join {
      * @param joinEntity the table or entity to join with. Can include alias.
      * @param joinCondition the join condition; must not be {@code null}. A plain predicate is automatically prefixed with
      *            {@code ON}; an explicit {@link On} (or {@code @Beta} {@link Using}) renders its own keyword.
-     * @throws IllegalArgumentException if {@code joinEntity} is not a valid table reference or {@code joinCondition} is {@code null} or not a valid predicate,
+     * @throws IllegalArgumentException if {@code joinEntity} is not a valid table reference or {@code joinCondition} is {@code null} or not a valid join condition,
      *         as defined in the {@linkplain Join class description}
      */
     public LeftJoin(final String joinEntity, final Condition joinCondition) {
@@ -155,7 +155,7 @@ public class LeftJoin extends Join {
      * @param joinCondition the join condition; must not be {@code null}. A plain predicate is automatically prefixed with
      *            {@code ON}; an explicit {@link On} (or {@code @Beta} {@link Using}) renders its own keyword.
      * @throws IllegalArgumentException if {@code joinEntities} is {@code null} or empty or holds an element that is not a valid table
-     *         reference, or {@code joinCondition} is {@code null} or not a valid predicate,
+     *         reference, or {@code joinCondition} is {@code null} or not a valid join condition,
      *         as defined in the {@linkplain Join class description}
      */
     public LeftJoin(final Collection<String> joinEntities, final Condition joinCondition) {

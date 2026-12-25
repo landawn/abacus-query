@@ -88,7 +88,8 @@ public abstract class AbstractInSubQuery extends ComposableCondition {
     }
 
     /**
-     * Creates a condition for multiple properties.
+     * Creates a condition for one or more properties (a single-element collection renders without
+     * outer parentheses around the property name, while two or more elements render as a tuple).
      *
      * <p><b>&#9888;&#65039;</b> If the subquery is a structured subquery with an explicit projection (i.e. it
      * exposes selected property names via {@link SubQuery#selectPropNames()} and none is a wildcard such as
@@ -332,7 +333,7 @@ public abstract class AbstractInSubQuery extends ComposableCondition {
                         + subQueryString + SK.PARENTHESIS_R;
             }
 
-            final StringBuilder sb = new StringBuilder(safeCapacity(size, 16, 64) + subQueryString.length() + 16);
+            final StringBuilder sb = new StringBuilder(capacityForSql(size, subQueryString.length()));
             sb.append(SK._PARENTHESIS_L);
 
             int i = 0;
@@ -350,5 +351,12 @@ public abstract class AbstractInSubQuery extends ComposableCondition {
         }
 
         return opStr + SK.SPACE_PARENTHESIS_L + subQueryString + SK.PARENTHESIS_R;
+    }
+
+    // Compute the StringBuilder capacity hint in 64-bit arithmetic so combining a large property list
+    // with a long subquery cannot overflow 32-bit int into NegativeArraySizeException.
+    static int capacityForSql(final int propCount, final int subQueryLength) {
+        final long estimated = propCount * 16L + subQueryLength + 16L;
+        return estimated <= 0 || estimated > Integer.MAX_VALUE - 8 ? 64 : (int) estimated;
     }
 }

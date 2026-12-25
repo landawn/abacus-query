@@ -21,10 +21,24 @@ import com.landawn.abacus.query.AbstractQueryBuilder.SP;
 import com.landawn.abacus.query.Dsl;
 import com.landawn.abacus.query.Filters;
 import com.landawn.abacus.query.ParsedSql;
+import com.landawn.abacus.query.SqlDialect.ProductInfo;
 import com.landawn.abacus.util.NamingPolicy;
 
 /** Kryo serialization round-trips, transient view rebuilds and defensive binding isolation across condition types. */
 class ConditionSerializationTest extends TestBase {
+
+    @Test
+    void testUsingRoundTripPreservesColumnBoundariesAndDialectValidation() {
+        final Using restored = roundTrip(new Using("[:a--b]", "tenantId"));
+        assertEquals("USING ([:a--b], tenant_id)", restored.toSql(SNAKE_CASE));
+        assertEquals("USING ([:a--b], tenantId)", restored.toSql(NamingPolicy.NO_CHANGE));
+
+        final Dsl sqlite = Dsl.forDialect(Dsl.PSC.sqlDialect().toBuilder().productInfo(ProductInfo.of("SQLite")).build());
+        assertEquals("SELECT * FROM t JOIN s USING ([:a--b], tenant_id)", sqlite.select("*").from("t").join("s").on(restored).build().query());
+        final Criteria criteria = Criteria.builder().innerJoin("s", restored).build();
+        assertEquals("SELECT * FROM t INNER JOIN s USING ([:a--b], tenant_id)", sqlite.select("*").from("t").append(criteria).build().query());
+        assertThrows(IllegalArgumentException.class, () -> Dsl.PSC.select("*").from("t").append(criteria));
+    }
 
     @Test
     void testCriteriaRebuildsTransientViewsAndKeepsClauseOrder() {

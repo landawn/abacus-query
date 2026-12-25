@@ -374,6 +374,19 @@ public class UsingTest extends TestBase {
         }
 
         @Test
+        void testToSqlHandlesDeserializedNonEmptyColumnListSafely() throws ReflectiveOperationException {
+            // A deserialized Using (validatedColumns == false) must not cast a null/non-SqlExpression condition
+            // or dereference unchecked columnNames entries; it delegates safely to Cell.toSql.
+            final Using deserialized = new Using();
+            final java.lang.reflect.Field colsField = Using.class.getDeclaredField("columnNames");
+            colsField.setAccessible(true);
+            colsField.set(deserialized, Arrays.asList((String) null));
+            assertFalse(deserialized.hasValidatedColumns());
+            assertEquals("null", deserialized.toSql(NamingPolicy.NO_CHANGE));
+            assertEquals("null", deserialized.toSql(NamingPolicy.SNAKE_CASE));
+        }
+
+        @Test
         void testToSqlPreservesDelimitedNamesAndSupplementaryTempNames() {
             assertEquals("USING (`orderId`, [userId])", new Using("`orderId`", "[userId]").toSql(NamingPolicy.NO_CHANGE));
             assertEquals("USING (##tmp\uD835\uDC00)", new Using("##tmp\uD835\uDC00").toSql(NamingPolicy.NO_CHANGE));

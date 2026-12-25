@@ -41,8 +41,9 @@ import com.landawn.abacus.util.NamingPolicy;
  *   <li>a {@link Criteria}, a SQL clause or join, and an {@link On}/{@link Using} connector;</li>
  *   <li>a standalone {@link SubQuery}, and an {@link All}/{@link Any}/{@link Some} operand outside a comparison
  *       ({@code a = ANY (subquery)} is a predicate);</li>
- *   <li>a {@link SqlExpression} that is blank or comment-only, has an unterminated block comment, or starts with a clause
- *       keyword (such as {@code WHERE}) or with {@code ON}/{@code USING}.</li>
+ *   <li>a {@link SqlExpression} that is blank or comment-only, has an unterminated block comment, an ambiguous
+ *       MyBatis {@code #{...}} marker (or escaped <code>\#{</code>), or a MySQL executable comment hiding a delimiter,
+ *       or starts with a clause keyword (such as {@code WHERE}) or with {@code ON}/{@code USING}.</li>
  * </ul>
  * <p>An empty {@link Junction} is a predicate: it stands for its Boolean identity.</p>
  *

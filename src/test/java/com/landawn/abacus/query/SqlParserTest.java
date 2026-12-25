@@ -4258,12 +4258,12 @@ public class SqlParserTest extends TestBase {
         void testBracketMatchingAcrossQuotesAndComments() throws Exception {
             final String prefix = "SELECT 'a\\'b', 'c''d', \"e\", `f`, [earlier] -- ignored ]\r\n# ignored ]\n/* ignored ] */ ";
             final String sql = prefix + "[a[b]]c]";
-            assertGroupOpening("findOpeningBracketQuotedIdentifier", sql, sql.length() - 1, prefix.length());
-            assertGroupOpening("findOpeningBracketQuotedIdentifier", "SELECT ']'", 8, -1);
-            assertGroupOpening("findOpeningBracketQuotedIdentifier", "SELECT ]", 7, -1);
-            assertGroupOpening("findOpeningBracketQuotedIdentifier", "/* unclosed ]", 12, -1);
+            assertGroupOpening(sql, sql.length() - 1, prefix.length());
+            assertGroupOpening("SELECT ']'", 8, -1);
+            assertGroupOpening("SELECT ]", 7, -1);
+            assertGroupOpening("/* unclosed ]", 12, -1);
             final String evenEscapes = "SELECT 'a" + "\\".repeat(2) + "' + [name]";
-            assertGroupOpening("findOpeningBracketQuotedIdentifier", evenEscapes, evenEscapes.length() - 1, evenEscapes.indexOf('['));
+            assertGroupOpening(evenEscapes, evenEscapes.length() - 1, evenEscapes.indexOf('['));
         }
 
         @Test
@@ -4284,11 +4284,11 @@ public class SqlParserTest extends TestBase {
         // "x[1] ] [a]": the stray ']' ends the subscript chain, so "[a]" is a quoted name.
         @Test
         void testGroupOpenersAfterStrayBracketAndHashName() throws Exception {
-            assertGroupOpening("findOpeningBracketQuotedIdentifier", "x[1] ] [a]", 9, 7);
+            assertGroupOpening("x[1] ] [a]", 9, 7);
             final String hash = "SELECT * FROM #t WHERE f(1)";
-            assertGroupOpening("findMatchingOpeningParenthesis", hash, hash.length() - 1, hash.indexOf('('));
+            assertGroupOpening(hash, hash.length() - 1, hash.indexOf('('));
             final String hashBracket = "SELECT * FROM #t, [x]";
-            assertGroupOpening("findOpeningBracketQuotedIdentifier", hashBracket, hashBracket.length() - 1, hashBracket.indexOf('['));
+            assertGroupOpening(hashBracket, hashBracket.length() - 1, hashBracket.indexOf('['));
         }
 
         @Test
@@ -4320,13 +4320,13 @@ public class SqlParserTest extends TestBase {
         @Test
         void testParenthesisMatchingAcrossQuotesAndComments() throws Exception {
             final String sql = "SELECT (f('a\\')b', 'c'')d', \"e)\", `f)`, [g]]h]) -- ignored )\r\n# ignored )\n/* ignored ) */ + (1))";
-            assertGroupOpening("findMatchingOpeningParenthesis", sql, sql.length() - 1, sql.indexOf('('));
-            assertGroupOpening("findMatchingOpeningParenthesis", sql, sql.lastIndexOf(')') - 1, sql.lastIndexOf('('));
-            assertGroupOpening("findMatchingOpeningParenthesis", ") SELECT (1)", 11, -1);
-            assertGroupOpening("findMatchingOpeningParenthesis", "SELECT ')'", 8, -1);
-            assertGroupOpening("findMatchingOpeningParenthesis", "(/* unclosed )", 13, -1);
+            assertGroupOpening(sql, sql.length() - 1, sql.indexOf('('));
+            assertGroupOpening(sql, sql.lastIndexOf(')') - 1, sql.lastIndexOf('('));
+            assertGroupOpening(") SELECT (1)", 11, -1);
+            assertGroupOpening("SELECT ')'", 8, -1);
+            assertGroupOpening("(/* unclosed )", 13, -1);
             final String evenEscapes = "SELECT 'a" + "\\".repeat(2) + "' + (1)";
-            assertGroupOpening("findMatchingOpeningParenthesis", evenEscapes, evenEscapes.length() - 1, evenEscapes.indexOf('('));
+            assertGroupOpening(evenEscapes, evenEscapes.length() - 1, evenEscapes.indexOf('('));
         }
 
         @Test
@@ -9975,17 +9975,18 @@ public class SqlParserTest extends TestBase {
         assertThrows(IllegalStateException.class, cursor::token);
     }
 
-    private void assertGroupOpening(final String methodName, final String sql, final int closing, final int expected) throws Exception {
+    /** Checks the memo lookup behind both the parenthesis and the bracket matching. */
+    private void assertGroupOpening(final String sql, final int closing, final int expected) throws Exception {
         final Class<?> memoClass = Class.forName(SqlParser.class.getName() + "$HashScanMemo");
         final var constructor = memoClass.getDeclaredConstructor(String.class);
-        final var scan = SqlParser.class.getDeclaredMethod(methodName, int.class, SqlParser.TokenizerConfig.class, memoClass);
+        final var opener = memoClass.getDeclaredMethod("groupOpenerAt", int.class, SqlParser.TokenizerConfig.class);
         constructor.setAccessible(true);
-        scan.setAccessible(true);
+        opener.setAccessible(true);
         final SqlParser.TokenizerConfig config = SqlParser.defaultTokenizerConfig();
 
         final Object memo = constructor.newInstance(sql);
-        assertEquals(expected, scan.invoke(null, closing, config, memo), "cached: " + sql);
-        assertEquals(expected, scan.invoke(null, closing, config, memo), "repeated: " + sql);
+        assertEquals(expected, opener.invoke(memo, closing, config), "cached: " + sql);
+        assertEquals(expected, opener.invoke(memo, closing, config), "repeated: " + sql);
     }
 
     /**
@@ -10059,6 +10060,146 @@ public class SqlParserTest extends TestBase {
         assertTrue(SqlParser.isUpdateQuery(update), update);
         assertFalse(SqlParser.isReadOrInsertQuery(update), update);
         assertFalse(SqlParser.isSyntacticallyReadQuery("WITH outer_cte AS (" + update + " RETURNING x) SELECT * FROM outer_cte"), update);
+    }
+
+    @Test
+    public void testEscapeKeywordBoundaryAndCommentedEscapeModes() {
+        // ESCAPEN'\' must not be misread as ESCAPE N'\'.
+        assertEquals(List.of("SELECT", " ", "ESCAPEN'\\' + '", "a'"), SqlParser.tokenize("SELECT ESCAPEN'\\' + 'a'"));
+        assertEquals("ESCAPEN'\\' + '", SqlParser.nextToken("SELECT ESCAPEN'\\' + 'a'", 7));
+        assertEquals(List.of("SELECT", " ", "a", " ", "LIKE", " ", "b", " ", "ESCAPE", " ", "'\\'", " ", "AND", " ", "ESCAPEN'\\' + '", "a'"),
+                SqlParser.tokenize("SELECT a LIKE b ESCAPE\n'\\' AND ESCAPEN'\\' + 'a'"));
+
+        // TokenMode.GENERAL uses flat block comments and has no top-level $$ dollar quotes.
+        assertEquals(List.of("SELECT", " ", "x", " ", "LIKE", " ", "y", " ", "ESCAPE", " ", "'\\'", " ", "AND", " ", "z", " ", "=", " ", "1"),
+                SqlParser.tokenize("SELECT x LIKE y ESCAPE /* a /* b */ '\\' AND z = 1"));
+        assertEquals(List.of("SELECT", " ", "x", " ", "LIKE", " ", "y", " ", "ESCAPE", " ", "'\\'", " ", "AND", " ", "z", " ", "=", " ", "1"),
+                SqlParser.tokenize("SELECT /* a /* b */ x LIKE y ESCAPE\n'\\' AND z = 1"));
+        assertEquals(List.of("SELECT", " ", "$$a", ",", " ", "b", " ", "LIKE", " ", "c", " ", "ESCAPE", " ", "'\\'", " ", "AND", " ", "d", " ", "=", " ", "$$",
+                " ", "AND", " ", "z", " ", "=", " ", "1"), SqlParser.tokenize("SELECT $$a, b LIKE c ESCAPE\n'\\' AND d = $$ AND z = 1"));
+
+        // TokenMode.COMMENTED_EXPRESSION skips H2 '//' line comments between ESCAPE and '\'.
+        assertEquals(List.of("a", " ", "LIKE", " ", "b", " ", "ESCAPE", " ", "// comment\n", "'\\'", " ", "AND", " ", "c", " ", "=", " ", "1"),
+                QueryUtil.tokenizeCommentedExpression("a LIKE b ESCAPE // comment\n'\\' AND c = 1"));
+    }
+
+    @Test
+    public void testCommentedExpressionSlashLineCommentsAndSubscripts() {
+        assertEquals(List.of("(", "ARRAY[1, 2]", " ", "// note\n", ")", "['a]']"), QueryUtil.tokenizeCommentedExpression("(ARRAY[1, 2] // note\n)['a]']"));
+        assertEquals(List.of("CAST", " ", "// note\n", "(", "x", " ", "AS", " ", "text[]", ")", "['a]']"),
+                QueryUtil.tokenizeCommentedExpression("CAST // note\n(x AS text[])['a]']"));
+        assertEquals(List.of("x[1]", " ", "// note\n", "['a]']"), QueryUtil.tokenizeCommentedExpression("x[1] // note\n['a]']"));
+        assertEquals(List.of("a[1]", " ", "// ' -- \n", " ", "['x] y']"), QueryUtil.tokenizeCommentedExpression("a[1] // ' -- \n ['x] y']"));
+        assertEquals(List.of("t.", " ", "// note\n", "[:a/*]", "*", "/", "]"), QueryUtil.tokenizeCommentedExpression("t. // note\n[:a/*]*/]"));
+        assertEquals(List.of("FROM", " ", "(", "SELECT", " ", "1", " ", "// ) \n", " ", ")", " ", "a", ",", " ", "#t2"),
+                QueryUtil.tokenizeCommentedExpression("FROM (SELECT 1 // ) \n ) a, #t2"));
+    }
+
+    @Test
+    public void testSkippedBlockCommentBoundariesAndPostgresHashMode() {
+        final SqlParser.Tokenizer noSlash = SqlParser.tokenizer(SqlParser.TokenizerConfig.builder().withoutSeparator('/').build());
+        assertEquals(List.of("SELECT", " ", "a"), noSlash.tokenize("SELECT a/* c1 *//* c2 */"));
+        assertEquals(List.of("SELECT", " ", "a", " ", "b"), noSlash.tokenize("SELECT a/* c1 *//* c2 */b"));
+
+        final SqlParser.Tokenizer withBrace = SqlParser.tokenizer(SqlParser.TokenizerConfig.builder().withSeparator("{").build());
+        assertEquals(List.of("SELECT", " ", "doc", " ", "?#", " ", "{", "a}"), withBrace.tokenize("SELECT doc ?#/* comment */{a}"));
+
+        // PostgreSQL expression mode treats '#' strictly as an operator, never a SQL Server temp table.
+        assertEquals(List.of("update", "#", "mask"), SqlParser.tokenizeExpression("update/* comment */#mask", SqlParser.tokenizer(), true));
+
+        // Custom '$#' separator must be consumed atomically by HashScanMemo in PARAMETERS mode.
+        final SqlParser.Tokenizer withDollarHash = SqlParser.tokenizer(SqlParser.TokenizerConfig.builder().withSeparator("$#").build());
+        assertTrue(SqlParser.tokenizeForParameters("SELECT * FROM (SELECT 1 $# ) a, #t2", withDollarHash).contains("#t2"));
+        assertTrue(SqlParser.tokenizeForParameters("SELECT 1 $# ' \n ' a[1] ['x] y']", withDollarHash).contains("['x] y']"));
+    }
+
+    @Test
+    public void testForwardQuoteOpenerAndDollarQuoteNotSubscriptRoot() {
+        // Oracle alternative quotes and preceding backslashes must not misclassify a trailing #comment as #temp.
+        assertEquals(List.of("SELECT", " ", "q'[FROM 'a]'", ",", " "), SqlParser.tokenize("SELECT q'[FROM 'a]', #comment"));
+        assertEquals(List.of("SELECT", " ", "\"FROM\"", " ", "\\\"b\"", ",", " "), SqlParser.tokenize("SELECT \"FROM\" \\\"b\", #comment"));
+        assertEquals(List.of("SELECT", " ", "\"FROM\"", " ", "\\\"b\"", "."), SqlParser.tokenize("SELECT \"FROM\" \\\"b\".#comment"));
+        // MyBatis map-key quotes inside an opaque subscript still anchor temp tables after JOIN predicates.
+        assertTrue(SqlParser.tokenize("SELECT * FROM a JOIN b ON a.id = #{map['k']}, #temp").contains("#temp"));
+
+        // A complete dollar-quoted literal ending in '$' does not start a subscript chain.
+        assertEquals(List.of("SELECT", " ", "$$hello$$", "[a]]b]"), SqlParser.tokenizeForParameters("SELECT $$hello$$[a]]b]", SqlParser.tokenizer()));
+    }
+
+    @Test
+    public void testTsqlHashLabelMultilineCommentsAndAmbiguousBracketRegions() {
+        assertAllReadGatesReject("#x /*\nSELECT 1 -- */ : DELETE FROM t");
+        assertAllReadGatesReject("SELECT 1; #x /*\nSELECT 1 -- */\n-- note\n: DELETE FROM t");
+        assertAllReadGatesReject("# /*\nSELECT 1 -- */ : DELETE FROM t");
+        assertTrue(SqlParser.isSyntacticallyReadQuery("#x /* unclosed\nSELECT 1"));
+        assertTrue(SqlParser.isSyntacticallyReadQuery("#x /* ok */\nSELECT 1"));
+        assertFalse(SqlParser.isSyntacticallyReadQuery("#x /*\n*/\nSELECT 1"));
+
+        assertAllReadGatesReject("SELECT [a; DELETE FROM t]");
+        assertAllReadGatesReject("WITH x AS (SELECT [a) DELETE FROM t]) SELECT 1");
+        assertFalse(SqlParser.isSelectQuery("WITH x AS (SELECT [a) DELETE FROM t]) SELECT 1"));
+        assertAllReadGatesReject("SELECT (SELECT [a) INTO b]) FROM t");
+        assertAllReadGatesReject("SELECT [a (] DELETE FROM t FROM s");
+        assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT [Update Date (UTC)] FROM t"));
+    }
+
+    @Test
+    public void testBatchModeTempTableAndUnicodeAndBulkIoAndLeadingKeywords() {
+        // Semicolon-less batch mode keeps identifier-shaped #temp references as SQL rather than comments.
+        assertTrue(BATCHES.isSyntacticallyReadQuery("SELECT #t.into FROM #t"));
+        assertTrue(BATCHES.isSyntacticallyReadQuery("SELECT #t . delete FROM #t"));
+        assertTrue(BATCHES.isReadOrInsertQuery("INSERT INTO t (a) OUTPUT #t.exec VALUES (1)"));
+        assertFalse(BATCHES.isSyntacticallyReadQuery("SELECT #t.from INTO x FROM #t"));
+
+        // Unicode case-folding ('ı' -> 'I') must not exempt MERGE from batch splitting.
+        assertFalse(BATCHES.isReadOrInsertQuery(
+                "SELECT 1 FROM t AS \u0131nner MERGE jo\u0131n USING s ON jo\u0131n.id = s.id WHEN NOT MATCHED THEN INSERT (a) VALUES (s.a);"));
+        assertFalse(BATCHES.isReadOrInsertQuery(
+                "SELECT 1 FROM t AS r\u0131ght MERGE jo\u0131n USING s ON jo\u0131n.id = s.id WHEN NOT MATCHED THEN INSERT (a) VALUES (s.a);"));
+
+        // CockroachDB bulk I/O with MyBatis markers and U& string/identifier literals.
+        assertAllReadGatesReject("WITH x AS (IMPORT \"pgdump\" #{uri}) SELECT * FROM x");
+        assertAllReadGatesReject("WITH x AS (IMPORT U&\"pgdump\" 'a') SELECT * FROM x");
+        assertAllReadGatesReject("WITH x AS (IMPORT \"pgdump\" U&'a') SELECT * FROM x");
+        assertAllReadGatesReject("WITH x AS (BACKUP t INTO U&'a') SELECT * FROM x");
+        assertAllReadGatesReject("WITH x AS (RESTORE t FROM U&'a') SELECT * FROM x");
+        assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT * FROM f() AS (import U&\"char\"[], b int)"));
+
+        // Flat vs nested block comments in hasLeadingKeywords / isInsertOrReplaceQuery.
+        assertFalse(SqlParser.isInsertOrReplaceQuery("INSERT /* outer /* inner */ INTO t VALUES (1); -- */\nOR REPLACE INTO t VALUES (1)"));
+        assertTrue(SqlParser.isInsertOrReplaceQuery("INSERT /* outer /* inner ; */ text */ OR REPLACE INTO t VALUES (1)"));
+        assertTrue(SqlParser.isInsertOrReplaceQuery("INSERT /* outer /* inner */ text */ OR REPLACE INTO t VALUES (1)"));
+
+        // READING_TSQL_HASH veto in hasLeadingKeywords.
+        assertFalse(SqlParser.isSelectQuery("SELECT#{x\n} FROM t"));
+        assertFalse(SqlParser.isSelectQuery("SELECT#{x; y} FROM t"));
+        assertTrue(SqlParser.isSelectQuery("SELECT#{x} FROM t"));
+        assertFalse(SqlParser.isSelectQuery("WITH c AS (SELECT 1 #) DELETE FROM t\n) SELECT 1"));
+        assertFalse(SqlParser.isSelectQuery("#x: DELETE FROM t\nSELECT 1"));
+        assertFalse(SqlParser.isInsertQuery("#x: DROP TABLE t\nINSERT INTO t VALUES (1)"));
+
+        // The prose of a leading MySQL comment that looks like a T-SQL label holds no statement, so it does not veto.
+        for (final String comment : List.of("#report: daily totals\n", "#note: see docs\n", "#1: first step\n", "#a: b: c\n#d: e\n",
+                "/* x */ #TODO: 'later'\n")) {
+            assertTrue(SqlParser.isSelectQuery(comment + "SELECT 1"), comment);
+            assertTrue(SqlParser.isSelectQuery(comment + "WITH c AS (SELECT 1) SELECT * FROM c"), comment);
+            assertTrue(SqlParser.isInsertQuery(comment + "INSERT INTO t VALUES (1)"), comment);
+            assertTrue(SqlParser.isUpdateQuery(comment + "UPDATE t SET a = 1"), comment);
+            assertTrue(SqlParser.isDeleteQuery(comment + "DELETE FROM t"), comment);
+            assertFalse(SqlParser.isSelectQuery(comment + "DELETE FROM t"), comment);
+        }
+        assertTrue(SqlParser.isSelectQuery("WITH c AS (SELECT 1 #) see docs\n) SELECT 1"));
+        assertTrue(SqlParser.isInsertOrReplaceQuery("#note: see docs\nINSERT OR REPLACE INTO t VALUES (1)"));
+        // The read gates still fail closed on the exposed text.
+        assertFalse(SqlParser.isSyntacticallyReadQuery("#note: see docs\nSELECT 1"));
+
+        // PostgreSQL '#-' operator after a table aliased 'delete' (rewritten to '_-' under READING_TSQL_HASH).
+        assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT * FROM t AS delete WHERE (delete.data #- '{a}' IS NULL)"));
+        assertTrue(SqlParser.isReadOrInsertQuery("SELECT * FROM t AS delete WHERE (delete.data #- '{a}' IS NULL)"));
+
+        // Quoted first CTE name clears atFirstToken so a later RECURSIVE is not treated as WITH RECURSIVE.
+        assertAllReadGatesReject("SELECT * FROM (WITH \"a\", RECURSIVE DELETE FROM t) x");
+        assertTrue(SqlParser.isDeleteQuery("WITH \"a\", RECURSIVE DELETE FROM t"));
     }
 
     private static boolean containsProcedureInvocation(final String sql) throws Exception {

@@ -89,12 +89,15 @@ public abstract class AbstractQuantifiedSubQuery extends Cell {
 
     /**
      * Converts this quantified subquery operand to its SQL representation using the specified naming policy.
-     * The output format is {@code OPERATOR (subquery)} (always parenthesized).
+     * The output format is {@code OPERATOR (subquery)} (always parenthesized). For an uninitialized
+     * serialization-framework instance with a {@code null} operator and {@code null} subquery, this
+     * renders {@code "null ()"}.
      *
      * @param namingPolicy the naming policy to apply to property names within the wrapped subquery;
      *                     if {@code null}, {@link NamingPolicy#NO_CHANGE} is used
      * @return a SQL representation of this quantified subquery operand
-     * @throws IllegalArgumentException if the wrapped {@link SubQuery} cannot be rendered
+     * @throws IllegalArgumentException if the wrapped {@link SubQuery} cannot be rendered, as documented for
+     *         {@link SubQuery#toSql(NamingPolicy)}
      * @throws UnsupportedOperationException if a structured subquery inspects bean metadata that uses
      *         the {@code long} date format for a {@code LocalDate} or {@code LocalTime} property
      * @throws RuntimeException if a custom condition renderer or a value's string conversion throws an unchecked exception

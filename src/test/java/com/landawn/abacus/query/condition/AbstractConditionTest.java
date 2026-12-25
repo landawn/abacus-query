@@ -1596,6 +1596,115 @@ public class AbstractConditionTest extends TestBase {
                     Arguments.of(Filters.eq("name", "John"), NamingPolicy.NO_CHANGE, "name = 'John'"),
                     Arguments.of(Filters.eq("firstName", "John"), NamingPolicy.SNAKE_CASE, "first_name = 'John'"));
         }
+
+        @Test
+        void testBareSortKeyValidatesFullModifierTail() {
+            // Bare keyword-named columns with valid sort-modifier tails remain accepted.
+            assertEquals("ORDER BY where DESC", new OrderBy("where DESC").toString());
+            assertEquals("ORDER BY where DESC NULLS LAST, id", new OrderBy("where DESC NULLS LAST, id").toString());
+            assertEquals("ORDER BY where COLLATE utf8_bin ASC NULLS FIRST", new OrderBy("where COLLATE utf8_bin ASC NULLS FIRST").toString());
+            assertEquals("ORDER BY where COLLATE pg_catalog.\"default\" DESC", new OrderBy("where COLLATE pg_catalog.\"default\" DESC").toString());
+            assertEquals("ORDER BY offset DESC", new OrderBy("offset DESC").toString());
+            assertEquals("GROUP BY having, id", new GroupBy("having, id").toString());
+
+            assertEquals("ORDER BY where COLLATE \"pg_catalog\".\"default\" DESC", new OrderBy("where COLLATE \"pg_catalog\".\"default\" DESC").toString());
+            assertThrows(IllegalArgumentException.class, () -> new OrderBy("where COLLATE \"pg_catalog\".\"default\" = 1"));
+
+            // Clauses whose predicate column happens to be named desc/nulls/collate must be rejected.
+            for (final String badSort : List.of("WHERE desc = 'foo'", "ON desc = b.desc", "LIMIT desc = 1", "WHERE nulls", "WHERE nulls > 0",
+                    "WHERE nulls first = 1", "WHERE desc NULLS", "WHERE desc ASC", "WHERE collate", "WHERE collate = 'a'", "WHERE collate ISNULL",
+                    "WHERE collate pg_catalog.", "WHERE collate a b")) {
+                assertThrows(IllegalArgumentException.class, () -> new OrderBy(badSort), badSort);
+                assertThrows(IllegalArgumentException.class, () -> new OrderBy(Filters.expr(badSort)), badSort);
+            }
+            assertThrows(IllegalArgumentException.class, () -> new GroupBy("HAVING nulls > 0"));
+            assertThrows(IllegalArgumentException.class, () -> new GroupBy(Filters.expr("HAVING desc = 1")));
+        }
+
+        @Test
+        void testDialectPreparerDoesNotPoisonValidationCacheOrMisreportClause() {
+            final AbstractCondition.DialectExpressionPreparer pgPreparer = literal -> literal;
+            final SqlExpression pgOnlyCustom = new SqlExpression("tags = ARRAY[#{ids[0]}, 'x']") {
+                @Override
+                public String literal() {
+                    return "tags = ARRAY[#{ids[0]}, 'x']";
+                }
+            };
+            // A custom SqlExpression wrapped in Not / And rebuilt during a dialect-specific snapshot
+            // must NOT be marked dialect-neutrally validated.
+            final Not wrapped = new Not(new Equal("id", 1)) {
+                @Override
+                public Condition condition() {
+                    return pgOnlyCustom;
+                }
+            };
+            final Condition capturedNot = AbstractCondition.snapshotPredicate(wrapped, "WHERE", pgPreparer);
+            assertTrue(capturedNot instanceof Not);
+            assertFalse(((Not) capturedNot).hasValidatedOperand());
+            assertTrue(AbstractCondition.containsNonPredicateComponent(capturedNot));
+
+            final And wrappedAnd = new And(new Equal("id", 1)) {
+                @Override
+                public ImmutableList<Condition> conditions() {
+                    return ImmutableList.of(pgOnlyCustom);
+                }
+            };
+            final Condition capturedAnd = AbstractCondition.snapshotPredicate(wrappedAnd, "WHERE", pgPreparer);
+            assertTrue(capturedAnd instanceof And);
+            assertFalse(((And) capturedAnd).hasValidatedOperands());
+            assertTrue(AbstractCondition.containsNonPredicateComponent(capturedAnd));
+
+            // Under DialectExpressionPreparer, a leading clause keyword with PostgreSQL ARRAY[#{...}] must report
+            // the clause error rather than a dialect-neutral ambiguous MyBatis marker error.
+            final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                    () -> AbstractCondition.snapshotPredicate(Filters.expr("WHERE tags = ARRAY[#{ids[0]}, 'x']"), "WHERE", pgPreparer));
+            assertTrue(ex.getMessage().contains("is not allowed"), ex.getMessage());
+            assertFalse(ex.getMessage().contains("MyBatis"), ex.getMessage());
+        }
+
+        @Test
+        void testProjectionWidthTreatsHashCommentCommaAsAmbiguous() {
+            // PostgreSQL XOR '#' and SQL Server '#temp' after an expression can hide a comma on MySQL. The line stays in
+            // one item, and with no other item its width is unknown (-1), so any arity is accepted.
+            final String single = "flagBits # mask, userId";
+            assertEquals(-1, AbstractCondition.scanProjectionItems(single, null));
+            final SubQuery unknown = new SubQuery("t", single, null);
+            assertEquals(List.of(single), unknown.selectPropNames());
+            assertDoesNotThrow(() -> new Equal("x", unknown));
+            assertDoesNotThrow(() -> Filters.in(List.of("a", "b"), unknown));
+
+            // The items around such a line are split. Every dialect reads at least that many columns.
+            for (final Map.Entry<String, List<String>> e : Map
+                    .of("id, flagBits # 1, firstName", List.of("id", "flagBits # 1, firstName"), "id, flagBits#1 -- c, d\n",
+                            List.of("id", "flagBits#1 -- c, d"), "id /* , # , */, flagBits # 1, x", List.of("id /* , # , */", "flagBits # 1, x"))
+                    .entrySet()) {
+                assertEquals(-2, AbstractCondition.scanProjectionItems(e.getKey(), null), e.getKey());
+                final SubQuery sq = new SubQuery("t", e.getKey(), null);
+                assertEquals(e.getValue(), sq.selectPropNames(), e.getKey());
+                final IllegalArgumentException tooWide = assertThrows(IllegalArgumentException.class, () -> new Equal("x", sq), e.getKey());
+                assertTrue(tooWide.getMessage().contains("(at least 2)"), tooWide.getMessage());
+                assertDoesNotThrow(() -> Filters.in(List.of("a", "b"), sq), e.getKey());
+                assertDoesNotThrow(() -> Filters.in(List.of("a", "b", "c"), sq), e.getKey());
+            }
+            // On its own, "#temp.c, d" can only be two columns of a SQL Server temporary table.
+            final SubQuery temporary = new SubQuery("t", "COALESCE(a, b) + 1, #temp.c, d", null);
+            assertEquals(List.of("COALESCE(a, b) + 1", "#temp.c, d"), temporary.selectPropNames());
+            assertThrows(IllegalArgumentException.class, () -> new Equal("x", temporary));
+            assertDoesNotThrow(() -> Filters.in(List.of("a", "b", "c"), temporary));
+
+            final SubQuery multiline = new SubQuery("t", "id, flagBits # 1, x\n, firstName", null);
+            assertEquals(List.of("id", "flagBits # 1, x", "firstName"), multiline.selectPropNames());
+            assertThrows(IllegalArgumentException.class, () -> Filters.in(List.of("a", "b"), multiline));
+            assertDoesNotThrow(() -> Filters.in(List.of("a", "b", "c", "d"), multiline));
+
+            // A '#' line without a comma, and a comma in another kind of comment, leave the width known.
+            assertEquals(3, AbstractCondition.scanProjectionItems("id, flagBits # 1\n, firstName", null));
+            assertEquals(2, AbstractCondition.scanProjectionItems("id -- a, # b, c\n, firstName", null));
+
+            // Unambiguous SQL Server #temp list and MyBatis markers keep known column width.
+            assertEquals(2, AbstractCondition.scanProjectionItems("#temp.a, #temp.b", null));
+            assertEquals(2, AbstractCondition.scanProjectionItems("id, #{map[0], jdbcType=INTEGER}", null));
+        }
     }
 
     @Nested

@@ -258,8 +258,8 @@ public abstract class Cell extends AbstractCondition {
      *
      * // Edge: different concrete subclass -> never equal, even with equal operator/condition
      * Where w = new Where(Filters.eq("x", 1));
-     * Having h = new Having(Filters.eq("x", 1));
-     * w.equals(h);    // returns false
+     * Cell customWhere = new Cell(Operator.WHERE, Filters.eq("x", 1)) { };
+     * w.equals(customWhere);   // returns false
      *
      * a.equals(null); // returns false
      * }</pre>

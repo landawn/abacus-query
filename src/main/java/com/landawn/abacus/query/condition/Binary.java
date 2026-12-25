@@ -214,12 +214,14 @@ public class Binary extends ComposableCondition {
      *                  is always rendered inline ({@code x IS TRUE}) and never bound as a parameter; consequently
      *                  {@code new Is("x", true)} equals {@code Filters.isTrue("x")}.
      * @throws IllegalArgumentException if {@code operator} is {@code null} or not one of the operators listed above (checked first); if
-     *         {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment; or if
+     *         {@code propName} is {@code null}, empty, blank, comment-only, or contains an unterminated block comment or an ambiguous
+     *         MyBatis {@code #{...}} marker (or escaped <code>\#{</code>); or if
      *         {@code propValue}, or an element of an {@code IN}/{@code NOT IN} list, is not a value the operator accepts as described
      *         above: a {@code null} where it is not allowed, an empty list, a {@link NamedProperty} (use {@code Filters.expr("col")} for
      *         a column reference), a predicate, query clause or join connector, a misplaced {@link All}/{@link Any}/{@link Some}
-     *         operand, a {@link SqlExpression} that has no SQL token, starts with a clause or connector or has an unterminated block
-     *         comment, a {@link SubQuery} known to select more than one column, or a cyclic object array
+     *         operand, a {@link SqlExpression} that has no SQL token, starts with a clause or connector, or has an unterminated block
+     *         comment, an ambiguous MyBatis marker, or a MySQL executable comment hiding a delimiter, an uninitialized {@link SubQuery}
+     *         or a structured {@link SubQuery} whose known projection arity is not one, or a cyclic object array
      */
     public Binary(final String propName, final Operator operator, final Object propValue) {
         super(validateOperator(operator));

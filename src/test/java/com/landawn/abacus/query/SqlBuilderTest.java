@@ -1701,6 +1701,25 @@ public class SqlBuilderTest extends TestBase {
             mismatchBuilder.releaseResources();
             assertEquals(activeBefore, AbstractQueryBuilder.activeStringBuilderCounter.get());
         }
+
+        @Test
+        void testRawSubQuerySnapshotReadOnceAndDoesNotInvokeCondition() {
+            final int[] rawReads = { 0 };
+            final SubQuery shifting = new SubQuery("SELECT id FROM users") {
+                @Override
+                public String rawSql() {
+                    return ++rawReads[0] == 1 ? "SELECT id FROM users" : "DELETE FROM users";
+                }
+
+                @Override
+                public Condition condition() {
+                    throw new AssertionError("condition() must not be called for a raw SubQuery");
+                }
+            };
+
+            assertSql("SELECT id FROM t WHERE id IN (SELECT id FROM users)", List.of(), PSC.select("id").from("t").where(Filters.in("id", shifting)).build());
+            assertEquals(1, rawReads[0]);
+        }
     }
 
     @Nested
@@ -3297,6 +3316,26 @@ public class SqlBuilderTest extends TestBase {
             assertEquals("'cond' cannot be null", uninitErr.getMessage());
             assertEquals("a", rollbackBuilder._tableAlias);
             assertEquals("SELECT a.id AS \"id\" FROM account a WHERE a.id = ?", rollbackBuilder.where(Filters.eq("id", 7)).build().query());
+        }
+
+        @Test
+        void testDeserializedUsingDoesNotBypassValidationInSqlBuilder() throws Exception {
+            final java.lang.reflect.Constructor<Using> noArgCtor = Using.class.getDeclaredConstructor();
+            noArgCtor.setAccessible(true);
+            final Using deserialized = noArgCtor.newInstance();
+
+            final java.lang.reflect.Field columnNamesField = Using.class.getDeclaredField("columnNames");
+            columnNamesField.setAccessible(true);
+            columnNamesField.set(deserialized, ImmutableList.of("id /* injected */"));
+
+            final java.lang.reflect.Field conditionField = com.landawn.abacus.query.condition.Cell.class.getDeclaredField("condition");
+            conditionField.setAccessible(true);
+            conditionField.set(deserialized, Filters.expr("(id /* injected */)"));
+
+            assertFalse(deserialized.hasValidatedColumns());
+            final SqlBuilder builder = PSC.select("*").from("a");
+            assertThrows(IllegalArgumentException.class, () -> builder.append(Criteria.builder().innerJoin("b", deserialized).build()));
+            assertSql("SELECT * FROM a", List.of(), builder.build());
         }
     }
 

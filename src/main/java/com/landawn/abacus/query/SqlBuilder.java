@@ -189,7 +189,7 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
      *         builder's tokenizer (for example a leading {@code #name}, which is a hash comment except under SQL Server
      *         and PostgreSQL dialects) or contains an ambiguous MyBatis marker (see {@link QueryUtil#hasAmbiguousMyBatisMarker(String)});
      *         if a raw expression on MySQL, MariaDB or the default dialect contains an executable comment rejected by
-     *         {@link QueryUtil#hasExecutableCommentHidingDelimiter(String)},
+     *         {@link QueryUtil#hasExecutableCommentHidingDelimiter(String)};
      *         if a customized {@code IN}/{@code NOT IN} condition supplies no membership values;
      *         if a {@link Using} condition
      *         renders a table- or schema-qualified column name; if a
@@ -200,8 +200,10 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
      *         of a bound raw sub-query cannot be matched to its bindings. Placeholder detection follows
      *         {@link ParsedSql}: array-subscript bindings are included, while JSON operators and quoted or
      *         commented question marks are excluded. A builder-backed subquery must use a compatible parameter policy.
-     *         Both snapshots and structured subqueries with raw clauses must be single SELECT statements without
-     *         unquoted semicolons. A raw clause must also balance parentheses and have no unbound parameters.
+     *         Plain raw subqueries, builder-backed snapshots, and structured subqueries with raw clauses must not contain
+     *         unquoted semicolons (and snapshots and structured subqueries with raw clauses must be single SELECT
+     *         statements), and no subquery may close an open MyBatis <code>#{...}</code> marker left by preceding SQL.
+     *         A raw clause must also balance parentheses and have no unbound parameters.
      *         RAW_SQL values must be finite and numeric values must have decimal SQL literal syntax.
      * @throws UnsupportedOperationException if inspected entity metadata configures a LocalDate or LocalTime property with date format {@code long}
      * @throws RuntimeException if SQL rendering invokes a configured named-parameter handler that throws an unchecked exception;
@@ -266,9 +268,9 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
             // qualified name there), and the unqualified-name check. Render validated Using columns individually
             // (matching AbstractQueryBuilder.using(Collection)) so dialect-specific syntax in one column
             // (such as "[:a--b]") cannot swallow subsequent columns inside a joined SqlExpression.
-            final List<String> columns = using.getClass() == Using.class ? using.columnNames() : null;
-            if (columns != null && !columns.isEmpty()) {
-                appendUsingColumns(columns, true);
+            final Using checked = using.validatedSnapshot();
+            if (checked != null) {
+                appendUsingColumns(checked.columnNames(), true);
             } else {
                 final Condition inner = N.checkArgNotNull(using.condition(), cs.cond);
                 appendUsingClause(() -> appendCondition(inner));
@@ -293,11 +295,13 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
         } else if (cond instanceof final ComposableCell cell) {
             appendParenthesizedCondition(cell.operator(), cell.condition());
         } else if (cond instanceof final SubQuery subQuery) {
-            final Condition subCond = subQuery.condition();
+            // Snapshot rawSql() once so a custom SubQuery subclass cannot swap SQL text between
+            // validation and placeholder rewriting, and defer condition() to the structured branch.
+            final String rawSql;
 
             if (subQuery instanceof final SubQuerySnapshot subQuerySnapshot) {
                 appendSubQuerySnapshot(subQuerySnapshot);
-            } else if (Strings.isNotEmpty(subQuery.rawSql())) {
+            } else if (Strings.isNotEmpty(rawSql = subQuery.rawSql())) {
                 // A raw sub-query may carry positional JDBC bindings (SubQuery(String, Collection)); merge
                 // them in placeholder order so the parent's parameter list lines up with the rendered
                 // placeholders. Under NAMED_SQL / IBATIS_SQL the raw "?"s are first rewritten to generated
@@ -306,11 +310,11 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
                 final List<Object> rawParameters = subQuery.parameters();
                 // Pre-check before rewriting placeholders so a rejected raw subquery cannot invoke a custom
                 // named-parameter handler or mutate naming state (matching the structured SubQuery path below).
-                checkDoesNotCloseOpenMyBatisMarker(_sb, subQuery.rawSql(), "A raw subquery");
+                checkDoesNotCloseOpenMyBatisMarker(_sb, rawSql, "A raw subquery");
                 if (_sqlPolicy == SqlPolicy.IBATIS_SQL && N.notEmpty(rawParameters) && QueryUtil.unclosedMyBatisMarkerState(_sb) == 1) {
                     throw new IllegalArgumentException("A raw subquery must not contain '}' while the preceding SQL leaves a MyBatis #{...} marker open");
                 }
-                final String rawQuery = renameRawSubQueryPlaceholders(subQuery.rawSql(), rawParameters);
+                final String rawQuery = renameRawSubQueryPlaceholders(rawSql, rawParameters);
                 // Re-check after rewriting in case a custom NAMED_SQL handler or RAW_SQL literal introduces '}'.
                 checkDoesNotCloseOpenMyBatisMarker(_sb, rawQuery, "A raw subquery");
 
@@ -328,6 +332,7 @@ public class SqlBuilder extends AbstractQueryBuilder<SqlBuilder> { // NOSONAR
                     QueryUtil.appendBindings(_parameters, rawParameters);
                 }
             } else {
+                final Condition subCond = subQuery.condition();
                 final SqlBuilder subBuilder = newSubQueryBuilder(subQuery);
 
                 try {

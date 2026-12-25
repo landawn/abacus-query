@@ -58,8 +58,9 @@ import com.landawn.abacus.util.Strings;
  * <ul>
  *   <li>A {@link SqlExpression} must contain a SQL token and close its block comments. It must not start with a SQL clause
  *       keyword or an {@code ON}/{@code USING} connector, or contain an ambiguous MyBatis {@code #{...}} marker (whose body
- *       holds a quote, comment or escape character) or an escaped <code>\#{</code>.</li>
- *   <li>A scalar {@link SubQuery} can supply a comparison value, range bound or list element.
+ *       holds a quote, comment or escape character), an escaped <code>\#{</code>, or a MySQL executable comment hiding a
+ *       delimiter ({@link com.landawn.abacus.query.QueryUtil#hasExecutableCommentHidingDelimiter(String)}).</li>
+ *   <li>An initialized scalar {@link SubQuery} can supply a comparison value, range bound or list element.
  *       A direct {@link All}, {@link Any} or {@link Some} operand requires {@code =}, {@code !=},
  *       {@code <>}, {@code <}, {@code <=}, {@code >} or {@code >=}. Other conditions cannot serve as scalar values.</li>
  *   <li>{@link #is(Object)} and {@link #isNot(Object)} accept only {@code null}, a {@link Boolean}
@@ -182,8 +183,10 @@ public class NamedProperty {
     }
 
     /**
-     * Creates a binary comparison condition for this property with the specified operator and value.
-     * Supports any binary comparison operator including ANSI inequality ({@link Operator#NOT_EQUAL_ANSI}).
+     * Creates a binary condition for this property with the specified operator and value.
+     * Supports any binary operator accepted by {@link Binary}, including ANSI inequality
+     * ({@link Operator#NOT_EQUAL_ANSI}), {@link Operator#IS}/{@link Operator#IS_NOT}, and
+     * {@link Operator#IN}/{@link Operator#NOT_IN}.
      *
      * <p><b>Usage Examples:</b></p>
      * <pre>{@code
@@ -191,10 +194,10 @@ public class NamedProperty {
      * NamedProperty.of("price").binary(Operator.GREATER_THAN, 100);            // price > 100
      * }</pre>
      *
-     * @param operator the binary comparison operator (must not be {@code null})
+     * @param operator the binary operator (must not be {@code null})
      * @param value the value to compare against
      * @return a {@link Binary} condition for this property
-     * @throws IllegalArgumentException if {@code operator} is {@code null} or not a valid comparison operator,
+     * @throws IllegalArgumentException if {@code operator} is {@code null} or not a valid binary operator,
      *                                  or if {@code value} is not a valid operand for {@code operator}
      * @see Binary
      * @see Filters#binary(String, Operator, Object)
@@ -321,7 +324,7 @@ public class NamedProperty {
      *               {@code Object} supplies the value list, except that {@code (Object) bytes} for a
      *               {@code byte[]} compares a single binary value. Calling {@link #equalsAny(byte[])}
      *               directly compares the individual bytes.
-     * @return an Or condition containing multiple Equal conditions
+     * @return an Or condition containing one or more Equal conditions
      * @throws IllegalArgumentException if {@code values} is {@code null} or empty, a collection yields no elements when iterated,
      *                                  or an element is not a valid scalar operand (see the class description)
      * @see Or
@@ -388,7 +391,7 @@ public class NamedProperty {
      * }</pre>
      *
      * @param values primitive boolean values to check. Must not be {@code null} or empty.
-     * @return an Or condition containing multiple Equal conditions
+     * @return an Or condition containing one or more Equal conditions
      * @throws IllegalArgumentException if {@code values} is {@code null} or empty
      * @see Or
      * @see Equal
@@ -408,7 +411,7 @@ public class NamedProperty {
      * }</pre>
      *
      * @param values primitive char values to check. Must not be {@code null} or empty.
-     * @return an Or condition containing multiple Equal conditions
+     * @return an Or condition containing one or more Equal conditions
      * @throws IllegalArgumentException if {@code values} is {@code null} or empty
      * @see Or
      * @see Equal
@@ -428,7 +431,7 @@ public class NamedProperty {
      * }</pre>
      *
      * @param values primitive byte values to check. Must not be {@code null} or empty.
-     * @return an Or condition containing multiple Equal conditions
+     * @return an Or condition containing one or more Equal conditions
      * @throws IllegalArgumentException if {@code values} is {@code null} or empty
      * @see Or
      * @see Equal
@@ -448,7 +451,7 @@ public class NamedProperty {
      * }</pre>
      *
      * @param values primitive short values to check. Must not be {@code null} or empty.
-     * @return an Or condition containing multiple Equal conditions
+     * @return an Or condition containing one or more Equal conditions
      * @throws IllegalArgumentException if {@code values} is {@code null} or empty
      * @see Or
      * @see Equal
@@ -468,7 +471,7 @@ public class NamedProperty {
      * }</pre>
      *
      * @param values primitive int values to check. Must not be {@code null} or empty.
-     * @return an Or condition containing multiple Equal conditions
+     * @return an Or condition containing one or more Equal conditions
      * @throws IllegalArgumentException if {@code values} is {@code null} or empty
      * @see Or
      * @see Equal
@@ -488,7 +491,7 @@ public class NamedProperty {
      * }</pre>
      *
      * @param values primitive long values to check. Must not be {@code null} or empty.
-     * @return an Or condition containing multiple Equal conditions
+     * @return an Or condition containing one or more Equal conditions
      * @throws IllegalArgumentException if {@code values} is {@code null} or empty
      * @see Or
      * @see Equal
@@ -508,7 +511,7 @@ public class NamedProperty {
      * }</pre>
      *
      * @param values primitive float values to check. Must not be {@code null} or empty.
-     * @return an Or condition containing multiple Equal conditions
+     * @return an Or condition containing one or more Equal conditions
      * @throws IllegalArgumentException if {@code values} is {@code null} or empty
      * @see Or
      * @see Equal
@@ -528,7 +531,7 @@ public class NamedProperty {
      * }</pre>
      *
      * @param values primitive double values to check. Must not be {@code null} or empty.
-     * @return an Or condition containing multiple Equal conditions
+     * @return an Or condition containing one or more Equal conditions
      * @throws IllegalArgumentException if {@code values} is {@code null} or empty
      * @see Or
      * @see Equal
@@ -555,7 +558,7 @@ public class NamedProperty {
      *
      * @param values collection of values to check equality against. Each value will be tested with OR logic.
      *               Must not be {@code null} or empty, and must still yield at least one element when iterated.
-     * @return an Or condition containing multiple Equal conditions
+     * @return an Or condition containing one or more Equal conditions
      * @throws IllegalArgumentException if {@code values} is {@code null} or empty, a collection yields no elements when iterated,
      *                                  or an element is not a valid scalar operand (see the class description)
      * @see Or
@@ -2065,7 +2068,7 @@ public class NamedProperty {
      * boolean sameHashAfterCaseChange = hash == NamedProperty.of("Age").hashCode();   // false (different case)
      * }</pre>
      *
-     * @return hash code of the property name
+     * @return hash code of the property name, or {@code 0} for an uninitialized instance created by a serialization framework
      */
     @Override
     public int hashCode() {
